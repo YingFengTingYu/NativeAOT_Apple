@@ -275,6 +275,13 @@ namespace ILCompiler.ObjectWriter
                     buildVersion.MinimumPlatformVersion = 0x0F_02_00; // 15.2.0
                     break;
 
+                case TargetOS.visionOS:
+                case TargetOS.visionOSSimulator:
+                    buildVersion.Platform = _targetOS == TargetOS.visionOS ? PLATFORM_VISIONOS : PLATFORM_VISIONOSSIMULATOR;
+                    buildVersion.SdkVersion = 0; // The final link supplies the Xcode SDK version.
+                    buildVersion.MinimumPlatformVersion = 0x01_00_00; // 1.0.0
+                    break;
+
                 case TargetOS.iOS:
                 case TargetOS.iOSSimulator:
                 case TargetOS.tvOS:

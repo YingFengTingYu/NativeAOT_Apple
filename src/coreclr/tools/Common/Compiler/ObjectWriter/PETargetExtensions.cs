@@ -118,6 +118,8 @@ namespace ILCompiler.ObjectWriter
                 case TargetOS.iOSSimulator:
                 case TargetOS.tvOS:
                 case TargetOS.tvOSSimulator:
+                case TargetOS.visionOS:
+                case TargetOS.visionOSSimulator:
                     return MachineOSOverride.Apple;
 
                 case TargetOS.FreeBSD:

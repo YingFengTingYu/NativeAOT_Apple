@@ -107,7 +107,12 @@ if(CLR_CMAKE_HOST_OS STREQUAL darwin)
     set(CMAKE_ASM_COMPILE_OBJECT "${CMAKE_C_COMPILER} <FLAGS> <DEFINES> <INCLUDES> -o <OBJECT> -c <SOURCE>")
 endif(CLR_CMAKE_HOST_OS STREQUAL darwin)
 
-if(CLR_CMAKE_HOST_OS STREQUAL ios OR CLR_CMAKE_HOST_OS STREQUAL iossimulator)
+# visionOS uses the same mobile Darwin PAL, thunk and no-fork paths as iOS.
+if(CLR_CMAKE_HOST_OS MATCHES "^visionos(simulator)?$")
+    set(CLR_CMAKE_HOST_VISIONOS 1)
+endif()
+
+if(CLR_CMAKE_HOST_OS STREQUAL ios OR CLR_CMAKE_HOST_OS STREQUAL iossimulator OR CLR_CMAKE_HOST_VISIONOS)
     set(CLR_CMAKE_HOST_UNIX 1)
     set(CLR_CMAKE_HOST_APPLE 1)
     set(CLR_CMAKE_HOST_IOS 1)
@@ -122,7 +127,7 @@ if(CLR_CMAKE_HOST_OS STREQUAL ios OR CLR_CMAKE_HOST_OS STREQUAL iossimulator)
     else()
         clr_unknown_arch()
     endif()
-endif(CLR_CMAKE_HOST_OS STREQUAL ios OR CLR_CMAKE_HOST_OS STREQUAL iossimulator)
+endif()
 
 if(CLR_CMAKE_HOST_OS STREQUAL tvos OR CLR_CMAKE_HOST_OS STREQUAL tvossimulator)
     set(CLR_CMAKE_HOST_UNIX 1)
@@ -383,11 +388,16 @@ if(CLR_CMAKE_TARGET_OS STREQUAL darwin)
     endif(CMAKE_SYSTEM_VARIANT STREQUAL maccatalyst)
 endif(CLR_CMAKE_TARGET_OS STREQUAL darwin)
 
-if(CLR_CMAKE_TARGET_OS STREQUAL ios OR CLR_CMAKE_TARGET_OS STREQUAL iossimulator)
+# visionOS uses the same mobile Darwin PAL, thunk and no-fork paths as iOS.
+if(CLR_CMAKE_TARGET_OS MATCHES "^visionos(simulator)?$")
+    set(CLR_CMAKE_TARGET_VISIONOS 1)
+endif()
+
+if(CLR_CMAKE_TARGET_OS STREQUAL ios OR CLR_CMAKE_TARGET_OS STREQUAL iossimulator OR CLR_CMAKE_TARGET_VISIONOS)
     set(CLR_CMAKE_TARGET_UNIX 1)
     set(CLR_CMAKE_TARGET_APPLE 1)
     set(CLR_CMAKE_TARGET_IOS 1)
-endif(CLR_CMAKE_TARGET_OS STREQUAL ios OR CLR_CMAKE_TARGET_OS STREQUAL iossimulator)
+endif()
 
 if(CLR_CMAKE_TARGET_OS STREQUAL tvos OR CLR_CMAKE_TARGET_OS STREQUAL tvossimulator)
     set(CLR_CMAKE_TARGET_UNIX 1)

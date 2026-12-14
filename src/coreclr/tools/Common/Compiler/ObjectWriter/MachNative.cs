@@ -121,6 +121,8 @@ namespace ILCompiler.ObjectWriter
         public const uint PLATFORM_TVOSSIMULATOR = 8;
         public const uint PLATFORM_WATCHOSSIMULATOR = 9;
         public const uint PLATFORM_DRIVERKIT = 10;
+        public const uint PLATFORM_VISIONOS = 11;
+        public const uint PLATFORM_VISIONOSSIMULATOR = 12;
 
         public const uint UNWIND_ARM64_MODE_FRAMELESS = 0x02000000;
         public const uint UNWIND_ARM64_MODE_DWARF = 0x03000000;

@@ -48,19 +48,9 @@ namespace System.CommandLine
             }
             else if (targetArchitecture == TargetArchitecture.ARM64)
             {
-                if ((targetOS == TargetOS.OSX) || (targetOS == TargetOS.MacCatalyst))
+                if (targetOS is TargetOS.OSX or TargetOS.MacCatalyst or TargetOS.visionOS or TargetOS.visionOSSimulator)
                 {
-                    // Apple has six targets today:
-                    // * OSX
-                    // * MacCatalyst
-                    // * iOS
-                    // * iOSSimulator
-                    // * tvOS
-                    // * tvOSSimulator
-                    //
-                    // For osx-arm64 and maccatalyst, we know that the baseline is apple-m1
-                    // For iOS, tvOS, and the simulator variants it can be older
-
+                    // Apple silicon is the baseline for these ARM64 targets.
                     instructionSetSupportBuilder.AddSupportedInstructionSet("apple-m1");
                 }
                 else if (isReadyToRun)

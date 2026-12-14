@@ -16,6 +16,8 @@ namespace System.Runtime.InteropServices
             $"macOS {Environment.OSVersion.Version}";
 #elif TARGET_MACCATALYST
             $"Mac Catalyst {Environment.OSVersion.Version}";
+#elif TARGET_VISIONOS
+            $"visionOS {Environment.OSVersion.Version}";
 #elif TARGET_IOS
             $"iOS {Environment.OSVersion.Version}";
 #elif TARGET_TVOS

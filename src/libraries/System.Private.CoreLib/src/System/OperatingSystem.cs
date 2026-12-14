@@ -22,6 +22,8 @@ namespace System
         "OSX"
 #elif TARGET_MACCATALYST
         "MACCATALYST"
+#elif TARGET_VISIONOS
+        "VISIONOS"
 #elif TARGET_IOS
         "IOS"
 #elif TARGET_TVOS
@@ -243,7 +245,7 @@ namespace System
         [SupportedOSPlatformGuard("maccatalyst")]
         [NonVersionable]
         public static bool IsIOS() =>
-#if TARGET_IOS || TARGET_MACCATALYST
+#if (TARGET_IOS && !TARGET_VISIONOS) || TARGET_MACCATALYST
             true;
 #else
             false;

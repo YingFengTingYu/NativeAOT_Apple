@@ -1,0 +1,49 @@
+# NativeAOT for visionOS
+
+This branch starts at [dotnet/runtime v11.0.0](https://github.com/dotnet/runtime/tree/v11.0.0). It builds arm64 executables for the Apple Vision Pro simulator and device. This is an experimental NativeAOT port. It does not install a .NET workload, register RIDs in the system SDK, or provide C# bindings for Apple's UI frameworks.
+
+## Build on Apple silicon
+
+The tested host has .NET SDK 11.0.100 with the 11.0.0 reference pack, Xcode 27.2 with the XROS and XRSimulator SDKs, Python 3.9, CMake 3.31 and Ninja. Select the full Xcode installation before building. The first restore requires access to NuGet.org.
+
+```sh
+xcrun --sdk xros --show-sdk-path
+xcrun --sdk xrsimulator --show-sdk-path
+python3 ports/apple/build.py
+python3 ports/visionos/smoke.py
+```
+
+To build only one SDK, pass `visionos-arm64` or `visionossimulator-arm64` to `build.py`. The smoke script links **both** SDKs. All outputs stay in `artifacts/`. Rebuild from clean `artifacts/obj` and `artifacts/bin/apple` directories when switching Xcode versions.
+
+## Test on a simulator
+
+Install the runtime in Xcode if needed. Select an Apple Vision Pro device from the list. Skip the boot command if it is already running.
+
+```sh
+xcrun simctl list devices available
+export VISION_SIM='<UDID>'
+xcrun simctl bootstatus "$VISION_SIM" -b
+python3 ports/visionos/smoke.py --device "$VISION_SIM"
+```
+
+The smoke executable checks the OS and architecture, absence of dynamic code, background work, GC, exception unwinding, file I/O, Brotli, AES, SHA-256 and zh-CN culture. A successful run prints `NativeAOT visionOS PASS zh-CN`. This exercises the simulator binary. The device binary receives a link and platform check only.
+
+## Compile an application
+
+Build an ordinary `net11.0` executable with its managed dependencies in the same directory. Choose the target in the publishing script. For example, after running the smoke build, the following command compiles its IL again.
+
+```sh
+python3 ports/apple/publish.py artifacts/bin/apple/Release/net11.0/Smoke.dll \
+  --rid visionossimulator-arm64 --output artifacts/bin/apple/SmokeSimulator
+xcrun vtool -show-build artifacts/bin/apple/SmokeSimulator
+```
+
+For an app with an Objective-C host, repeat `--source`, `--framework`, `--library` and `--direct-pinvoke` as needed. The host can export C functions for `DllImport("__Internal")`. Use AOT-safe code and source-generated serializers. The script links a Mach-O executable. The app project supplies resources, bundle metadata, signing and deployment. See the [WindEngine integration](https://github.com/YingFengTingYu/WindEngine/blob/codex/visionos/docs/platforms/visionOS.md) for a UIKit and Metal example.
+
+## What is built
+
+- The in-tree ILCompiler accepts `--targetos:visionos` and `--targetos:visionossimulator` with `--targetarch:arm64`. Its Mach-O writer emits platform IDs 11 and 12 respectively, with minimum OS 1.0. The final link uses Xcode's selected SDK. The publisher checks the object and executable using `vtool` and treats linker warnings as errors.
+- CMake builds the NativeAOT bootstrap, workstation GC, runtime and native shims separately for each SDK. Swift crypto code also uses the XROS target triple. The port shares mobile Darwin PAL paths with iOS.
+- The port builds System.Private.CoreLib from this checkout with hybrid globalization and `TARGET_VISIONOS`. Use `OperatingSystem.IsOSPlatform("visionOS")` or `RuntimeInformation.RuntimeIdentifier`. The standard .NET 11 reference assemblies do not define an `IsVisionOS()` helper.
+- The other managed framework assemblies come from the 11.0.0 iOS ARM64 NativeAOT pack. Its CoreLib and native libraries are excluded. Host-side JIT libraries come from the macOS ARM64 ILCompiler package. See [Dependencies.csproj](../apple/Dependencies.csproj).
+- EventPipe, dynamic code and QUIC are disabled. This build path supports NativeAOT only. It does not cover CoreCLR, Mono, ReadyToRun or the full runtime test matrix. The deployment target is a linker setting. Only the 27.2 simulator has been exercised.
