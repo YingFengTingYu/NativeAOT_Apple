@@ -58,6 +58,7 @@ def check(feed, folder, device):
     print('PASS workload install, template discovery, uninstall, missing workload and restore')
     print(run(sys.executable, HERE / 'check.py', '--sdk', cli, '--publish',
               *(['--device', device] if device else [])))
+    print(run(sys.executable, HERE / 'check-swift-bindings.py', *(['--device', device] if device else [])))
     if device:
         print(run(sys.executable, HERE / 'check-ui.py', device, '--sdk', cli, '--run'))
 

@@ -1,0 +1,35 @@
+using SwiftBindings.VisionDemo;
+using SwiftBindings.SwiftUI;
+
+if (Functions.Add(12, 3) != 15 || Functions.Zoom(1.5) != 3 || Functions.Ratio(10, 2) != 5)
+    throw new Exception("Swift ABI scalar calls failed");
+try
+{
+    Functions.Ratio(4, 0);
+    throw new Exception("Expected Swift error");
+}
+catch (InvalidOperationException) { }
+
+const string name = "风\0🌈";
+if (Functions.Greet(name) != "Hello " + name || Functions.Greet("") != "Hello ")
+    throw new Exception("UTF-8 round trip failed");
+
+using var meter = Meter.CreateStart(2);
+if (meter.Advance(3) != 5 || Meter.Twice(6) != 12)
+    throw new Exception("Swift class methods failed");
+meter.Value = 9;
+using var copy = meter.Copy(true);
+if (meter.Value != 9 || copy == null || !meter.Matches(copy) || meter.Copy(false) != null)
+    throw new Exception("Swift object conversion failed");
+meter.Dispose();
+try
+{
+    _ = meter.Value;
+    throw new Exception("Expected disposed handle");
+}
+catch (ObjectDisposedException) { }
+
+using var angle = Angle.CreateDegrees(90);
+if (Math.Abs(angle.Radians - Math.PI / 2) > 1e-10)
+    throw new Exception("Platform and app bindings must coexist");
+Console.WriteLine("Swift bindings PASS");

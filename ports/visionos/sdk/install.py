@@ -81,6 +81,10 @@ def install(root):
         shutil.copy2(ROOT / 'ports/apple' / file, tools)
     for script in ('bundle.py', 'run.py'):
         shutil.copy2(HERE / script, tools)
+    swift_tools = tools / 'swift'
+    swift_tools.mkdir()
+    for script in ('project.py', 'generate.py', 'emit.py', 'symbols.py', 'runtime.cs.in', 'runtime.swift'):
+        shutil.copy2(HERE.parent / 'swift' / script, swift_tools)
     if (HERE / 'native').is_dir():
         shutil.copytree(HERE / 'native', tools / 'native')
     api = ROOT / 'artifacts/obj/apple/visionos-api'
