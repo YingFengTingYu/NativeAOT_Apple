@@ -14,6 +14,7 @@ BASE = ROOT / 'artifacts/obj/apple'
 OBJC = BASE / 'visionos-api'
 SWIFT = BASE / 'visionos-swift'
 REPORT = BASE / 'visionos-host'
+BASELINE = HERE / 'host-baseline.json'
 MEMBERS = {'method', 'type.method', 'property', 'type.property'}
 
 
@@ -71,8 +72,42 @@ def inventory(selected):
     return entries, type_only
 
 
+def snapshot(doc):
+    # Store each precise symbol once, grouped by the set of SDKs that expose it.
+    # An unbound declaration is still part of the public inventory.
+    owners = {name: {} for name in doc['owners']}
+    for key, row in doc['members'].items():
+        group = owners[row['module'] + '.' + row['owner']]
+        targets = ','.join(sorted(row['targets']))
+        state = 'pending' if any(t['status'] == 'pending' for t in row['targets'].values()) else 'bound'
+        group.setdefault(targets, {}).setdefault(state, []).append(key)
+    for owner in owners.values():
+        for members in owner.values():
+            for group in members.values():
+                group.sort()
+    return owners
+
+
+def check_baseline(previous, doc):
+    lost = sorted(previous.keys() - doc['owners'].keys())
+    for name, groups in previous.items():
+        for targets, states in groups.items():
+            for state, keys in states.items():
+                for key in keys:
+                    row = doc['members'].get(key)
+                    if not row or row['module'] + '.' + row['owner'] != name:
+                        lost.append('missing ' + key)
+                    elif set(targets.split(',')) - row['targets'].keys():
+                        lost.append('lost platform for ' + key)
+                    elif state == 'bound' and any(t['status'] == 'pending' for t in row['targets'].values()):
+                        lost.append('unbound ' + key)
+    if lost:
+        raise ValueError(f'{len(lost)} host inventory regressions: ' + ', '.join(lost[:10]))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--record', action='store_true', help='Advance the checked-in host inventory after verification.')
     parser.add_argument('--reuse', action='store_true', help='Reuse existing per-language reports from this build.')
     parser.add_argument('--require-complete', action='store_true')
     args = parser.parse_args()
@@ -115,6 +150,14 @@ def main():
     print(f'Host inventory: {len(entries)} unique declarations, {missing} pending, {len(incomplete)} unindexed owners')
     if incomplete:
         print('Check declarations for ' + ', '.join(incomplete))
+    if BASELINE.is_file():
+        check_baseline(read(BASELINE), doc)
+    elif not args.record:
+        parser.error('Missing host baseline. Use --record to create it.')
+    if args.record:
+        if incomplete:
+            raise SystemExit('Cannot record unindexed host types.')
+        BASELINE.write_text(json.dumps(snapshot(doc), sort_keys=True, indent=2) + '\n')
     if args.require_complete and (missing or incomplete):
         raise SystemExit('Host bindings remain incomplete.')
 

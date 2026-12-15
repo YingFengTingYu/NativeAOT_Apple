@@ -21,3 +21,10 @@ python3 ports/visionos/swift/coverage.py
 [host-api.json](../host-api.json) 选择要优先检查的类型。范围随宿主依赖增加，不能用缩小清单来消除缺口。构建完成后运行 `python3 ports/visionos/host_coverage.py`。这会重新检查两类绑定，并在 `artifacts/obj/apple/visionos-host/` 生成 `coverage.md` 和 `coverage.json`。使用 `--reuse` 可在同一构建内复用刚生成的语言报告。使用 `--require-complete` 可拒绝存在缺口或未索引类型的结果。
 
 按模块和符号标识符合并两个 Swift SDK。Objective-C 按真机头文件声明统计，包含高于最低部署版本的成员。手工接通的代理按 `lifecycle.json` 记录，单独的生命周期报告只统计方法。其他手工接口如果没有可核对的映射，仍留在待办。类型本身存在但没有可统计成员时，在 `typeOnly` 单独列出。新绑定仍需检查接口语义、版本保护和运行结果。
+
+宿主检查默认对照 [host-baseline.json](../host-baseline.json)。它按类型、适用目标和精确标识符保留已接通和待绑定的符号。删除重点类型、丢失未完成的声明、丢失目标或已接通成员退回待绑定都会报错。升级 Xcode 时需要检查被移除、重命名或弃用的声明，保留可复核的基线变更。每批验证通过后执行以下命令。
+
+```sh
+python3 ports/visionos/test_host_coverage.py
+python3 ports/visionos/host_coverage.py --record
+```
