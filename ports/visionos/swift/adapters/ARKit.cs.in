@@ -195,3 +195,113 @@ namespace SwiftBindings.ARKit
             RequestAuthorizationAsync(params AuthorizationType[] types) => GetAuthorizationAsync(true, types);
     }
 }
+
+namespace SwiftBindings.ARKit
+{
+    using System.Collections.Generic;
+    using System.Threading;
+
+    public sealed partial class ARKitSession
+    {
+        public enum EventKind : byte { Unknown, DataProviderStateChanged, AuthorizationChanged }
+
+        public sealed class Event : IDisposable
+        {
+            private readonly SwiftHandle handle;
+            private readonly uint info;
+
+            [DllImport("__Internal", EntryPoint = "@vsbeventinfo@")]
+            [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+            private static extern uint Info(SwiftHandle item);
+
+            [DllImport("__Internal", EntryPoint = "@vsbeventproviders@")]
+            [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+            private static extern nint Providers(SwiftHandle item);
+
+            [DllImport("__Internal", EntryPoint = "@vsbeventdescription@")]
+            [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+            private static extern nint Describe(SwiftHandle item);
+
+            [DllImport("__Internal", EntryPoint = "@vsbeventerror@")]
+            [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+            private static extern nint ErrorText(SwiftHandle item);
+
+            internal Event(nint data)
+            {
+                handle = new SwiftHandle(data);
+                info = Info(handle);
+            }
+
+            public EventKind Kind => (EventKind)(info & 255);
+            public ProviderState? NewState => Kind == EventKind.DataProviderStateChanged ? (ProviderState)(info >> 8) : null;
+            public AuthorizationType? Permission => Kind == EventKind.AuthorizationChanged && ((info >> 8) & 255) != 255
+                ? (AuthorizationType)((info >> 8) & 255) : null;
+            public AuthorizationStatus? Status => Kind == EventKind.AuthorizationChanged ? (AuthorizationStatus)(info >> 16) : null;
+            public string Description => SwiftHandle.Read(Describe(handle));
+            public IDataProvider[] DataProviders => ReadProviders(Providers(handle));
+            public string? Error
+            {
+                get
+                {
+                    var value = ErrorText(handle);
+                    return value == 0 ? null : SwiftHandle.Read(value);
+                }
+            }
+            public void Dispose() => handle.Dispose();
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsbevents@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint NewIterator(SwiftHandle session);
+
+        [DllImport("__Internal", EntryPoint = "@vsbnextsessionevent@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint Next(SwiftHandle iterator, nint context,
+                                               delegate* unmanaged<nint, nint, void> reply);
+
+        [DllImport("__Internal", EntryPoint = "@vsbcancelnext@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Cancel(SwiftHandle task);
+
+        [UnmanagedCallersOnly]
+        private static void OnEvent(nint context, nint data)
+        {
+            var handle = GCHandle.FromIntPtr(context);
+            var source = (TaskCompletionSource<nint>)handle.Target!;
+            handle.Free();
+            source.TrySetResult(data);
+        }
+
+        private static unsafe SwiftHandle BeginNext(SwiftHandle iterator, TaskCompletionSource<nint> source)
+        {
+            var context = GCHandle.Alloc(source);
+            try { return new SwiftHandle(Next(iterator, GCHandle.ToIntPtr(context), &OnEvent)); }
+            catch { context.Free(); throw; }
+        }
+
+        private static async Task<Event?> NextEventAsync(SwiftHandle iterator, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var source = new TaskCompletionSource<nint>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var task = BeginNext(iterator, source);
+            using var registration = token.Register(static state => Cancel((SwiftHandle)state!), task);
+            // Even on cancellation, let the Swift task finish before releasing callback state.
+            var result = await source.Task.ConfigureAwait(false);
+            if (token.IsCancellationRequested)
+            {
+                if (result != 0) new SwiftHandle(result).Dispose();
+                token.ThrowIfCancellationRequested();
+            }
+            return result == 0 ? null : new Event(result);
+        }
+
+        public IAsyncEnumerable<Event> Events => GetEvents();
+
+        public async IAsyncEnumerable<Event> GetEvents([EnumeratorCancellation] CancellationToken token = default)
+        {
+            using var iterator = new SwiftHandle(NewIterator(Handle));
+            while (await NextEventAsync(iterator, token).ConfigureAwait(false) is Event item)
+                yield return item;
+        }
+    }
+}

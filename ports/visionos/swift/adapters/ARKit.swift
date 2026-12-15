@@ -85,14 +85,7 @@ public func vsbauthorizations(_ handle: UnsafeMutableRawPointer, _ mask: UInt32,
         var bits: UInt32 = 0
         for (index, key) in values {
             guard let value = result[key] else { continue }
-            let status: UInt32
-            switch value {
-            case .allowed: status = 1
-            case .denied: status = 2
-            case .notDetermined: status = 3
-            @unknown default: status = 4
-            }
-            bits |= status << (index * 8)
+            bits |= vsbStatusCode(value) << (index * 8)
         }
         reply(context, nil, bits)
     }
@@ -118,11 +111,77 @@ public func vsbreconstruction(_ classify: UInt8) -> UnsafeMutableRawPointer {
 }
 
 public func vsbproviderstate(_ handle: UnsafeMutableRawPointer) -> UInt8 {
-    switch vsbBorrow(handle, ARKit.DataProviderState.self).value {
+    vsbStateCode(vsbBorrow(handle, ARKit.DataProviderState.self).value)
+}
+
+private func vsbStatusCode(_ value: ARKit.ARKitSession.AuthorizationStatus) -> UInt32 {
+    switch value {
+    case .allowed: return 1
+    case .denied: return 2
+    case .notDetermined: return 3
+    @unknown default: return 4
+    }
+}
+
+private func vsbStateCode(_ state: ARKit.DataProviderState) -> UInt8 {
+    switch state {
     case .initialized: return 1
     case .running: return 2
     case .paused: return 3
     case .stopped: return 4
     @unknown default: return 0
     }
+}
+
+// One outstanding next() per iterator. The task owns the iterator until it replies.
+private final class VSBSessionEvents {
+    var iterator: ARKit.ARKitSession.Events.Iterator
+    init(_ session: ARKit.ARKitSession) { iterator = session.events.makeAsyncIterator() }
+}
+
+public func vsbevents(_ session: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    vsbRetain(VSBSessionEvents(vsbBorrow(session, ARKit.ARKitSession.self).value))
+}
+
+public func vsbnextsessionevent(_ handle: UnsafeMutableRawPointer, _ context: Int,
+                                _ reply: @escaping @convention(c) (Int, UnsafeMutableRawPointer?) -> Void)
+                                -> UnsafeMutableRawPointer {
+    let events = vsbBorrow(handle, VSBSessionEvents.self).value
+    let task = Task {
+        let event = await events.iterator.next()
+        reply(context, event.map { vsbRetain($0) })
+    }
+    return vsbRetain(task)
+}
+
+public func vsbcancelnext(_ handle: UnsafeMutableRawPointer) {
+    vsbBorrow(handle, Task<Void, Never>.self).value.cancel()
+}
+
+public func vsbeventinfo(_ handle: UnsafeMutableRawPointer) -> UInt32 {
+    let event = vsbBorrow(handle, ARKit.ARKitSession.Event.self).value
+    switch event {
+    case .dataProviderStateChanged(_, let state, _):
+        return 1 | (UInt32(vsbStateCode(state)) << 8)
+    case .authorizationChanged(let type, let status):
+        let permission = vsbpermissions().first(where: { $0.1 == type })?.0 ?? 255
+        return 2 | (permission << 8) | (vsbStatusCode(status) << 16)
+    @unknown default: return 0
+    }
+}
+
+public func vsbeventproviders(_ handle: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    let event = vsbBorrow(handle, ARKit.ARKitSession.Event.self).value
+    if case .dataProviderStateChanged(let providers, _, _) = event { return vsbRetain(providers) }
+    return vsbRetain([any ARKit.DataProvider]())
+}
+
+public func vsbeventdescription(_ handle: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    vsbCopy(vsbBorrow(handle, ARKit.ARKitSession.Event.self).value.description)
+}
+
+public func vsbeventerror(_ handle: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    let event = vsbBorrow(handle, ARKit.ARKitSession.Event.self).value
+    if case .dataProviderStateChanged(_, _, let error) = event { return error.map { vsbCopy($0.description) } }
+    return nil
 }
