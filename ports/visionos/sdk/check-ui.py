@@ -42,9 +42,11 @@ def check(root, device, folder, use_run):
     output = folder / 'published'
     identifier = 'org.nativeaot.test.' + uuid.uuid4().hex
     scheme = 'visionprobe' + uuid.uuid4().hex
-    (folder / 'SceneProbe/Info.plist').write_bytes(plistlib.dumps({
-        'CFBundleURLTypes': [{'CFBundleURLName': identifier, 'CFBundleURLSchemes': [scheme]}]
-    }))
+    info = {'CFBundleURLTypes': [{'CFBundleURLName': identifier, 'CFBundleURLSchemes': [scheme]}]}
+    if not use_run:
+        # Exercise the opt-in branch on the direct publish/install test path.
+        info['UIBackgroundModes'] = ['remote-notification']
+    (folder / 'SceneProbe/Info.plist').write_bytes(plistlib.dumps(info))
     if use_run:
         env['VISION_SIM'] = device
         launch = ['dotnet', 'run', '--project', 'SceneProbe', '-c', 'Release',
@@ -53,7 +55,10 @@ def check(root, device, folder, use_run):
         run('dotnet', 'publish', 'SceneProbe', '-c', 'Release', '-o', output,
             '-p:ApplicationId=' + identifier, timeout=240)
         bundle = output / 'SceneProbe.app'
-        if plistlib.loads((bundle / 'Info.plist').read_bytes())['CFBundleIdentifier'] != identifier:
+        published = plistlib.loads((bundle / 'Info.plist').read_bytes())
+        if published.get('UIBackgroundModes') != info['UIBackgroundModes']:
+            raise ValueError('Missing background notification mode')
+        if published['CFBundleIdentifier'] != identifier:
             raise ValueError('Bundle identifier mismatch')
         run('xcrun', 'simctl', 'install', device, bundle)
         launch = ['xcrun', 'simctl', 'launch', '--console', device, identifier, '--check', scheme]

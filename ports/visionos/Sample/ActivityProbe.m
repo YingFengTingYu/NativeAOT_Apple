@@ -13,6 +13,9 @@ int TestBackgroundResult(void) { return completions; }
 static BOOL TestBackground(UIApplication *app, NSError *error)
 {
     id<UIApplicationDelegate> host = app.delegate;
+    NSArray *modes = [NSBundle.mainBundle objectForInfoDictionaryKey:@"UIBackgroundModes"];
+    if ([host respondsToSelector:@selector(application:didReceiveRemoteNotification:fetchCompletionHandler:)] !=
+        [modes containsObject:@"remote-notification"]) return NO;
     const unsigned char token[] = { 0x00, 0xff, 0x17 };
     [host application:app didRegisterForRemoteNotificationsWithDeviceToken:[NSData dataWithBytes:token length:sizeof(token)]];
     [host application:app didFailToRegisterForRemoteNotificationsWithError:error];

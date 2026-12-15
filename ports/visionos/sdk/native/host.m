@@ -59,6 +59,15 @@ static Lifecycle deliver;
 @end
 
 @implementation VisionAppDelegate
+- (BOOL)respondsToSelector:(SEL)selector
+{
+    // UIKit checks for this optional callback at launch, even in apps that do not request background delivery.
+    if (selector == @selector(application:didReceiveRemoteNotification:fetchCompletionHandler:)) {
+        NSArray *modes = [NSBundle.mainBundle objectForInfoDictionaryKey:@"UIBackgroundModes"];
+        return [modes containsObject:@"remote-notification"];
+    }
+    return [super respondsToSelector:selector];
+}
 - (BOOL)application:(UIApplication *)app willFinishLaunchingWithOptions:(NSDictionary *)options
 {
     return deliver(VTWillLaunch, (__bridge void *)app, (__bridge void *)options) != 0;

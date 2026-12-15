@@ -288,7 +288,7 @@ python3 ports/visionos/sdk/check-swift.py --device "$VISION_SIM"
 
 通过 `UIApplication.Main` 注册派生自 `UIApplicationDelegate` 的应用代理。启动时，带 `NSDictionary?` 的 `WillFinishLaunching` 和 `FinishedLaunching` 默认转发到原有的单参数方法。重写 `ConfigurationForConnecting` 可为新会话返回配置，返回 `null` 时沿用会话配置。启用安全状态恢复需要重写保存和恢复的两个判断方法，再通过 `NSCoder` 编解码状态。
 
-注册通知的结果由 `DidRegisterForRemoteNotifications` 和 `DidFailToRegisterForRemoteNotifications` 接收。`DidReceiveRemoteNotificationAsync` 返回 `UIBackgroundFetchResult`，`HandleEventsForBackgroundURLSessionAsync` 返回 `Task`，`HandleWatchKitExtensionRequestAsync` 返回可空字典。任务结束后，SDK 在主线程调用原生完成回调。发生异常时记录错误，并分别回报失败、结束或空字典引用。应用仍需为实际使用的系统服务配置权限和签名。模拟器测试使用本地构造的通知、请求和 Intent。
+注册通知的结果由 `DidRegisterForRemoteNotifications` 和 `DidFailToRegisterForRemoteNotifications` 接收。`DidReceiveRemoteNotificationAsync` 返回 `UIBackgroundFetchResult`，`HandleEventsForBackgroundURLSessionAsync` 返回 `Task`，`HandleWatchKitExtensionRequestAsync` 返回可空字典。任务结束后，SDK 在主线程调用原生完成回调。发生异常时记录错误，并分别回报失败、结束或空字典引用。仅当应用的 `Info.plist` 在 `UIBackgroundModes` 中包含 `remote-notification` 时，代理才向 UIKit 声明支持后台通知回调。应用仍需为实际使用的系统服务配置权限和签名。模拟器测试使用本地构造的通知、请求和 Intent。
 
 ## 公开 API 的覆盖范围
 
