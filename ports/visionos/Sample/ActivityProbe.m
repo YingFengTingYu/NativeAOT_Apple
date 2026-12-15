@@ -24,6 +24,26 @@ int TestActivityCallbacks(void)
     [app.delegate applicationProtectedDataWillBecomeUnavailable:app];
     [app.delegate applicationProtectedDataDidBecomeAvailable:app];
     [app.delegate application:app didDiscardSceneSessions:[NSSet setWithObject:scene.session]];
+    id<UIApplicationDelegate> appHost = app.delegate;
+    [appHost applicationDidFinishLaunching:app];
+    [appHost applicationShouldRequestHealthAuthorization:app];
+    if (![appHost application:app willFinishLaunchingWithOptions:@{@"probe": @"开始"}] ||
+        ![appHost application:app didFinishLaunchingWithOptions:@{@"probe": @"结束"}] ||
+        [appHost application:app shouldAllowExtensionPointIdentifier:@"blocked"] ||
+        ![appHost application:app shouldAllowExtensionPointIdentifier:@"allowed"] ||
+        [appHost applicationShouldAutomaticallyLocalizeKeyCommands:app]) return 0;
+    NSKeyedArchiver *encoder = [[NSKeyedArchiver alloc] initRequiringSecureCoding:YES];
+    if (![appHost application:app shouldSaveSecureApplicationState:encoder]) return 0;
+    [appHost application:app willEncodeRestorableStateWithCoder:encoder];
+    [encoder finishEncoding];
+    NSError *decodeError = nil;
+    NSKeyedUnarchiver *decoder = [[NSKeyedUnarchiver alloc] initForReadingFromData:encoder.encodedData error:&decodeError];
+    if (!decoder || decodeError || ![appHost application:app shouldRestoreSecureApplicationState:decoder]) return 0;
+    [appHost application:app didDecodeRestorableStateWithCoder:decoder];
+    UIViewController *restored = [appHost application:app viewControllerWithRestorationIdentifierPath:@[@"root", @"页面"]
+                                             coder:decoder];
+    [decoder finishDecoding];
+    if (![restored.title isEqualToString:@"controller"]) return 0;
     UIWindowScene *windowScene = (UIWindowScene *)scene;
     id<UIWindowSceneDelegate> host = (id<UIWindowSceneDelegate>)delegate;
     if (host.window.windowScene != scene) return 0;

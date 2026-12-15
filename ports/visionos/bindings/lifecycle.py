@@ -16,7 +16,13 @@ def lifecycle(directory):
     if ['VT' + e for e in events] != [v.strip() for v in constants.split(',')]:
         raise ValueError('The Objective-C and managed transition tables do not agree.')
     callbacks = {}
-    for signature, body in re.findall(r'^- \([^)]*\)([^{]+)\{([^}]*)\}', native, re.M):
+    # Keep nested block bodies and aggregate initializers inside their method.
+    methods = re.split(r'(?=^- \()|^@end', native, flags=re.M)
+    for method in methods:
+        match = re.match(r'^- \([^)]*\)([^{]+)\{', method)
+        if not match:
+            continue
+        signature, body = match[1], method[match.end():]
         match = re.search(r'deliver\(VT(\w+),', body)
         if not match:
             continue
@@ -44,11 +50,12 @@ def lifecycle(directory):
         total = n + sum(k.startswith(owner + '.') for k in pending)
         print(f'{owner}: {n}/{total} selectors routed')
     # The window property is backed by accessors, not a lifecycle transition.
-    if not all(f'{name}(' in managed and f'{name}(' in native for name in ('NADelegateWindow', 'NASetDelegateWindow')):
-        raise ValueError('Missing delegate window accessors')
-    if not any(r['name'] == 'UIWindowSceneDelegate.window' and r['status'] == 'available' for r in graph['symbols']):
-        raise ValueError('UIWindowSceneDelegate.window is no longer available')
-    routed['UIWindowSceneDelegate.window'] = 'UIWindowSceneDelegate.Window'
+    for owner, prefix in [('UIWindowSceneDelegate', 'DelegateWindow'), ('UIApplicationDelegate', 'AppDelegateWindow')]:
+        if not all(f'{name}(' in managed and f'{name}(' in native for name in ('NA' + prefix, 'NASet' + prefix)):
+            raise ValueError(f'Missing {owner} window accessors')
+        if not any(r['name'] == owner + '.window' and r['status'] == 'available' for r in graph['symbols']):
+            raise ValueError(f'{owner}.window is no longer available')
+        routed[owner + '.window'] = owner + '.Window'
     report = dict(sdk=graph['sdk'], minimum=graph['minimum'], routed=routed, pending=pending)
     (directory / 'lifecycle.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
     return report

@@ -5,7 +5,39 @@ namespace UIKit;
 
 public abstract class UIApplicationDelegate
 {
+    [DllImport("__Internal")] private static extern nint NAAppDelegateWindow();
+    [DllImport("__Internal")] private static extern void NASetAppDelegateWindow(ObjCHandle window);
+
+    public UIWindow? Window
+    {
+        get
+        {
+            MainThread.VerifyAccess();
+            var ptr = NAAppDelegateWindow();
+            return ptr == 0 ? null : new UIWindow(ptr);
+        }
+        set
+        {
+            MainThread.VerifyAccess();
+            NASetAppDelegateWindow(NSObject.HandleOf(value));
+        }
+    }
+
     public virtual bool WillFinishLaunching(UIApplication application) => true;
+    public virtual bool WillFinishLaunching(UIApplication application, NSDictionary? options) => WillFinishLaunching(application);
+    public virtual bool FinishedLaunching(UIApplication application, NSDictionary? options) => FinishedLaunching(application);
+    public virtual void DidFinishLaunching(UIApplication application) { }
+    public virtual UISceneConfiguration? ConfigurationForConnecting(UIApplication application,
+        UISceneSession session, UISceneConnectionOptions options) => null;
+    public virtual bool ShouldAllowExtensionPoint(UIApplication application, string identifier) => true;
+    public virtual bool ShouldAutomaticallyLocalizeKeyCommands(UIApplication application) => true;
+    public virtual void ShouldRequestHealthAuthorization(UIApplication application) { }
+    public virtual bool ShouldSaveSecureApplicationState(UIApplication application, NSCoder coder) => false;
+    public virtual bool ShouldRestoreSecureApplicationState(UIApplication application, NSCoder coder) => false;
+    public virtual void WillEncodeRestorableState(UIApplication application, NSCoder coder) { }
+    public virtual void DidDecodeRestorableState(UIApplication application, NSCoder coder) { }
+    public virtual UIViewController? ViewControllerForRestoration(UIApplication application,
+        string[] identifierPath, NSCoder coder) => null;
     public virtual void DidReceiveMemoryWarning(UIApplication application) { }
     public virtual void ProtectedDataDidBecomeAvailable(UIApplication application) { }
     public virtual void ProtectedDataWillBecomeUnavailable(UIApplication application) { }
@@ -13,6 +45,7 @@ public abstract class UIApplicationDelegate
     public virtual void DidDiscardSceneSessions(UIApplication application, UISceneSession[] sessions) { }
     public virtual bool FinishedLaunching(UIApplication application) => true;
     public abstract UIWindowSceneDelegate CreateSceneDelegate(UIWindowScene scene);
+    public virtual void WillTerminate(UIApplication application) => WillTerminate();
     public virtual void WillTerminate() { }
 }
 
@@ -89,6 +122,8 @@ public partial class UIApplication
         Launch, Terminate, Connect, Active, Resign, Foreground, Background, Disconnect, OpenURLs,
         WillContinue, Continue, FailedContinue, UpdatedActivity, SaveState, RestoreState,
         WillLaunch, MemoryWarning, ProtectedAvailable, ProtectedUnavailable, TimeChange, DiscardSessions,
+        LegacyLaunch, ConfigureScene, AllowExtension, LocalizeCommands, RequestHealth,
+        ShouldSave, ShouldRestore, EncodeState, DecodeState, RestoreController,
         Geometry, Orientations, ControlStyle, AcceptShare, Shortcut
     }
     private static readonly Dictionary<nint, (UIWindowScene Scene, UIWindowSceneDelegate Delegate)> Scenes = new();
@@ -152,17 +187,53 @@ public partial class UIApplication
     }
 
     [UnmanagedCallersOnly]
-    private static int Receive(Transition change, nint pointer, nint context)
+    private static unsafe int Receive(Transition change, nint pointer, nint context)
     {
         try
         {
-            if (change is Transition.Launch or >= Transition.WillLaunch and <= Transition.DiscardSessions)
+            if (change is Transition.Launch or >= Transition.WillLaunch and < Transition.Geometry)
             {
                 var app = new UIApplication(NARetain(pointer));
                 switch (change)
                 {
-                    case Transition.WillLaunch: return application!.WillFinishLaunching(app) ? 1 : 0;
-                    case Transition.Launch: return application!.FinishedLaunching(app) ? 1 : 0;
+                    case Transition.WillLaunch:
+                    case Transition.Launch:
+                        var options = context == 0 ? null : new NSDictionary(NARetain(context));
+                        bool launched = change == Transition.WillLaunch
+                            ? application!.WillFinishLaunching(app, options) : application!.FinishedLaunching(app, options);
+                        return launched ? 1 : 0;
+                    case Transition.LegacyLaunch: application!.DidFinishLaunching(app); break;
+                    case Transition.ConfigureScene:
+                    {
+                        var args = (nint*)context;
+                        var config = application!.ConfigurationForConnecting(app,
+                            new UISceneSession(NARetain(args[0])), new UISceneConnectionOptions(NARetain(args[1])));
+                        if (config != null) args[2] = RetainHandle(config.NativeHandle);
+                        break;
+                    }
+                    case Transition.AllowExtension:
+                        return application!.ShouldAllowExtensionPoint(app, Marshal.PtrToStringUTF8(context)!) ? 1 : 0;
+                    case Transition.LocalizeCommands:
+                        return application!.ShouldAutomaticallyLocalizeKeyCommands(app) ? 1 : 0;
+                    case Transition.RequestHealth: application!.ShouldRequestHealthAuthorization(app); break;
+                    case Transition.ShouldSave:
+                        return application!.ShouldSaveSecureApplicationState(app, new NSCoder(NARetain(context))) ? 1 : 0;
+                    case Transition.ShouldRestore:
+                        return application!.ShouldRestoreSecureApplicationState(app, new NSCoder(NARetain(context))) ? 1 : 0;
+                    case Transition.EncodeState:
+                        application!.WillEncodeRestorableState(app, new NSCoder(NARetain(context)));
+                        break;
+                    case Transition.DecodeState:
+                        application!.DidDecodeRestorableState(app, new NSCoder(NARetain(context)));
+                        break;
+                    case Transition.RestoreController:
+                    {
+                        var args = (nint*)context;
+                        var path = ReadArray(NARetain(args[0]), ReadArrayString);
+                        var controller = application!.ViewControllerForRestoration(app, path ?? [], new NSCoder(NARetain(args[1])));
+                        if (controller != null) args[2] = RetainHandle(controller.NativeHandle);
+                        break;
+                    }
                     case Transition.MemoryWarning: application!.DidReceiveMemoryWarning(app); break;
                     case Transition.ProtectedAvailable: application!.ProtectedDataDidBecomeAvailable(app); break;
                     case Transition.ProtectedUnavailable: application!.ProtectedDataWillBecomeUnavailable(app); break;
@@ -176,7 +247,7 @@ public partial class UIApplication
             }
             if (change == Transition.Terminate)
             {
-                application!.WillTerminate();
+                application!.WillTerminate(new UIApplication(NARetain(pointer)));
                 return 1;
             }
             if (change == Transition.Connect)

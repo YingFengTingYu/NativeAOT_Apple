@@ -13,6 +13,65 @@ using WebKit;
 sealed partial class App
 {
     internal static int Events;
+    internal static int ApplicationEvents;
+    internal static bool Probing;
+    internal static UIWindow? TestWindow;
+
+    public override UISceneConfiguration? ConfigurationForConnecting(UIApplication app, UISceneSession session,
+        UISceneConnectionOptions options)
+    {
+        var configuration = session.Configuration;
+        if (configuration?.Role == session.Role && options != null) ApplicationEvents |= 1;
+        return configuration;
+    }
+
+    public override bool WillFinishLaunching(UIApplication app, NSDictionary? options)
+    {
+        if (options?.GetString("probe") == "开始") ApplicationEvents |= 64;
+        return base.WillFinishLaunching(app, options);
+    }
+
+    public override bool FinishedLaunching(UIApplication app, NSDictionary? options)
+    {
+        if (options?.GetString("probe") == "结束") ApplicationEvents |= 128;
+        return base.FinishedLaunching(app, options);
+    }
+
+    public override void DidFinishLaunching(UIApplication app)
+    {
+        using var prior = Window;
+        try
+        {
+            Window = TestWindow;
+            using var current = Window;
+            if (current?.RootViewController != null) ApplicationEvents |= 2;
+        }
+        finally { Window = prior; }
+    }
+
+    public override void ShouldRequestHealthAuthorization(UIApplication app) => ApplicationEvents |= 4;
+    public override bool ShouldAllowExtensionPoint(UIApplication app, string identifier) => identifier != "blocked";
+    public override bool ShouldAutomaticallyLocalizeKeyCommands(UIApplication app) => !Probing;
+    public override bool ShouldSaveSecureApplicationState(UIApplication app, NSCoder coder) => Probing;
+    public override bool ShouldRestoreSecureApplicationState(UIApplication app, NSCoder coder) => Probing;
+    public override void WillEncodeRestorableState(UIApplication app, NSCoder coder)
+    {
+        coder.EncodeIntegerForKey(314, "sample");
+        ApplicationEvents |= 8;
+    }
+
+    public override void DidDecodeRestorableState(UIApplication app, NSCoder coder)
+    {
+        if (coder.DecodeIntegerForKey("sample") == 314) ApplicationEvents |= 16;
+    }
+
+    public override UIViewController? ViewControllerForRestoration(UIApplication app, string[] path, NSCoder coder)
+    {
+        if (path is not ["root", "页面"] || coder.DecodeIntegerForKey("sample") != 314) return null;
+        ApplicationEvents |= 32;
+        return new UIViewController { Title = "controller" };
+    }
+
     public override bool WillFinishLaunching(UIApplication app) { Events |= 1; return true; }
     public override void DidReceiveMemoryWarning(UIApplication app) => Events |= 2;
     public override void SignificantTimeChange(UIApplication app) => Events |= 4;
@@ -416,8 +475,15 @@ sealed partial class Window
         if (!Environment.GetCommandLineArgs().Contains("--check") || checkedEvents) return;
         checkedEvents = true;
         CheckSceneConfiguration(scene, window!);
-        if (TestActivityCallbacks() == 0 || activities != 63 || App.Events != 63)
-            throw new Exception($"Failed lifecycle delivery: {activities}, {App.Events}");
+        App.Probing = true;
+        App.TestWindow = window;
+        try
+        {
+            if (TestActivityCallbacks() == 0 || activities != 63 || App.Events != 63 || App.ApplicationEvents != 255)
+                throw new Exception($"Failed lifecycle delivery: {activities}, {App.Events}, {App.ApplicationEvents}");
+        }
+        finally { App.Probing = false; App.TestWindow = null; }
+        Console.WriteLine("UIKit secure restoration PASS");
         Console.WriteLine("UIKit activities PASS");
         _ = Task.Run(async () =>
         {

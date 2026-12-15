@@ -23,6 +23,16 @@ typedef NS_ENUM(int, VisionTransition) {
     VTProtectedUnavailable,
     VTTimeChange,
     VTDiscardSessions,
+    VTLegacyLaunch,
+    VTConfigureScene,
+    VTAllowExtension,
+    VTLocalizeCommands,
+    VTRequestHealth,
+    VTShouldSave,
+    VTShouldRestore,
+    VTEncodeState,
+    VTDecodeState,
+    VTRestoreController,
     VTGeometry,
     VTOrientations,
     VTControlStyle,
@@ -34,6 +44,7 @@ typedef int (*Lifecycle)(int event, void *object, void *context);
 static Lifecycle deliver;
 
 @interface VisionAppDelegate : UIResponder <UIApplicationDelegate>
+@property(nonatomic, strong) UIWindow *window;
 @end
 
 @interface VisionSceneDelegate : UIResponder <UIWindowSceneDelegate>
@@ -43,7 +54,7 @@ static Lifecycle deliver;
 @implementation VisionAppDelegate
 - (BOOL)application:(UIApplication *)app willFinishLaunchingWithOptions:(NSDictionary *)options
 {
-    return deliver(VTWillLaunch, (__bridge void *)app, NULL) != 0;
+    return deliver(VTWillLaunch, (__bridge void *)app, (__bridge void *)options) != 0;
 }
 - (void)applicationDidReceiveMemoryWarning:(UIApplication *)app { deliver(VTMemoryWarning, (__bridge void *)app, NULL); }
 - (void)applicationProtectedDataDidBecomeAvailable:(UIApplication *)app { deliver(VTProtectedAvailable, (__bridge void *)app, NULL); }
@@ -56,12 +67,59 @@ static Lifecycle deliver;
 }
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options
 {
-    return deliver(VTLaunch, (__bridge void *)app, NULL) != 0;
+    return deliver(VTLaunch, (__bridge void *)app, (__bridge void *)options) != 0;
+}
+
+- (void)applicationDidFinishLaunching:(UIApplication *)app
+{
+    deliver(VTLegacyLaunch, (__bridge void *)app, NULL);
+}
+- (UISceneConfiguration *)application:(UIApplication *)app configurationForConnectingSceneSession:(UISceneSession *)session
+    options:(UISceneConnectionOptions *)options
+{
+    void *args[] = { (__bridge void *)session, (__bridge void *)options, NULL };
+    deliver(VTConfigureScene, (__bridge void *)app, args);
+    return args[2] ? CFBridgingRelease(args[2]) : session.configuration;
+}
+- (BOOL)application:(UIApplication *)app shouldAllowExtensionPointIdentifier:(UIApplicationExtensionPointIdentifier)name
+{
+    return deliver(VTAllowExtension, (__bridge void *)app, (void *)name.UTF8String) != 0;
+}
+- (BOOL)applicationShouldAutomaticallyLocalizeKeyCommands:(UIApplication *)app
+{
+    return deliver(VTLocalizeCommands, (__bridge void *)app, NULL) != 0;
+}
+- (void)applicationShouldRequestHealthAuthorization:(UIApplication *)app
+{
+    deliver(VTRequestHealth, (__bridge void *)app, NULL);
+}
+- (BOOL)application:(UIApplication *)app shouldSaveSecureApplicationState:(NSCoder *)coder
+{
+    return deliver(VTShouldSave, (__bridge void *)app, (__bridge void *)coder) != 0;
+}
+- (BOOL)application:(UIApplication *)app shouldRestoreSecureApplicationState:(NSCoder *)coder
+{
+    return deliver(VTShouldRestore, (__bridge void *)app, (__bridge void *)coder) != 0;
+}
+- (void)application:(UIApplication *)app willEncodeRestorableStateWithCoder:(NSCoder *)coder
+{
+    deliver(VTEncodeState, (__bridge void *)app, (__bridge void *)coder);
+}
+- (void)application:(UIApplication *)app didDecodeRestorableStateWithCoder:(NSCoder *)coder
+{
+    deliver(VTDecodeState, (__bridge void *)app, (__bridge void *)coder);
+}
+- (UIViewController *)application:(UIApplication *)app viewControllerWithRestorationIdentifierPath:(NSArray<NSString *> *)path
+    coder:(NSCoder *)coder
+{
+    void *args[] = { (__bridge void *)path, (__bridge void *)coder, NULL };
+    deliver(VTRestoreController, (__bridge void *)app, args);
+    return CFBridgingRelease(args[2]);
 }
 
 - (void)applicationWillTerminate:(UIApplication *)application
 {
-    deliver(VTTerminate, NULL, NULL);
+    deliver(VTTerminate, (__bridge void *)application, NULL);
 }
 @end
 
@@ -162,6 +220,16 @@ const void *NAWindow(UIWindowScene *scene)
     if ([scene.delegate isKindOfClass:VisionSceneDelegate.class])
         ((VisionSceneDelegate *)scene.delegate).window = window;
     return CFBridgingRetain(window);
+}
+
+const void *NAAppDelegateWindow(void)
+{
+    return CFBridgingRetain(UIApplication.sharedApplication.delegate.window);
+}
+
+void NASetAppDelegateWindow(UIWindow *window)
+{
+    UIApplication.sharedApplication.delegate.window = window;
 }
 
 const void *NADelegateWindow(UIWindowScene *scene)
