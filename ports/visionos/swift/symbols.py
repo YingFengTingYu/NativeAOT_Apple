@@ -50,6 +50,10 @@ def inventory(graph, minimum):
                    if s['pathComponents'] == ['View'] and graph['module']['name'] in ('SwiftUI', 'SwiftUICore')}
     views = {r['source'] for r in graph.get('relationships', []) if r['kind'] == 'conformsTo'
              and (r['target'] in local_views or r.get('targetFallback') in ('SwiftUI.View', 'SwiftUICore.View'))}
+    provider_ids = {s['identifier']['precise'] for s in graph['symbols']
+                    if s['pathComponents'] == ['DataProvider'] and graph['module']['name'] == 'ARKit'}
+    providers = {r['source'] for r in graph.get('relationships', []) if r['kind'] == 'conformsTo'
+                 and r['target'] in provider_ids}
     rows = []
     for symbol in graph['symbols']:
         path = symbol['pathComponents']
@@ -70,6 +74,7 @@ def inventory(graph, minimum):
         rows.append(dict(introduced='.'.join(map(str, introduction)) if introduction else None,
                          name='.'.join(path), path=path, id=symbol['identifier']['precise'], kind=kind,
                          view=symbol['identifier']['precise'] in views,
+                         provider=symbol['identifier']['precise'] in providers,
                          declaration=declaration, parameters=parameters, result=result,
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
                          status=availability(symbol, minimum)))

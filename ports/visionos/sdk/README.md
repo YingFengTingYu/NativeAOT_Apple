@@ -53,6 +53,8 @@ using var session = ARKitSession.Create();
 var states = await session.QueryAuthorizationAsync(ARKitSession.AuthorizationType.WorldSensing);
 ```
 
+各提供程序通过 `IDataProvider` 传给 `RunAsync`。例如 `PlaneDetectionProvider.RequiredAuthorizations` 返回平面检测所需的授权类型，可以传给 `QueryAuthorizationAsync`。查询支持状态、读取所需权限和启动会话是三个独立步骤。调用较新系统的 API 时，平台 DLL 会检查系统版本。在较旧系统上应处理 `PlatformNotSupportedException`，这也适用于提供程序的静态属性。
+
 明确需要请求权限时再调用 `RequestAuthorizationAsync`。`IsAuthorizationAvailable` 判断该系统能否表示指定的授权类型。运行会话前还应检查对应提供程序的 `IsSupported`。用 `await session.RunAsync(world)` 启动已创建的跟踪提供程序，结束时调用 `session.Stop()`。模拟器测试会验证会话状态、权限查询和数据转换。真实传感器数据与交互授权仍需设备验证。
 
 ## 用本地 NuGet 源安装工作负载

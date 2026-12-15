@@ -43,6 +43,14 @@ private func vsbpermissions() -> [(UInt32, ARKit.ARKitSession.AuthorizationType)
     return values
 }
 
+private func vsbRequiredPermissions(_ types: [ARKit.ARKitSession.AuthorizationType]) -> UInt32 {
+    let supported = vsbpermissions()
+    return types.reduce(0) { mask, type in
+        guard let index = supported.first(where: { $0.1 == type })?.0 else { return mask | 0x80000000 }
+        return mask | (1 << index)
+    }
+}
+
 public func vsbsupportedpermissions() -> UInt32 {
     vsbpermissions().reduce(0) { $0 | (1 << $1.0) }
 }

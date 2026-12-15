@@ -140,6 +140,8 @@ class Emitter:
             if 'TimeInterval' in row['parameters'] or row['result'] == 'TimeInterval':
                 row = dict(row, parameters=['Double' if t == 'TimeInterval' else t for t in row['parameters']],
                            result='Double' if row['result'] == 'TimeInterval' else row['result'])
+            if name == 'ARKit' and row['result'] == '[ARKitSession.AuthorizationType]' and row['kind'] == 'type.property':
+                row = dict(row, result='UInt32', permissions=True)
             if name == 'SwiftUI' and owner == 'AnyView' and row['result'] == 'some View':
                 # Keep opaque modifier result types inside Swift. Every returned handle stores
                 # exactly AnyView, even when the original view came from an app-specific module.
@@ -192,11 +194,15 @@ class Emitter:
                 identifier(owner)
                 view = owners[owner]['view']
                 base = 'global::SwiftBindings.SwiftUI.View' if view else 'IDisposable'
+                if name == 'ARKit' and owners[owner]['provider']:
+                    base = 'IDataProvider'
                 override = 'override ' if view else ''
                 self.managed.append(f'''public sealed partial class {owner} : {base} {{
     internal SwiftHandle Handle {{ get; }}
     internal {owner}(nint retained) => Handle = new SwiftHandle(retained);
     public {override}void Dispose() => Handle.Dispose();''')
+                if name == 'ARKit' and owners[owner]['provider']:
+                    self.managed.append('SwiftHandle IDataProvider.ProviderHandle => Handle;')
                 if view:
                     self.host_view(name, owner)
             for row, member, entry in by_owner[owner]:
@@ -242,7 +248,8 @@ class Emitter:
         result = row['result']
         if kind == 'init':
             result = owner + ('?' if 'init?' in row['declaration'] else '')
-        prefix = 'public ' + ('' if instance else 'static ') + cs_type(result) + ' ' + member
+        managed_type = 'ARKitSession.AuthorizationType[]' if row.get('permissions') else cs_type(result)
+        prefix = 'public ' + ('' if instance else 'static ') + managed_type + ' ' + member
         swift_name = row['path'][-1].split('(')[0]
         direct = '$s' + row['id'][2:]
         can_import = (kind == 'func' and not main and not asynchronous and row['id'].startswith('s:') and direct in self.exports
@@ -354,7 +361,9 @@ class Emitter:
                     return
                 if throws:
                     code = 'try ' + code
-                if ret in numerics.TYPES:
+                if row.get('permissions'):
+                    code = f'vsbRequiredPermissions({code})'
+                elif ret in numerics.TYPES:
                     swift_params.append(f'_ output: UnsafeMutablePointer<{numerics.scalar(ret)}>')
                     pinvoke_params.append(f'out {cs_type(ret)} output')
                     call.append('out var data')
@@ -390,7 +399,9 @@ class Emitter:
                 steps.append('return data;')
             elif pinvoke_ret != 'void':
                 value = 'data'
-                if ret == 'UUID':
+                if row.get('permissions'):
+                    value = 'ARKitSession.ReadRequired(data)'
+                elif ret == 'UUID':
                     value = 'global::System.Guid.Parse(SwiftHandle.Read(data))'
                 elif ret == 'String':
                     value = 'SwiftHandle.Read(data)'

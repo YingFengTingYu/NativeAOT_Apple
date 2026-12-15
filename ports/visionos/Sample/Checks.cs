@@ -227,11 +227,24 @@ sealed partial class Window
         using var world = WorldTrackingProvider.Create();
         using var state = world.State;
         if (state.Kind != ProviderState.Initialized) throw new Exception("Unexpected initial ARKit state");
+        using var room = RoomTrackingProvider.Create();
+        using var stereo = StereoPropertiesProvider.Create();
+        using var roomState = room.State;
+        using var neutral = HandSkeleton.NeutralPose;
+        using var floor = SurfaceClassification.Floor;
+        using var decoded = SurfaceClassification.CreateRawValue(floor.RawValue);
+        using var fit = DeviceFitStatus.Valid;
+        if (!DataProviderState.AreEqual(state, roomState) || string.IsNullOrEmpty(neutral.Description) ||
+            decoded?.RawValue != floor.RawValue || string.IsNullOrEmpty(fit.Description) ||
+            !HandTrackingProvider.RequiredAuthorizations.Contains(ARKitSession.AuthorizationType.HandTracking) ||
+            !PlaneDetectionProvider.RequiredAuthorizations.Contains(ARKitSession.AuthorizationType.WorldSensing))
+            throw new Exception("ARKit provider metadata failed");
+        Console.WriteLine($"ARKit providers PASS rooms={RoomTrackingProvider.IsSupported}, stereo={StereoPropertiesProvider.IsSupported}");
         using var planes = PlaneDetectionProvider.Create();
         using var reconstruction = SceneReconstructionProvider.Create(true);
         try
         {
-            await session.RunAsync(world, planes, reconstruction, world);
+            await session.RunAsync(world, planes, reconstruction, room, stereo, world);
             throw new Exception("Duplicate providers accepted");
         }
         catch (ArgumentException) { }
