@@ -36,8 +36,10 @@ def inventory(selected):
         if data['name'] != name:
             raise ValueError(f'Different names for {key} on different platforms')
         target = dict(status=state, detail=why)
-        if state == 'pending':
+        if state == 'pending' or 'declaration' in source:
             target.update(declaration=source['declaration'].strip(), introduced=source.get('introduced'))
+            if 'generic' in source:
+                target['generic'] = source['generic']
         data['targets'][rid] = target
 
     objc = read(OBJC / 'bound.json')
@@ -64,10 +66,15 @@ def inventory(selected):
         directory = SWIFT / rid
         graph = read(directory / 'coverage.json')
         versions.add((graph['sdk'], graph['minimum']))
+        if graph.get('boundDeclarations', {}).keys() != graph['bound'].keys():
+            raise ValueError(f'Refresh Swift SDK declarations for {rid} without --reuse')
         for row in read(directory / 'swift-bound.json')['symbols']:
             identifier = row['module'] + ':' + row['id']
             if identifier in graph['bound'] and row.get('managed') == graph['bound'][identifier]:
-                add(row['module'], row['id'], row['name'], row['status'], row['managed'], rid, row)
+                source = graph['boundDeclarations'][identifier]
+                if source['name'] != row['name']:
+                    raise ValueError(f'Inconsistent Swift declaration for {identifier} on {rid}')
+                add(row['module'], row['id'], row['name'], row['status'], row['managed'], rid, source)
         for identifier, row in graph['notGenerated'].items():
             add(row['framework'], identifier.partition(':')[2], row['name'], 'pending', row['reason'], rid, row)
     expected = {(sdk_version(sdk), MINIMUM) for sdk, _ in TARGETS.values()}

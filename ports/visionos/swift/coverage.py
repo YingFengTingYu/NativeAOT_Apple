@@ -31,7 +31,7 @@ def audit(target, output, spec):
     managed = imports(report)
     statuses = {s['module'] + ':' + s['id']: s['status'] for s in report['symbols']}
     requires = {s['module'] + ':' + s['id']: s['requires'] for s in report['symbols'] if 'requires' in s}
-    summary, missing, found = {}, {}, {}
+    summary, missing, found, declarations = {}, {}, {}, {}
     for name, config in spec.items():
         rows = {}
         for module in [config.get('module', name), *config.get('index', [])]:
@@ -50,6 +50,10 @@ def audit(target, output, spec):
                     raise ValueError(f'Unexpected {state} import: {key}')
                 state = 'bound' if state == 'available' and key not in requires else 'bound-later'
                 found[key] = managed[key]
+                # Capture the SDK declaration before lowering or generic specialization.
+                # A managed method name alone cannot distinguish Swift overloads.
+                declarations[key] = {field: row[field] for field in
+                                     ('name', 'kind', 'declaration', 'introduced', 'generic')}
             elif state in ('available', 'introduced-later'):
                 owner = owners.get(owner_name(row))
                 why = statuses.get(key) or reason(row, owner, owners.keys()) or 'unselected'
@@ -64,7 +68,7 @@ def audit(target, output, spec):
         print(f'{target.rid} {name}: {bound}/{total} Swift members, {available["introduced-later"]} newer unbound')
     regressions(managed, found)
     document = dict(target=target.triple, sdk=target.sdk_version, minimum=target.minimum,
-                    frameworks=summary, bound=found, requires=requires, notGenerated=missing)
+                    frameworks=summary, bound=found, boundDeclarations=declarations, requires=requires, notGenerated=missing)
     (output / 'coverage.json').write_text(json.dumps(document, indent=2, sort_keys=True) + '\n')
     print(f'{target.rid}: {len(found)} bound, {len(missing)} pending')
     return found, missing
