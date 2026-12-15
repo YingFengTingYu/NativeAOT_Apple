@@ -123,6 +123,18 @@ python3 ports/visionos/sdk/check-ui.py "$VISION_SIM" --sdk "$sdk"
 - 项目检查覆盖普通 .NET 项目隔离、平台 DLL、错误 RID、类库引用、两种平台、资源、签名和模拟器执行。
 - UI 检查验证场景、窗口、主队列、事件解绑、QuartzCore 图层、WebKit 本地页面与系统 URL 收发。传入 `--run` 可直接检查 `dotnet run`。需要复测外部链接时可在自有应用中注册 scheme，运行 `xcrun simctl openurl "$VISION_SIM" 'myapp://test/hello'` 并在模拟器确认。
 
+## Swift ABI 互操作
+
+.NET 的 [Swift 调用约定](https://learn.microsoft.com/en-us/dotnet/standard/native-interop/abi-support#swift) 可以直接调用已知 ABI 的 Swift 符号。应用先用与 RID 匹配的 Swift 编译目标生成静态库，通过 `NativeReference` 链接，然后对 `__Internal` 使用 `DllImport` 和 `UnmanagedCallConv`。Swift 符号名必须与实际编译产物一致。请勿将任意 Swift 对象按普通 C 结构体读写。
+
+[示例](../SwiftInterop/Program.cs) 使用 .NET 运行时仓库的 Swift 测试库，验证实例上下文、冻结结构体、间接返回、Swift 调用 C# 及 `throws` 的成功和错误路径。激活本地 SDK 后，在源码仓库根目录运行以下命令。省略 `--device` 可只检查双目标链接和签名。
+
+```sh
+python3 ports/visionos/sdk/check-swift.py --device "$VISION_SIM"
+```
+
+该测试针对已知的 Swift 类型布局。它没有处理任意泛型、自动引用计数、Swift 并发或 SwiftUI 视图的自动绑定。
+
 ## 公开 API 的覆盖范围
 
 [索引器](../bindings/surface.py) 通过 Clang 从本机公开头文件提取 Objective-C 符号。`python3 ports/visionos/bindings/surface.py` 可单独重新索引。修改[类型和方法清单](../bindings/types.json)以及[生成器](../bindings/generate.py)，再安装 SDK，会生成静态 C# 和 Objective-C ARC 桥，并在两个 SDK 上编译检查。
