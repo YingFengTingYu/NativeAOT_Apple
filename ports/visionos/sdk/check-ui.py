@@ -33,6 +33,10 @@ def check(root, device, folder, use_run):
     if (folder / 'SceneProbe/Checks.cs').exists() or '--check' in (folder / 'SceneProbe/Program.cs').read_text():
         raise ValueError('Test code leaked into the project template')
     shutil.copy2(ROOT / 'ports/visionos/Sample/Checks.cs', folder / 'SceneProbe')
+    shutil.copy2(ROOT / 'ports/visionos/Sample/ProbeView.swift', folder / 'SceneProbe')
+    project = folder / 'SceneProbe/SceneProbe.csproj'
+    project.write_text(project.read_text().replace('</Project>',
+        '<ItemGroup><VisionOSSwiftSource Include="ProbeView.swift" /></ItemGroup></Project>'))
     output = folder / 'published'
     identifier = 'org.nativeaot.test.' + uuid.uuid4().hex
     scheme = 'visionprobe' + uuid.uuid4().hex

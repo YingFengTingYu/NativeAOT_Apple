@@ -23,12 +23,29 @@ sealed partial class Window
             Console.WriteLine($"UIKit URL PASS {url.Scheme} {url.Host} {url.Path}");
     }
 
-    private static void CheckSwift()
+    private void CheckSwift()
     {
         using var entity = SwiftBindings.RealityKit.Entity.Create();
         entity.Name = "实体 🌈";
         using var match = entity.FindEntity(entity.Name);
         using var text = SwiftBindings.SwiftUI.Text.CreateVerbatim(entity.Name);
+        using var custom = SwiftBindings.AppSwift.ProbeView.CreateName(entity.Name);
+        if (custom.Name != entity.Name) throw new Exception("SwiftUI view data failed");
+        using var root = window!.RootViewController!;
+        foreach (var value in new SwiftBindings.SwiftUI.View[] { text, custom })
+        {
+            using var host = value.CreateHostingController();
+            using var content = host.View!;
+            root.AddChildViewController(host);
+            content.Frame = new CGRect(10, 10, 300, 60);
+            root.View!.AddSubview(content);
+            host.DidMoveToParentViewController(root);
+            using var attached = content.Window;
+            if (attached == null) throw new Exception("SwiftUI view did not attach to the UIKit window");
+            host.WillMoveToParentViewController(null);
+            content.RemoveFromSuperview();
+            host.RemoveFromParentViewController();
+        }
         using var angle = SwiftBindings.SwiftUI.Angle.CreateDegrees(90);
         using var v = SwiftBindings.Spatial.Vector3D.CreateXYZ(3, 4, 12);
         if (entity.Name != "实体 🌈" || match?.Id != entity.Id || entity.FindEntity("missing") != null ||

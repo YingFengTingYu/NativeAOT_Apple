@@ -85,6 +85,10 @@ class Emitter:
             if selection is not None and row['name'] not in required:
                 continue
             owner = row['path'][0] if len(row['path']) == 2 else 'Functions'
+            if row['name'] in types and len(row['path']) == 1:
+                self.report.append(dict(module=name, name=row['name'], id=row['id'], status='type',
+                                        managed=f'SwiftBindings.{name}.{row["name"]}'))
+                continue
             skip = reason(row, owners.get(owner), types)
             entry = dict(module=name, name=row['name'], id=row['id'], status=skip)
             self.report.append(entry)
@@ -114,14 +118,33 @@ class Emitter:
                 self.managed.append('public static class Functions {')
             else:
                 identifier(owner)
-                self.managed.append(f'''public sealed class {owner} : IDisposable {{
+                view = owners[owner]['view']
+                base = 'global::SwiftBindings.SwiftUI.View' if view else 'IDisposable'
+                override = 'override ' if view else ''
+                self.managed.append(f'''public sealed class {owner} : {base} {{
     internal SwiftHandle Handle {{ get; }}
     internal {owner}(nint retained) => Handle = new SwiftHandle(retained);
-    public void Dispose() => Handle.Dispose();''')
+    public {override}void Dispose() => Handle.Dispose();''')
+                if view:
+                    self.host_view(name, owner)
             for row, member, entry in by_owner[owner]:
                 self.member(name, owner, owners.get(owner, {}), row, member, entry)
             self.managed.append('}')
         self.managed.append('}')
+
+    def host_view(self, module, owner):
+        # Specialize UIHostingController in Swift where the concrete View type is known.
+        symbol = 'vsb' + sha256(f'hosting:{module}.{owner}'.encode()).hexdigest()[:16]
+        if 'import SwiftUI' not in self.swift:
+            self.swift.append('import SwiftUI')
+        self.swift.append(f'''@MainActor public func {symbol}(_ me: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {{
+    let view = vsbBorrow(me, {module}.{owner}.self).value
+    return Unmanaged.passRetained(UIHostingController(rootView: view)).toOpaque()
+}}''')
+        self.managed.append(f'''    [DllImport("__Internal", EntryPoint = "@{symbol}@")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    private static extern nint {symbol}(SwiftHandle me);
+    protected override nint CreateRetainedController() => {symbol}(Handle);''')
 
     def member(self, module, owner, info, row, member, entry):
         kind, args = row['kind'], row['parameters']

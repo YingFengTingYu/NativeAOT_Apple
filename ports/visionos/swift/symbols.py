@@ -45,6 +45,11 @@ def spelling(fragments):
 
 
 def inventory(graph, minimum):
+    # In framework graphs a same-module relationship need not have a targetFallback.
+    local_views = {s['identifier']['precise'] for s in graph['symbols']
+                   if s['pathComponents'] == ['View'] and graph['module']['name'] in ('SwiftUI', 'SwiftUICore')}
+    views = {r['source'] for r in graph.get('relationships', []) if r['kind'] == 'conformsTo'
+             and (r['target'] in local_views or r.get('targetFallback') in ('SwiftUI.View', 'SwiftUICore.View'))}
     rows = []
     for symbol in graph['symbols']:
         path = symbol['pathComponents']
@@ -60,6 +65,7 @@ def inventory(graph, minimum):
         if kind.endswith('property') or kind == 'var':
             result = declaration.partition(':')[2].split('{')[0].strip()
         rows.append(dict(name='.'.join(path), path=path, id=symbol['identifier']['precise'], kind=kind,
+                         view=symbol['identifier']['precise'] in views,
                          declaration=declaration, parameters=parameters, result=result,
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
                          status=availability(symbol, minimum)))
