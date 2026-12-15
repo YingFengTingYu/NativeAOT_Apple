@@ -23,11 +23,11 @@ def coverage(directory):
             if row['kind'] not in MEMBERS:
                 continue
             symbol, name = row['id'], row['name']
-            if row['status'] != 'available':
-                counts[row['status']] += 1
-            elif bound.get(symbol) == name:
-                counts['generated'] += 1
+            if row['status'] in ('available', 'introduced-later') and bound.get(symbol) == name:
+                counts['generated' if row['status'] == 'available' else 'generated-later'] += 1
                 found[symbol] = name
+            elif row['status'] != 'available':
+                counts[row['status']] += 1
             else:
                 reason = 'owner-outside-binding-set' if name.partition('.')[0] not in MODULES[module] else 'not-generated'
                 counts[reason] += 1

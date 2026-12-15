@@ -33,7 +33,24 @@ def binding_type(objc):
     return None
 
 
-def bridge(owner, suffix, static, expression, result, parameters, native, managed, initializer=False):
+def guards(row):
+    if row['status'] != 'introduced-later':
+        return '', ''
+    version = row['introduced']
+    if not re.fullmatch(r'\d+\.\d+\.\d+', version) or version == '0.0.0':
+        raise ValueError(f'Missing version for {row["name"]}')
+    check = f'global::VisionOS.Platform.Require({version.replace(".", ", ")}); '
+    return version, check
+
+
+def protect(body, version, result):
+    if not version:
+        return body
+    fallback = 'return;' if result == 'void' else f'return ({result}){{0}};'
+    return f'if (@available(visionOS {version}, *)) {{ {body} }} {fallback}'
+
+
+def bridge(owner, suffix, static, expression, result, parameters, native, managed, initializer=False, row=None):
     symbol = f'NA_{owner}_{suffix}'
     args, call, declaration = [], [], []
     if not static:
@@ -70,6 +87,9 @@ def bridge(owner, suffix, static, expression, result, parameters, native, manage
         body = f'return {invoke} != 0;'
     elif typ == 'void':
         value, body = expression + ';', invoke + ';'
+    version, check = guards(row)
+    value = protect(value, version, cresult)
+    body = check + body
     native.append(f"{cresult} {symbol}({', '.join(args) or 'void'}) {{ {value} }}")
     managed.append(f'    [DllImport("__Internal")] private static extern {csresult} {symbol}({", ".join(declaration)});')
     return invoke if initializer else body
@@ -103,19 +123,21 @@ def property_binding(row, native, managed, inherited):
             return False
         symbol = f'NA_{owner}_get_{name}'
         snapshot = f'[{target} copy]' if kind == 'Array' else target + '.allObjects'
-        native.append(f'const void *{symbol}({"void" if static else owner + " *obj"}) {{ return CFBridgingRetain({snapshot}); }}')
+        version, check = guards(row)
+        code = protect(f'return CFBridgingRetain({snapshot});', version, 'const void *')
+        native.append(f'const void *{symbol}({"void" if static else owner + " *obj"}) {{ {code} }}')
         managed.append(f'    [DllImport("__Internal")] private static extern nint {symbol}({"" if static else "ObjCHandle obj"});')
         invoke = f'{symbol}({"" if static else "NativeHandle"})'
         typ = 'string' if element == 'NSString' else element
         factory = 'ReadArrayString' if typ == 'string' else f'static (a, i) => new {typ}(NAArrayRetain(a, i))'
-        managed.append(f'    public {"new " if inherited else ""}{"static " if static else ""}{typ}[]? {pascal(name)} => ReadArray<{typ}>({invoke}, {factory});')
+        managed.append(f'    public {"new " if inherited else ""}{"static " if static else ""}{typ}[]? {pascal(name)} {{ get {{ {check}return ReadArray<{typ}>({invoke}, {factory}); }} }}')
         return True
     if binding_type(objc) in (None, 'void'):
         return False
-    getter = bridge(owner, 'get_' + name, static, target, objc, [], native, managed)
+    getter = bridge(owner, 'get_' + name, static, target, objc, [], native, managed, row=row)
     setter = ''
     if 'readonly' not in attrs:
-        code = bridge(owner, 'set_' + name, static, target + ' = {0}', 'void', [(objc, 'value')], native, managed)
+        code = bridge(owner, 'set_' + name, static, target + ' = {0}', 'void', [(objc, 'value')], native, managed, row=row)
         setter = f' set {{ {code} }}'
     managed.append(f'    public {"new " if inherited else ""}{"static " if static else ""}{public_type(objc)} {pascal(name)} {{ get {{ {getter} }}{setter} }}')
     return True
@@ -135,6 +157,8 @@ def method_binding(row, native, managed, instance_selectors):
     if not match:
         return False
     result = match[1]
+    if initializer and row['status'] == 'introduced-later':
+        return False
     if initializer and (not method.startswith('-') or result != 'instancetype' or not selector.startswith('initWith')):
         raise ValueError('Expected designated initializer: ' + method)
     if result == 'instancetype':
@@ -155,14 +179,14 @@ def method_binding(row, native, managed, instance_selectors):
         # These explicitly selected initializers use non-null parameters only.
         expression = f'[[{owner} alloc] ' + ' '.join(parts) + ']'
         body = bridge(owner, 'ctor_' + selector.replace(':', '_'), True, expression, result, args,
-                      native, managed, initializer=True)
+                      native, managed, initializer=True, row=row)
         signature = ', '.join(binding_type(ty) + ' ' + n for ty, n in args)
         managed.append(f'    public {owner}({signature}) : this({body}) {{ }}')
         return True
     static = method.startswith('+')
     expression = '[' + (owner if static else 'obj') + ' ' + (' '.join(parts) or selector) + ']'
     prefix = 'class_' if static else 'call_'
-    body = bridge(owner, prefix + selector.replace(':', '_'), static, expression, result, args, native, managed)
+    body = bridge(owner, prefix + selector.replace(':', '_'), static, expression, result, args, native, managed, row=row)
     signature = ', '.join(public_type(ty) + ' ' + n for ty, n in args)
     # Keep the original convenience names. New bindings use every label to distinguish
     # e.g. convertPoint:fromView: and convertPoint:toView: despite identical .NET types.
@@ -186,7 +210,7 @@ def generate():
     parents = {}
     for module, rows in inventories.items():
         for row in rows:
-            if row['kind'] != 'class' or row['status'] != 'available' or row['name'] not in MODULES[module]:
+            if row['kind'] != 'class' or row['status'] not in ('available', 'introduced-later') or row['name'] not in MODULES[module]:
                 continue
             base = re.search(r':\s*(\w+)', row['declaration'])
             if not base or base[1] not in CLASSES | {'NSObject'}:
@@ -197,12 +221,12 @@ def generate():
     for module, rows in inventories.items():
         by_owner = defaultdict(list)
         for row in rows:
-            if row['status'] == 'available':
+            if row['status'] in ('available', 'introduced-later'):
                 if row['name'].count('.') == 1:
                     by_owner[row['name'].split('.')[0]].append(row)
         managed.append('namespace ' + module + ' {')
-        instance_selectors = {row['name'] for row in rows if row['kind'] == 'method' and row['status'] == 'available'}
-        property_names = {row['name'] for row in rows if row['kind'] == 'property' and row['status'] == 'available'}
+        instance_selectors = {row['name'] for row in rows if row['kind'] == 'method' and row['status'] in ('available', 'introduced-later')}
+        property_names = {row['name'] for row in rows if row['kind'] == 'property' and row['status'] in ('available', 'introduced-later')}
         for owner in MODULES[module]:
             parent = parents[owner]
             managed.append(f'public partial class {owner} : {parent} {{')

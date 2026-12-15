@@ -15,3 +15,9 @@ char *NAArrayCopyString(NSArray<NSString *> *items, NSUInteger index)
     const char *value = items[index].UTF8String;
     return value ? strdup(value) : NULL;
 }
+
+int NAIsAtLeast(int major, int minor, int patch)
+{
+    NSOperatingSystemVersion target = { major, minor, patch };
+    return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:target];
+}

@@ -252,6 +252,10 @@ sealed partial class Window
                         (long)WKNavigationType.Other != -1 || (ulong)UIInterfaceOrientationMask.All != 30 ||
                         string.IsNullOrEmpty(scene.Session?.Role))
                         throw new Exception("Objective-C enums or typed strings failed");
+                    if (!Platform.IsAtLeast(0) || Platform.IsAtLeast(int.MaxValue))
+                        throw new Exception("Operating system version check failed");
+                    using var style = UISceneWindowingControlStyle.AutomaticStyle;
+                    if (style == null) throw new Exception("Windowing control style unavailable on this simulator");
                     Console.WriteLine("Clang enum and scene role PASS");
                     using var preferences = new UIWindowSceneGeometryPreferencesVision
                     {

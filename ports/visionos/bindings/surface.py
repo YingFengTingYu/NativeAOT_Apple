@@ -32,6 +32,12 @@ def availability(symbol):
     return status
 
 
+def introduction(symbol):
+    versions = (item['introduced'] for item in symbol.get('availability', [])
+                if 'introduced' in item and item.get('domain') in ('xros', 'visionOS', '*'))
+    return max((tuple(v.get(k, 0) for k in ('major', 'minor', 'patch')) for v in versions), default=(0, 0, 0))
+
+
 def index(framework):
     if not re.fullmatch('[a-zA-Z][a-zA-Z0-9_]*', framework):
         raise ValueError('Invalid framework name')
@@ -45,7 +51,7 @@ def index(framework):
         subprocess.run(['xcrun', 'clang', '-target', triple, '-isysroot', sysroot, '-extract-api',
                         '-x', 'objective-c-header', '-fobjc-arc', '-fblocks', '-o', graph, *headers], check=True)
         symbols = json.loads(graph.read_text())['symbols']
-    owners = {s['pathComponents'][0]: availability(s) for s in symbols if
+    owners = {s['pathComponents'][0]: s for s in symbols if
               s['kind']['identifier'] in ('objective-c.class', 'objective-c.protocol')}
     rows = []
     for symbol in symbols:
@@ -53,9 +59,13 @@ def index(framework):
         if symbol.get('accessLevel') != 'public' or any(part.startswith('_') for part in path):
             continue
         state = availability(symbol)
-        if len(path) > 1 and owners.get(path[0], 'available') != 'available':
-            state = owners[path[0]]
-        rows.append(dict(name='.'.join(path), id=symbol['identifier']['precise'],
+        introduced = introduction(symbol)
+        if len(path) > 1 and path[0] in owners:
+            owner = owners[path[0]]
+            introduced = max(introduced, introduction(owner))
+            order = ('available', 'introduced-later', 'deprecated', 'unavailable')
+            state = max(state, availability(owner), key=order.index)
+        rows.append(dict(introduced='.'.join(map(str, introduced)), name='.'.join(path), id=symbol['identifier']['precise'],
                          kind=symbol['kind']['identifier'].removeprefix('objective-c.'), status=state,
                          declaration=''.join(s['spelling'] for s in symbol.get('declarationFragments', []))))
     if not rows:
