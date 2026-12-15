@@ -174,6 +174,40 @@ class AccessibilityTests(unittest.TestCase):
             Emitter('Bridge', set()).module('SwiftUI', rows, {'AnyView': []}, {'AnyView': {'View': ['custom(_:)']}})
 
 
+class TextProjectionTests(unittest.TestCase):
+    def test_single_string_constraint_and_resource_stay_distinct(self):
+        view = item(['AnyView'], 'struct', 'struct AnyView')
+        name = 'help(_:)'
+        generic = dict(item(['View', name], 'method', 'nonisolated func help<S>(_ text: S) -> some View where S : StringProtocol',
+                            'some View', ['S']), generic=True)
+        resource = dict(item(['View', name], 'method', 'func help(_ resource: LocalizedStringResource) -> some View',
+                             'some View', ['LocalizedStringResource']), id='resource')
+        def emit(*methods):
+            emitter = Emitter('Bridge', set())
+            emitter.module('SwiftUI', [view, *methods], {'AnyView': []}, {'AnyView': {'View': [name]}})
+            return emitter
+        emitter = emit(generic, resource)
+        self.assertEqual(2, len(emitter.wrappers))
+        managed = '\n'.join(emitter.managed)
+        self.assertIn('Help(string arg0)', managed)
+        self.assertIn('Help(LocalizedStringResource arg0)', managed)
+        self.assertIn('Foundation.LocalizedStringResource.self', '\n'.join(emitter.swift))
+        for change in ('Comparable', 'StringProtocol, S : Codable'):
+            with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+                emit(dict(generic, declaration=generic['declaration'].replace('StringProtocol', change)))
+
+    def test_input_labels_use_an_ordered_list_not_a_set(self):
+        view = item(['AnyView'], 'struct', 'struct AnyView')
+        name = 'accessibilityInputLabels(_:)'
+        decl = 'func accessibilityInputLabels<S>(_ labels: [S]) -> some View where S : StringProtocol'
+        method = dict(item(['View', name], 'method', decl, 'some View', ['[S]']), generic=True)
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', [view, method], {'AnyView': []}, {'AnyView': {'View': [name]}})
+        self.assertIn('[String].self', '\n'.join(emitter.swift))
+        self.assertIn('StringLabels.Pack(arg0)', '\n'.join(emitter.managed))
+        self.assertIn('AccessibilityInputLabels(string[] arg0)', '\n'.join(emitter.managed))
+
+
 class BoolBindingTests(unittest.TestCase):
     @staticmethod
     def generate(modifier):

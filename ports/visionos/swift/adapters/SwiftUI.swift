@@ -23,6 +23,26 @@ public func vsbnewviewaction(_ context: Int,
     vsbRetain(VSBViewAction(context, invoke))
 }
 
+// Foundation owns localization and fallback. Keep byte lengths separate so
+// empty strings and nil table/locale arguments remain distinct.
+public func vsbnewresource(_ key: UnsafeRawPointer?, _ count: Int, _ table: UnsafeRawPointer?, _ tableCount: Int,
+                           _ locale: UnsafeRawPointer?, _ localeCount: Int) -> UnsafeMutableRawPointer {
+    let value = String.LocalizationValue(stringLiteral: vsbString(key, count))
+    return vsbRetain(Foundation.LocalizedStringResource(value, table: tableCount < 0 ? nil : vsbString(table, tableCount),
+        locale: localeCount < 0 ? .current : Locale(identifier: vsbString(locale, localeCount))))
+}
+
+public func vsbresourcevalue(_ raw: UnsafeMutableRawPointer, _ key: UInt8) -> UnsafeMutableRawPointer {
+    let resource = vsbBorrow(raw, Foundation.LocalizedStringResource.self).value
+    return vsbCopy(key != 0 ? resource.key : String(localized: resource))
+}
+
+public func vsbnewlabels() -> UnsafeMutableRawPointer { vsbRetain([String]()) }
+
+public func vsbappendlabel(_ raw: UnsafeMutableRawPointer, _ bytes: UnsafeRawPointer?, _ count: Int) {
+    vsbBorrow(raw, [String].self).value.append(vsbString(bytes, count))
+}
+
 // Bindings must be observable by the SwiftUI view tree. An unobserved
 // Binding(get:set:) alone would not redraw after a write made from C#.
 @MainActor private final class VSBBoolState: ObservableObject {

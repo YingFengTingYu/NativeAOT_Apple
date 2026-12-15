@@ -40,6 +40,10 @@ await foreach (var update in updates.WithCancellation(token))
 
 在模拟器上可用未启动追踪的 WorldTrackingProvider 验证取消等待。真实锚点的新增、更新、移除与时间戳需要在已授权且正在运行的会话上验证。
 
+## 文本与本地化
+
+`Text.Create("WindowTitle")` 使用 Swift 的 StringProtocol 重载，按普通字符串显示。若要读取应用资源表，用 `new LocalizedStringResource("WindowTitle", "SceneTitles", "en")`，并把结果传给 `Text.Create`、`NavigationTitle` 或其他接受资源的重载。省略表名或区域标识时由 Foundation 选择默认值。用 `Key` 读取键名，`Resolve()` 获取当前译文。视图持有独立的 Swift 值，用完资源包装器即可释放。`AccessibilityInputLabels(string[])` 保留顺序和重复项，拒绝空引用元素。
+
 ## SwiftUI 内容构建器
 
 当 SwiftUI 修饰符的 `@ContentBuilder` 同步返回符合 View 的内容且闭包不逃逸时，C# 接受 `Func<View>`。Swift 在需要内容时调用工厂，每次调用都应返回新创建的视图。SDK 复制其值后立即释放工厂返回的 C# 包装对象。要复用已有视图，请在工厂中返回 `existing.AsAnyView()`。工厂返回 null 会引发 InvalidOperationException，工厂抛出的异常会在调用返回到 C# 后重新抛出。工厂内创建的 onAppear 等回调仍由结果视图持有。

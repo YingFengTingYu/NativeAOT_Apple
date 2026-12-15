@@ -112,6 +112,23 @@ def lower_content_builders(row):
     return dict(row, generic=False, parameters=params, content_builders=tuple(indexes))
 
 
+def lower_text(row):
+    # Specialize only a single unconstrained StringProtocol input. A Swift
+    # String here differs from the LocalizedStringKey and Resource overloads.
+    params = list(row['parameters'])
+    if row['generic']:
+        decl = row['declaration'].strip()
+        match = re.fullmatch(r'(?:@export\(implementation\) )?(?:nonisolated )?(?:func \w+|init)<(\w+)>'
+                             r'\(.*\)(?: -> .+)? where (\w+) : StringProtocol', decl)
+        if match and match[1] == match[2]:
+            generic = match[1]
+            spellings = {generic: 'String', generic + '?': 'String?', f'[{generic}]': '[String]'}
+            if sum(arg in spellings for arg in params) == 1 and row['result'] not in spellings:
+                params = [spellings.get(t, t) for t in params]
+                row = dict(row, generic=False, parameters=params)
+    return dict(row, swiftui_text=True)
+
+
 def lower_bool_modifier(row):
     # Bind exactly one observed Bool. The native body can be recomputed long
     # after this call, so only permit signatures with known capture semantics.
@@ -144,7 +161,7 @@ def lower_bool_modifier(row):
         row = dict(row, parameters=params, declaration=decl.replace('(_ title: S, ', '(_ title: String, '),
                    generic=' where ' in decl)
     lowered = lower_content_builders(row)
-    if lowered['generic'] or any(p not in ('String', 'Text', 'LocalizedStringKey', 'Visibility', 'Binding<Bool>', 'AnyView')
+    if lowered['generic'] or any(p not in ('String', 'Text', 'LocalizedStringKey', 'LocalizedStringResource', 'Visibility', 'Binding<Bool>', 'AnyView')
                                  for p in lowered['parameters']):
         return row
     return dict(lowered, bool_binding=params.index('Binding<Bool>'))
@@ -184,6 +201,7 @@ def reason(row, owner, types):
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
     if any(not (row.get('view_action') and p in VIEW_ACTIONS)
+           and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
            and not ('bool_binding' in row and p == 'Binding<Bool>')
            and not (row.get('scene_modifier') and p in SCENE_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
@@ -209,6 +227,8 @@ def owner_name(row):
 
 
 def cs_type(typ):
+    if typ == '[String]':
+        return 'string[]'
     if typ == 'Binding<Bool>':
         return 'BoolBinding'
     if typ in RANGES:
@@ -296,6 +316,8 @@ class Emitter:
                         row['declaration'].strip() == 'nonisolated func windowStyle<S>(_ style: S) -> some Scene where S : WindowStyle'):
                     row = dict(row, generic=False, parameters=['WindowStyle'])
                 row = dict(row, result=owner, scene_modifier=True)
+            if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'Text'):
+                row = lower_text(row)
             if name == 'SwiftUI' and selection is not None and any(t in RANGES for t in row['parameters']):
                 row = dict(row, swiftui_ranges=True)
             if selection is not None and owner in types and hash_method(row):
@@ -607,6 +629,22 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append('hasher.Handle')
                     sw = f'&vsbBorrow({sw}, Swift.Hasher.self).value'
+                elif row.get('swiftui_text') and typ == '[String]':
+                    steps.append(f'using var list{i} = StringLabels.Pack({variable});')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    call.append(f'list{i}')
+                    sw = f'vsbBorrow({sw}, [String].self).value'
+                elif row.get('swiftui_text') and typ.removesuffix('?') == 'LocalizedStringResource':
+                    swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    if nullable:
+                        call.append(variable + '?.Handle ?? SwiftHandle.Nil')
+                        sw = f'{sw}.map {{ vsbBorrow($0, Foundation.LocalizedStringResource.self).value }}'
+                    else:
+                        steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                        call.append(variable + '.Handle')
+                        sw = f'vsbBorrow({sw}, Foundation.LocalizedStringResource.self).value'
                 elif array_element(typ):
                     element = array_element(typ)
                     create = f'SwiftHandle.Pack({variable}, static item => item.Handle)'
