@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'apple'))
 from config import ROOT
 
 
-def check(root, device, folder):
+def check(root, device, folder, use_run):
     env = dict(os.environ)
     installed = (root / '.nativeaot-visionos-cli').is_file()
     if not installed:
@@ -39,19 +39,24 @@ def check(root, device, folder):
     (folder / 'SceneProbe/Info.plist').write_bytes(plistlib.dumps({
         'CFBundleURLTypes': [{'CFBundleURLName': identifier, 'CFBundleURLSchemes': [scheme]}]
     }))
-    run('dotnet', 'publish', 'SceneProbe', '-c', 'Release', '-o', output,
-        '-p:ApplicationId=' + identifier, timeout=240)
-    bundle = output / 'SceneProbe.app'
-    if plistlib.loads((bundle / 'Info.plist').read_bytes())['CFBundleIdentifier'] != identifier:
-        raise ValueError('Bundle identifier mismatch')
-    run('xcrun', 'simctl', 'install', device, bundle)
+    if use_run:
+        env['VISION_SIM'] = device
+        launch = ['dotnet', 'run', '--project', 'SceneProbe', '-c', 'Release',
+                  '-p:ApplicationId=' + identifier, '--', '--check', scheme]
+    else:
+        run('dotnet', 'publish', 'SceneProbe', '-c', 'Release', '-o', output,
+            '-p:ApplicationId=' + identifier, timeout=240)
+        bundle = output / 'SceneProbe.app'
+        if plistlib.loads((bundle / 'Info.plist').read_bytes())['CFBundleIdentifier'] != identifier:
+            raise ValueError('Bundle identifier mismatch')
+        run('xcrun', 'simctl', 'install', device, bundle)
+        launch = ['xcrun', 'simctl', 'launch', '--console', device, identifier, '--check', scheme]
     log = folder / 'scene.log'
     try:
         with log.open('w') as stream, subprocess.Popen(
-                ['xcrun', 'simctl', 'launch', '--console', device, identifier, '--check', scheme],
-                stdout=stream, stderr=subprocess.STDOUT) as process:
+                launch, env=env, cwd=folder, stdout=stream, stderr=subprocess.STDOUT) as process:
             try:
-                deadline = time.monotonic() + 45
+                deadline = time.monotonic() + (240 if use_run else 45)
                 while time.monotonic() < deadline:
                     output = log.read_text(errors='replace')
                     if ('WebKit local HTML PASS' in output and 'UIKit host PASS ' + identifier in output and
@@ -67,13 +72,14 @@ def check(root, device, folder):
                 if process.poll() is None:
                     process.terminate()
     finally:
-        run('xcrun', 'simctl', 'uninstall', device, identifier)
+        subprocess.run(['xcrun', 'simctl', 'uninstall', device, identifier], timeout=60, check=False)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('device', help='Booted Apple Vision Pro simulator UDID')
     parser.add_argument('--sdk', type=Path, default=ROOT / 'artifacts/visionos-sdk')
+    parser.add_argument('--run', action='store_true', help='Use dotnet run instead of publish and manual install')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        check(args.sdk.resolve(), args.device, Path(temp))
+        check(args.sdk.resolve(), args.device, Path(temp), args.run)

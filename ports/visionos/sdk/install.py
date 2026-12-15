@@ -79,7 +79,8 @@ def install(root):
         shutil.copy2(ROOT / notice, tools / 'notices')
     for file in ['publish.py', 'config.py', 'Versions.props']:
         shutil.copy2(ROOT / 'ports/apple' / file, tools)
-    shutil.copy2(HERE / 'bundle.py', tools)
+    for script in ('bundle.py', 'run.py'):
+        shutil.copy2(HERE / script, tools)
     if (HERE / 'native').is_dir():
         shutil.copytree(HERE / 'native', tools / 'native')
     api = ROOT / 'artifacts/obj/apple/visionos-api'
