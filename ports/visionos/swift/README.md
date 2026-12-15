@@ -56,6 +56,25 @@ using var host = new UIHostingController(overlay);
 
 两个构建器的 contextMenu 允许菜单和预览分别返回内容。需要选择数据、异步结果或 ToolbarContent 的泛型重载另行跟踪。属性和方法的系统版本要求按每个 Swift 精确符号生成。
 
+## SwiftUI 双向布尔状态
+
+`BoolBinding` 持有可观察的 Swift 状态。主线程设置 `Value` 时，SwiftUI 会更新视图。用户关闭表单时，SwiftUI 对 `Binding<Bool>` 的写入也会更新 `Value`，可选的 C# 回调在值发生变化时执行。下面的 `host` 是已经显示的 UIHostingController，`button` 是 UIKit 按钮。示例使用本仓库工作负载的 AddAction。
+
+```csharp
+    var showDetails = new BoolBinding (false, static shown =>
+        Console.WriteLine (shown ? "Showing details" : "Details closed"));
+    using var summary = host.RootView;
+    using var withSheet = summary.Sheet (showDetails, null,
+        static () => Text.CreateVerbatim ("Details from C#"));
+    host.RootView = withSheet;
+    button.SetTitle ("Show details", UIControlState.Normal);
+    var registration = button.AddAction (UIControlEvents.PrimaryActionTriggered, () => showDetails.Value = true);
+```
+
+将 `registration` 和 `showDetails` 保留到窗口关闭，在主线程上依次释放订阅和绑定。macios 实验包的按钮改用 `button.PrimaryActionTriggered += handler`，关闭窗口时用同一个 handler 解除订阅。避免在状态回调中强引用绑定本身。表单关闭后还可以再次展示，因此 `Sheet` 和 `FullScreenCover` 的内容工厂由修饰后的视图持有。每次展示都应返回一个新视图。工厂异常写入标准错误，SwiftUI 得到空视图。移除修饰后的最后一个视图副本后，内容工厂和关闭通知的委托才会释放。
+
+`Alert`、`ConfirmationDialog` 和 `NavigationDestination` 的同步内容工厂在 C# 调用期间执行。桥接层保留返回的 Swift 视图值用于下次布局。字符串标题使用 StringProtocol 重载，本地化键和 Text 有各自的重载。
+
 ## 从 UIKit 托管 SwiftUI
 
 在主线程用 `new UIHostingController(view)` 创建可替换内容的 UIKit 控制器。它对应 Swift 的 `UIHostingController<AnyView>`，可以直接用作窗口的根控制器或子控制器。应用自定义的 Swift 视图也可以作为构造参数。已有的 `view.CreateHostingController()` 继续返回承载原始具体类型的 UIViewController。
