@@ -70,6 +70,34 @@ class NestedTypeTests(unittest.TestCase):
                                            {'Outer.Child': []})
 
 
+class HasherTests(unittest.TestCase):
+    def test_shared_hasher_only_for_selected_hashable_requirements(self):
+        emitter = Emitter('Bridge', set())
+        for name in ('Shapes', 'Colors'):
+            emitter.module(name, [
+                item(['Value'], 'struct', 'struct Value'),
+                item(['Value', 'hash(into:)'], 'method', 'nonisolated func hash(into h: inout Hasher)',
+                     '()', ['Hasher'], minimum='2.0.0')
+            ], {'Value': ['hash(into:)']})
+        swift = '\n'.join(emitter.swift)
+        managed = '\n'.join(emitter.managed)
+        self.assertEqual(swift.count('.`hash`(into: &vsbBorrow(a0, Swift.Hasher.self).value)'), 2)
+        self.assertEqual(managed.count('public sealed class SwiftHasher'), 1)
+        self.assertEqual(managed.count('lock (hasher.Handle)'), 2)
+        self.assertEqual(managed.count('void HashInto(global::SwiftBindings.SwiftHasher hasher)'), 2)
+        self.assertEqual([wrapper[2] for wrapper in emitter.wrappers.values()], ['2.0.0', '2.0.0'])
+
+    def test_unrelated_inout_and_application_modules_stay_unprojected(self):
+        rows = [item(['Value'], 'struct', 'struct Value'),
+                item(['Value', 'hash(into:)'], 'method', 'func hash(into h: inout Hasher)', '()', ['Hasher']),
+                item(['Value', 'update(into:)'], 'method', 'func update(into h: inout Hasher)', '()', ['Hasher'])]
+        with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+            Emitter('Bridge', set()).module('Example', rows, {'Value': ['update(into:)']})
+        emitter = Emitter('Bridge', set())
+        emitter.module('App', rows)
+        self.assertNotIn('SwiftHasher', '\n'.join(emitter.managed))
+
+
 class AvailabilityTests(unittest.TestCase):
     @patch('availability.subprocess.run')
     def test_setter_version_applies_to_entire_property(self, run):

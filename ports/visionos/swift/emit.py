@@ -69,6 +69,14 @@ def boxed(typ, types):
     return array_element(typ) in types or typ.removesuffix('?') in types
 
 
+def hash_method(row):
+    # Only project the standard Hashable requirement. Other inout signatures
+    # still need a lifetime and exclusivity model of their own.
+    return (row['kind'] == 'method' and row['path'][-1] == 'hash(into:)' and
+            row['parameters'] == ['Hasher'] and row['result'] in ('()', 'Void') and
+            re.fullmatch(r'(?:(?:nonisolated|final) )*func hash\(into \w+: inout Hasher\)', row['declaration']) is not None)
+
+
 def reason(row, owner, types):
     if row['status'] != 'available':
         return row['status']
@@ -88,6 +96,8 @@ def reason(row, owner, types):
                 (result not in (*SCALARS, 'Bool', 'String', 'Void', '()') and not boxed(result, types)) or
                 any(p not in (*SCALARS, 'String', 'Bool', 'UUID') and not boxed(p, types) for p in row['parameters'])):
             return 'unsupported-async-signature'
+    if row.get('hash_into') and hash_method(row):
+        return None
     if re.search(r'\b(rethrows|consuming|borrowing|isolated|inout)\b|init!|throws\s*\(|@\w+Actor\b(?<!@MainActor)', row['declaration']):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
@@ -138,6 +148,7 @@ class Emitter:
         self.exports = exports
         self.swift = [(HERE / 'runtime.swift').read_text()]
         self.managed = [(HERE / 'runtime.cs.in').read_text().replace('@BRIDGE@', bridge)]
+        self.hasher_emitted = False
         self.report = []
         self.wrappers = {}
 
@@ -178,6 +189,8 @@ class Emitter:
             if selection is not None and row['name'] not in required:
                 continue
             owner = projection.get(row['name'], owner_name(row))
+            if selection is not None and owner in types and hash_method(row):
+                row = dict(row, hash_into=True)
             if row['kind'] == 'func.op' and selection is not None and owner in types:
                 row = lower_operator(row)
             if row['kind'] == 'enum.case' and owner in types:
@@ -210,7 +223,7 @@ class Emitter:
             api = row['path'][-1].split('(')[0]
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
-            member = pascal(api)
+            member = 'HashInto' if row.get('hash_into') else pascal(api)
             if owner == 'RotationAxis3D' and row['kind'] == 'type.property' and member in ('X', 'Y', 'Z'):
                 member = 'Unit' + member
             if 'async' in row['declaration'].split():
@@ -258,6 +271,33 @@ class Emitter:
                 self.member(name, owner, owners.get(owner, {}), row, member, entry)
             self.managed.append('}')
         self.managed.append('}')
+
+        if not self.hasher_emitted and any(row.get('hash_into') for members in by_owner.values()
+                                           for row, _, _ in members):
+            self.hasher_emitted = True
+            self.emit_hasher()
+
+    def emit_hasher(self):
+        self.swift.append('''public func vsbnewhasher() -> UnsafeMutableRawPointer { vsbRetain(Swift.Hasher()) }
+public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
+    let snapshot = vsbBorrow(me, Swift.Hasher.self).value
+    return snapshot.finalize()
+}''')
+        self.managed.append('''namespace SwiftBindings {
+    /// <summary>Accumulates Swift Hashable values within the current process.</summary>
+    public sealed class SwiftHasher : IDisposable {
+        internal SwiftHandle Handle { get; } = new SwiftHandle(vsbnewhasher());
+        [DllImport("__Internal", EntryPoint = "@vsbnewhasher@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbnewhasher();
+        [DllImport("__Internal", EntryPoint = "@vsbcurrenthash@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbcurrenthash(SwiftHandle me);
+        /// <summary>Finalize a copy so further values can be appended.</summary>
+        public nint GetCurrentHash() { lock (Handle) return vsbcurrenthash(Handle); }
+        public void Dispose() { lock (Handle) Handle.Dispose(); }
+    }
+}''')
 
     def host_view(self, module, owner):
         # Specialize UIHostingController in Swift where the concrete View type is known.
@@ -312,6 +352,8 @@ class Emitter:
             prefix_swift = 'receiver' if asynchronous else f'vsbBorrow(me, {base}.self).value'
         callee = base if kind == 'init' else prefix_swift + '.`' + swift_name + '`'
         formals = ', '.join(f'{cs_type(p)} arg{i}' for i, p in enumerate(args))
+        if row.get('hash_into'):
+            formals = 'global::SwiftBindings.SwiftHasher hasher'
         write = prop and ('get set' in row['declaration'] or
                           ('{' not in row['declaration'] and 'var ' in row['declaration'] and 'private(set)' not in context))
         bodies = []
@@ -339,7 +381,15 @@ class Emitter:
                 variable = 'value' if setter else f'arg{i}'
                 sw = f'a{i}'
                 nullable = typ.endswith('?')
-                if array_element(typ):
+                if row.get('hash_into'):
+                    # A single writer per retained Swift.Hasher, even across modules.
+                    steps.append('ArgumentNullException.ThrowIfNull(hasher);')
+                    steps.append('lock (hasher.Handle)')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    call.append('hasher.Handle')
+                    sw = f'&vsbBorrow({sw}, Swift.Hasher.self).value'
+                elif array_element(typ):
                     element = array_element(typ)
                     create = f'SwiftHandle.Pack({variable}, static item => item.Handle)'
                     if nullable:
