@@ -10,7 +10,6 @@ from config import up_to_date
 from publish import build, run
 
 TOOLS = Path(__file__).resolve().parent
-FRAMEWORKS = ['UIKit', 'CoreGraphics', 'QuartzCore']
 
 
 def inputs(path):
@@ -96,7 +95,7 @@ def publish(options):
         bundle.mkdir()
         (bundle / 'Info.plist').write_bytes(plistlib.dumps(info))
         sources = [*sorted((TOOLS / 'native').glob('*.m')), *options['Source']]
-        build(assembly, rid, temp / name, sources, FRAMEWORKS + options['Framework'],
+        build(assembly, rid, temp / name, sources, options['Framework'],
               options['Library'], options['PInvoke'], minimum=options['Minimum'])
         shutil.move(temp / name, bundle / name)
         shutil.copytree(TOOLS / 'notices', bundle / 'licenses/dotnet')

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 
-from generate import MODULES, TYPES
+from generate import MODULES
 from surface import OUTPUT
 
 MEMBERS = {'method', 'type.method', 'property', 'type.property'}
@@ -28,7 +28,7 @@ def coverage(directory):
                 counts['generated'] += 1
                 found[symbol] = name
             else:
-                reason = 'owner-outside-binding-set' if name.partition('.')[0] not in TYPES[module] else 'not-generated'
+                reason = 'owner-outside-binding-set' if name.partition('.')[0] not in MODULES[module] else 'not-generated'
                 counts[reason] += 1
                 missing[symbol] = {'module': module, 'name': name, 'kind': row['kind'], 'reason': reason}
         total = counts['generated'] + counts['not-generated'] + counts['owner-outside-binding-set']

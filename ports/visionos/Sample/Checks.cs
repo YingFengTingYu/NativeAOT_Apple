@@ -1,5 +1,6 @@
 using CoreGraphics;
 using Foundation;
+using QuartzCore;
 using UIKit;
 using VisionOS;
 
@@ -58,6 +59,20 @@ sealed partial class Window
                     var converted = child.ConvertRectToView(child.Bounds, parent);
                     if (converted != child.Frame || child.ConvertRectFromView(converted, parent) != child.Bounds)
                         throw new Exception("Selector labels or geometry marshaling failed");
+                    using var layer = CALayer.Layer()!;
+                    CATransaction.Begin();
+                    try
+                    {
+                        CATransaction.SetDisableActions(true);
+                        layer.Frame = child.Bounds;
+                        layer.CornerRadius = 8;
+                        parent.Layer!.AddSublayer(layer);
+                        if (layer.Superlayer == null || layer.CornerRadius != 8 || layer.Frame != child.Bounds)
+                            throw new Exception("QuartzCore layer state failed");
+                        layer.RemoveFromSuperlayer();
+                        if (layer.Superlayer != null) throw new Exception("Sublayer removal failed");
+                    }
+                    finally { CATransaction.Commit(); }
                     int count = 0;
                     using (slider.AddAction(UIControlEvents.ValueChanged, () => count++))
                     {

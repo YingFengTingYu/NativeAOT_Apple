@@ -74,7 +74,7 @@ def extract(framework, output):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('framework', nargs='*', default=['Foundation', 'UIKit'])
+    parser.add_argument('framework', nargs='*', default=list(json.loads((HERE / 'types.json').read_text())['frameworks']))
     parser.add_argument('--output', type=Path, default=OUTPUT)
     args = parser.parse_args()
     for name in args.framework:

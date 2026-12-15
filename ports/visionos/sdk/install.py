@@ -61,6 +61,9 @@ def install(root):
     ET.SubElement(group, 'VisionOSBaseFramework').text = FRAMEWORK
     ET.SubElement(group, 'VisionOSSdkVersion').text = platform
     ET.SubElement(group, 'VisionOSMinimumVersion').text = MINIMUM
+    modules = json.loads((HERE.parent / 'bindings/types.json').read_text())['frameworks']
+    frameworks = ['CoreGraphics', *(name for name in modules if name != 'Foundation')]
+    ET.SubElement(ET.SubElement(doc, 'ItemGroup'), 'VisionOSFramework', Include=';'.join(frameworks))
     ET.ElementTree(doc).write(targets / 'Platform.generated.props', encoding='utf-8')
     graph = json.loads((dotnet_root(sdk) / 'PortableRuntimeIdentifierGraph.json').read_text())
     for rid in TARGETS:

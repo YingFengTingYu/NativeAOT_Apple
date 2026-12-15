@@ -7,11 +7,11 @@ import re
 from surface import extract, HERE, OUTPUT
 
 TYPES = json.loads((HERE / 'types.json').read_text())
-MODULES = ('Foundation', 'UIKit')
-CLASSES = {name: parent for framework in MODULES for name, parent in TYPES[framework].items()}
+MODULES = TYPES['frameworks']
+CLASSES = {name for classes in MODULES.values() for name in classes}
 VALUES = {'void': 'void', 'BOOL': 'bool', 'NSInteger': 'nint', 'NSUInteger': 'nuint', 'int': 'int',
           'CGFloat': 'double', 'float': 'float', 'double': 'double', 'NSTimeInterval': 'double',
-          'UIWindowLevel': 'double', 'UILayoutPriority': 'float'}
+          'CFTimeInterval': 'double', 'UIWindowLevel': 'double', 'UILayoutPriority': 'float'}
 for name in ('CGPoint CGSize CGRect UIEdgeInsets NSTextAlignment UILayoutConstraintAxis UIStackViewDistribution '
              'UIStackViewAlignment UISceneActivationState UIUserInterfaceStyle UIViewContentMode '
              'UIControlState UIViewAutoresizing UIWindowSceneResizingRestrictions').split():
@@ -162,26 +162,33 @@ def method_binding(row, native, managed, instance_selectors):
 
 
 def generate():
-    native = ['#import <UIKit/UIKit.h>']
+    native = [f'#import <{module}/{module}.h>' for module in MODULES]
     managed = ['// Generated from public Apple SDK headers.', '#nullable enable', 'using System.Runtime.InteropServices;',
-               'using CoreGraphics;', 'using Foundation;', 'using UIKit;']
+               'using CoreGraphics;', *(f'using {module};' for module in MODULES)]
     report = {}
-    for module in MODULES:
-        rows = extract(module, OUTPUT)['symbols']
+    inventories = {module: extract(module, OUTPUT)['symbols'] for module in MODULES}
+    parents = {}
+    for module, rows in inventories.items():
+        for row in rows:
+            if row['kind'] != 'class' or row['status'] != 'available' or row['name'] not in MODULES[module]:
+                continue
+            base = re.search(r':\s*(\w+)', row['declaration'])
+            if not base or base[1] not in CLASSES | {'NSObject'}:
+                raise ValueError(f"Missing public base class for {row['declaration']}")
+            parents[row['name']] = base[1]
+    if CLASSES != parents.keys():
+        raise ValueError(f'Unavailable public classes: {CLASSES - parents.keys()}')
+    for module, rows in inventories.items():
         by_owner = defaultdict(list)
-        classes = set()
         for row in rows:
             if row['status'] == 'available':
-                if row['kind'] == 'class':
-                    classes.add(row['name'])
-                elif row['name'].count('.') == 1:
+                if row['name'].count('.') == 1:
                     by_owner[row['name'].split('.')[0]].append(row)
         managed.append('namespace ' + module + ' {')
         instance_selectors = {row['name'] for row in rows if row['kind'] == 'method' and row['status'] == 'available'}
         property_names = {row['name'] for row in rows if row['kind'] == 'property' and row['status'] == 'available'}
-        for owner, parent in TYPES[module].items():
-            if owner not in classes:
-                raise ValueError(f'{owner} no longer available. Check the selected SDK.')
+        for owner in MODULES[module]:
+            parent = parents[owner]
             managed.append(f'public partial class {owner} : {parent} {{')
             managed.append(f'    internal {owner}(nint retained) : base(retained) {{ }}')
             if owner in TYPES['constructors']:
@@ -193,7 +200,7 @@ def generate():
                     base = parent
                     member = row['name'].split('.')[1]
                     while base in CLASSES and base + '.' + member not in property_names:
-                        base = CLASSES[base]
+                        base = parents[base]
                     included = property_binding(row, native, managed, base in CLASSES)
                 elif row['kind'] in ('method', 'type.method'):
                     included = method_binding(row, native, managed, instance_selectors)
