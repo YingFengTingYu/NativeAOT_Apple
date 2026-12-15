@@ -44,6 +44,20 @@ def spelling(fragments):
     return ''.join(part['spelling'] for part in fragments)
 
 
+def concrete_self(symbol):
+    # Only an extension whose sole constraint binds Self to one concrete
+    # nominal type may be lowered to a static member on that type.
+    extension = symbol.get('swiftExtension', {})
+    generics = symbol.get('swiftGenerics', {})
+    conditions = extension.get('constraints', []) + generics.get('constraints', [])
+    if extension.get('typeKind') != 'swift.protocol' or not conditions or generics.get('parameters'):
+        return None
+    first = conditions[0]
+    if first.get('kind') == 'sameType' and first.get('lhs') == 'Self' and all(c == first for c in conditions):
+        return first.get('rhsPrecise')
+    return None
+
+
 def inventory(graph, minimum):
     # In framework graphs a same-module relationship need not have a targetFallback.
     local_views = {s['identifier']['precise'] for s in graph['symbols']
@@ -79,6 +93,7 @@ def inventory(graph, minimum):
                          view=symbol['identifier']['precise'] in views,
                          provider=symbol['identifier']['precise'] in providers,
                          declaration=declaration, parameters=parameters, result=result,
+                         concrete_self=concrete_self(symbol),
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
                          status=availability(symbol, minimum)))
     owners = {r['path'][0]: r for r in rows if len(r['path']) == 1}

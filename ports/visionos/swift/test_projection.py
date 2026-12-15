@@ -8,7 +8,7 @@ from unittest.mock import patch
 from availability import guard_platform
 from emit import Emitter
 from generate import decorate_managed
-from symbols import inventory
+from symbols import concrete_self, inventory
 
 
 def item(path, kind, decl, result='Void', args=(), minimum=None):
@@ -28,6 +28,40 @@ class InventoryTests(unittest.TestCase):
         }]}
         row, = inventory(graph, '1.0')
         self.assertEqual('[String: Int]', row['result'])
+
+
+class ConstrainedStyleTests(unittest.TestCase):
+    def test_projection_requires_exact_concrete_self(self):
+        owner = item(['CustomStyle'], 'struct', 'struct CustomStyle')
+        same = dict(kind='sameType', lhs='Self', rhs='CustomStyle', rhsPrecise=owner['id'])
+        ext = dict(typeKind='swift.protocol', constraints=[same])
+        self.assertEqual(owner['id'], concrete_self(dict(swiftExtension=ext, swiftGenerics=dict(constraints=[same]))))
+        self.assertIsNone(concrete_self(dict(swiftExtension=ext, swiftGenerics=dict(parameters=[{'name': 'T'}]))))
+        self.assertIsNone(concrete_self(dict(swiftExtension=ext, swiftGenerics=dict(constraints=[dict(kind='conformance')]))))
+        factory = dict(item(['Style', 'custom'], 'type.property', 'static var custom: CustomStyle { get }',
+                            'CustomStyle'), generic=True)
+        def project(key):
+            output = Emitter('Bridge', set())
+            output.module('SwiftUI', [owner, dict(factory, concrete_self=key)],
+                          {'CustomStyle': []}, {'CustomStyle': {'Style': ['custom']}})
+            return output
+        self.assertIn('SwiftUI.CustomStyle.`custom`', '\n'.join(project(owner['id']).swift))
+        with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+            project('another:CustomStyle')
+
+    def test_ranges_keep_distinct_types_and_bounds(self):
+        view = item(['AnyView'], 'struct', 'struct AnyView')
+        rows = [view]
+        for shape in ('ClosedRange', 'PartialRangeFrom', 'PartialRangeThrough'):
+            typ = shape + '<Int>'
+            rows.append(dict(item(['View', 'lineLimit(_:)'], 'method', f'func lineLimit(_ n: {typ}) -> some View',
+                                  'some View', [typ]), id='test:' + shape))
+        output = Emitter('Bridge', set())
+        output.module('SwiftUI', rows, {'AnyView': []}, {'AnyView': {'View': ['lineLimit(_:)']}})
+        self.assertEqual(3, len(output.wrappers))
+        for bounds in ('a0LowerBound...a0UpperBound', 'a0LowerBound...', '...a0UpperBound'):
+            self.assertIn(f'({bounds})', '\n'.join(output.swift))
+        self.assertIn('LowerBound <= arg0.UpperBound', '\n'.join(output.managed))
 
 
 class AnchorStreamTests(unittest.TestCase):

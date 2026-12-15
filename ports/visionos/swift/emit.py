@@ -13,6 +13,8 @@ SCALARS = {'CGFloat': 'double', 'Int': 'nint', 'UInt': 'nuint', 'Double': 'doubl
            'Int32': 'int', 'UInt32': 'uint', 'Int64': 'long', 'UInt64': 'ulong'}
 SPECIAL = {'Bool': 'bool', 'String': 'string', 'String?': 'string?', 'UUID': 'global::System.Guid', 'Void': 'void', '()': 'void'}
 OPTIONAL_SCALARS = {t + '?' for t in (*SCALARS, 'Bool')}
+RANGES = {f'{kind}<{scalar}>': (kind, scalar)
+          for kind in ('ClosedRange', 'PartialRangeFrom', 'PartialRangeThrough') for scalar in ('Int', 'Double')}
 KINDS = {'func', 'init', 'property', 'type.property', 'method', 'type.method'}
 
 
@@ -108,6 +110,7 @@ def reason(row, owner, types):
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
     if any(not (row.get('view_action') and p in VIEW_ACTIONS)
+           and not (row.get('swiftui_ranges') and p in RANGES)
            and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
@@ -130,6 +133,9 @@ def owner_name(row):
 
 
 def cs_type(typ):
+    if typ in RANGES:
+        kind, scalar = RANGES[typ]
+        return f'global::SwiftBindings.SwiftUI.{kind}<{SCALARS[scalar]}>'
     if array_element(typ):
         return managed_name(array_element(typ)) + '[]' + ('?' if typ.endswith('?') else '')
     if typ in OPTIONAL_SCALARS:
@@ -195,6 +201,11 @@ class Emitter:
             if selection is not None and row['name'] not in required:
                 continue
             owner = projection.get(row['name'], owner_name(row))
+            if (row['name'] in projection and owner in types and row['kind'] in ('type.method', 'type.property')
+                    and row.get('concrete_self') == owners[owner]['id']):
+                row = dict(row, generic=False)
+            if name == 'SwiftUI' and selection is not None and any(t in RANGES for t in row['parameters']):
+                row = dict(row, swiftui_ranges=True)
             if selection is not None and owner in types and hash_method(row):
                 row = dict(row, hash_into=True)
             if row['kind'] == 'func.op' and selection is not None and owner in types:
@@ -243,6 +254,8 @@ class Emitter:
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
             member = 'HashInto' if row.get('hash_into') else pascal(api)
+            if owner == 'ProgressiveImmersionStyle' and row['kind'] == 'type.method' and member == 'Progressive':
+                member = 'CreateProgressive'
             if owner == 'RotationAxis3D' and row['kind'] == 'type.property' and member in ('X', 'Y', 'Z'):
                 member = 'Unit' + member
             if 'async' in row['declaration'].split():
@@ -414,6 +427,22 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     else:
                         method = 'changed' if typ == '(Bool) -> Void' else 'perform'
                         sw = f'vsbBorrow({sw}, VSBViewAction.self).value.{method}'
+                elif row.get('swiftui_ranges') and typ in RANGES:
+                    shape, scalar = RANGES[typ]
+                    bounds = {'ClosedRange': ('LowerBound', 'UpperBound'), 'PartialRangeFrom': ('LowerBound',),
+                              'PartialRangeThrough': ('UpperBound',)}[shape]
+                    for bound in bounds:
+                        arg = sw + bound
+                        swift_params.append(f'_ {arg}: {scalar}')
+                        pinvoke_params.append(f'{SCALARS[scalar]} {arg}')
+                        call.append(f'{variable}.{bound}')
+                    if owner == 'ProgressiveImmersionStyle':
+                        steps.append(f'ImmersionBounds.Validate({variable}, arg1);')
+                    elif shape == 'ClosedRange':
+                        steps.append(f'if (!({variable}.LowerBound <= {variable}.UpperBound)) throw new ArgumentOutOfRangeException(nameof({variable}));')
+                    lo = sw + 'LowerBound' if 'LowerBound' in bounds else ''
+                    hi = sw + 'UpperBound' if 'UpperBound' in bounds else ''
+                    sw = f'({lo}...{hi})'
                 elif row.get('hash_into'):
                     # A single writer per retained Swift.Hasher, even across modules.
                     steps.append('ArgumentNullException.ThrowIfNull(hasher);')
