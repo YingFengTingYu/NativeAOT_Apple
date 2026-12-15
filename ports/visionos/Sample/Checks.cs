@@ -23,6 +23,20 @@ sealed partial class Window
             Console.WriteLine($"UIKit URL PASS {url.Scheme} {url.Host} {url.Path}");
     }
 
+    private static void CheckSwift()
+    {
+        using var entity = SwiftBindings.RealityKit.Entity.Create();
+        entity.Name = "实体 🌈";
+        using var match = entity.FindEntity(entity.Name);
+        using var text = SwiftBindings.SwiftUI.Text.CreateVerbatim(entity.Name);
+        using var angle = SwiftBindings.SwiftUI.Angle.CreateDegrees(90);
+        using var v = SwiftBindings.Spatial.Vector3D.CreateXYZ(3, 4, 12);
+        if (entity.Name != "实体 🌈" || match?.Id != entity.Id || entity.FindEntity("missing") != null ||
+            v.Length != 13 || Math.Abs(angle.Radians - Math.PI / 2) > 1e-10)
+            throw new Exception("Swift framework bindings failed");
+        Console.WriteLine($"Swift frameworks PASS worldTracking={SwiftBindings.ARKit.WorldTrackingProvider.IsSupported}");
+    }
+
     private async Task CheckWebKit()
     {
         WKWebView? browser = null;
@@ -68,6 +82,7 @@ sealed partial class Window
         {
             try
             {
+                await MainThread.InvokeAsync(CheckSwift);
                 await CheckWebKit();
                 Task<bool>? opened = null;
                 await MainThread.InvokeAsync(() =>

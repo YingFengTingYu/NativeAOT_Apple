@@ -90,10 +90,13 @@ def install(root):
             '-fblocks', '-Werror=unguarded-availability', '-Werror=deprecated-declarations', api / 'bindings.m')
     shutil.copy2(api / 'bindings.m', tools / 'native')
     shutil.copy2(api / 'bound.json', pack)
+    swift = api.parent / 'visionos-swift'
     for folder in ['ilc', 'framework']:
         shutil.copytree(BIN / folder, runtime / folder, ignore=shutil.ignore_patterns('ilc', '*.pdb'))
     for rid in TARGETS:
         (runtime / rid).mkdir()
+        shutil.copy2(swift / rid / 'libSwiftBindings.a', runtime / rid)
+        shutil.copy2(swift / rid / 'swift-bound.json', runtime / rid)
         shutil.copy2(BIN / rid / 'toolchain.json', runtime / rid)
         for file in [*sorted((BIN / rid).glob('lib*.a')), BIN / rid / 'libbootstrapper.o',
                      BIN / rid / 'System.Private.CoreLib.dll']:
