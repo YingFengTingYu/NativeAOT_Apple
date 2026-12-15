@@ -17,6 +17,8 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 逐项给出声明和原因。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+ARKit 会话的 `Events.makeAsyncIterator()` 和 `Events.Iterator.next()` 通过公开的 `ARKitSession.GetEvents()` 投影，使用返回的 `IAsyncEnumerable<Event>` 创建枚举器并调用 `MoveNextAsync()`。私有的原生等待辅助函数不属于公开 API。
+
 ## 宿主重点清单
 
 [host-api.json](../host-api.json) 选择要优先检查的类型。范围随宿主依赖增加，不能用缩小清单来消除缺口。构建完成后运行 `python3 ports/visionos/host_coverage.py`。这会重新检查两类绑定，并在 `artifacts/obj/apple/visionos-host/` 生成 `coverage.md`、逐符号数据 `coverage.json` 和按类型归类的待绑定声明 `pending.md`。使用 `--reuse` 可在同一构建内复用刚生成的语言报告。使用 `--require-complete` 可拒绝存在缺口或未索引类型的结果。
