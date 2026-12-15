@@ -38,6 +38,8 @@ def inventory(selected):
         target = dict(status=state, detail=why)
         if state == 'pending' or 'declaration' in source:
             target.update(declaration=source['declaration'].strip(), introduced=source.get('introduced'))
+            if 'constructorCall' in source:
+                target['constructorCall'] = source['constructorCall']
             if 'generic' in source:
                 target['generic'] = source['generic']
         data['targets'][rid] = target

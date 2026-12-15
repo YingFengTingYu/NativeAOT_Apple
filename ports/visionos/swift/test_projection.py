@@ -191,6 +191,26 @@ class AccessibilityTests(unittest.TestCase):
             Emitter('Bridge', set()).module('SwiftUI', rows, {'AnyView': []}, {'AnyView': {'View': ['custom(_:)']}})
 
 
+class ConstructorAuditTests(unittest.TestCase):
+    def test_same_selector_in_another_wrapper_is_not_proof(self):
+        from constructor_audit import check_calls
+        row = dict(module='SwiftUI', name='Text.init(_:)', status='swift-wrapper',
+                   id='s:Expectedfc', imports={'call': {'entryPoint': '$sWrapper'}})
+        def body(entry, target):
+            return (f'sil [ossa] @{entry} : $@convention(thin) () -> () {{\n'
+                    f'  %1 = function_ref @{target} : $@convention(method) () -> ()\n'
+                    f"}} // end sil function '{entry}'\n")
+        linked = {'$sWrapper', '$sOther'}
+        expected = body('$sWrapper', '$sExpectedfC')
+        checked = check_calls(expected, linked, [row])
+        self.assertEqual(checked['SwiftUI:s:Expectedfc']['constructor'], '$sExpectedfC')
+        with self.assertRaisesRegex(ValueError, 'Missing compiled'):
+            check_calls(expected, set(), [row])
+        wrong = body('$sWrapper', '$sDifferentfC') + body('$sOther', '$sExpectedfC')
+        with self.assertRaisesRegex(ValueError, 'overload mismatch'):
+            check_calls(wrong, linked, [row])
+
+
 class SceneFactoryTests(unittest.TestCase):
     def test_reject_compositor_or_constrained_replacements(self):
         from scenes import append

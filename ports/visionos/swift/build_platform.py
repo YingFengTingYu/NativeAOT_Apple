@@ -7,6 +7,7 @@ from symbols import Target, TARGETS, MINIMUM
 from config import ROOT
 
 HERE = Path(__file__).resolve().parent
+BRIDGE = 'VisionOSPlatformBridge'
 OUTPUT = ROOT / 'artifacts/obj/apple/visionos-swift'
 
 
@@ -15,7 +16,7 @@ def build():
     managed = None
     for rid in TARGETS:
         output = OUTPUT / rid
-        generate(Target(rid, MINIMUM), output, None, [], frameworks, 'VisionOSPlatformBridge')
+        generate(Target(rid, MINIMUM), output, None, [], frameworks, BRIDGE)
         source = (output / 'SwiftBindings.g.cs').read_bytes()
         if managed is not None and source != managed:
             raise ValueError('Swift imports differ between device and simulator. Compare the generated files in ' + str(OUTPUT))

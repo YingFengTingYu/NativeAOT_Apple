@@ -3,6 +3,10 @@ from hashlib import sha256
 from itertools import product
 
 
+def scene_symbol(identifier):
+    return 'vsb' + sha256(('SwiftUI:' + identifier).encode()).hexdigest()[:16]
+
+
 def signature(owner, title, identified, mode):
     # Match the complete normalized public declaration, including constraints.
     # ContentBuilder, ImmersiveSpaceContentBuilder and CompositorContentBuilder
@@ -50,7 +54,7 @@ def signature(owner, title, identified, mode):
 
 
 def emit_factory(emitter, row, owner, title, identified, mode, builder):
-    symbol = 'vsb' + sha256(('SwiftUI:' + row['id']).encode()).hexdigest()[:16]
+    symbol = scene_symbol(row['id'])
     method = ('Create' if mode == 'plain' else 'ForValue') + ('WithId' if identified else '')
     info = dict(module='SwiftUI', name=row['name'], id=row['id'], status='swift-wrapper',
                 managed=f'SwiftBindings.SwiftUI.{owner}.{method}',
@@ -176,7 +180,7 @@ def append_value_semantics(emitter, rows, settings):
             if len(candidates) != 1:
                 raise ValueError(f'Expected exactly one supported {target}, found {len(candidates)}')
             row, = candidates
-            symbol = 'vsb' + sha256(('SwiftUI:' + row['id']).encode()).hexdigest()[:16]
+            symbol = scene_symbol(row['id'])
             info = dict(module='SwiftUI', name=target, id=row['id'], status='swift-wrapper',
                         managed=f'SwiftBindings.SwiftUI.{extensions}.{method}',
                         imports={'call': dict(method=symbol, entryPoint='@' + symbol + '@')})

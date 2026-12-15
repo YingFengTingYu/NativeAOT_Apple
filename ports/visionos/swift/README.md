@@ -147,6 +147,10 @@ return VisionApplication.Main(app);
 
 `VisionApp` 将场景主体传给 SwiftUI App 的无参数初始化器。构造时会复制主体。读取 `app.Body` 可获取独立场景值，用于另一次组合。只启动最终的应用对象。使用这些入口时 SwiftUI 负责场景生命周期，应用代码不需要定义 Swift 文件。
 
+### 验证重载
+
+运行 `python3 ports/visionos/swift/coverage.py` 时，每个目标都会用当前 Xcode 的 swiftc 从实际桥接源码生成优化前的 Swift 中间表示（SIL）。对于 WindowGroup、ImmersiveSpace 和 Text 构造器，检查器要求静态库导出对应包装函数，并在该函数的 SIL 中查到与公开符号 ID 一致的初始化调用。这样即使优化阶段内联了构造器，也能发现同名重载选择错误。结果在每个目标的 `coverage.json` 中，路径为 `boundDeclarations[符号 ID].constructorCall`。
+
 ## SwiftUI 场景配置
 
 `SceneConfiguration` 中每个修饰符返回一份新配置。Swift 在调用时复制所需的值，应用启动时按顺序将这些值应用到 WindowGroup 或 ImmersiveSpace。早先的配置和参数对象可以提前释放。需要不同窗口和空间配置时，向 `VisionApplication.Main` 分别传入 `windowConfiguration` 与 `spaceConfiguration`。

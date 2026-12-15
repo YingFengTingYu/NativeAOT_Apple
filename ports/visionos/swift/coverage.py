@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from build_platform import OUTPUT
+from constructor_audit import audit_constructors
 from emit import HERE, KINDS, reason, owner_name
 from symbols import Target, TARGETS, MINIMUM
 
@@ -28,6 +29,7 @@ def audit(target, output, spec):
     report = json.loads((output / 'swift-bound.json').read_text())
     if (report['target'], report['sdk']) != (target.triple, target.sdk_version):
         raise ValueError('Rebuild the Swift platform bindings for this Xcode SDK.')
+    constructors = audit_constructors(target, output, report['symbols'])
     managed = imports(report)
     statuses = {s['module'] + ':' + s['id']: s['status'] for s in report['symbols']}
     requires = {s['module'] + ':' + s['id']: s['requires'] for s in report['symbols'] if 'requires' in s}
@@ -67,6 +69,8 @@ def audit(target, output, spec):
         summary[name] = dict(public=total, bound=bound, missing=total-bound, counts=dict(available))
         print(f'{target.rid} {name}: {bound}/{total} Swift members, {available["introduced-later"]} newer unbound')
     regressions(managed, found)
+    for key, call in constructors.items():
+        declarations[key]['constructorCall'] = call
     document = dict(target=target.triple, sdk=target.sdk_version, minimum=target.minimum,
                     frameworks=summary, bound=found, boundDeclarations=declarations, requires=requires, notGenerated=missing)
     (output / 'coverage.json').write_text(json.dumps(document, indent=2, sort_keys=True) + '\n')
