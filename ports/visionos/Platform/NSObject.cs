@@ -47,10 +47,34 @@ public abstract class NSObject : IDisposable
 
     [DllImport("__Internal")] private static extern nuint NAArrayCount(ObjCHandle array);
     [DllImport("__Internal")] internal static extern nint NAArrayRetain(ObjCHandle array, nuint index);
-    [DllImport("__Internal")] private static extern nint NAArrayCopyString(ObjCHandle array, nuint index);
+    [DllImport("__Internal")] private static extern nint NAArrayStringData(ObjCHandle array, nuint index);
+    [DllImport("__Internal")] private static extern nint NAArrayCreate(nuint count);
+    [DllImport("__Internal")] private static extern void NAArrayAppend(ObjCHandle array, ObjCHandle item, int text);
+    [DllImport("__Internal")] private static extern nint NAArraySnapshot(ObjCHandle array, int asSet);
 
-    internal static string ReadArrayString(ObjCHandle array, nuint index) =>
-        ReadString(NAArrayCopyString(array, index)) ?? throw new InvalidOperationException("Invalid string in array.");
+    internal static string ReadArrayString(ObjCHandle array, nuint index)
+    {
+        using var data = new NSData(NAArrayStringData(array, index));
+        return System.Text.Encoding.UTF8.GetString(data.ToArray());
+    }
+
+    internal static ObjCHandle? WriteArray<T>(T[]? values, bool asSet) where T : class
+    {
+        if (values == null) return null;
+        using var builder = new ObjCHandle(NAArrayCreate((nuint)values.Length));
+        foreach (var value in values)
+        {
+            if (value is NSObject obj)
+                NAArrayAppend(builder, obj.NativeHandle, 0);
+            else if (value is string text)
+            {
+                using var data = NSData.FromBytes(System.Text.Encoding.UTF8.GetBytes(text));
+                NAArrayAppend(builder, data.NativeHandle, 1);
+            }
+            else throw new ArgumentException("A collection requires non-null objects or strings.", nameof(values));
+        }
+        return new ObjCHandle(NAArraySnapshot(builder, asSet ? 1 : 0));
+    }
 
     internal static T[]? ReadArray<T>(nint retained, Func<ObjCHandle, nuint, T> read)
     {

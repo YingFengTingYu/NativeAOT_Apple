@@ -66,6 +66,7 @@ def check(root, device, folder, use_run):
                 while time.monotonic() < deadline:
                     output = log.read_text(errors='replace')
                     if ('UIKit background callbacks PASS' in output and 'UIKit secure restoration PASS' in output and
+                            'Foundation collections PASS' in output and
                             'Foundation dictionary PASS' in output and 'UIKit scene configuration PASS' in output and
                             'UIKit window delegate PASS' in output and 'UIKit activities PASS' in output and 'RealityKit hierarchy and System.Numerics PASS' in output and
                             'ARKit providers PASS' in output and 'Spatial geometry PASS' in output and

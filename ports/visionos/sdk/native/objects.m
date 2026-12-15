@@ -10,10 +10,21 @@ void NARelease(const void *object)
 
 NSUInteger NAArrayCount(NSArray *items) { return items.count; }
 const void *NAArrayRetain(NSArray *items, NSUInteger index) { return CFBridgingRetain(items[index]); }
-char *NAArrayCopyString(NSArray<NSString *> *items, NSUInteger index)
+const void *NAArrayStringData(NSArray<NSString *> *items, NSUInteger index)
 {
-    const char *value = items[index].UTF8String;
-    return value ? strdup(value) : NULL;
+    return CFBridgingRetain([items[index] dataUsingEncoding:NSUTF8StringEncoding]);
+}
+const void *NAArrayCreate(NSUInteger count)
+{
+    return CFBridgingRetain([NSMutableArray arrayWithCapacity:count]);
+}
+void NAArrayAppend(NSMutableArray *items, id value, int text)
+{
+    [items addObject:text ? [[NSString alloc] initWithData:value encoding:NSUTF8StringEncoding] : value];
+}
+const void *NAArraySnapshot(NSArray *items, int asSet)
+{
+    return CFBridgingRetain(asSet ? [NSSet setWithArray:items] : [items copy]);
 }
 
 int NAIsAtLeast(int major, int minor, int patch)

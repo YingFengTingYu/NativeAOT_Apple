@@ -34,6 +34,14 @@ static BOOL TestBackground(UIApplication *app, NSError *error)
     return [host application:app handlerForIntent:intent] == intent;
 }
 
+int NativeShortcutCount(void)
+{
+    UIApplication *app = UIApplication.sharedApplication;
+    app.shortcutItems = @[[[UIApplicationShortcutItem alloc] initWithType:@"probe" localizedTitle:@"快捷操作"]];
+    NSArray *items = app.shortcutItems;
+    return items ? (int)items.count : -1;
+}
+
 static int shortcutCount;
 int TestShortcutResult(void) { return shortcutCount; }
 

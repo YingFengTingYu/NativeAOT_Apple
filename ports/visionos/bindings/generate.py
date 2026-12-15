@@ -26,6 +26,14 @@ def pascal(name):
 
 
 def binding_type(objc):
+    collection = re.fullmatch(r'NS(Array|Set)<(?:__kindof )?(\w+) \*> \*', objc)
+    if collection:
+        element = collection[2]
+        if element == 'NSString':
+            return 'string[]'
+        if element in CLASSES:
+            return element + '[]'
+        return None
     if re.fullmatch(r'NSDictionary<(?:NSString \*|id|\w+Key),\s*id> \*', objc):
         return 'NSDictionary'
     if objc in VALUES:
@@ -56,18 +64,36 @@ def protect(body, version, result):
 
 def bridge(owner, suffix, static, expression, result, parameters, native, managed, initializer=False, row=None):
     symbol = f'NA_{owner}_{suffix}'
-    args, call, declaration = [], [], []
+    args, call, declaration, prepare, casts = [], [], [], [], []
+    version, check = guards(row)
+
+    def argument(objc, name, is_object):
+        # A version guard in the body cannot protect a newer type in the C function signature.
+        if version and is_object:
+            args.append('id raw_' + name)
+            casts.append(f'{objc} {name} = raw_{name}; ')
+        else:
+            args.append(objc + ' ' + name)
+
     if not static:
-        args.append(owner + ' *obj')
+        argument(owner + ' *', 'obj', True)
         declaration.append('ObjCHandle obj')
         call.append('NativeHandle')
     for index, (objc, name) in enumerate(parameters):
         typ, arg = binding_type(objc), 'p' + str(index)
-        args.append(('int' if typ == 'bool' else 'const char *' if typ == 'string' else objc) + ' ' + arg)
-        signature = ('int' if typ == 'bool' else 'ObjCHandle' if typ in OBJECTS else
+        argument('int' if typ == 'bool' else 'const char *' if typ == 'string' else objc, arg,
+                 typ in OBJECTS or typ.endswith('[]'))
+        signature = ('int' if typ == 'bool' else 'ObjCHandle' if typ in OBJECTS or typ.endswith('[]') else
                      '[MarshalAs(UnmanagedType.LPUTF8Str)] string?' if typ == 'string' else typ)
         declaration.append(signature + ' ' + arg)
-        if initializer and typ in OBJECTS:
+        if typ.endswith('[]'):
+            if initializer:
+                raise ValueError('Collection initializers require a separate factory')
+            is_set = 'true' if objc.startswith('NSSet<') else 'false'
+            local = 'collection' + str(index)
+            prepare.append(f'using var {local} = WriteArray({name}, {is_set}); ')
+            call.append(local + ' ?? ObjCHandle.Nil')
+        elif initializer and typ in OBJECTS:
             call.append(f'({name} ?? throw new ArgumentNullException(nameof({name}))).NativeHandle')
         else:
             call.append(f'HandleOf({name})' if typ in OBJECTS else f'{name} ? 1 : 0' if typ == 'bool' else name)
@@ -78,7 +104,14 @@ def bridge(owner, suffix, static, expression, result, parameters, native, manage
     cresult, csresult = result, typ
     value = 'return ' + expression + ';'
     body = 'return ' + invoke + ';'
-    if typ in OBJECTS:
+    if typ.endswith('[]'):
+        cresult, csresult = 'const void *', 'nint'
+        snapshot = f'[{expression} copy]' if result.startswith('NSArray<') else f'[{expression} allObjects]'
+        value = f'return CFBridgingRetain({snapshot});'
+        element = typ[:-2]
+        factory = 'ReadArrayString' if element == 'string' else f'static (a, i) => new {element}(NAArrayRetain(a, i))'
+        body = f'return ReadArray<{element}>({invoke}, {factory});'
+    elif typ in OBJECTS:
         cresult, csresult = 'const void *', 'nint'
         value = f'return CFBridgingRetain({expression});'
         body = f'var address = {invoke}; return address == 0 ? null : new {typ}(address);'
@@ -91,9 +124,8 @@ def bridge(owner, suffix, static, expression, result, parameters, native, manage
         body = f'return {invoke} != 0;'
     elif typ == 'void':
         value, body = expression + ';', invoke + ';'
-    version, check = guards(row)
-    value = protect(value, version, cresult)
-    body = check + body
+    value = protect(''.join(casts) + value, version, cresult)
+    body = check + ''.join(prepare) + body
     native.append(f"{cresult} {symbol}({', '.join(args) or 'void'}) {{ {value} }}")
     managed.append(f'    [DllImport("__Internal")] private static extern {csresult} {symbol}({", ".join(declaration)});')
     return invoke if initializer else body
@@ -101,7 +133,7 @@ def bridge(owner, suffix, static, expression, result, parameters, native, manage
 
 def public_type(objc):
     typ = binding_type(objc)
-    return typ + ('?' if typ == 'string' or typ in OBJECTS else '')
+    return typ + ('?' if typ == 'string' or typ in OBJECTS or typ.endswith('[]') else '')
 
 
 def property_binding(row, native, managed, inherited):
@@ -121,22 +153,6 @@ def property_binding(row, native, managed, inherited):
     # Weak Objective-C object properties are retained while making the managed snapshot.
     if 'weak' in attrs and binding_type(objc) not in OBJECTS:
         return False
-    collection = re.fullmatch(r'NS(Array|Set)<(?:__kindof )?(\w+) \*> \*', objc)
-    if collection and 'readonly' in attrs:
-        kind, element = collection.groups()
-        if element not in CLASSES and element != 'NSString':
-            return False
-        symbol = f'NA_{owner}_get_{name}'
-        snapshot = f'[{target} copy]' if kind == 'Array' else target + '.allObjects'
-        version, check = guards(row)
-        code = protect(f'return CFBridgingRetain({snapshot});', version, 'const void *')
-        native.append(f'const void *{symbol}({"void" if static else owner + " *obj"}) {{ {code} }}')
-        managed.append(f'    [DllImport("__Internal")] private static extern nint {symbol}({"" if static else "ObjCHandle obj"});')
-        invoke = f'{symbol}({"" if static else "NativeHandle"})'
-        typ = 'string' if element == 'NSString' else element
-        factory = 'ReadArrayString' if typ == 'string' else f'static (a, i) => new {typ}(NAArrayRetain(a, i))'
-        managed.append(f'    public {"new " if inherited else ""}{"static " if static else ""}{typ}[]? {pascal(name)} {{ get {{ {check}return ReadArray<{typ}>({invoke}, {factory}); }} }}')
-        return True
     if binding_type(objc) in (None, 'void'):
         return False
     getter = bridge(owner, 'get_' + name, static, target, objc, [], native, managed, row=row)

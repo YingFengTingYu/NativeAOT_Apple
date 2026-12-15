@@ -445,6 +445,65 @@ sealed partial class Window
         }
     }
 
+    [System.Runtime.InteropServices.DllImport("__Internal")]
+    private static extern int NativeShortcutCount();
+
+    private static void CheckCollections()
+    {
+        using var activity = new NSUserActivity(ActivityType)
+        {
+            Keywords = ["vision", "场景", "vision"],
+            RequiredUserInfoKeys = ["", "a\0b", "a\0b"]
+        };
+        if (activity.Keywords is not { Length: 2 } words || !words.Contains("场景") ||
+            activity.RequiredUserInfoKeys is not { Length: 2 } keys || !keys.Contains("a\0b"))
+            throw new Exception("NSSet did not preserve distinct strings");
+        activity.RequiredUserInfoKeys = [];
+        if (activity.RequiredUserInfoKeys is not []) throw new Exception("Empty NSSet mismatch");
+        activity.RequiredUserInfoKeys = null;
+        if (activity.RequiredUserInfoKeys != null) throw new Exception("Nil NSSet mismatch");
+        try
+        {
+            activity.Keywords = ["valid", null!];
+            throw new Exception("Null item accepted");
+        }
+        catch (ArgumentException) { }
+
+        using var url = NSURL.FileURLWithPathComponents(["/", "tmp", "样例"]);
+        using var bundle = NSBundle.MainBundle!;
+        var texts = bundle.URLsForResourcesWithExtensionSubdirectory("txt", null);
+        var preferred = NSBundle.PreferredLocalizationsFromArrayForPreferences(["en", "fr"], ["fr"]);
+        if (url?.PathComponents is not ["/", "tmp", "样例"] || preferred?.FirstOrDefault() != "fr" ||
+            texts?.Any(x => x.LastPathComponent == "Welcome.txt") != true)
+            throw new Exception("Array arguments or results failed");
+        foreach (var text in texts) text.Dispose();
+
+        using var nav = new UINavigationController();
+        using var first = new UIViewController { Title = "1" };
+        using var second = new UIViewController { Title = "2" };
+        nav.SetViewControllersAnimated([first, second], false);
+        using var app = UIApplication.SharedApplication!;
+        var prior = app.ShortcutItems;
+        try
+        {
+            using (var item = new UIApplicationShortcutItem("probe", "快捷操作")) app.ShortcutItems = [item];
+            var stored = app.ShortcutItems;
+            var stack = nav.ViewControllers;
+            if (stack is not [{ Title: "1" }, { Title: "2" }])
+                throw new Exception("UIKit navigation stack failed");
+            nav.ViewControllers = [second];
+            if (nav.ViewControllers is not [{ Title: "2" }]) throw new Exception("UIKit array setter failed");
+            // Some simulators return no dynamic Home Screen actions even on a direct native write.
+            int nativeCount = NativeShortcutCount();
+            Console.WriteLine($"Shortcut items managed={stored?.Length}, native={nativeCount}");
+            if ((stored?.Length ?? -1) != nativeCount ||
+                (nativeCount > 0 && stored is not [{ Type: "probe", LocalizedTitle: "快捷操作" }]))
+                throw new Exception("UIKit shortcut items differ from native UIKit");
+        }
+        finally { app.ShortcutItems = prior; }
+        Console.WriteLine("Foundation collections PASS");
+    }
+
     private static void CheckDictionaries(UISceneSession session)
     {
         using var prior = session.UserInfo;
@@ -481,6 +540,7 @@ sealed partial class Window
     {
         using var session = scene.Session!;
         CheckDictionaries(session);
+        CheckCollections();
         using var configured = session.Configuration!;
         using var sceneClass = ObjCClass.FromName("UIWindowScene")!;
         using var delegateClass = configured.DelegateClass!;
