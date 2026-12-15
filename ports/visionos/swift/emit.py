@@ -24,6 +24,29 @@ def labels(row):
     return text.rstrip(':').split(':') if text else []
 
 
+OPERATORS = {'+': 'Add', '-': 'Subtract', '*': 'Multiply', '/': 'Divide',
+             '==': 'AreEqual', '<': 'LessThan', '+=': 'AddAssign', '-=': 'SubtractAssign',
+             '*=': 'MultiplyAssign', '/=': 'DivideAssign'}
+
+
+def lower_operator(row):
+    op = row['path'][-1].split('(')[0]
+    if op not in OPERATORS or len(row['parameters']) not in (1, 2):
+        return row
+    mutating = OPERATORS[op].endswith('Assign')
+    if mutating != ('inout' in row['declaration'].split()):
+        # The declaration spells the first argument as "lhs: inout Type".
+        return row
+    if mutating and not re.search(r'\(\w+: inout \w+,', row['declaration']):
+        return row
+    api = OPERATORS[op] if len(row['parameters']) == 2 else {'+': 'UnaryPlus', '-': 'Negate'}.get(op)
+    if not api:
+        return row
+    return dict(row, kind='type.method', operator=op, mutating_operand=mutating,
+                declaration=row['declaration'].replace('inout ', '', 1),
+                path=[row['path'][0], row['path'][-1].replace(op, api, 1)])
+
+
 def lower_case(row, owner):
     # The symbol graph omits functionSignature for associated enum values. Only
     # accept a complete, flat parameter list with simple explicit labels.
@@ -110,6 +133,8 @@ class Emitter:
                 continue
             owner = row['path'][0] if len(row['path']) == 2 else 'Functions'
             owner = projection.get(row['name'], owner)
+            if row['kind'] == 'func.op' and selection is not None and owner in types:
+                row = lower_operator(row)
             if row['kind'] == 'enum.case' and owner in types:
                 row = lower_case(row, owner)
             if 'TimeInterval' in row['parameters'] or row['result'] == 'TimeInterval':
@@ -311,7 +336,14 @@ class Emitter:
             if not can_import:
                 self.wrappers[len(self.swift)] = (symbol, entry, row.get('requires'))
                 code = callee
-                if setter:
+                if row.get('operator'):
+                    op = row['operator']
+                    if row['mutating_operand']:
+                        # Read the RHS before borrowing the LHS in case both handles alias.
+                        code = f'let rhs = {expr[1]}; {expr[0]} {op} rhs'
+                    else:
+                        code = op + expr[0] if len(expr) == 1 else f'{expr[0]} {op} {expr[1]}'
+                elif setter:
                     code += ' = ' + expr[0]
                 elif not prop:
                     code += '(' + ', '.join(expr) + ')'

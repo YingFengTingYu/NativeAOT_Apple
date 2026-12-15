@@ -170,6 +170,8 @@ window.MakeKeyAndVisible();
 
 `SwiftBindings.Spatial` 提供三维点、向量、旋转、姿态、仿射与投影变换、射线和包围盒。Swift 的可失败构造器返回可空对象，例如 `Pose3D.CreateTransform(transform)`。`SwiftBindings.RealityKit` 提供实体与网格等类型。可通过 `SwiftBindings.ARKit.WorldTrackingProvider.IsSupported` 查询能力。此查询不会请求授权或启动追踪。框架覆盖范围见[平台清单](../swift/platform.json)。
 
+Spatial 运算符使用静态方法，例如 `Vector3D.Add(a, b)`、`Vector3D.Multiply(a, 2)` 和 `Vector3D.AreEqual(a, b)`。带 `Assign` 后缀的方法会修改传入的左操作数。
+
 ### 添加应用自己的 Swift 代码
 
 在应用的项目文件中加入以下元素。模块名默认为 `AppSwift`，可用 `VisionOSSwiftModule` 指定。将 Swift 文件放在独立的源码子目录，避免通配符包含 `obj` 下的生成结果。

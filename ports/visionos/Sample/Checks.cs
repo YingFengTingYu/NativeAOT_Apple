@@ -165,6 +165,12 @@ sealed partial class Window
         using var up = right.Rotated(rotation);
         if (!ray.Intersects(box) || Math.Abs(up.Y - 1) > 1e-9)
             throw new Exception("Spatial ray or axis-angle rotation failed");
+        using var twice = Vector3D.Multiply(2, offset);
+        using var negative = Vector3D.Negate(offset);
+        using var zero = Vector3D.Add(offset, negative);
+        Vector3D.AddAssign(offset, offset);
+        if (!zero.IsZero || !Vector3D.AreEqual(twice, offset))
+            throw new Exception("Spatial operators or aliased operands failed");
         Console.WriteLine("Spatial geometry PASS");
     }
 
