@@ -260,6 +260,11 @@ sealed partial class Window
             {
                 await session.RunAsync(world).WaitAsync(TimeSpan.FromSeconds(12));
                 using var running = world.State;
+                using var snapshot = session.DataProviders.Single();
+                using var observed = snapshot.State;
+                if (snapshot is not WorldTrackingProvider || observed.Kind != ProviderState.Running ||
+                    !DataProviderState.AreEqual(observed, running))
+                    throw new Exception("ARKit session provider snapshot failed");
                 Console.WriteLine($"ARKit world session started ({running.Kind})");
             }
             finally { session.Stop(); }

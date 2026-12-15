@@ -5,13 +5,27 @@ import re
 HERE = Path(__file__).resolve().parent / 'adapters'
 
 
-def append(emitter, name, rows, mapping):
+def append(emitter, name, rows, mapping, selection):
     by_name = {}
     for row in rows:
         if row['status'] in ('available', 'introduced-later'):
             by_name.setdefault(row['name'], []).append(row)
     source = (HERE / (name + '.swift')).read_text()
     managed = (HERE / (name + '.cs.in')).read_text()
+    if name == 'ARKit':
+        # Use the same provider order for Swift dynamic casts and managed constructors.
+        providers = sorted((r for r in rows if r['provider'] and r['name'] in selection),
+                           key=lambda r: r['name'])
+        if not providers:
+            raise ValueError('Missing ARKit data provider conformances')
+        casts, cases = [], []
+        for index, provider in enumerate(providers, 1):
+            typ = provider['name']
+            guard = f"#available(visionOS {provider['introduced']}, *), " if provider['status'] == 'introduced-later' else ''
+            casts.append(f'    if {guard}let value = provider as? ARKit.{typ} {{ kind.pointee = {index}; return vsbRetain(value) }}')
+            cases.append(f'                        {index} => new {typ}(raw),')
+        source = source.replace('@providerTypes@', '\n'.join(casts))
+        managed = managed.replace('@providerTypes@', '\n'.join(cases))
     for selector, method in mapping.items():
         selector, _, signature = selector.partition('|')
         matches = [r for r in by_name.get(selector, []) if signature in r['declaration']]

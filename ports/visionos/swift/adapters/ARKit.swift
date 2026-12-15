@@ -18,6 +18,25 @@ public func vsbappendprovider(_ list: UnsafeMutableRawPointer, _ provider: Unsaf
     return 1
 }
 
+public func vsbsessionproviders(_ handle: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    if #available(visionOS @introduced(ARKitSession.dataProviders)@, *) {
+        return vsbRetain(vsbBorrow(handle, ARKit.ARKitSession.self).value.dataProviders)
+    }
+    return nil
+}
+
+public func vsbprovidercount(_ list: UnsafeMutableRawPointer) -> Int {
+    vsbBorrow(list, [any ARKit.DataProvider].self).value.count
+}
+
+public func vsbproviderat(_ list: UnsafeMutableRawPointer, _ index: Int,
+                          _ kind: UnsafeMutablePointer<UInt32>) -> UnsafeMutableRawPointer? {
+    let provider = vsbBorrow(list, [any ARKit.DataProvider].self).value[index]
+@providerTypes@
+    kind.pointee = 0
+    return nil
+}
+
 public func vsbrunsession(_ handle: UnsafeMutableRawPointer, _ list: UnsafeMutableRawPointer, _ context: Int,
                           _ reply: @escaping @convention(c) (Int, UnsafeMutableRawPointer?, UInt32) -> Void) {
     let session = vsbBorrow(handle, ARKit.ARKitSession.self).value

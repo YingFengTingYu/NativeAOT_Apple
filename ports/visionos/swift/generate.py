@@ -45,7 +45,7 @@ def generate(target, output, module, sources, frameworks, bridge):
             emitter.module(name, rows, spec['types'], spec.get('protocols'))
             if spec.get('adapters'):
                 from adapters import append
-                append(emitter, name, rows, spec['adapters'])
+                append(emitter, name, rows, spec['adapters'], spec['types'])
         glue = work / 'Bindings.swift'
         glue.write_text('\n'.join(emitter.swift) + '\n')
         guards = {}
