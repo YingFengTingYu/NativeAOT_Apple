@@ -42,6 +42,16 @@ catch (ObjectDisposedException) { }
 using var angle = Angle.CreateDegrees(90);
 if (Math.Abs(angle.Radians - Math.PI / 2) > 1e-10)
     throw new Exception("Platform and app bindings must coexist");
+await Task.Run(() =>
+{
+    try
+    {
+        using var entity = SwiftBindings.RealityKit.Entity.Create();
+        throw new Exception("Expected a main actor guard");
+    }
+    catch (InvalidOperationException error) when (error.Message.Contains("@MainActor")) { }
+});
+
 await Functions.WaitForTurnAsync();
 var pending = Enumerable.Range(0, 64).Select(i => Functions.EchoAsync(name + i, false)).ToArray();
 GC.Collect();

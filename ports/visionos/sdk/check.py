@@ -72,6 +72,9 @@ def check_publish(folder, device):
 using var process = NSProcessInfo.ProcessInfo ?? throw new System.Exception("No process info");
 if (string.IsNullOrEmpty(process.OperatingSystemVersionString))
     throw new System.Exception("Foundation string marshaling failed");
+using var angle = SwiftBindings.SwiftUI.Angle.CreateDegrees(90);
+if (System.Math.Abs(angle.Radians - System.Math.PI / 2) > 1e-10)
+    throw new System.Exception("Implicit Swift bindings failed");
 System.Console.WriteLine("Managed app on simulator: " + Probe.IsSimulator);
 """)
     app.write_text(app.read_text().replace('</Project>', """  <ItemGroup>
