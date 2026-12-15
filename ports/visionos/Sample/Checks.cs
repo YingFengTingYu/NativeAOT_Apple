@@ -29,10 +29,11 @@ sealed partial class Window
         entity.Name = "实体 🌈";
         using var match = entity.FindEntity(entity.Name);
         using var text = SwiftBindings.SwiftUI.Text.CreateVerbatim(entity.Name);
+        using var bold = text.Bold();
         using var custom = SwiftBindings.AppSwift.ProbeView.CreateName(entity.Name);
         if (custom.Name != entity.Name) throw new Exception("SwiftUI view data failed");
         using var root = window!.RootViewController!;
-        foreach (var value in new SwiftBindings.SwiftUI.View[] { text, custom })
+        foreach (var value in new SwiftBindings.SwiftUI.View[] { bold, custom })
         {
             using var host = value.CreateHostingController();
             using var content = host.View!;
@@ -48,6 +49,13 @@ sealed partial class Window
         }
         using var angle = SwiftBindings.SwiftUI.Angle.CreateDegrees(90);
         using var v = SwiftBindings.Spatial.Vector3D.CreateXYZ(3, 4, 12);
+        using var unit = v.Normalized;
+        using var sphere = SwiftBindings.RealityKit.MeshResource.GenerateSphere(0.2f);
+        using var world = SwiftBindings.ARKit.WorldTrackingProvider.Create();
+        using var state = world.State;
+        if (string.IsNullOrEmpty(state.Description) || sphere.ExpectedMaterialCount < 1 ||
+            Math.Abs(unit.Dot(unit) - 1) > 1e-10)
+            throw new Exception("Swift provider state, mesh or vector operation failed");
         if (entity.Name != "实体 🌈" || match?.Id != entity.Id || entity.FindEntity("missing") != null ||
             v.Length != 13 || Math.Abs(angle.Radians - Math.PI / 2) > 1e-10)
             throw new Exception("Swift framework bindings failed");

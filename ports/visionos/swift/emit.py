@@ -101,7 +101,7 @@ class Emitter:
             if 'async' in row['declaration'].split():
                 member += 'Async'
             key = (owner, member, tuple(map(cs_type, row['parameters'])))
-            if key in seen:
+            if key in seen and row['kind'] != 'init':
                 member += ''.join(pascal(k) for k in labels(row) if k != '_')
                 key = (owner, member, key[-1])
             if key in seen or member in ('Dispose', 'Handle', owner):
