@@ -5,6 +5,7 @@ import json
 import re
 
 from surface import extract, HERE, OUTPUT
+import enums
 
 TYPES = json.loads((HERE / 'types.json').read_text())
 MODULES = TYPES['frameworks']
@@ -14,7 +15,7 @@ VALUES = {'void': 'void', 'BOOL': 'bool', 'NSInteger': 'nint', 'NSUInteger': 'nu
           'CFTimeInterval': 'double', 'UIWindowLevel': 'double', 'UILayoutPriority': 'float'}
 for name in ('CGPoint CGSize CGRect UIEdgeInsets NSTextAlignment UILayoutConstraintAxis UIStackViewDistribution '
              'UIStackViewAlignment UISceneActivationState UIUserInterfaceStyle UIViewContentMode '
-             'UIControlState UIViewAutoresizing UIWindowSceneResizingRestrictions').split():
+             'UIControlState UIControlEvents UIViewAutoresizing UIWindowSceneResizingRestrictions').split():
     VALUES[name] = name
 
 
@@ -181,6 +182,7 @@ def generate():
                'using CoreGraphics;', *(f'using {module};' for module in MODULES)]
     report = {}
     inventories = {module: extract(module, OUTPUT)['symbols'] for module in MODULES}
+    enums.emit(inventories, CLASSES, VALUES, native, managed)
     parents = {}
     for module, rows in inventories.items():
         for row in rows:

@@ -247,6 +247,12 @@ sealed partial class Window
                         scene.Windows?.Any(w => w.RootViewController?.View?.Subviews?.Length > 0) != true ||
                         NSLocale.PreferredLanguages is not { Length: > 0 })
                         throw new Exception("Failed to enumerate scenes, windows or languages");
+                    using var label = new UILabel { LineBreakMode = NSLineBreakMode.NSLineBreakByTruncatingMiddle };
+                    if (label.LineBreakMode != NSLineBreakMode.NSLineBreakByTruncatingMiddle ||
+                        (long)WKNavigationType.Other != -1 || (ulong)UIInterfaceOrientationMask.All != 30 ||
+                        string.IsNullOrEmpty(scene.Session?.Role))
+                        throw new Exception("Objective-C enums or typed strings failed");
+                    Console.WriteLine("Clang enum and scene role PASS");
                     using var preferences = new UIWindowSceneGeometryPreferencesVision
                     {
                         MinimumSize = new CGSize(600, 460),
