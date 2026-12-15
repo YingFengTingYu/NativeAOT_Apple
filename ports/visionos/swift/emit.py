@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 import numerics
-from symbols import identifier
+from symbols import identifier, version
 
 HERE = Path(__file__).resolve().parent
 SCALARS = {'CGFloat': 'double', 'Int': 'nint', 'UInt': 'nuint', 'Double': 'double', 'Float': 'float',
@@ -45,7 +45,7 @@ def lower_operator(row):
         return row
     return dict(row, kind='type.method', operator=op, mutating_operand=mutating,
                 declaration=row['declaration'].replace('inout ', '', 1),
-                path=[row['path'][0], row['path'][-1].replace(op, api, 1)])
+                path=[*row['path'][:-1], row['path'][-1].replace(op, api, 1)])
 
 
 def lower_case(row, owner):
@@ -61,7 +61,7 @@ def lower_case(row, owner):
 
 
 def array_element(typ):
-    match = re.fullmatch(r'\[([A-Za-z]\w*)\]\??', typ)
+    match = re.fullmatch(r'\[([A-Za-z]\w*(?:\.[A-Za-z]\w*)*)\]\??', typ)
     return match[1] if match else None
 
 
@@ -72,10 +72,12 @@ def boxed(typ, types):
 def reason(row, owner, types):
     if row['status'] != 'available':
         return row['status']
-    if row['kind'] not in KINDS or len(row['path']) != (1 if row['kind'] == 'func' else 2):
+    if row['kind'] not in KINDS or (row['kind'] == 'func' and len(row['path']) != 1):
         return 'unsupported-declaration'
     if row['kind'] != 'func' and not owner:
         return 'unsupported-owner'
+    if owner and len(row['path']) != len(owner['path']) + 1:
+        return 'unsupported-declaration'
     if row['generic'] or (owner and owner['generic']):
         return 'generic'
     if not re.fullmatch(r'[A-Za-z]\w*', row['path'][-1].split('(')[0], re.ASCII):
@@ -100,14 +102,25 @@ def reason(row, owner, types):
     return None
 
 
+def managed_name(typ):
+    # Swift allows a nested type and instance member of the same name
+    # (HandSkeleton.Joint and joint). Keep Swift qualification in the ABI,
+    # expose unambiguous top-level C# names and reject flattening collisions.
+    return typ.replace('.', '')
+
+
+def owner_name(row):
+    return '.'.join(row['path'][:-1]) or 'Functions'
+
+
 def cs_type(typ):
     if array_element(typ):
-        return array_element(typ) + '[]' + ('?' if typ.endswith('?') else '')
+        return managed_name(array_element(typ)) + '[]' + ('?' if typ.endswith('?') else '')
     if typ in OPTIONAL_SCALARS:
         return cs_type(typ[:-1]) + '?'
     if typ in numerics.TYPES:
         return numerics.managed(typ)
-    return SCALARS.get(typ, SPECIAL.get(typ, typ))
+    return SCALARS.get(typ, SPECIAL.get(typ, managed_name(typ)))
 
 
 def abi_type(typ):
@@ -132,25 +145,39 @@ class Emitter:
         identifier(name)
         self.swift.append('import ' + name)
         self.managed.append('namespace SwiftBindings.' + name + ' {')
-        owners = {r['name']: r for r in rows if r['kind'] in ('class', 'struct', 'enum') and len(r['path']) == 1
-                  and not r['generic'] and (r['status'] == 'available' or
-                  (selection is not None and not r['view'] and r['status'] == 'introduced-later'))}
+        # Only specialize concrete nested types with a known non-generic
+        # chain of parents. An open generic parent cannot be named in Swift.
+        owners = {}
+        for row in sorted((r for r in rows if r['kind'] in ('class', 'struct', 'enum')),
+                          key=lambda r: len(r['path'])):
+            if row['generic'] or (len(row['path']) > 1 and owner_name(row) not in owners):
+                continue
+            if row['status'] == 'available' or (selection is not None and not row['view']
+                                                 and row['status'] == 'introduced-later'):
+                owners[row['name']] = row
         types = set(owners) if selection is None else set(selection) & set(owners)
+        if selection is not None and types != set(selection):
+            raise ValueError(f'{name}: missing or unsupported types {sorted(set(selection) - types)}')
+        aliases = {}
+        for typ in sorted(types):
+            alias = managed_name(typ)
+            if alias in aliases:
+                raise ValueError(f'{name}: ambiguous managed type {alias} for {aliases[alias]} and {typ}')
+            aliases[alias] = typ
         required = {f'{k}.{member}' for k, members in (selection or {}).items() for member in members}
         # Swift declares members on protocols such as HasHierarchy. Expose the selected
         # requirements on concrete managed types and let swiftc verify their conformance.
         projection = {f'{proto}.{method}': owner for owner, groups in (protocols or {}).items()
                       for proto, methods in groups.items() for method in methods}
         required.update(projection)
-        properties = {(projection.get(r['name'], r['path'][0]), pascal(r['path'][-1]))
+        properties = {(projection.get(r['name'], owner_name(r)), pascal(r['path'][-1]))
                       for r in rows if r['kind'].endswith('property') and (selection is None or r['name'] in required)}
         by_owner = defaultdict(list)
         seen = set()
         for row in rows:
             if selection is not None and row['name'] not in required:
                 continue
-            owner = row['path'][0] if len(row['path']) == 2 else 'Functions'
-            owner = projection.get(row['name'], owner)
+            owner = projection.get(row['name'], owner_name(row))
             if row['kind'] == 'func.op' and selection is not None and owner in types:
                 row = lower_operator(row)
             if row['kind'] == 'enum.case' and owner in types:
@@ -166,12 +193,15 @@ class Emitter:
                 row = dict(row, result='AnyView', erase_view=True)
             if row['result'] in ('Self', 'Self?') and owner in owners:
                 row = dict(row, result=row['result'].replace('Self', owner))
-            if row['name'] in types and len(row['path']) == 1:
+            if row['name'] in types and row['kind'] in ('struct', 'class', 'enum'):
                 self.report.append(dict(module=name, name=row['name'], id=row['id'], status='type',
-                                        managed=f'SwiftBindings.{name}.{row["name"]}'))
+                                        managed=f'SwiftBindings.{name}.{managed_name(row["name"])}'))
                 continue
             if selection is not None and row['status'] == 'introduced-later' and row['introduced']:
                 row = dict(row, status='available', requires=row['introduced'])
+            if owner in owners and owners[owner]['status'] == 'introduced-later' and row['status'] == 'available':
+                minimum = max(version(owners[owner]['introduced']), version(row.get('requires', '0.0')))
+                row = dict(row, requires='.'.join(map(str, minimum)))
             skip = reason(row, owners.get(owner), types)
             entry = dict(module=name, name=row['name'], id=row['id'], status=skip)
             self.report.append(entry)
@@ -195,7 +225,7 @@ class Emitter:
             if row['path'][-1].startswith('convert('):
                 member = 'Convert' + ''.join(pascal(k) for k in labels(row) if k != '_')
                 key = (owner, member, key[-1])
-            if key in seen or member in ('Dispose', 'Handle', owner):
+            if key in seen or member in ('Dispose', 'Handle', managed_name(owner)):
                 entry['status'] = 'name-collision'
                 continue
             seen.add(key)
@@ -208,15 +238,17 @@ class Emitter:
             if owner == 'Functions':
                 self.managed.append('public static class Functions {')
             else:
-                identifier(owner)
+                for part in owner.split('.'):
+                    identifier(part)
+                alias = managed_name(owner)
                 view = owners[owner]['view']
                 base = 'global::SwiftBindings.SwiftUI.View' if view else 'IDisposable'
                 if name == 'ARKit' and owners[owner]['provider']:
                     base = 'IDataProvider'
                 override = 'override ' if view else ''
-                self.managed.append(f'''public sealed partial class {owner} : {base} {{
+                self.managed.append(f'''public sealed partial class {alias} : {base} {{
     internal SwiftHandle Handle {{ get; }}
-    internal {owner}(nint retained) => Handle = new SwiftHandle(retained);
+    internal {alias}(nint retained) => Handle = new SwiftHandle(retained);
     public {override}void Dispose() => Handle.Dispose();''')
                 if name == 'ARKit' and owners[owner]['provider']:
                     self.managed.append('SwiftHandle IDataProvider.ProviderHandle => Handle;')
@@ -273,7 +305,7 @@ class Emitter:
         can_import = (kind == 'func' and not main and not asynchronous and row['id'].startswith('s:') and direct in self.exports
                       and all(p in SCALARS for p in args) and result in (*SCALARS, '()', 'Void'))
         entry.update(status='direct' if can_import else 'swift-wrapper',
-                     managed=f'SwiftBindings.{module}.{owner}.{member}')
+                     managed=f'SwiftBindings.{module}.{managed_name(owner)}.{member}')
         base = f'{module}.{owner}'
         prefix_swift = module if kind == 'func' else base
         if instance:
@@ -457,7 +489,7 @@ class Emitter:
                 if row.get('permissions'):
                     value = 'ARKitSession.ReadRequired(data)'
                 elif array_element(ret):
-                    value = f'SwiftHandle.Unpack(data, static item => new {array_element(ret)}(item))'
+                    value = f'SwiftHandle.Unpack(data, static item => new {managed_name(array_element(ret))}(item))'
                     if ret.endswith('?'):
                         value = 'data == 0 ? null : ' + value
                 elif ret in OPTIONAL_SCALARS:
@@ -471,7 +503,7 @@ class Emitter:
                 elif ret == 'Bool':
                     value = 'data != 0'
                 elif ret not in SCALARS:
-                    value = f'new {ret.rstrip("?")}(data)'
+                    value = f'new {managed_name(ret.rstrip("?"))}(data)'
                     if ret.endswith('?'):
                         value = 'data == 0 ? null : ' + value
                 steps.append('return ' + value + ';')
@@ -516,8 +548,8 @@ class Emitter:
         result = 'true' if void else {'String': 'SwiftHandle.Read(data)', 'Bool': 'data != 0'}.get(ret, 'data')
         if pointer and ret != 'String':
             element = array_element(ret)
-            result = (f'SwiftHandle.Unpack(data, static item => new {element}(item))' if element
-                      else f'new {ret.rstrip("?")}(data)')
+            result = (f'SwiftHandle.Unpack(data, static item => new {managed_name(element)}(item))' if element
+                      else f'new {managed_name(ret.rstrip("?"))}(data)')
             if ret.endswith('?'):
                 result = 'data == 0 ? null : ' + result
         managed = 'bool' if void else cs_type(ret)

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from build_platform import OUTPUT
-from emit import HERE, KINDS, reason
+from emit import HERE, KINDS, reason, owner_name
 from symbols import Target, TARGETS, MINIMUM
 
 MEMBERS = KINDS | {'enum.case', 'var', 'func.op', 'subscript', 'type.subscript'}
@@ -38,7 +38,7 @@ def audit(target, output, spec):
             for row in target.inspect(module, extensions=True):
                 rows.setdefault(row['id'], row)
         owners = {r['name']: r for r in rows.values() if r['kind'] in ('class', 'struct', 'enum')
-                  and len(r['path']) == 1 and r['status'] == 'available'}
+                  and r['status'] == 'available'}
         available = Counter()
         for row in rows.values():
             if row['kind'] not in MEMBERS:
@@ -51,7 +51,7 @@ def audit(target, output, spec):
                 state = 'bound' if state == 'available' and key not in requires else 'bound-later'
                 found[key] = managed[key]
             elif state in ('available', 'introduced-later'):
-                owner = owners.get(row['path'][0])
+                owner = owners.get(owner_name(row))
                 why = statuses.get(key) or reason(row, owner, owners.keys()) or 'unselected'
                 missing[key] = dict(framework=name, name=row['name'], declaration=row['declaration'],
                                     kind=row['kind'], status=state, reason=why, introduced=row['introduced'])

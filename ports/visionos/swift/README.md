@@ -17,6 +17,8 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 逐项给出声明和原因。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+嵌套类型在 Swift 一侧保留完整名称，C# 类型名按外层到内层拼接。例如 `HandSkeleton.JointName` 映射为 `HandSkeletonJointName`，`HandSkeleton.Joint` 映射为 `HandSkeletonJoint`。生成器拒绝拼接后重名的类型和未指定泛型实参的父类型。可空值、数组和异步返回值采用同一映射。可执行 `python3 ports/visionos/swift/test_projection.py` 测试命名与版本规则。应用内的三级嵌套类型、异步数组、值复制及释放由 `sdk/check-swift-bindings.py` 检查。
+
 ARKit 会话的 `Events.makeAsyncIterator()` 和 `Events.Iterator.next()` 通过公开的 `ARKitSession.GetEvents()` 投影，使用返回的 `IAsyncEnumerable<Event>` 创建枚举器并调用 `MoveNextAsync()`。私有的原生等待辅助函数不属于公开 API。
 
 ## 宿主重点清单

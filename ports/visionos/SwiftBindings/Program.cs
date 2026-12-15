@@ -37,6 +37,23 @@ using (retained[0]) retained[0].Value = 234;
 using (retained[1])
     if (retained[1].Value != 234) throw new Exception("Swift reference identity or lifetime failed");
 
+Task<MeterSample[]?> samples;
+using (var cm = MeterSampleUnit.Centimeters)
+using (var length = MeterSample.CreateCountUnit(125, cm))
+{
+    samples = Meter.ReadingsAsync([length]);
+    using var meters = MeterSampleUnit.Meters;
+    length.Unit = meters;
+    if (length.Meters != 125) throw new Exception("Nested enum write failed");
+}
+GC.Collect();
+using (var reading = (await samples)!.Single())
+{
+    if (reading.Meters != 1.25 || await Meter.ReadingsAsync(null) != null ||
+        (await Meter.ReadingsAsync([]))?.Length != 0)
+        throw new Exception("Nested Swift arrays or value ownership failed");
+}
+
 using var meter = Meter.CreateStart(2);
 if (meter.Advance(3) != 5 || Meter.Twice(6) != 12)
     throw new Exception("Swift class methods failed");

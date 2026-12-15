@@ -17,3 +17,20 @@ public final class DelayedMeter: Sendable {
         return value &+ other.value
     }
 }
+
+extension Meter {
+    public struct Sample: Sendable {
+        public enum Unit: Sendable { case meters, centimeters }
+        public let count: Int32
+        public var unit: Meter.Sample.Unit
+        public init(count: Int32, unit: Meter.Sample.Unit) {
+            self.count = count
+            self.unit = unit
+        }
+        public var meters: Double { unit == .meters ? Double(count) : Double(count) / 100 }
+    }
+    public static func readings(_ values: [Meter.Sample]?) async -> [Meter.Sample]? {
+        await Task.yield()
+        return values
+    }
+}

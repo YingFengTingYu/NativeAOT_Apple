@@ -17,6 +17,35 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class NestedTypeTests(unittest.TestCase):
+    def test_distinguish_types_with_the_same_leaf_name(self):
+        emitter = Emitter('Bridge', set())
+        rows = []
+        for owner in ('Hand', 'Body'):
+            rows.extend([
+                item([owner], 'struct', 'struct ' + owner),
+                item([owner, 'Joint'], 'struct', 'struct Joint'),
+                item([owner, 'joints'], 'property', 'var joints: [' + owner + '.Joint] { get }',
+                     '[' + owner + '.Joint]'),
+            ])
+        emitter.module('Example', rows)
+        text = '\n'.join(emitter.managed)
+        self.assertIn('HandJoint[] Joints', text)
+        self.assertIn('BodyJoint[] Joints', text)
+        self.assertIn('new BodyJoint(item)', text)
+        self.assertIn('new HandJoint(item)', text)
+
+    def test_reject_ambiguous_names_and_open_generic_parents(self):
+        outer = item(['Outer'], 'struct', 'struct Outer')
+        nested = item(['Outer', 'Child'], 'struct', 'struct Child')
+        conflict = item(['OuterChild'], 'struct', 'struct OuterChild')
+        with self.assertRaisesRegex(ValueError, 'ambiguous managed type'):
+            Emitter('Bridge', set()).module('Example', [outer, nested, conflict])
+        with self.assertRaisesRegex(ValueError, 'unsupported types'):
+            Emitter('Bridge', set()).module('Example', [dict(outer, generic=True), nested],
+                                           {'Outer.Child': []})
+
+
 class AvailabilityTests(unittest.TestCase):
     @patch('availability.subprocess.run')
     def test_setter_version_applies_to_entire_property(self, run):
