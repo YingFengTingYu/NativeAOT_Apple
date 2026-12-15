@@ -55,6 +55,8 @@ def audit(target, output, spec):
                 why = statuses.get(key) or reason(row, owner, owners.keys()) or 'unselected'
                 missing[key] = dict(framework=name, name=row['name'], declaration=row['declaration'],
                                     kind=row['kind'], status=state, reason=why, introduced=row['introduced'])
+                if row.get('overrides'):
+                    missing[key]['overrides'] = row['overrides']
             available[state] += 1
         total = sum(available[k] for k in ('available', 'bound', 'introduced-later', 'bound-later'))
         bound = available['bound'] + available['bound-later']

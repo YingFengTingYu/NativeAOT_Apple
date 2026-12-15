@@ -19,6 +19,16 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_overrides_preserve_precise_targets_without_guessing(self):
+        symbol = {'identifier': {'precise': 's:host'}, 'pathComponents': ['Host', 'loadView()'],
+                  'accessLevel': 'open', 'kind': {'identifier': 'swift.method'}}
+        parent = 'c:objc(cs)UIViewController(im)loadView'
+        edge = dict(kind='overrides', source='s:host', target=parent)
+        graph = {'symbols': [symbol], 'relationships': [dict(edge, kind='memberOf'), dict(edge, source='s:other')]}
+        self.assertEqual(inventory(graph, '1.0')[0]['overrides'], [])
+        graph['relationships'].extend([edge, edge, dict(edge, target='c:other')])
+        self.assertEqual(inventory(graph, '1.0')[0]['overrides'], sorted([parent, 'c:other']))
+
     def test_colons_inside_attributes_and_property_types(self):
         graph = {'symbols': [{
             'identifier': {'precise': 'test:settings'}, 'pathComponents': ['Options', 'settings'],

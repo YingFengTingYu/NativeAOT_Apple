@@ -68,6 +68,12 @@ def inventory(graph, minimum):
                     if s['pathComponents'] == ['DataProvider'] and graph['module']['name'] == 'ARKit'}
     providers = {r['source'] for r in graph.get('relationships', []) if r['kind'] == 'conformsTo'
                  and r['target'] in provider_ids}
+    # Preserve exact base declaration IDs, including Objective-C selectors.
+    # A name alone cannot establish that an inherited wrapper dispatches here.
+    overrides = {}
+    for edge in graph.get('relationships', []):
+        if edge['kind'] == 'overrides':
+            overrides.setdefault(edge['source'], set()).add(edge['target'])
     rows = []
     for symbol in graph['symbols']:
         path = symbol['pathComponents']
@@ -93,6 +99,7 @@ def inventory(graph, minimum):
                          view=symbol['identifier']['precise'] in views,
                          provider=symbol['identifier']['precise'] in providers,
                          declaration=declaration, parameters=parameters, result=result,
+                         overrides=sorted(overrides.get(symbol['identifier']['precise'], ())),
                          concrete_self=concrete_self(symbol),
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
                          status=availability(symbol, minimum)))
