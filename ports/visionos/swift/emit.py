@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 import numerics
-from symbols import identifier, version
+from symbols import KINDS, identifier, version
 
 HERE = Path(__file__).resolve().parent
 SCALARS = {'CGFloat': 'double', 'Int': 'nint', 'UInt': 'nuint', 'Double': 'double', 'Float': 'float',
@@ -22,7 +22,6 @@ SCENE_TYPES = {
 }
 RANGES = {f'{kind}<{scalar}>': (kind, scalar)
           for kind in ('ClosedRange', 'PartialRangeFrom', 'PartialRangeThrough') for scalar in ('Int', 'Double')}
-KINDS = {'func', 'init', 'property', 'type.property', 'method', 'type.method'}
 
 
 def pascal(value):

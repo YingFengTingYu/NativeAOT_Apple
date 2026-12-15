@@ -13,6 +13,9 @@ if not (Path(sys.path[0]) / 'config.py').exists():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'apple'))
 from config import MINIMUM, TARGETS, sdk_version
 
+KINDS = {'func', 'init', 'property', 'type.property', 'method', 'type.method'}
+MEMBERS = KINDS | {'enum.case', 'var', 'func.op', 'subscript', 'type.subscript'}
+
 
 def identifier(value):
     if not re.fullmatch('[A-Za-z][A-Za-z0-9_]*', value):

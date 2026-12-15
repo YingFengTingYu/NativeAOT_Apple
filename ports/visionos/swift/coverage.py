@@ -7,10 +7,9 @@ from pathlib import Path
 
 from build_platform import OUTPUT
 from constructor_audit import audit_constructors
-from emit import HERE, KINDS, reason, owner_name
-from symbols import Target, TARGETS, MINIMUM
+from emit import HERE, reason, owner_name
+from symbols import MEMBERS, Target, TARGETS, MINIMUM
 
-MEMBERS = KINDS | {'enum.case', 'var', 'func.op', 'subscript', 'type.subscript'}
 BOUND = {'direct', 'swift-wrapper', 'swift-async', 'adapter'}
 BASELINE = HERE / 'baseline.json'
 
