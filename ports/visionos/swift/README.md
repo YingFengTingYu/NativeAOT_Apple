@@ -40,6 +40,24 @@ await foreach (var update in updates.WithCancellation(token))
 
 在模拟器上可用未启动追踪的 WorldTrackingProvider 验证取消等待。真实锚点的新增、更新、移除与时间戳需要在已授权且正在运行的会话上验证。
 
+## 从 UIKit 托管 SwiftUI
+
+在主线程用 `new UIHostingController(view)` 创建可替换内容的 UIKit 控制器。它对应 Swift 的 `UIHostingController<AnyView>`，可以直接用作窗口的根控制器或子控制器。应用自定义的 Swift 视图也可以作为构造参数。已有的 `view.CreateHostingController()` 继续返回承载原始具体类型的 UIViewController。
+
+```csharp
+using var label = Text.CreateVerbatim("First");
+using var host = new UIHostingController(label);
+using var initial = host.RootView;
+using var next = Text.CreateVerbatim("Second");
+using (var erased = next.AsAnyView()) host.RootView = erased;
+using (var sizing = UIHostingControllerSizingOptions.IntrinsicContentSize)
+    host.SizingOptions = sizing;
+var size = host.SizeThatFits(new CoreGraphics.CGSize(400, 200));
+host.RootView = initial;
+```
+
+读取 RootView、SizingOptions 和 SafeAreaRegions 会得到独立的 Swift 值，需要由调用方释放。设置属性时控制器保留自己的副本。上例只测量内容，在可见的窗口中要保留控制器直至将它移除。运行 `sdk/check-scenes.py` 可验证跨模块视图替换、实际尺寸，以及原控制器释放后继续使用原始根视图。
+
 ## SwiftUI 场景配置
 
 `SceneConfiguration` 中每个修饰符返回一份新配置。Swift 在调用时复制所需的值，应用启动时按顺序将这些值应用到 WindowGroup 或 ImmersiveSpace。早先的配置和参数对象可以提前释放。需要不同窗口和空间配置时，向 `VisionApplication.Main` 分别传入 `windowConfiguration` 与 `spaceConfiguration`。

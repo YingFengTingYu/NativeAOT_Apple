@@ -34,7 +34,9 @@ def append(emitter, name, rows, mapping, selection):
         row = matches[0]
         if row['status'] == 'introduced-later' and '@introduced(' + selector + ')@' not in source:
             raise ValueError(f'Missing runtime availability guard for {selector}')
-        if not re.search(r'\b' + re.escape(method.split('.')[-1]) + r'\b', managed):
+        member = method.removesuffix('..ctor').split('.')[-1]
+        token = r'public\s+' + re.escape(member) + r'\s*\(' if method.endswith('..ctor') else r'\b' + re.escape(member) + r'\b'
+        if not re.search(token, managed):
             raise ValueError(f'Missing managed adapter for {selector}')
         emitter.report.append(dict(module=name, name=selector, id=row['id'], status='adapter',
                                    managed=f'SwiftBindings.{name}.{method}'))

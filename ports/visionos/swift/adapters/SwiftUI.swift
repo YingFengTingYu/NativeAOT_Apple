@@ -199,6 +199,49 @@ public func vsbaddstring(_ raw: UnsafeMutableRawPointer, _ bytes: UnsafeRawPoint
     VSBSpaceApp<W, S>.run(window, space)
 }
 
+// The managed subclass owns a real UIKit controller. Only controllers created
+// with this exact specialization can be passed through the private imports.
+private typealias VSBHost = SwiftUI.UIHostingController<SwiftUI.AnyView>
+
+@MainActor private func vsbHost(_ raw: UnsafeMutableRawPointer) -> VSBHost {
+    Unmanaged<VSBHost>.fromOpaque(raw).takeUnretainedValue()
+}
+
+@MainActor public func vsbnewhost(_ view: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    Unmanaged.passRetained(VSBHost(rootView: vsbTakeView(view))).toOpaque()
+}
+
+@MainActor public func vsbhostgetview(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    vsbRetain(vsbHost(raw).rootView)
+}
+
+@MainActor public func vsbhostsetview(_ raw: UnsafeMutableRawPointer, _ view: UnsafeMutableRawPointer) {
+    vsbHost(raw).rootView = vsbBorrow(view, SwiftUI.AnyView.self).value
+}
+
+@MainActor public func vsbhostgetsafe(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    vsbRetain(vsbHost(raw).safeAreaRegions)
+}
+
+@MainActor public func vsbhostsetsafe(_ raw: UnsafeMutableRawPointer, _ regions: UnsafeMutableRawPointer) {
+    vsbHost(raw).safeAreaRegions = vsbBorrow(regions, SafeAreaRegions.self).value
+}
+
+@MainActor public func vsbhostgetsizing(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    vsbRetain(vsbHost(raw).sizingOptions)
+}
+
+@MainActor public func vsbhostsetsizing(_ raw: UnsafeMutableRawPointer, _ options: UnsafeMutableRawPointer) {
+    vsbHost(raw).sizingOptions = vsbBorrow(options, UIHostingControllerSizingOptions.self).value
+}
+
+@MainActor public func vsbhostmeasure(_ raw: UnsafeMutableRawPointer, _ width: Double, _ height: Double,
+                                      _ outWidth: UnsafeMutablePointer<Double>, _ outHeight: UnsafeMutablePointer<Double>) {
+    let result = vsbHost(raw).sizeThatFits(in: CGSize(width: width, height: height))
+    outWidth.pointee = result.width
+    outHeight.pointee = result.height
+}
+
 @MainActor private func vsbTakeView(_ raw: UnsafeMutableRawPointer) -> AnyView {
     let pointer = raw.assumingMemoryBound(to: AnyView.self)
     defer { pointer.deallocate() }

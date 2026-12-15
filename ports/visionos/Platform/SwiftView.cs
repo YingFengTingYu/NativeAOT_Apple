@@ -28,3 +28,10 @@ public abstract class View : IDisposable
 
     public abstract void Dispose();
 }
+
+public sealed partial class UIHostingController
+{
+    // This platform's UIViewController constructor consumes the Swift +1.
+    private UIHostingController(nint retained) : base(retained) { }
+    private global::Foundation.ObjCHandle HostHandle => NativeHandle;
+}
