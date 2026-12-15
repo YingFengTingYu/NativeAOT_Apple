@@ -284,6 +284,12 @@ python3 ports/visionos/sdk/check-swift.py --device "$VISION_SIM"
 
 该测试针对已知的 Swift 类型布局。它没有处理任意泛型、自动引用计数、Swift 并发或 SwiftUI 视图的自动绑定。
 
+## UIKit 应用代理
+
+通过 `UIApplication.Main` 注册派生自 `UIApplicationDelegate` 的应用代理。启动时，带 `NSDictionary?` 的 `WillFinishLaunching` 和 `FinishedLaunching` 默认转发到原有的单参数方法。重写 `ConfigurationForConnecting` 可为新会话返回配置，返回 `null` 时沿用会话配置。启用安全状态恢复需要重写保存和恢复的两个判断方法，再通过 `NSCoder` 编解码状态。
+
+注册通知的结果由 `DidRegisterForRemoteNotifications` 和 `DidFailToRegisterForRemoteNotifications` 接收。`DidReceiveRemoteNotificationAsync` 返回 `UIBackgroundFetchResult`，`HandleEventsForBackgroundURLSessionAsync` 返回 `Task`，`HandleWatchKitExtensionRequestAsync` 返回可空字典。任务结束后，SDK 在主线程调用原生完成回调。发生异常时记录错误，并分别回报失败、结束或空字典引用。应用仍需为实际使用的系统服务配置权限和签名。模拟器测试使用本地构造的通知、请求和 Intent。
+
 ## 公开 API 的覆盖范围
 
 Objective-C 枚举的整数值分别由真机和模拟器目标的 Clang 读取，只有两端一致时才生成公共类型。命名的 NSString 类型映射为 C# 字符串。晚于最低部署版本的已绑定成员会在托管端检查系统版本，原生端也使用 Xcode 的可用性条件。调用方可用 `VisionOS.Platform.IsAtLeast` 做版本分支，当前系统不支持的接口会抛出 `PlatformNotSupportedException`。
@@ -306,4 +312,4 @@ Objective-C 枚举的整数值分别由真机和模拟器目标的 Clang 读取�
 python3 ports/visionos/bindings/coverage.py --baseline /path/to/previous/bound.json
 ```
 
-报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation、UIKit、CloudKit、QuartzCore 和 WebKit 中的 Objective-C 方法和属性，将最低部署版本和较新版本的绑定分开，并按类是否已纳入清单列出未生成的成员。明确声明且已投影的无参构造函数纳入统计。手写绑定、继承的默认构造函数、Swift 声明和其他框架不在 Objective-C 生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。另有 `lifecycle.json` 记录 UIKit 代理方法的路由情况。Swift 框架由独立清单和生成器管理，详见[逐符号覆盖率检查](../swift/README.md)。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。
+报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation、UIKit、Intents、CloudKit、QuartzCore 和 WebKit 中的 Objective-C 方法和属性，将最低部署版本和较新版本的绑定分开，并按类是否已纳入清单列出未生成的成员。明确声明且已投影的无参构造函数纳入统计。手写绑定、继承的默认构造函数、Swift 声明和其他框架不在 Objective-C 生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。另有 `lifecycle.json` 记录 UIKit 代理方法的路由情况。Swift 框架由独立清单和生成器管理，详见[逐符号覆盖率检查](../swift/README.md)。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。

@@ -1,4 +1,38 @@
 #import <UIKit/UIKit.h>
+#import <Intents/Intents.h>
+
+static int completions;
+static void Completed(int bit, BOOL valid)
+{
+    if (!NSThread.isMainThread || !valid || (completions & bit)) completions |= 1024;
+    completions |= bit;
+}
+
+int TestBackgroundResult(void) { return completions; }
+
+static BOOL TestBackground(UIApplication *app, NSError *error)
+{
+    id<UIApplicationDelegate> host = app.delegate;
+    const unsigned char token[] = { 0x00, 0xff, 0x17 };
+    [host application:app didRegisterForRemoteNotificationsWithDeviceToken:[NSData dataWithBytes:token length:sizeof(token)]];
+    [host application:app didFailToRegisterForRemoteNotificationsWithError:error];
+    [host application:app didReceiveRemoteNotification:@{@"payload": @"新数据"}
+        fetchCompletionHandler:^(UIBackgroundFetchResult result) {
+            Completed(1, result == UIBackgroundFetchResultNewData);
+        }];
+    [host application:app handleEventsForBackgroundURLSession:@"org.nativeaot.session"
+        completionHandler:^{ Completed(2, YES); }];
+    [host application:app handleWatchKitExtensionRequest:@{@"message": @"测试"} reply:^(NSDictionary *response) {
+        Completed(4, [response[@"reply"] isEqualToString:@"收到"]);
+    }];
+    [host application:app handleWatchKitExtensionRequest:nil reply:^(NSDictionary *response) {
+        Completed(8, response == nil);
+    }];
+    INIntent *intent = [[INStartWorkoutIntent alloc] initWithWorkoutName:nil goalValue:nil
+        workoutGoalUnitType:INWorkoutGoalUnitTypeUnknown workoutLocationType:INWorkoutLocationTypeUnknown isOpenEnded:nil];
+    intent.suggestedInvocationPhrase = @"本地探针";
+    return [host application:app handlerForIntent:intent] == intent;
+}
 
 static int shortcutCount;
 int TestShortcutResult(void) { return shortcutCount; }
@@ -18,6 +52,7 @@ int TestActivityCallbacks(void)
     NSUserActivity *empty = nil;
     [delegate scene:scene restoreInteractionStateWithUserActivity:empty];
     NSError *error = [NSError errorWithDomain:@"org.nativeaot.probe" code:42 userInfo:nil];
+    if (!TestBackground(app, error)) return 0;
     [delegate scene:scene didFailToContinueUserActivityWithType:activity.activityType error:error];
     [app.delegate applicationDidReceiveMemoryWarning:app];
     [app.delegate applicationSignificantTimeChange:app];

@@ -6,6 +6,7 @@ import re
 
 from surface import extract, HERE, OUTPUT
 import enums
+from lifecycle import DELEGATES
 
 TYPES = json.loads((HERE / 'types.json').read_text())
 MODULES = TYPES['frameworks']
@@ -215,7 +216,7 @@ def generate():
                'using CoreGraphics;', *(f'using {module};' for module in MODULES)]
     report = {}
     inventories = {module: extract(module, OUTPUT)['symbols'] for module in MODULES}
-    enums.emit(inventories, CLASSES, VALUES, native, managed)
+    enums.emit(inventories, CLASSES.union(DELEGATES), VALUES, native, managed)
     parents = {}
     for module, rows in inventories.items():
         for row in rows:

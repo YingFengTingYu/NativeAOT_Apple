@@ -14,6 +14,42 @@ sealed partial class App
 {
     internal static int Events;
     internal static int ApplicationEvents;
+    internal static int BackgroundEvents;
+
+    public override void DidRegisterForRemoteNotifications(UIApplication app, NSData token)
+    {
+        if (token.ToArray().SequenceEqual(new byte[] { 0, 255, 23 })) BackgroundEvents |= 1;
+    }
+
+    public override void DidFailToRegisterForRemoteNotifications(UIApplication app, NSError error)
+    {
+        if (error.Domain == "org.nativeaot.probe" && error.Code == 42) BackgroundEvents |= 2;
+    }
+
+    public override async Task<UIBackgroundFetchResult> DidReceiveRemoteNotificationAsync(UIApplication app, NSDictionary info)
+    {
+        await Task.Yield();
+        return info.GetString("payload") == "新数据" ? UIBackgroundFetchResult.NewData : UIBackgroundFetchResult.Failed;
+    }
+
+    public override async Task HandleEventsForBackgroundURLSessionAsync(UIApplication app, string identifier)
+    {
+        await Task.Yield();
+        if (identifier == "org.nativeaot.session") Interlocked.Or(ref BackgroundEvents, 4);
+    }
+
+    public override async Task<NSDictionary?> HandleWatchKitExtensionRequestAsync(UIApplication app, NSDictionary? info)
+    {
+        await Task.Yield();
+        if (info == null) return null;
+        var response = new NSMutableDictionary();
+        if (info.GetString("message") == "测试") response.SetString("reply", "收到");
+        return response;
+    }
+
+    public override NSObject? HandlerForIntent(UIApplication app, Intents.INIntent intent) =>
+        intent.SuggestedInvocationPhrase == "本地探针" ? intent : null;
+
     internal static bool Probing;
     internal static UIWindow? TestWindow;
 
@@ -94,6 +130,9 @@ sealed partial class Window
 
     [System.Runtime.InteropServices.DllImport("__Internal")]
     private static extern int TestShortcutResult();
+
+    [System.Runtime.InteropServices.DllImport("__Internal")]
+    private static extern int TestBackgroundResult();
 
     public override UIInterfaceOrientationMask SupportedInterfaceOrientations(UIWindowScene scene) =>
         UIInterfaceOrientationMask.Landscape;
@@ -506,6 +545,9 @@ sealed partial class Window
                     if (ownedWindow == null || TestShortcutResult() != 1)
                         throw new Exception("Shortcut completion or native window forwarding failed");
                     Console.WriteLine("UIKit window delegate PASS");
+                    if (TestBackgroundResult() != 15 || Volatile.Read(ref App.BackgroundEvents) != 7)
+                        throw new Exception($"Background callbacks: {TestBackgroundResult()}, {App.BackgroundEvents}");
+                    Console.WriteLine("UIKit background callbacks PASS");
                     using var label = new UILabel { LineBreakMode = NSLineBreakMode.NSLineBreakByTruncatingMiddle };
                     if (label.LineBreakMode != NSLineBreakMode.NSLineBreakByTruncatingMiddle ||
                         (long)WKNavigationType.Other != -1 || (ulong)UIInterfaceOrientationMask.All != 30 ||

@@ -38,6 +38,15 @@ public abstract class UIApplicationDelegate
     public virtual void DidDecodeRestorableState(UIApplication application, NSCoder coder) { }
     public virtual UIViewController? ViewControllerForRestoration(UIApplication application,
         string[] identifierPath, NSCoder coder) => null;
+    public virtual void DidRegisterForRemoteNotifications(UIApplication application, NSData deviceToken) { }
+    public virtual void DidFailToRegisterForRemoteNotifications(UIApplication application, NSError error) { }
+    public virtual Task<UIBackgroundFetchResult> DidReceiveRemoteNotificationAsync(UIApplication application,
+        NSDictionary userInfo) => Task.FromResult(UIBackgroundFetchResult.NoData);
+    public virtual Task HandleEventsForBackgroundURLSessionAsync(UIApplication application,
+        string identifier) => Task.CompletedTask;
+    public virtual Task<NSDictionary?> HandleWatchKitExtensionRequestAsync(UIApplication application,
+        NSDictionary? userInfo) => Task.FromResult<NSDictionary?>(null);
+    public virtual NSObject? HandlerForIntent(UIApplication application, Intents.INIntent intent) => null;
     public virtual void DidReceiveMemoryWarning(UIApplication application) { }
     public virtual void ProtectedDataDidBecomeAvailable(UIApplication application) { }
     public virtual void ProtectedDataWillBecomeUnavailable(UIApplication application) { }
@@ -124,6 +133,7 @@ public partial class UIApplication
         WillLaunch, MemoryWarning, ProtectedAvailable, ProtectedUnavailable, TimeChange, DiscardSessions,
         LegacyLaunch, ConfigureScene, AllowExtension, LocalizeCommands, RequestHealth,
         ShouldSave, ShouldRestore, EncodeState, DecodeState, RestoreController,
+        Registered, RegistrationFailed, RemoteNotification, BackgroundURLSession, WatchRequest, Intent,
         Geometry, Orientations, ControlStyle, AcceptShare, Shortcut
     }
     private static readonly Dictionary<nint, (UIWindowScene Scene, UIWindowSceneDelegate Delegate)> Scenes = new();
@@ -232,6 +242,34 @@ public partial class UIApplication
                         var path = ReadArray(NARetain(args[0]), ReadArrayString);
                         var controller = application!.ViewControllerForRestoration(app, path ?? [], new NSCoder(NARetain(args[1])));
                         if (controller != null) args[2] = RetainHandle(controller.NativeHandle);
+                        break;
+                    }
+                    case Transition.Registered:
+                        application!.DidRegisterForRemoteNotifications(app, new NSData(NARetain(context)));
+                        break;
+                    case Transition.RegistrationFailed:
+                        application!.DidFailToRegisterForRemoteNotifications(app, new NSError(NARetain(context)));
+                        break;
+                    case Transition.RemoteNotification:
+                    case Transition.BackgroundURLSession:
+                    case Transition.WatchRequest:
+                    {
+                        // The two slots only live until this callback returns. Copy all inputs before awaiting.
+                        var args = (nint*)context;
+                        var reply = new ObjCHandle(NARetain(args[1]));
+                        if (change == Transition.BackgroundURLSession)
+                            _ = DispatchSession(app, Marshal.PtrToStringUTF8(args[0])!, reply);
+                        else if (change == Transition.WatchRequest)
+                            _ = DispatchWatch(app, args[0] == 0 ? null : new NSDictionary(NARetain(args[0])), reply);
+                        else
+                            _ = DispatchNotification(app, new NSDictionary(NARetain(args[0])), reply);
+                        break;
+                    }
+                    case Transition.Intent:
+                    {
+                        var args = (nint*)context;
+                        var handler = application!.HandlerForIntent(app, new Intents.INIntent(NARetain(args[0])));
+                        if (handler != null) args[1] = RetainHandle(handler.NativeHandle);
                         break;
                     }
                     case Transition.MemoryWarning: application!.DidReceiveMemoryWarning(app); break;

@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <Intents/Intents.h>
 #import "VisionAvailability.h"
 
 typedef NS_ENUM(int, VisionTransition) {
@@ -33,6 +34,12 @@ typedef NS_ENUM(int, VisionTransition) {
     VTEncodeState,
     VTDecodeState,
     VTRestoreController,
+    VTRegistered,
+    VTRegistrationFailed,
+    VTRemoteNotification,
+    VTBackgroundURLSession,
+    VTWatchRequest,
+    VTIntent,
     VTGeometry,
     VTOrientations,
     VTControlStyle,
@@ -115,6 +122,42 @@ static Lifecycle deliver;
     void *args[] = { (__bridge void *)path, (__bridge void *)coder, NULL };
     deliver(VTRestoreController, (__bridge void *)app, args);
     return CFBridgingRelease(args[2]);
+}
+
+- (void)application:(UIApplication *)app didRegisterForRemoteNotificationsWithDeviceToken:(NSData *)token
+{
+    deliver(VTRegistered, (__bridge void *)app, (__bridge void *)token);
+}
+- (void)application:(UIApplication *)app didFailToRegisterForRemoteNotificationsWithError:(NSError *)error
+{
+    deliver(VTRegistrationFailed, (__bridge void *)app, (__bridge void *)error);
+}
+- (void)application:(UIApplication *)app didReceiveRemoteNotification:(NSDictionary *)info
+    fetchCompletionHandler:(void (^)(UIBackgroundFetchResult))reply
+{
+    __attribute__((objc_precise_lifetime)) id block = [reply copy];
+    void *args[] = { (__bridge void *)info, (__bridge void *)block };
+    if (!deliver(VTRemoteNotification, (__bridge void *)app, args)) reply(UIBackgroundFetchResultFailed);
+}
+- (void)application:(UIApplication *)app handleEventsForBackgroundURLSession:(NSString *)identifier
+    completionHandler:(void (^)(void))reply
+{
+    __attribute__((objc_precise_lifetime)) id block = [reply copy];
+    void *args[] = { (void *)identifier.UTF8String, (__bridge void *)block };
+    if (!deliver(VTBackgroundURLSession, (__bridge void *)app, args)) reply();
+}
+- (void)application:(UIApplication *)app handleWatchKitExtensionRequest:(NSDictionary *)info
+    reply:(void (^)(NSDictionary *))reply
+{
+    __attribute__((objc_precise_lifetime)) id block = [reply copy];
+    void *args[] = { (__bridge void *)info, (__bridge void *)block };
+    if (!deliver(VTWatchRequest, (__bridge void *)app, args)) reply(nil);
+}
+- (id)application:(UIApplication *)app handlerForIntent:(INIntent *)intent
+{
+    void *args[] = { (__bridge void *)intent, NULL };
+    deliver(VTIntent, (__bridge void *)app, args);
+    return CFBridgingRelease(args[1]);
 }
 
 - (void)applicationWillTerminate:(UIApplication *)application
@@ -240,6 +283,21 @@ const void *NADelegateWindow(UIWindowScene *scene)
 void NASetDelegateWindow(UIWindowScene *scene, UIWindow *window)
 {
     ((VisionSceneDelegate *)scene.delegate).window = window;
+}
+
+void NACompleteFetch(void (^reply)(UIBackgroundFetchResult), UIBackgroundFetchResult result)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{ reply(result); });
+}
+
+void NACompleteSession(void (^reply)(void))
+{
+    dispatch_async(dispatch_get_main_queue(), reply);
+}
+
+void NACompleteWatch(void (^reply)(NSDictionary *), NSDictionary *result)
+{
+    dispatch_async(dispatch_get_main_queue(), ^{ reply(result); });
 }
 
 void NACompleteShortcut(void (^reply)(BOOL), int handled)
