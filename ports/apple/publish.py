@@ -27,7 +27,7 @@ def verify(path, target):
         raise ValueError(f'Incorrect platform for {path}: {info}')
 
 
-def build(assembly, rid, output, sources, frameworks, libraries, imports, minimum=MINIMUM):
+def build(assembly, rid, output, sources, frameworks, libraries, imports, minimum=MINIMUM, exports=()):
     target, arch = rid.split('-')
     sdk, triple = TARGETS[rid]
     triple = triple.replace('xros' + MINIMUM, 'xros' + minimum)
@@ -63,6 +63,13 @@ def build(assembly, rid, output, sources, frameworks, libraries, imports, minimu
             '--feature:System.Threading.Thread.EnableAutoreleasePool=true',
             '--feature:System.Net.Http.SocketsHttpHandler.Http3Support=false',
             '--feature:System.Net.Quic.IsSupported=false']
+    for name in dict.fromkeys(exports):
+        if not re.fullmatch(r'[^,\\/\x00-\x1f]+', name):
+            raise ValueError(f'Invalid unmanaged entry point assembly name: {name!r}')
+        if name != assembly.stem and name + '.dll' not in references:
+            raise ValueError(f'Unknown unmanaged entry point assembly: {name}')
+        if name != 'System.Private.CoreLib':
+            args.append('--generateunmanagedentrypoints:' + name + ',HIDDEN')
     args += ['-r:' + str(p) for p in references.values()]
     args += ['--initassembly:System.Private.' + name for name in INITIALIZERS]
     args += ['--directpinvoke:' + name for name in LIBRARIES + ['__Internal'] + imports]

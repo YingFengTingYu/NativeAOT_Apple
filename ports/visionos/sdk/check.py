@@ -64,6 +64,9 @@ def check_publish(folder, device):
 </Project>''')
     (library / 'Probe.cs').write_text('''public static class Probe
 {
+    [System.Runtime.InteropServices.UnmanagedCallersOnly(EntryPoint = "TestPlatformCallback")]
+    static int Callback(int value) => checked(value * 2);
+
     public static bool IsSimulator => VisionOS.Platform.IsSimulator;
 }
 ''')
@@ -75,14 +78,22 @@ if (string.IsNullOrEmpty(process.OperatingSystemVersionString))
 using var angle = SwiftBindings.SwiftUI.Angle.CreateDegrees(90);
 if (System.Math.Abs(angle.Radians - System.Math.PI / 2) > 1e-10)
     throw new System.Exception("Implicit Swift bindings failed");
+[System.Runtime.InteropServices.DllImport("__Internal")]
+static extern int TestCallManaged(int value);
+if (TestCallManaged(21) != 42) throw new System.Exception("Missing static callback");
 System.Console.WriteLine("Managed app on simulator: " + Probe.IsSimulator);
 """)
     app.write_text(app.read_text().replace('</Project>', """  <ItemGroup>
     <ProjectReference Include="../PlatformLib/PlatformLib.csproj" />
+    <VisionOSUnmanagedEntryPointAssembly Include="PlatformLib" />
+    <VisionOSNativeSource Include="Callback.m" />
     <BundleResource Include="message.txt" LogicalName="Assets/sub dir/message.txt" />
     <Content Include="data.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>"""))
+    (app.parent / 'Callback.m').write_text('''extern int TestPlatformCallback(int);
+int TestCallManaged(int value) { return TestPlatformCallback(value); }
+''')
     (app.parent / 'message.txt').write_text("你好")
     (app.parent / 'data.txt').write_text('Resource')
     (app.parent / 'Info.plist').write_bytes(plistlib.dumps({'CustomKey': 'Sample'}))
@@ -104,7 +115,7 @@ System.Console.WriteLine("Managed app on simulator: " + Probe.IsSimulator);
                                              stderr=subprocess.STDOUT, timeout=60, text=True)
             if 'Managed app on simulator: True' not in result:
                 raise RuntimeError(result)
-    print('PASS project reference, standalone publish, Mach-O targets, resources, Info.plist and signing')
+    print('PASS project reference, unmanaged callback, standalone publish, Mach-O targets, resources, Info.plist and signing')
 
 
 if __name__ == '__main__':

@@ -28,6 +28,10 @@ dotnet run --project HelloVision -c Release
 
 [模板示例](../Sample/Program.cs) 使用 C# 创建 UIKit 窗口、设置最小窗口尺寸、读取资源、响应滑块和按钮。UI 操作在主线程执行，后台任务可使用 `await MainThread.InvokeAsync(...)`。`UIControl.AddAction` 返回的订阅可在主线程释放。`WillConnect` 接收启动选项，`OpenURLContexts` 接收运行期间打开的 URL。自定义 scheme 需在 `Info.plist` 的 `CFBundleURLTypes` 声明。
 
+## NativeAOT 静态回调
+
+当原生源码需要调用托管程序集中的 `[UnmanagedCallersOnly(EntryPoint = "...")]` 时，在应用项目的 `ItemGroup` 内加入 `<VisionOSUnmanagedEntryPointAssembly Include="PlatformLib" />`。填写已引用程序集的简单名称，应用自身可填 `$(AssemblyName)`。这些入口可供应用内的原生代码在静态链接时引用，符号可见性为隐藏。工作负载的 [双目标发布测试](check.py) 验证了原生源码调用独立类库中未从 C# 调用的入口。
+
 ## SwiftUI 窗口与沉浸式空间
 
 ```sh

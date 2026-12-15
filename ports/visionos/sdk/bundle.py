@@ -14,7 +14,7 @@ TOOLS = Path(__file__).resolve().parent
 
 def inputs(path):
     options = {}
-    lists = {key: [] for key in ('Resource', 'Source', 'Framework', 'Library', 'PInvoke')}
+    lists = {key: [] for key in ('Resource', 'Source', 'Framework', 'Library', 'PInvoke', 'ExportAssembly')}
     for line in path.read_text(encoding='utf-8-sig').splitlines():
         key, value = line.split('=', 1)
         if key in lists:
@@ -102,7 +102,7 @@ def publish(options):
         sources = [*sorted((TOOLS / 'native').glob('*.m')), *options['Source']]
         build(assembly, rid, temp / name, sources, options['Framework'],
               [*options['Library'], TOOLS / 'runtime' / rid / 'libSwiftBindings.a'],
-              options['PInvoke'], minimum=options['Minimum'])
+              options['PInvoke'], minimum=options['Minimum'], exports=options['ExportAssembly'])
         shutil.move(temp / name, bundle / name)
         shutil.copytree(TOOLS / 'notices', bundle / 'licenses/dotnet')
         resources(options, bundle)
