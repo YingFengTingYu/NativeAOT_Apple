@@ -18,6 +18,11 @@ def pack(feed, work, package, version, kind, files):
                        'description': 'NativeAOT visionOS ' + kind, 'readme': 'README.md'}.items():
         ET.SubElement(metadata, key).text = value
     ET.SubElement(ET.SubElement(metadata, 'packageTypes'), 'packageType', name=kind)
+    frameworks = {path.split('/')[1] for path in files if path.startswith('lib/')}
+    if frameworks:
+        dependencies = ET.SubElement(metadata, 'dependencies')
+        for framework in sorted(frameworks):
+            ET.SubElement(dependencies, 'group', targetFramework=framework)
     items = ET.SubElement(spec, 'files')
     files['README.md'] = HERE / 'README.md'
     for target, source in sorted(files.items()):
@@ -52,6 +57,8 @@ def build(feed, work):
     pack(feed, work, template, version, 'Template', tree(stage / 'templates', 'content/'))
     pack(feed, work, f'{identifier}.Manifest-{band}', version, 'DotnetPlatform', tree(manifest.parent, 'data/'))
     shutil.copytree(stage / 'manifests', feed / 'sdk-manifests')
+    for script in ('bootstrap.py', 'activate.sh'):
+        shutil.copy2(HERE / script, feed)
     (feed / '.nativeaot-visionos-feed').touch()
 
 
