@@ -113,6 +113,19 @@ def install(root):
         shutil.copy2(path, template)
     project = (sample / 'VisionSample.csproj').read_text()
     (template / 'VisionSample.csproj').write_text(project.replace('$(VisionOSTargetFramework)', FRAMEWORK + '-visionos'))
+    scenes = root / 'templates/visionos-swiftui'
+    (scenes / '.template.config').mkdir(parents=True)
+    settings = json.loads((HERE / 'template.json').read_text())
+    settings.update(identity='NativeAOT.Apple.visionOS.SwiftUI', name='visionOS SwiftUI immersive app (NativeAOT)',
+                    shortName='visionos-swiftui', sourceName='SwiftScenes',
+                    classifications=['Apple', 'visionOS', 'SwiftUI', 'RealityKit'])
+    settings.pop('symbols')
+    write_json(scenes / '.template.config/template.json', settings)
+    sample = HERE.parent / 'SwiftScenes'
+    for path in ('Program.cs', 'Scenes.swift'):
+        shutil.copy2(sample / path, scenes)
+    project = (sample / 'SwiftScenes.csproj').read_text()
+    (scenes / 'SwiftScenes.csproj').write_text(project.replace('$(NativeAOTVisionOSTargetFramework)', FRAMEWORK + '-visionos'))
     shutil.copy2(HERE / 'activate.sh', root)
     return pack
 

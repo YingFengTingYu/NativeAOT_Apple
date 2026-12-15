@@ -55,6 +55,10 @@ def check(feed, folder, device):
     run('dotnet', 'workload', 'restore', project, *source)
     installed(True)
     run('dotnet', 'build', project)
+    run('dotnet', 'new', 'visionos-swiftui', '-n', 'SpatialProbe')
+    if (folder / 'SpatialProbe/Checks.cs.in').exists() or '--check' in (folder / 'SpatialProbe/Program.cs').read_text():
+        raise RuntimeError('Probe logic leaked into the SwiftUI app template.')
+    run('dotnet', 'build', 'SpatialProbe/SpatialProbe.csproj', '-c', 'Release')
     print('PASS workload install, template discovery, uninstall, missing workload and restore')
     print(run(sys.executable, HERE / 'check.py', '--sdk', cli, '--publish',
               *(['--device', device] if device else [])))

@@ -28,6 +28,33 @@ dotnet run --project HelloVision -c Release
 
 [模板示例](../Sample/Program.cs) 使用 C# 创建 UIKit 窗口、设置最小窗口尺寸、读取资源、响应滑块和按钮。UI 操作在主线程执行，后台任务可使用 `await MainThread.InvokeAsync(...)`。`UIControl.AddAction` 返回的订阅可在主线程释放。`WillConnect` 接收启动选项，`OpenURLContexts` 接收运行期间打开的 URL。自定义 scheme 需在 `Info.plist` 的 `CFBundleURLTypes` 声明。
 
+## SwiftUI 窗口与沉浸式空间
+
+```sh
+dotnet new visionos-swiftui -n MySpace
+dotnet run --project MySpace -c Release
+```
+
+在主窗口选择“打开空间”显示球体，选择“关闭空间”返回。这个模板将 `VisionOSAppHost` 设为 `SwiftUI`，交由 SwiftUI 建立场景。默认的 `visionos` 模板仍使用 UIKit。自定义 `Info.plist` 时，请勿用 UIKit 场景代理覆盖 SwiftUI 的场景清单。
+
+[示例入口](../SwiftScenes/Program.cs)在主线程调用 `VisionApplication.Main`。应用可注册一个命名窗口组和一个可选的命名沉浸式空间。只需要普通窗口时可仅传入一个 `SwiftBindings.SwiftUI.View`。应用也可用内置的 `Text` 或 `RealityView` 作为根视图。
+
+- `ScenePhaseChanged` 通知每个根视图的活跃、非活跃和后台状态。同一应用有多个场景时可能收到多次通知。当前接口不区分每个场景实例。
+- `OpenWindowAsync`、`DismissWindowAsync`、`OpenImmersiveSpaceAsync`、`DismissImmersiveSpaceAsync` 使用活动场景的环境。打开空间后应处理 `Opened`、`UserCancelled` 和 `Error` 三种结果。窗口动作完成仅表示请求已发出。
+- C# 可以在 `RealityView` 的创建和更新回调内操作 `RealityViewContent`。回调是同步的，返回后临时内容对象即失效。`GetEntities()` 和 `Entity.GetChildren()` 返回独立的实体快照，调用方应释放各包装对象。`ModelEntity.AsEntity()` 可用于层级和变换操作。`System.Numerics.Matrix4x4` 的行映射到 Swift 矩阵的列。
+- 在 UIKit 应用中，`UIWindowSceneDelegate.RestoreInteractionState` 可能收到空活动。可覆盖 `StateRestorationActivity` 返回用于恢复的 `NSUserActivity`，或在没有状态时返回空值。
+
+## ARKit 会话
+
+使用 `SwiftBindings.ARKit` 中的 `ARKitSession` 和 `WorldTrackingProvider`。下例只查询授权状态。其他追踪能力可能需要权限说明、授权或特定硬件。
+
+```csharp
+using var session = ARKitSession.Create();
+var states = await session.QueryAuthorizationAsync(ARKitSession.AuthorizationType.WorldSensing);
+```
+
+明确需要请求权限时再调用 `RequestAuthorizationAsync`。`IsAuthorizationAvailable` 判断该系统能否表示指定的授权类型。运行会话前还应检查对应提供程序的 `IsSupported`。用 `await session.RunAsync(world)` 启动已创建的跟踪提供程序，结束时调用 `session.Stop()`。模拟器测试会验证会话状态、权限查询和数据转换。真实传感器数据与交互授权仍需设备验证。
+
 ## 用本地 NuGet 源安装工作负载
 
 已安装者可以跳过本节。使用解压后的工作负载目录或从源代码生成的 `artifacts/visionos-feed`。需要与构建工具链匹配的 Apple Silicon .NET SDK、Xcode（包含真机和模拟器 SDK）和 Python 3.9+。以下操作可在普通用户权限下完成。
@@ -177,8 +204,8 @@ using var controller = view.CreateHostingController();
 - 输出在各 RID 的 `obj/.../visionos-swift/` 目录中。`SwiftBindings.g.cs` 给出实际的 C# 方法名。`swift-bound.json` 记录已提取符号的处理结果和跳过原因。私有或平台不可用的声明可能已被 Swift 工具过滤。
 - 简单数值函数会核对真实导出符号并直接使用 `CallConvSwift`。字符串按长度传递 UTF-8，支持内嵌零字节。框架内部可能对字符串另有限制，例如实测 RealityKit 的实体名会在零字节处截断。
 - 类和结构体由 Swift 保存。用 `using` 管理 C# 包装对象，按需读取和设置属性。支持可空字符串和同模块可空对象。同步 `@MainActor` 调用和视图托管须在主线程执行，可用 `UIKit.MainThread.InvokeAsync`。创建托管控制器时会传入视图的当前值。
-- 常规 `throws` 转为 `InvalidOperationException`。带标量或字符串参数的顶层函数和静态方法可以将 `async`、`async throws` 映射为 `Task` 或 `Task<T>`，返回值限标量、字符串或无返回值。尚未映射取消、类型化错误和异步实例方法。
-- 泛型、任意协议存在类型、闭包、集合和不透明返回值仍有限制。可在 Swift 内部实现复杂逻辑，公开一个支持的签名。识别到具体的 `SwiftUI.View` 后，生成器会在 Swift 侧实例化 `UIHostingController`，视图的 `body` 保留在 Swift 中。尚未实现完整 SwiftUI 应用生命周期和沉浸式空间宿主。
+- 常规 `throws` 转为 `InvalidOperationException`。带标量、字符串、UUID 或同模块非空对象参数的顶层函数、静态方法和非修改型实例方法可以将 `async`、`async throws` 映射为 `Task` 或 `Task<T>`，返回值限标量、字符串或无返回值。尚未映射取消和类型化错误。
+- 泛型、任意协议存在类型、闭包、集合和不透明返回值仍有限制。可在 Swift 内部实现复杂逻辑，公开一个支持的签名。识别到具体的 `SwiftUI.View` 后，生成器会在 Swift 侧实例化 `UIHostingController`，视图的 `body` 保留在 Swift 中。当前已接入基础 SwiftUI 应用和沉浸式宿主，复杂场景组合仍有限制。
 
 ### 验证与扩展
 
@@ -186,7 +213,9 @@ using var controller = view.CreateHostingController();
 
 ```sh
 python3 ports/visionos/sdk/check-swift-bindings.py --device "$VISION_SIM"
-python3 ports/visionos/swift/symbols.py ARKit RealityFoundation SwiftUICore Spatial --output artifacts/swift-index
+python3 ports/visionos/sdk/check-scenes.py --device "$VISION_SIM"
+python3 ports/visionos/swift/coverage.py
+python3 ports/visionos/swift/symbols.py ARKit RealityFoundation RealityKit SwiftUICore SwiftUI Spatial --output artifacts/swift-index
 ```
 
 [生成器](../swift/generate.py)使用 Xcode 公开符号图和最低部署版本。扩展平台清单时，按模块、类型和精确的 Swift 参数标签选取成员。重新构建工作负载会检查真机和模拟器的 C# 导入是否一致。平台绑定报告随工作负载放在 `tools/runtime/<rid>/swift-bound.json`。应用代码还可以参考下面的底层接口。
@@ -215,4 +244,4 @@ python3 ports/visionos/sdk/check-swift.py --device "$VISION_SIM"
 python3 ports/visionos/bindings/coverage.py --baseline /path/to/previous/bound.json
 ```
 
-报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation、UIKit、QuartzCore 和 WebKit 中可用的 Objective-C 方法和属性，并按类是否已纳入清单列出未生成的成员。手写绑定、无参默认构造函数、Swift 声明和其他框架不在生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。Swift 框架由独立清单和生成器管理。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。
+报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation、UIKit、QuartzCore 和 WebKit 中可用的 Objective-C 方法和属性，并按类是否已纳入清单列出未生成的成员。手写绑定、无参默认构造函数、Swift 声明和其他框架不在生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。另有 `lifecycle.json` 记录 UIKit 代理方法的路由情况。Swift 框架由独立清单和生成器管理，详见[逐符号覆盖率检查](../swift/README.md)。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。

@@ -43,6 +43,7 @@ def probe(device, identifier, folder, window_only):
 def check(folder, device):
     source = folder / 'SwiftScenes'
     shutil.copytree(HERE.parent / 'SwiftScenes', source, ignore=shutil.ignore_patterns('bin', 'obj'))
+    shutil.copy2(source / 'Checks.cs.in', source / 'Program.cs')
     identifier = 'org.nativeaot.scenes.' + uuid.uuid4().hex
     for rid in TARGETS:
         output = folder / rid
