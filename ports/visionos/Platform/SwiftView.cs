@@ -15,5 +15,9 @@ public abstract class View : IDisposable
     /// <summary>Returns one retained UIHostingController, transferred to UIKit's managed wrapper.</summary>
     protected abstract nint CreateRetainedController();
 
+    /// <summary>Transfers an initialized SwiftUI.AnyView to the platform application host.</summary>
+    protected virtual nint ExportView() => throw new NotSupportedException("Regenerate the SwiftUI binding with this SDK.");
+    internal nint Export() => ExportView();
+
     public abstract void Dispose();
 }

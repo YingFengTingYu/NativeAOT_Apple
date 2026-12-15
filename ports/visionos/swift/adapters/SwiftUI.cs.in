@@ -1,0 +1,79 @@
+namespace SwiftBindings.SwiftUI
+{
+    public enum ScenePhase : byte { Unknown, Active, Inactive, Background }
+    public enum OpenImmersiveSpaceResult : byte { Opened = 1, UserCancelled, Error }
+
+    public static class VisionApplication
+    {
+        private static bool started;
+        public static event Action<ScenePhase>? ScenePhaseChanged;
+
+        [DllImport("__Internal", EntryPoint = "@vsbregisterview@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Register(nint view, [In] byte[] name, nint size, byte space);
+
+        [DllImport("__Internal", EntryPoint = "@vsbrunapplication@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe void Run(delegate* unmanaged<byte, void> phaseChanged);
+
+        [DllImport("__Internal", EntryPoint = "@vsbsceneaction@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe void Send(byte action, nint context, delegate* unmanaged<nint, byte, void> done);
+
+        [UnmanagedCallersOnly]
+        private static void OnPhaseChanged(byte phase)
+        {
+            try { ScenePhaseChanged?.Invoke((ScenePhase)phase); }
+            catch (Exception ex) { Console.Error.WriteLine(ex); }
+        }
+
+        public static unsafe int Main(View window, View? immersiveSpace = null,
+                                      string windowId = "main", string immersiveSpaceId = "space")
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(window);
+            ArgumentException.ThrowIfNullOrWhiteSpace(windowId);
+            if (started) throw new InvalidOperationException("The SwiftUI application is already running.");
+            if (immersiveSpace != null)
+            {
+                ArgumentException.ThrowIfNullOrWhiteSpace(immersiveSpaceId);
+                if (windowId == immersiveSpaceId) throw new ArgumentException("Scene IDs must be distinct.");
+            }
+            var name = Encoding.UTF8.GetBytes(windowId);
+            Register(window.Export(), name, name.Length, 0);
+            if (immersiveSpace != null)
+            {
+                name = Encoding.UTF8.GetBytes(immersiveSpaceId);
+                Register(immersiveSpace.Export(), name, name.Length, 1);
+            }
+            started = true;
+            Run(&OnPhaseChanged);
+            return 0;
+        }
+
+        [UnmanagedCallersOnly]
+        private static void Completed(nint context, byte result)
+        {
+            var handle = GCHandle.FromIntPtr(context);
+            var source = (TaskCompletionSource<OpenImmersiveSpaceResult>)handle.Target!;
+            handle.Free();
+            if (result == 0) source.TrySetException(new InvalidOperationException("No active scene or registered space."));
+            else source.TrySetResult((OpenImmersiveSpaceResult)result);
+        }
+
+        private static unsafe Task<OpenImmersiveSpaceResult> Perform(byte action)
+        {
+            if (!started) throw new InvalidOperationException("Call VisionApplication.Main first.");
+            var source = new TaskCompletionSource<OpenImmersiveSpaceResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handle = GCHandle.Alloc(source);
+            try { Send(action, GCHandle.ToIntPtr(handle), &Completed); }
+            catch { handle.Free(); throw; }
+            return source.Task;
+        }
+
+        public static Task OpenWindowAsync() => Perform(0);
+        public static Task DismissWindowAsync() => Perform(1);
+        public static Task<OpenImmersiveSpaceResult> OpenImmersiveSpaceAsync() => Perform(2);
+        public static Task DismissImmersiveSpaceAsync() => Perform(3);
+    }
+}

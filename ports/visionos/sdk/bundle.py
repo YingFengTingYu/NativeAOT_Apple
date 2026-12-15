@@ -45,6 +45,11 @@ def metadata(options, name, device):
         'MinimumOSVersion': options['Minimum'],
         'UIDeviceFamily': [7],
     })
+    if options.get('AppHost') == 'SwiftUI':
+        info.setdefault('UIApplicationSceneManifest', {'UIApplicationSupportsMultipleScenes': True})
+        return info
+    if options.get('AppHost', 'UIKit') != 'UIKit':
+        raise ValueError('VisionOSAppHost must be UIKit or SwiftUI.')
     info.setdefault('UIApplicationSceneManifest', {
         'UIApplicationSupportsMultipleScenes': False,
         'UISceneConfigurations': {'UIWindowSceneSessionRoleApplication': [

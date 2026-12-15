@@ -13,7 +13,8 @@ def append(emitter, name, rows, mapping):
     source = (HERE / (name + '.swift')).read_text()
     managed = (HERE / (name + '.cs.in')).read_text()
     for selector, method in mapping.items():
-        matches = by_name.get(selector, [])
+        selector, _, signature = selector.partition('|')
+        matches = [r for r in by_name.get(selector, []) if signature in r['declaration']]
         if len(matches) != 1:
             raise ValueError(f'Expected one public {name}.{selector}, got {len(matches)}')
         row = matches[0]

@@ -61,6 +61,7 @@ def check(feed, folder, device):
     print(run(sys.executable, HERE / 'check-swift-bindings.py', *(['--device', device] if device else [])))
     if device:
         print(run(sys.executable, HERE / 'check-ui.py', device, '--sdk', cli, '--run'))
+    print(run(sys.executable, HERE / 'check-scenes.py', *(['--device', device] if device else [])))
 
 
 if __name__ == '__main__':

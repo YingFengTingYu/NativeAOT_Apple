@@ -163,7 +163,20 @@ class Emitter:
     let view = vsbBorrow(me, {module}.{owner}.self).value
     return Unmanaged.passRetained(UIHostingController(rootView: view)).toOpaque()
 }}''')
-        self.managed.append(f'''    [DllImport("__Internal", EntryPoint = "@{symbol}@")]
+        # AnyView is a Swift value type. Transfer an initialized, typed allocation to the
+        # platform bridge. The two modules have distinct private VSBStorage definitions.
+        export = 'vsb' + sha256(f'view:{module}.{owner}'.encode()).hexdigest()[:16]
+        self.swift.append(f'''@MainActor public func {export}(_ me: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {{
+    let result = UnsafeMutablePointer<SwiftUI.AnyView>.allocate(capacity: 1)
+    result.initialize(to: SwiftUI.AnyView(vsbBorrow(me, {module}.{owner}.self).value))
+    return UnsafeMutableRawPointer(result)
+}}''')
+        self.managed.append(f'''    [DllImport("__Internal", EntryPoint = "@{export}@")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    private static extern nint {export}(SwiftHandle me);
+    protected override nint ExportView() => {export}(Handle);
+
+    [DllImport("__Internal", EntryPoint = "@{symbol}@")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
     private static extern nint {symbol}(SwiftHandle me);
     protected override nint CreateRetainedController() => {symbol}(Handle);''')
