@@ -18,7 +18,7 @@ from publish import run, verify
 def probe(device, identifier, folder, window_only):
     options = ['--window-only'] if window_only else []
     markers = ['SwiftUI scene Active', 'SwiftUI window PASS'] if window_only else [
-        'SwiftUI scene Active', 'SwiftUI space Opened', 'RealityView content PASS', 'SwiftUI immersion PASS']
+        'SwiftUI scene Active', 'SwiftUI space Opened', 'RealityView content PASS', 'RealityView update PASS', 'SwiftUI immersion PASS']
     log = folder / 'scene.log'
     with log.open('w') as stream, subprocess.Popen(
             ['xcrun', 'simctl', 'launch', '--console', device, identifier, '--check', *options],

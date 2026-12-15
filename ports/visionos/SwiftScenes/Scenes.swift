@@ -1,5 +1,3 @@
-import Foundation
-import RealityKit
 import SwiftUI
 
 public struct ControlPanel: View {
@@ -18,19 +16,5 @@ public struct ControlPanel: View {
             }
         }
         .padding(40)
-    }
-}
-
-public struct Gallery: View {
-    public init() {}
-
-    public var body: some View {
-        RealityView { content in
-            let sphere = ModelEntity(mesh: .generateSphere(radius: 0.12),
-                                     materials: [SimpleMaterial(color: .systemMint, isMetallic: false)])
-            sphere.position = [-0.5, 1.4, -1.4]
-            content.add(sphere)
-            NSLog("RealityView content PASS")
-        }
     }
 }

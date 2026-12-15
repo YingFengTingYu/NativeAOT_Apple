@@ -76,6 +76,8 @@ sealed partial class Window
         parent.AddChild(child, false);
         using var owner = child.Parent;
         using var found = parent.FindEntity(child.Name);
+        using var listed = parent.GetChildren().Single();
+        if (listed.Id != child.Id) throw new Exception("RealityKit child enumeration failed");
         if (owner?.Id != parent.Id || found?.Id != child.Id)
             throw new Exception("RealityKit parent/child identity failed");
         var p = new Vector3(3, 4, 5);

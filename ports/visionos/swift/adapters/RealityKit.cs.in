@@ -1,0 +1,181 @@
+namespace SwiftBindings.RealityKit
+{
+    public sealed class RealityView : global::SwiftBindings.SwiftUI.View
+    {
+        private readonly SwiftHandle handle;
+        private sealed record Callbacks(Action<RealityViewContent> Make, Action<RealityViewContent>? Update);
+
+        [DllImport("__Internal", EntryPoint = "@vsbrealityview@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint New(nint context, delegate* unmanaged<nint, byte, nint, void> callback);
+
+        [DllImport("__Internal", EntryPoint = "@vsbrealityhost@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Host(SwiftHandle value);
+
+        [DllImport("__Internal", EntryPoint = "@vsbrealityexport@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint ExportValue(SwiftHandle value);
+
+        [UnmanagedCallersOnly]
+        private static void Invoke(nint context, byte operation, nint retained)
+        {
+            var token = GCHandle.FromIntPtr(context);
+            if (operation == 2) { token.Free(); return; }
+            try
+            {
+                var callbacks = (Callbacks)token.Target!;
+                using var content = new RealityViewContent(retained);
+                (operation == 0 ? callbacks.Make : callbacks.Update)?.Invoke(content);
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); }
+        }
+
+        public unsafe RealityView(Action<RealityViewContent> make, Action<RealityViewContent>? update = null)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(make);
+            var token = GCHandle.Alloc(new Callbacks(make, update));
+            try { handle = new SwiftHandle(New(GCHandle.ToIntPtr(token), &Invoke)); }
+            catch { token.Free(); throw; }
+        }
+
+        protected override nint CreateRetainedController() => Host(handle);
+        protected override nint ExportView() => ExportValue(handle);
+        public override void Dispose() => handle.Dispose();
+    }
+
+    /// <summary>Valid only during the synchronous make or update callback.</summary>
+    public sealed class RealityViewContent : IDisposable
+    {
+        private readonly SwiftHandle handle;
+        internal RealityViewContent(nint retained) => handle = new SwiftHandle(retained);
+        public void Dispose() => handle.Dispose();
+
+        [DllImport("__Internal", EntryPoint = "@vsbcontentedit@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Edit(SwiftHandle content, SwiftHandle entity, byte add);
+
+        private void Change(Entity entity, byte add)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(entity);
+            Edit(handle, entity.Handle, add);
+        }
+
+        public void Add(Entity entity) => Change(entity, 1);
+        public void Remove(Entity entity) => Change(entity, 0);
+        public Entity[] GetEntities() => Entity.Snapshot(handle, 0);
+    }
+
+    public sealed partial class Entity
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbentitylist@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint List(SwiftHandle source, byte children, out nint count);
+
+        [DllImport("__Internal", EntryPoint = "@vsbentityat@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint At(SwiftHandle snapshot, nint index);
+
+        internal static Entity[] Snapshot(SwiftHandle owner, byte children)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            using var list = new SwiftHandle(List(owner, children, out var count));
+            var result = new Entity[checked((int)count)];
+            for (int i = 0; i < result.Length; i++) result[i] = new Entity(At(list, i));
+            return result;
+        }
+
+        public Entity[] GetChildren() => Snapshot(Handle, 1);
+    }
+
+    public interface IMaterial : IDisposable
+    {
+        internal SwiftHandle MaterialHandle { get; }
+    }
+
+    public sealed partial class SimpleMaterial : IMaterial
+    {
+        SwiftHandle IMaterial.MaterialHandle => Handle;
+
+        [DllImport("__Internal", EntryPoint = "@vsbsimplematerial@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint FromColor(global::Foundation.ObjCHandle color, float roughness, byte metallic);
+
+        public static SimpleMaterial Create(global::UIKit.UIColor color, float roughness = 0, bool isMetallic = false)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(color);
+            return new SimpleMaterial(FromColor(color.NativeHandle, roughness, isMetallic ? (byte)1 : (byte)0));
+        }
+    }
+
+    public sealed partial class UnlitMaterial : IMaterial
+    {
+        SwiftHandle IMaterial.MaterialHandle => Handle;
+
+        [DllImport("__Internal", EntryPoint = "@vsbunlitmaterial@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint FromColor(global::Foundation.ObjCHandle color);
+
+        public static UnlitMaterial Create(global::UIKit.UIColor color)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(color);
+            return new UnlitMaterial(FromColor(color.NativeHandle));
+        }
+    }
+
+    public sealed partial class ModelEntity
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbmaterials@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Materials();
+
+        [DllImport("__Internal", EntryPoint = "@vsbaddmaterial@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Append(SwiftHandle list, SwiftHandle material);
+
+        [DllImport("__Internal", EntryPoint = "@vsbmodelmesh@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New(SwiftHandle mesh, SwiftHandle list);
+
+        [DllImport("__Internal", EntryPoint = "@vsbmodelbase@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint BaseEntity(SwiftHandle model);
+
+        public static ModelEntity Create(MeshResource mesh, params IMaterial[] materials)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(mesh);
+            ArgumentNullException.ThrowIfNull(materials);
+            using var list = new SwiftHandle(Materials());
+            foreach (var material in materials)
+            {
+                ArgumentNullException.ThrowIfNull(material);
+                if (Append(list, material.MaterialHandle) == 0) throw new ArgumentException("Invalid material.");
+            }
+            return new ModelEntity(New(mesh.Handle, list));
+        }
+
+        public Entity AsEntity()
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            return new Entity(BaseEntity(Handle));
+        }
+    }
+
+    public sealed partial class AnchorEntity
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbanchorbase@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint BaseEntity(SwiftHandle anchor);
+
+        public Entity AsEntity()
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            return new Entity(BaseEntity(Handle));
+        }
+    }
+}
