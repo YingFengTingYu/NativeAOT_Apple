@@ -448,6 +448,66 @@ sealed partial class Window
     [System.Runtime.InteropServices.DllImport("__Internal")]
     private static extern int NativeShortcutCount();
 
+    private static void CheckObjects()
+    {
+        using var bundle = NSBundle.MainBundle!;
+        using var identifier = bundle.ObjectForInfoDictionaryKey("CFBundleIdentifier")!;
+        using var text = identifier.As<NSString>()!;
+        if (identifier.As<NSNumber>() != null || text.ToString() != bundle.BundleIdentifier)
+            throw new Exception("Objective-C type check failed");
+        using var message = NSString.FromString("文本\0🌏");
+        using var notice = new NSNotification("org.nativeaot.notice", message, null);
+        using var sender = notice.Object!;
+        using var received = sender.As<NSString>()!;
+        sender.Dispose();
+        if (received.ToString() != message.ToString() || notice.UserInfo != null)
+            throw new Exception("Notification object was not retained independently");
+
+        using var defaults = NSUserDefaults.StandardUserDefaults!;
+        string key = Guid.NewGuid().ToString();
+        try
+        {
+            defaults.SetObjectForKey(message, key);
+            using var value = defaults.ObjectForKey(key)!;
+            using var stored = value.As<NSString>()!;
+            if (stored.ToString() != message.ToString()) throw new Exception("Object defaults failed");
+        }
+        finally { defaults.RemoveObjectForKey(key); }
+
+        using var parent = new UIView();
+        using var child = new UILabel { Text = "child" };
+        using var app = UIApplication.SharedApplication!;
+        var selector = new ObjCSelector("addSubview:");
+        using var command = UIKeyCommand.KeyCommandWithInputModifierFlagsAction("x", 0, selector)!;
+        if (command.Action?.Name != selector.Name || !app.SendActionToFromForEvent(selector, parent, child, null) ||
+            parent.Subviews is not [var nested]) throw new Exception("Selector delivery failed");
+        using var label = nested.As<UILabel>();
+        if (label?.Text != "child") throw new Exception("Typed UIKit object projection failed");
+
+        using var number = NSNumber.NumberWithInt(7)!;
+        using var filter = NSPredicate.PredicateWithFormat("SELF == %@", number)!;
+        using var always = NSPredicate.PredicateWithFormat("TRUEPREDICATE")!;
+        if (!filter.EvaluateWithObject(number) || filter.EvaluateWithObject(message) || !always.EvaluateWithObject(message))
+            throw new Exception("Predicate argument array failed");
+
+        using var format = new NSAttributedString("100%%");
+        using var context = new NSDictionary();
+        using var a = NSAttributedString.LocalizedAttributedStringWithFormat(format);
+        using var b = NSAttributedString.LocalizedAttributedStringWithFormatContext(format, context);
+        using var c = NSAttributedString.LocalizedAttributedStringWithFormatOptions(format, 0);
+        using var d = NSAttributedString.LocalizedAttributedStringWithFormatOptionsContext(format, 0, context);
+        if (a?.String != "100%" || b?.String != "100%" || c?.String != "100%" || d?.String != "100%")
+            throw new Exception("Literal attributed text failed");
+        using var missing = new NSAttributedString("value=%@");
+        try
+        {
+            NSAttributedString.LocalizedAttributedStringWithFormat(missing);
+            throw new Exception("Accepted a missing format argument");
+        }
+        catch (NotSupportedException) { }
+        Console.WriteLine("Objective-C object and selector PASS");
+    }
+
     private static void CheckCollections()
     {
         using var activity = new NSUserActivity(ActivityType)
@@ -541,6 +601,7 @@ sealed partial class Window
         using var session = scene.Session!;
         CheckDictionaries(session);
         CheckCollections();
+        CheckObjects();
         using var configured = session.Configuration!;
         using var sceneClass = ObjCClass.FromName("UIWindowScene")!;
         using var delegateClass = configured.DelegateClass!;

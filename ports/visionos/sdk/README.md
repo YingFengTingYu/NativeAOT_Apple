@@ -300,6 +300,10 @@ Objective-C 枚举的整数值分别由真机和模拟器目标的 Clang 读取�
 
 [索引器](../bindings/surface.py) 通过 Clang 从本机公开头文件提取 Objective-C 符号。`python3 ports/visionos/bindings/surface.py` 可单独重新索引。修改[类型和方法清单](../bindings/types.json)以及[生成器](../bindings/generate.py)，再安装 SDK，会生成静态 C# 和 Objective-C ARC 桥，并在两个 SDK 上编译检查。
 
+未限定类型的 Objective-C `id` 映射为 `NSObject?`。通过 `As<NSNumber>()`、`As<NSString>()` 等检查和读取已绑定类型，类型不符返回 `null`，成功时返回独立持有的包装对象。使用 `NSString.FromString` 可向这些接口传入原生字符串。传入 `ObjCSelector` 时请写完整的原生方法名并确保目标支持该签名，例如 `new ObjCSelector("addSubview:")`。
+
+头文件中的可变参数不能直接映射为固定参数调用。`NSPredicate.PredicateWithFormat` 通过 Foundation 的参数数组实现。`NSAttributedString.LocalizedAttributedStringWithFormat` 系列四个已有重载只接受文字和转义的 `%%`，遇到占位符会抛出 `NotSupportedException`。这四项暂不计入完整绑定。
+
 带元素类型的 `NSArray` 和 `NSSet` 会映射为 C# 数组快照。数组保留顺序，集合去重且不保证顺序。写入时数组元素不能为 `null`，允许为空的属性可用 `null` 清空。系统可能忽略部分设置，例如模拟器中的主屏幕快捷操作。
 
 `UISceneSession.UserInfo`、`NSUserActivity.UserInfo` 等属性支持 `NSDictionary`。读取时按值类型使用 `GetString`、`GetNumber`、`GetData`、`GetDictionary` 或 `GetUrl`。没有对应键或类型不匹配时返回 `null`。`NSMutableDictionary.SetString` 和 `Set` 可写入内容，传入 `null` 会删除该键。键不能包含空字符。二进制数据可用 `NSData.FromBytes` 和 `ToArray()` 拷贝。

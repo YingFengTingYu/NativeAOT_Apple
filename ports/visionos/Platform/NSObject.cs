@@ -18,8 +18,11 @@ internal sealed class ObjCHandle : SafeHandle
     }
 }
 
-public abstract class NSObject : IDisposable
+public partial class NSObject : IDisposable
 {
+    [DllImport("__Internal")] private static extern nint NACast(
+        ObjCHandle obj, [MarshalAs(UnmanagedType.LPUTF8Str)] string className);
+
     private readonly ObjCHandle handle;
     internal NSObject(nint retained)
     {
@@ -108,5 +111,57 @@ public sealed class ObjCClass : NSObject
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         var type = NAClassNamed(name);
         return type == 0 ? null : new ObjCClass(type);
+    }
+}
+
+/// <summary>A string object for APIs that take or return an untyped Objective-C object.</summary>
+public sealed class NSString : NSObject
+{
+    internal NSString(nint retained) : base(retained) { }
+
+    [DllImport("__Internal")] private static extern nint NAStringCreate(byte[] bytes, nuint length);
+    [DllImport("__Internal")] private static extern nint NAStringBytes(ObjCHandle text);
+
+    public static NSString FromString(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        return new NSString(NAStringCreate(bytes, (nuint)bytes.Length));
+    }
+
+    public override string ToString()
+    {
+        using var data = new NSData(NAStringBytes(NativeHandle));
+        return System.Text.Encoding.UTF8.GetString(data.ToArray());
+    }
+}
+
+/// <summary>A process-wide Objective-C selector, including all argument labels and colons.</summary>
+public sealed class ObjCSelector
+{
+    [DllImport("__Internal")] private static extern nint NASelector([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    [DllImport("__Internal")] private static extern nint NASelectorName(nint selector);
+
+    internal ObjCSelector(nint address) => Address = address;
+    internal nint Address { get; }
+    public string Name => Marshal.PtrToStringUTF8(NASelectorName(Address))!;
+
+    public ObjCSelector(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (name.Contains('\0')) throw new ArgumentException("Selector names must not contain NUL.", nameof(name));
+        Address = NASelector(name);
+    }
+}
+
+public partial class NSAttributedString
+{
+    [DllImport("__Internal")] private static extern int NAIsLiteralFormat(ObjCHandle format);
+
+    private static void RequireLiteralFormat(NSAttributedString? format)
+    {
+        ArgumentNullException.ThrowIfNull(format);
+        if (NAIsLiteralFormat(format.NativeHandle) == 0)
+            throw new NotSupportedException("This overload accepts literal attributed text and escaped %% only.");
     }
 }

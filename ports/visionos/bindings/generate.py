@@ -11,8 +11,8 @@ from lifecycle import DELEGATES
 TYPES = json.loads((HERE / 'types.json').read_text())
 MODULES = TYPES['frameworks']
 CLASSES = {name for classes in MODULES.values() for name in classes}
-OBJECTS = CLASSES | {'ObjCClass'}
-VALUES = {'Class': 'ObjCClass', 'void': 'void', 'BOOL': 'bool', 'NSInteger': 'nint', 'NSUInteger': 'nuint', 'int': 'int',
+OBJECTS = CLASSES | {'ObjCClass', 'NSObject'}
+VALUES = {'id': 'NSObject', 'SEL': 'ObjCSelector', 'Class': 'ObjCClass', 'void': 'void', 'BOOL': 'bool', 'NSInteger': 'nint', 'NSUInteger': 'nuint', 'int': 'int',
           'CGFloat': 'double', 'float': 'float', 'double': 'double', 'NSTimeInterval': 'double',
           'CFTimeInterval': 'double', 'UIWindowLevel': 'double', 'UILayoutPriority': 'float'}
 for name in ('CGPoint CGSize CGRect UIEdgeInsets NSTextAlignment UILayoutConstraintAxis UIStackViewDistribution '
@@ -26,6 +26,8 @@ def pascal(name):
 
 
 def binding_type(objc):
+    if objc in ('NSArray<id> *', 'NSSet<id> *', 'NSArray *', 'NSSet *'):
+        return 'NSObject[]'
     collection = re.fullmatch(r'NS(Array|Set)<(?:__kindof )?(\w+) \*> \*', objc)
     if collection:
         element = collection[2]
@@ -83,17 +85,19 @@ def bridge(owner, suffix, static, expression, result, parameters, native, manage
         typ, arg = binding_type(objc), 'p' + str(index)
         argument('int' if typ == 'bool' else 'const char *' if typ == 'string' else objc, arg,
                  typ in OBJECTS or typ.endswith('[]'))
-        signature = ('int' if typ == 'bool' else 'ObjCHandle' if typ in OBJECTS or typ.endswith('[]') else
+        signature = ('int' if typ == 'bool' else 'nint' if typ == 'ObjCSelector' else 'ObjCHandle' if typ in OBJECTS or typ.endswith('[]') else
                      '[MarshalAs(UnmanagedType.LPUTF8Str)] string?' if typ == 'string' else typ)
         declaration.append(signature + ' ' + arg)
         if typ.endswith('[]'):
             if initializer:
                 raise ValueError('Collection initializers require a separate factory')
-            is_set = 'true' if objc.startswith('NSSet<') else 'false'
+            is_set = 'true' if objc.startswith('NSSet') else 'false'
             local = 'collection' + str(index)
             prepare.append(f'using var {local} = WriteArray({name}, {is_set}); ')
             call.append(local + ' ?? ObjCHandle.Nil')
-        elif initializer and typ in OBJECTS:
+        elif typ == 'ObjCSelector':
+            call.append(f'{name}?.Address ?? 0')
+        elif initializer and typ in OBJECTS and name[1:] not in TYPES['nullableInitializerArguments'].get(row['name'], []):
             call.append(f'({name} ?? throw new ArgumentNullException(nameof({name}))).NativeHandle')
         else:
             call.append(f'HandleOf({name})' if typ in OBJECTS else f'{name} ? 1 : 0' if typ == 'bool' else name)
@@ -106,11 +110,14 @@ def bridge(owner, suffix, static, expression, result, parameters, native, manage
     body = 'return ' + invoke + ';'
     if typ.endswith('[]'):
         cresult, csresult = 'const void *', 'nint'
-        snapshot = f'[{expression} copy]' if result.startswith('NSArray<') else f'[{expression} allObjects]'
+        snapshot = f'[{expression} copy]' if result.startswith('NSArray') else f'[{expression} allObjects]'
         value = f'return CFBridgingRetain({snapshot});'
         element = typ[:-2]
         factory = 'ReadArrayString' if element == 'string' else f'static (a, i) => new {element}(NAArrayRetain(a, i))'
         body = f'return ReadArray<{element}>({invoke}, {factory});'
+    elif typ == 'ObjCSelector':
+        csresult = 'nint'
+        body = f'var address = {invoke}; return address == 0 ? null : new ObjCSelector(address);'
     elif typ in OBJECTS:
         cresult, csresult = 'const void *', 'nint'
         value = f'return CFBridgingRetain({expression});'
@@ -133,7 +140,7 @@ def bridge(owner, suffix, static, expression, result, parameters, native, manage
 
 def public_type(objc):
     typ = binding_type(objc)
-    return typ + ('?' if typ == 'string' or typ in OBJECTS or typ.endswith('[]') else '')
+    return typ + ('?' if typ in ('string', 'ObjCSelector') or typ in OBJECTS or typ.endswith('[]') else '')
 
 
 def property_binding(row, native, managed, inherited):
@@ -164,7 +171,7 @@ def property_binding(row, native, managed, inherited):
     return True
 
 
-def method_binding(row, native, managed, instance_selectors):
+def method_binding(row, native, managed, instance_selectors, inherited):
     owner, selector = row['name'].split('.')
     method = row['declaration']
     initializer = selector in TYPES['initializers'].get(owner, [])
@@ -172,9 +179,17 @@ def method_binding(row, native, managed, instance_selectors):
     # block, pointer and other signatures until an explicit marshaller exists.
     if selector == 'init' and owner in TYPES['constructors'] and row['status'] == 'available':
         return method.startswith('- (instancetype)')
+    if row['name'] == 'NSPredicate.predicateWithFormat:' and '...' in method:
+        # Use Foundation's argument-array form rather than reading absent C varargs.
+        managed.append('    public static NSPredicate? PredicateWithFormat(string? predicateFormat) => '
+                       'PredicateWithFormatArgumentArray(predicateFormat, []);')
+        managed.append('    public static NSPredicate? PredicateWithFormat(string? predicateFormat, params NSObject[] arguments) => '
+                       'PredicateWithFormatArgumentArray(predicateFormat, arguments);')
+        return True
+    literal_format = row['name'].startswith('NSAttributedString.localizedAttributedStringWithFormat:') and '...' in method
     if not initializer and (re.match(r'^(init|alloc|new|copy|mutableCopy)(?:$|[^a-z])', selector)
             or selector in ('dealloc', 'retain', 'release', 'autorelease', 'retainCount')
-            or '...' in method or not re.fullmatch(r'\w+(?::(?:\w+:)*)?', selector)):
+            or ('...' in method and not literal_format) or not re.fullmatch(r'\w+(?::(?:\w+:)*)?', selector)):
         return False
     match = re.match(r'[+-] \(([^)]+)\)', method)
     if not match:
@@ -213,6 +228,9 @@ def method_binding(row, native, managed, instance_selectors):
     expression = '[' + (owner if static else 'obj') + ' ' + (' '.join(parts) or selector) + ']'
     prefix = 'class_' if static else 'call_'
     body = bridge(owner, prefix + selector.replace(':', '_'), static, expression, result, args, native, managed, row=row)
+    if literal_format:
+        # Preserve the original no-substitution overloads without counting full variadic coverage.
+        body = 'RequireLiteralFormat(@format); ' + body
     signature = ', '.join(public_type(ty) + ' ' + n for ty, n in args)
     # Keep the original convenience names. New bindings use every label to distinguish
     # e.g. convertPoint:fromView: and convertPoint:toView: despite identical .NET types.
@@ -222,8 +240,8 @@ def method_binding(row, native, managed, instance_selectors):
         name = ''.join(pascal(label) for label in selector.split(':'))
     if static and row['name'] in instance_selectors:
         name = 'Class' + name
-    managed.append(f'    public {"static " if static else ""}{public_type(result)} {name}({signature}) {{ {body} }}')
-    return True
+    managed.append(f'    public {"new " if inherited else ""}{"static " if static else ""}{public_type(result)} {name}({signature}) {{ {body} }}')
+    return not literal_format
 
 
 def generate():
@@ -272,13 +290,27 @@ def generate():
                         base = parents[base]
                     included = property_binding(row, native, managed, base in CLASSES)
                 elif row['kind'] in ('method', 'type.method'):
-                    included = method_binding(row, native, managed, instance_selectors)
+                    member = row['name'].split('.')[1]
+                    base = parent
+                    while base in CLASSES and base + '.' + member not in instance_selectors:
+                        base = parents[base]
+                    included = method_binding(row, native, managed, instance_selectors, base in CLASSES)
                 else:
                     continue
                 if included:
                     report[row['id']] = row['name']
             managed.append('}')
         managed.append('}')
+    # Use exact registered managed types. No runtime constructor lookup or reflection metadata.
+    managed.extend(['namespace Foundation { public partial class NSObject {',
+                    '    public T? As<T>() where T : NSObject {'])
+    for name in sorted(CLASSES | {'NSObject', 'NSString'}):
+        managed.append(f'        if (typeof(T) == typeof({name})) {{')
+        managed.append(f'            var retained = NACast(NativeHandle, "{name}");')
+        managed.append(f'            return retained == 0 ? null : (T)(NSObject)new {name}(retained);')
+        managed.append('        }')
+    managed.extend(['        throw new NotSupportedException("No Objective-C binding for " + typeof(T).Name);',
+                    '    }', '} }'])
     for section in ('methods', 'initializers'):
         for owner, selectors in TYPES[section].items():
             for selector in selectors:

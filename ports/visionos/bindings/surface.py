@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote, urlparse
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / 'apple'))
@@ -53,6 +54,13 @@ def index(framework):
         symbols = json.loads(graph.read_text())['symbols']
     owners = {s['pathComponents'][0]: s for s in symbols if
               s['kind']['identifier'] in ('objective-c.class', 'objective-c.protocol')}
+    # Clang's declaration fragments can drop the ellipsis. Recover it from the public
+    # declaration location so a variadic call never becomes a fixed-arity P/Invoke.
+    variadic = set()
+    for header in headers:
+        source = header.read_text()
+        for match in re.finditer(r'^[ \t]*[+-]\s*\([^;]*?,\s*\.\.\.', source, re.M):
+            variadic.add((header.name, source.count('\n', 0, match.start())))
     rows = []
     for symbol in symbols:
         path = symbol['pathComponents']
@@ -65,9 +73,14 @@ def index(framework):
             introduced = max(introduced, introduction(owner))
             order = ('available', 'introduced-later', 'deprecated', 'unavailable')
             state = max(state, availability(owner), key=order.index)
+        declaration = ''.join(s['spelling'] for s in symbol.get('declarationFragments', []))
+        location = symbol.get('location', {})
+        file = Path(unquote(urlparse(location.get('uri', '')).path)).name
+        if (file, location.get('position', {}).get('line')) in variadic and '...' not in declaration:
+            declaration = declaration.rstrip(';') + ', ...;'
         rows.append(dict(introduced='.'.join(map(str, introduced)), name='.'.join(path), id=symbol['identifier']['precise'],
                          kind=symbol['kind']['identifier'].removeprefix('objective-c.'), status=state,
-                         declaration=''.join(s['spelling'] for s in symbol.get('declarationFragments', []))))
+                         declaration=declaration))
     if not rows:
         raise ValueError(f'No API extracted from {framework}')
     return {'sdk': sdk_version(sdk), 'minimum': MINIMUM, 'framework': framework,

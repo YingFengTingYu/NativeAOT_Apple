@@ -1,4 +1,30 @@
 #import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+
+int NAIsLiteralFormat(NSAttributedString *format)
+{
+    NSString *text = [format.string stringByReplacingOccurrencesOfString:@"%%" withString:@""];
+    return text && ![text containsString:@"%"];
+}
+
+const void *NACast(id value, const char *name)
+{
+    Class type = NSClassFromString(@(name));
+    return type && [value isKindOfClass:type] ? CFBridgingRetain(value) : NULL;
+}
+
+const void *NAStringCreate(const void *bytes, NSUInteger length)
+{
+    return CFBridgingRetain([[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding]);
+}
+
+const void *NAStringBytes(NSString *text)
+{
+    return CFBridgingRetain([text dataUsingEncoding:NSUTF8StringEncoding]);
+}
+
+SEL NASelector(const char *name) { return sel_registerName(name); }
+const char *NASelectorName(SEL selector) { return sel_getName(selector); }
 
 void NARelease(const void *object)
 {

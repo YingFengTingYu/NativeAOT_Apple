@@ -23,6 +23,12 @@ def coverage(directory):
             if row['kind'] not in MEMBERS:
                 continue
             symbol, name = row['id'], row['name']
+            if (name in ('NSDictionary.dictionaryWithObjectsAndKeys:', 'NSPredicate.predicateWithFormat:')
+                    or name.startswith('NSAttributedString.localizedAttributedStringWithFormat:')):
+                if '...' not in row['declaration']:
+                    raise ValueError('Expected a variadic declaration in the public header: ' + name)
+            if '...' in row['declaration'] and name != 'NSPredicate.predicateWithFormat:' and symbol in bound:
+                raise ValueError('Variadic selector has no tested argument adapter: ' + name)
             if row['status'] in ('available', 'introduced-later') and bound.get(symbol) == name:
                 counts['generated' if row['status'] == 'available' else 'generated-later'] += 1
                 found[symbol] = name
