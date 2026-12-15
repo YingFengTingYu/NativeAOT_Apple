@@ -1,6 +1,6 @@
 # NativeAOT for visionOS
 
-This branch starts at [dotnet/runtime v11.0.0](https://github.com/dotnet/runtime/tree/v11.0.0). It builds arm64 executables for the Apple Vision Pro simulator and device. This is an experimental NativeAOT port. It does not install a .NET workload, register RIDs in the system SDK, or provide C# bindings for Apple's UI frameworks.
+This branch starts at [dotnet/runtime v11.0.0](https://github.com/dotnet/runtime/tree/v11.0.0). It builds arm64 executables for the Apple Vision Pro simulator and device. The [local visionOS SDK](sdk/README.md) provides a project template, platform DLL and application publishing. The lower-level steps below build and test the experimental runtime independently of the workload.
 
 ## Build on Apple silicon
 
@@ -28,7 +28,7 @@ python3 ports/visionos/smoke.py --device "$VISION_SIM"
 
 The smoke executable checks the OS and architecture, absence of dynamic code, background work, GC, exception unwinding, file I/O, Brotli, AES, SHA-256 and zh-CN culture. A successful run prints `NativeAOT visionOS PASS zh-CN`. This exercises the simulator binary. The device binary receives a link and platform check only.
 
-## Compile an application
+## Compile a standalone executable
 
 Build an ordinary `net11.0` executable with its managed dependencies in the same directory. Choose the target in the publishing script. For example, after running the smoke build, the following command compiles its IL again.
 
@@ -42,7 +42,7 @@ For an app with an Objective-C host, repeat `--source`, `--framework`, `--librar
 
 ## What is built
 
-- The in-tree ILCompiler accepts `--targetos:visionos` and `--targetos:visionossimulator` with `--targetarch:arm64`. Its Mach-O writer emits platform IDs 11 and 12 respectively, with minimum OS 1.0. The final link uses Xcode's selected SDK. The publisher checks the object and executable using `vtool` and treats linker warnings as errors.
+- The in-tree ILCompiler accepts `--targetos:visionos` and `--targetos:visionossimulator` with `--targetarch:arm64`. Its Mach-O writer emits platform IDs 11 and 12 respectively, using the minimum OS from [Versions.props](../apple/Versions.props) by default. The final link uses Xcode's selected SDK. The publisher checks the object and executable using `vtool` and treats linker warnings as errors.
 - CMake builds the NativeAOT bootstrap, workstation GC, runtime and native shims separately for each SDK. Swift crypto code also uses the XROS target triple. The port shares mobile Darwin PAL paths with iOS.
 - The port builds System.Private.CoreLib from this checkout with hybrid globalization and `TARGET_VISIONOS`. Use `OperatingSystem.IsOSPlatform("visionOS")` or `RuntimeInformation.RuntimeIdentifier`. The standard .NET 11 reference assemblies do not define an `IsVisionOS()` helper.
 - The other managed framework assemblies come from the 11.0.0 iOS ARM64 NativeAOT pack. Its CoreLib and native libraries are excluded. Host-side JIT libraries come from the macOS ARM64 ILCompiler package. See [Dependencies.csproj](../apple/Dependencies.csproj).

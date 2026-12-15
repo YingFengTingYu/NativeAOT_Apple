@@ -1,6 +1,6 @@
 # NativeAOT for Apple platforms
 
-This repository maintains experimental Apple platform ports based on [dotnet/runtime](https://github.com/dotnet/runtime). The current port targets arm64 visionOS devices and the Apple Vision Pro simulator. See the [build and simulator guide](ports/visionos/README.md).
+This repository maintains experimental Apple platform ports based on [dotnet/runtime](https://github.com/dotnet/runtime). The current port targets arm64 visionOS devices and the Apple Vision Pro simulator. Use the [local C# workload and project template](ports/visionos/sdk/README.md) for application development. See the [runtime build and simulator guide](ports/visionos/README.md) for the compiler and native libraries.
 
 The Apple build tools live in `ports/apple`. Platform-specific examples and probes live in `ports/visionos`. The original port commit and its .NET upstream ancestry are preserved. To compare local changes with the runtime release, add the upstream remote in a full clone.
 
