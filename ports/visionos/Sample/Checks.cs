@@ -3,6 +3,7 @@ using Foundation;
 using QuartzCore;
 using UIKit;
 using VisionOS;
+using WebKit;
 
 // Added only to the simulator probe. The user template ships Program.cs alone.
 sealed partial class Window
@@ -22,6 +23,43 @@ sealed partial class Window
             Console.WriteLine($"UIKit URL PASS {url.Scheme} {url.Host} {url.Path}");
     }
 
+    private async Task CheckWebKit()
+    {
+        WKWebView? browser = null;
+        try
+        {
+            await MainThread.InvokeAsync(() =>
+            {
+                using var store = WKWebsiteDataStore.NonPersistentDataStore();
+                using var config = new WKWebViewConfiguration { WebsiteDataStore = store };
+                browser = new WKWebView(new CGRect(0, 0, 320, 180), config) { Hidden = true };
+                window!.RootViewController!.View!.AddSubview(browser);
+                using var navigation = browser.LoadHTMLStringBaseURL("<title>本地 HTML ✓</title>", null);
+                if (navigation == null) throw new Exception("WebKit did not start local navigation");
+            });
+            for (int i = 0; i < 150; i++)
+            {
+                bool loaded = false;
+                await MainThread.InvokeAsync(() => loaded = !browser!.Loading && browser.Title == "本地 HTML ✓");
+                if (loaded)
+                {
+                    Console.WriteLine("WebKit local HTML PASS");
+                    return;
+                }
+                await Task.Delay(100);
+            }
+            throw new TimeoutException("WebKit did not load the document");
+        }
+        finally
+        {
+            await MainThread.InvokeAsync(() =>
+            {
+                browser?.RemoveFromSuperview();
+                browser?.Dispose();
+            });
+        }
+    }
+
     public override void DidBecomeActive(UIWindowScene scene)
     {
         if (!Environment.GetCommandLineArgs().Contains("--check") || checkedEvents) return;
@@ -30,6 +68,7 @@ sealed partial class Window
         {
             try
             {
+                await CheckWebKit();
                 Task<bool>? opened = null;
                 await MainThread.InvokeAsync(() =>
                 {
@@ -53,7 +92,7 @@ sealed partial class Window
                     using var page = urlRoot?.URLByAppendingPathComponent("sample");
                     if (!Guid.TryParse(unique?.UUIDString, out _) || page?.Path != "/sample")
                         throw new Exception("Foundation factory or path method failed");
-                    using var parent = new UIView { Frame = new CGRect(0, 0, 200, 200) };
+                    using var parent = new UIView(new CGRect(0, 0, 200, 200));
                     using var child = new UIView { Frame = new CGRect(12, 18, 50, 60) };
                     parent.AddSubview(child);
                     var converted = child.ConvertRectToView(child.Bounds, parent);

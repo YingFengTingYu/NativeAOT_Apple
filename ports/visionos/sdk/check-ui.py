@@ -54,7 +54,8 @@ def check(root, device, folder):
                 deadline = time.monotonic() + 45
                 while time.monotonic() < deadline:
                     output = log.read_text(errors='replace')
-                    if ('UIKit host PASS ' + identifier in output and 'UIKit open PASS' in output and
+                    if ('WebKit local HTML PASS' in output and 'UIKit host PASS ' + identifier in output and
+                            'UIKit open PASS' in output and
                             'UIKit URL PASS ' + scheme + ' test /hello' in output):
                         print(output)
                         return

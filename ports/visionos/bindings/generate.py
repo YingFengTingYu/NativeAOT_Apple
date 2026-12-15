@@ -32,7 +32,7 @@ def binding_type(objc):
     return None
 
 
-def bridge(owner, suffix, static, expression, result, parameters, native, managed):
+def bridge(owner, suffix, static, expression, result, parameters, native, managed, initializer=False):
     symbol = f'NA_{owner}_{suffix}'
     args, call, declaration = [], [], []
     if not static:
@@ -45,7 +45,10 @@ def bridge(owner, suffix, static, expression, result, parameters, native, manage
         signature = ('int' if typ == 'bool' else 'ObjCHandle' if typ in CLASSES else
                      '[MarshalAs(UnmanagedType.LPUTF8Str)] string?' if typ == 'string' else typ)
         declaration.append(signature + ' ' + arg)
-        call.append(f'HandleOf({name})' if typ in CLASSES else f'{name} ? 1 : 0' if typ == 'bool' else name)
+        if initializer and typ in CLASSES:
+            call.append(f'({name} ?? throw new ArgumentNullException(nameof({name}))).NativeHandle')
+        else:
+            call.append(f'HandleOf({name})' if typ in CLASSES else f'{name} ? 1 : 0' if typ == 'bool' else name)
         replacement = f'({arg} ? @({arg}) : nil)' if typ == 'string' else arg
         expression = expression.replace('{' + str(index) + '}', replacement)
     invoke = f"{symbol}({', '.join(call)})"
@@ -68,7 +71,7 @@ def bridge(owner, suffix, static, expression, result, parameters, native, manage
         value, body = expression + ';', invoke + ';'
     native.append(f"{cresult} {symbol}({', '.join(args) or 'void'}) {{ {value} }}")
     managed.append(f'    [DllImport("__Internal")] private static extern {csresult} {symbol}({", ".join(declaration)});')
-    return body
+    return invoke if initializer else body
 
 
 def public_type(objc):
@@ -120,9 +123,10 @@ def property_binding(row, native, managed, inherited):
 def method_binding(row, native, managed, instance_selectors):
     owner, selector = row['name'].split('.')
     method = row['declaration']
+    initializer = selector in TYPES['initializers'].get(owner, [])
     # Lifecycle and ARC method families need their own ownership model. Skip variadic,
     # block, pointer and other signatures until an explicit marshaller exists.
-    if (re.match(r'^(init|alloc|new|copy|mutableCopy)(?:$|[^a-z])', selector)
+    if not initializer and (re.match(r'^(init|alloc|new|copy|mutableCopy)(?:$|[^a-z])', selector)
             or selector in ('dealloc', 'retain', 'release', 'autorelease', 'retainCount')
             or '...' in method or not re.fullmatch(r'\w+(?::(?:\w+:)*)?', selector)):
         return False
@@ -130,6 +134,8 @@ def method_binding(row, native, managed, instance_selectors):
     if not match:
         return False
     result = match[1]
+    if initializer and (not method.startswith('-') or result != 'instancetype' or not selector.startswith('initWith')):
+        raise ValueError('Expected designated initializer: ' + method)
     if result == 'instancetype':
         result = owner + ' *'
     params = re.findall(r'(\w+):\(([^)]+)\) (\w+)', method)
@@ -144,6 +150,14 @@ def method_binding(row, native, managed, instance_selectors):
         used.add(candidate)
         args.append((ty, '@' + candidate))
     parts = [key + ':{' + str(i) + '}' for i, (key, _, _) in enumerate(params)]
+    if initializer:
+        # These explicitly selected initializers use non-null parameters only.
+        expression = f'[[{owner} alloc] ' + ' '.join(parts) + ']'
+        body = bridge(owner, 'ctor_' + selector.replace(':', '_'), True, expression, result, args,
+                      native, managed, initializer=True)
+        signature = ', '.join(binding_type(ty) + ' ' + n for ty, n in args)
+        managed.append(f'    public {owner}({signature}) : this({body}) {{ }}')
+        return True
     static = method.startswith('+')
     expression = '[' + (owner if static else 'obj') + ' ' + (' '.join(parts) or selector) + ']'
     prefix = 'class_' if static else 'call_'
@@ -210,10 +224,11 @@ def generate():
                     report[row['id']] = row['name']
             managed.append('}')
         managed.append('}')
-    for owner, selectors in TYPES['methods'].items():
-        for selector in selectors:
-            if owner + '.' + selector not in report.values():
-                raise ValueError(f'Missing required selector {owner}.{selector}')
+    for section in ('methods', 'initializers'):
+        for owner, selectors in TYPES[section].items():
+            for selector in selectors:
+                if owner + '.' + selector not in report.values():
+                    raise ValueError(f'Missing required selector {owner}.{selector}')
     (OUTPUT / 'Bindings.g.cs').write_text('\n'.join(managed) + '\n')
     (OUTPUT / 'bindings.m').write_text('\n'.join(native) + '\n')
     (OUTPUT / 'bound.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
