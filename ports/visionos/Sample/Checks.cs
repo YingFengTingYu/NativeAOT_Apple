@@ -347,10 +347,42 @@ sealed partial class Window
         }
     }
 
+    private static void CheckSceneConfiguration(UIWindowScene scene, UIWindow current)
+    {
+        using var session = scene.Session!;
+        using var configured = session.Configuration!;
+        using var sceneClass = ObjCClass.FromName("UIWindowScene")!;
+        using var delegateClass = configured.DelegateClass!;
+        using var custom = new UISceneConfiguration(null, session.Role!)
+        {
+            SceneClass = sceneClass,
+            DelegateClass = delegateClass
+        };
+        using var returnedClass = custom.SceneClass;
+        using var returnedDelegate = custom.DelegateClass;
+        using var attached = current.WindowScene;
+        using var attachedSession = attached?.Session;
+        using var request = UISceneSessionActivationRequest.RequestWithSession(session)!;
+        using var requestedSession = request.Session;
+        using var conditions = scene.ActivationConditions;
+        using var named = new UISceneConfiguration(configured.Name);
+        using var blank = new UISceneConfiguration();
+        if (ObjCClass.FromName("NonexistentVisionProbeClass") != null ||
+            returnedClass?.Name != "UIWindowScene" || returnedDelegate?.Name != delegateClass.Name ||
+            custom.Role != session.Role || conditions == null ||
+            attachedSession?.PersistentIdentifier != session.PersistentIdentifier ||
+            requestedSession?.PersistentIdentifier != session.PersistentIdentifier)
+            throw new Exception("Scene configuration or activation request failed");
+        custom.DelegateClass = null;
+        if (custom.DelegateClass != null) throw new Exception("Clearing scene delegate class failed");
+        Console.WriteLine("UIKit scene configuration PASS");
+    }
+
     public override void DidBecomeActive(UIWindowScene scene)
     {
         if (!Environment.GetCommandLineArgs().Contains("--check") || checkedEvents) return;
         checkedEvents = true;
+        CheckSceneConfiguration(scene, window!);
         if (TestActivityCallbacks() == 0 || activities != 63 || App.Events != 63)
             throw new Exception($"Failed lifecycle delivery: {activities}, {App.Events}");
         Console.WriteLine("UIKit activities PASS");

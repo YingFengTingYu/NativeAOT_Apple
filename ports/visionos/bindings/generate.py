@@ -10,7 +10,8 @@ import enums
 TYPES = json.loads((HERE / 'types.json').read_text())
 MODULES = TYPES['frameworks']
 CLASSES = {name for classes in MODULES.values() for name in classes}
-VALUES = {'void': 'void', 'BOOL': 'bool', 'NSInteger': 'nint', 'NSUInteger': 'nuint', 'int': 'int',
+OBJECTS = CLASSES | {'ObjCClass'}
+VALUES = {'Class': 'ObjCClass', 'void': 'void', 'BOOL': 'bool', 'NSInteger': 'nint', 'NSUInteger': 'nuint', 'int': 'int',
           'CGFloat': 'double', 'float': 'float', 'double': 'double', 'NSTimeInterval': 'double',
           'CFTimeInterval': 'double', 'UIWindowLevel': 'double', 'UILayoutPriority': 'float'}
 for name in ('CGPoint CGSize CGRect UIEdgeInsets NSTextAlignment UILayoutConstraintAxis UIStackViewDistribution '
@@ -60,13 +61,13 @@ def bridge(owner, suffix, static, expression, result, parameters, native, manage
     for index, (objc, name) in enumerate(parameters):
         typ, arg = binding_type(objc), 'p' + str(index)
         args.append(('int' if typ == 'bool' else 'const char *' if typ == 'string' else objc) + ' ' + arg)
-        signature = ('int' if typ == 'bool' else 'ObjCHandle' if typ in CLASSES else
+        signature = ('int' if typ == 'bool' else 'ObjCHandle' if typ in OBJECTS else
                      '[MarshalAs(UnmanagedType.LPUTF8Str)] string?' if typ == 'string' else typ)
         declaration.append(signature + ' ' + arg)
-        if initializer and typ in CLASSES:
+        if initializer and typ in OBJECTS:
             call.append(f'({name} ?? throw new ArgumentNullException(nameof({name}))).NativeHandle')
         else:
-            call.append(f'HandleOf({name})' if typ in CLASSES else f'{name} ? 1 : 0' if typ == 'bool' else name)
+            call.append(f'HandleOf({name})' if typ in OBJECTS else f'{name} ? 1 : 0' if typ == 'bool' else name)
         replacement = f'({arg} ? @({arg}) : nil)' if typ == 'string' else arg
         expression = expression.replace('{' + str(index) + '}', replacement)
     invoke = f"{symbol}({', '.join(call)})"
@@ -74,7 +75,7 @@ def bridge(owner, suffix, static, expression, result, parameters, native, manage
     cresult, csresult = result, typ
     value = 'return ' + expression + ';'
     body = 'return ' + invoke + ';'
-    if typ in CLASSES:
+    if typ in OBJECTS:
         cresult, csresult = 'const void *', 'nint'
         value = f'return CFBridgingRetain({expression});'
         body = f'var address = {invoke}; return address == 0 ? null : new {typ}(address);'
@@ -97,7 +98,7 @@ def bridge(owner, suffix, static, expression, result, parameters, native, manage
 
 def public_type(objc):
     typ = binding_type(objc)
-    return typ + ('?' if typ == 'string' or typ in CLASSES else '')
+    return typ + ('?' if typ == 'string' or typ in OBJECTS else '')
 
 
 def property_binding(row, native, managed, inherited):
@@ -114,7 +115,8 @@ def property_binding(row, native, managed, inherited):
     if row['name'] == 'NSDate.timeIntervalSinceReferenceDate' and static:
         return False
     target = (owner if static else 'obj') + '.' + name
-    if 'weak' in attrs:
+    # Weak Objective-C object properties are retained while making the managed snapshot.
+    if 'weak' in attrs and binding_type(objc) not in OBJECTS:
         return False
     collection = re.fullmatch(r'NS(Array|Set)<(?:__kindof )?(\w+) \*> \*', objc)
     if collection and 'readonly' in attrs:
@@ -149,6 +151,8 @@ def method_binding(row, native, managed, instance_selectors):
     initializer = selector in TYPES['initializers'].get(owner, [])
     # Lifecycle and ARC method families need their own ownership model. Skip variadic,
     # block, pointer and other signatures until an explicit marshaller exists.
+    if selector == 'init' and owner in TYPES['constructors'] and row['status'] == 'available':
+        return method.startswith('- (instancetype)')
     if not initializer and (re.match(r'^(init|alloc|new|copy|mutableCopy)(?:$|[^a-z])', selector)
             or selector in ('dealloc', 'retain', 'release', 'autorelease', 'retainCount')
             or '...' in method or not re.fullmatch(r'\w+(?::(?:\w+:)*)?', selector)):
@@ -157,8 +161,6 @@ def method_binding(row, native, managed, instance_selectors):
     if not match:
         return False
     result = match[1]
-    if initializer and row['status'] == 'introduced-later':
-        return False
     if initializer and (not method.startswith('-') or result != 'instancetype' or not selector.startswith('initWith')):
         raise ValueError('Expected designated initializer: ' + method)
     if result == 'instancetype':
@@ -176,11 +178,16 @@ def method_binding(row, native, managed, instance_selectors):
         args.append((ty, '@' + candidate))
     parts = [key + ':{' + str(i) + '}' for i, (key, _, _) in enumerate(params)]
     if initializer:
-        # These explicitly selected initializers use non-null parameters only.
         expression = f'[[{owner} alloc] ' + ' '.join(parts) + ']'
         body = bridge(owner, 'ctor_' + selector.replace(':', '_'), True, expression, result, args,
                       native, managed, initializer=True, row=row)
-        signature = ', '.join(binding_type(ty) + ' ' + n for ty, n in args)
+        nullable = TYPES.get('nullableInitializerArguments', {}).get(row['name'], [])
+        signature = ', '.join((public_type(ty) if n[1:] in nullable else binding_type(ty)) + ' ' + n for ty, n in args)
+        _, check = guards(row)
+        if check:
+            factory = 'Create_' + selector.replace(':', '_')
+            managed.append(f'    private static nint {factory}({signature}) {{ {check}return {body}; }}')
+            body = f'{factory}({", ".join(n for _, n in args)})'
         managed.append(f'    public {owner}({signature}) : this({body}) {{ }}')
         return True
     static = method.startswith('+')
@@ -232,6 +239,9 @@ def generate():
             managed.append(f'public partial class {owner} : {parent} {{')
             managed.append(f'    internal {owner}(nint retained) : base(retained) {{ }}')
             if owner in TYPES['constructors']:
+                declared = [r for r in rows if r['name'] == owner + '.init']
+                if declared and not any(r['status'] == 'available' for r in declared):
+                    raise ValueError('Unavailable default constructor: ' + owner)
                 native.append(f'const void *NA_new_{owner}(void) {{ return CFBridgingRetain([[{owner} alloc] init]); }}')
                 managed.append(f'    [DllImport("__Internal")] private static extern nint NA_new_{owner}();')
                 managed.append(f'    public {owner}() : this(NA_new_{owner}()) {{ }}')

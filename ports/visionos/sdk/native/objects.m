@@ -21,3 +21,6 @@ int NAIsAtLeast(int major, int minor, int patch)
     NSOperatingSystemVersion target = { major, minor, patch };
     return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:target];
 }
+
+const void *NAClassNamed(const char *name) { return CFBridgingRetain(NSClassFromString(@(name))); }
+char *NAClassName(Class type) { return strdup(NSStringFromClass(type).UTF8String); }

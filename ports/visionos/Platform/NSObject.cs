@@ -68,3 +68,21 @@ public abstract class NSObject : IDisposable
         GC.SuppressFinalize(this);
     }
 }
+
+/// <summary>An Objective-C class reference, including app-defined scene and delegate classes.</summary>
+public sealed class ObjCClass : NSObject
+{
+    internal ObjCClass(nint retained) : base(retained) { }
+
+    [DllImport("__Internal")] private static extern nint NAClassNamed([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    [DllImport("__Internal")] private static extern nint NAClassName(ObjCHandle type);
+
+    public string Name => ReadString(NAClassName(NativeHandle))!;
+
+    public static ObjCClass? FromName(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        var type = NAClassNamed(name);
+        return type == 0 ? null : new ObjCClass(type);
+    }
+}

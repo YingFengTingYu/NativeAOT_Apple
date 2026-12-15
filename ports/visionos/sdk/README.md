@@ -294,6 +294,8 @@ Objective-C 枚举的整数值分别由真机和模拟器目标的 Clang 读取�
 
 [索引器](../bindings/surface.py) 通过 Clang 从本机公开头文件提取 Objective-C 符号。`python3 ports/visionos/bindings/surface.py` 可单独重新索引。修改[类型和方法清单](../bindings/types.json)以及[生成器](../bindings/generate.py)，再安装 SDK，会生成静态 C# 和 Objective-C ARC 桥，并在两个 SDK 上编译检查。
 
+场景配置的 `SceneClass` 和 `DelegateClass` 使用 `Foundation.ObjCClass`。可通过 `ObjCClass.FromName("UIWindowScene")` 查找类，未找到时返回 `null`。弱引用属性返回的托管对象持有独立引用，应在使用后释放。
+
 生成器从 SDK 读取基类，保留已有方法的 C# 名称。新方法拼接选择子的各段，例如 `UIView.ConvertRectToView` 和 `UIView.ConvertRectFromView`。只有显式列出的初始化方法生成带参构造函数。块回调、指针、可变参数和专用内存管理方法需要单独处理。部分类型只有属性和方法，缺少可直接调用的构造函数。
 
 升级前可保存旧 pack 的 `bound.json`。生成新绑定后运行以下命令。省略 `--baseline` 可只生成报告。
@@ -302,4 +304,4 @@ Objective-C 枚举的整数值分别由真机和模拟器目标的 Clang 读取�
 python3 ports/visionos/bindings/coverage.py --baseline /path/to/previous/bound.json
 ```
 
-报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation、UIKit、CloudKit、QuartzCore 和 WebKit 中的 Objective-C 方法和属性，将最低部署版本和较新版本的绑定分开，并按类是否已纳入清单列出未生成的成员。手写绑定、无参默认构造函数、Swift 声明和其他框架不在生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。另有 `lifecycle.json` 记录 UIKit 代理方法的路由情况。Swift 框架由独立清单和生成器管理，详见[逐符号覆盖率检查](../swift/README.md)。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。
+报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation、UIKit、CloudKit、QuartzCore 和 WebKit 中的 Objective-C 方法和属性，将最低部署版本和较新版本的绑定分开，并按类是否已纳入清单列出未生成的成员。明确声明且已投影的无参构造函数纳入统计。手写绑定、继承的默认构造函数、Swift 声明和其他框架不在 Objective-C 生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。另有 `lifecycle.json` 记录 UIKit 代理方法的路由情况。Swift 框架由独立清单和生成器管理，详见[逐符号覆盖率检查](../swift/README.md)。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。
