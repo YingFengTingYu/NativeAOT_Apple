@@ -1,0 +1,200 @@
+using SwiftBindings.AppSwift;
+using SwiftBindings.SwiftUI;
+using UIKit;
+
+static class SceneValues
+{
+    const string Initial = "Document 🪟";
+    const string Updated = "Revised 窗口";
+    const string SpaceValue = "Immersive 🧭";
+    static SceneValueBinding? borrowed, saved;
+    static string? document, space;
+    static int defaultCalls, builds;
+    static bool defaults;
+    static bool opened;
+
+    static View Document(SceneValueBinding binding)
+    {
+        MainThread.VerifyAccess();
+        if (binding.IsOptional == defaults) throw new Exception("Unexpected window value optionality");
+        borrowed = binding;
+        saved?.Dispose();
+        saved = binding.Copy();
+        document = binding.Value;
+        builds++;
+        Console.WriteLine($"Document builder {builds}, value={document ?? "null"}");
+        return Text.Create(document ?? "untitled");
+    }
+
+    static View Space(SceneValueBinding binding)
+    {
+        MainThread.VerifyAccess();
+        if (binding.IsOptional == defaults) throw new Exception("Unexpected space value optionality");
+        space = binding.Value;
+        Console.WriteLine($"Space builder value={space ?? "null"}");
+        return Text.Create(space ?? "untitled");
+    }
+
+    sealed class Factory
+    {
+        public int Calls;
+        public View Plain() { Calls++; return Text.Create("Unused"); }
+        public View Document(SceneValueBinding binding) => Plain();
+        public string Initial() { Calls++; return "Unused"; }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static WeakReference CheckFactories()
+    {
+        var factory = new Factory();
+        using var key = LocalizedStringKey.Create("Key");
+        using var resource = new LocalizedStringResource("Resource");
+        using var text = Text.Create("Text");
+        WindowGroup.Create(factory.Plain).Dispose();
+        WindowGroup.ForValue(factory.Document).Dispose();
+        WindowGroup.ForValue(factory.Document, factory.Initial).Dispose();
+        WindowGroup.CreateWithId("draft", factory.Plain).Dispose();
+        WindowGroup.ForValueWithId("draft", factory.Document).Dispose();
+        WindowGroup.ForValueWithId("draft", factory.Document, factory.Initial).Dispose();
+        WindowGroup.Create(text, factory.Plain).Dispose();
+        WindowGroup.ForValue(text, factory.Document).Dispose();
+        WindowGroup.ForValue(text, factory.Document, factory.Initial).Dispose();
+        WindowGroup.CreateWithId(text, "draft", factory.Plain).Dispose();
+        WindowGroup.ForValueWithId(text, "draft", factory.Document).Dispose();
+        WindowGroup.ForValueWithId(text, "draft", factory.Document, factory.Initial).Dispose();
+        WindowGroup.Create(resource, factory.Plain).Dispose();
+        WindowGroup.ForValue(resource, factory.Document).Dispose();
+        WindowGroup.ForValue(resource, factory.Document, factory.Initial).Dispose();
+        WindowGroup.CreateWithId(resource, "draft", factory.Plain).Dispose();
+        WindowGroup.ForValueWithId(resource, "draft", factory.Document).Dispose();
+        WindowGroup.ForValueWithId(resource, "draft", factory.Document, factory.Initial).Dispose();
+        WindowGroup.Create(key, factory.Plain).Dispose();
+        WindowGroup.ForValue(key, factory.Document).Dispose();
+        WindowGroup.ForValue(key, factory.Document, factory.Initial).Dispose();
+        WindowGroup.CreateWithId(key, "draft", factory.Plain).Dispose();
+        WindowGroup.ForValueWithId(key, "draft", factory.Document).Dispose();
+        WindowGroup.ForValueWithId(key, "draft", factory.Document, factory.Initial).Dispose();
+        WindowGroup.Create("Title", factory.Plain).Dispose();
+        WindowGroup.ForValue("Title", factory.Document).Dispose();
+        WindowGroup.ForValue("Title", factory.Document, factory.Initial).Dispose();
+        WindowGroup.CreateWithId("Title", "draft", factory.Plain).Dispose();
+        WindowGroup.ForValueWithId("Title", "draft", factory.Document).Dispose();
+        WindowGroup.ForValueWithId("Title", "draft", factory.Document, factory.Initial).Dispose();
+        ImmersiveSpace.Create(factory.Plain).Dispose();
+        ImmersiveSpace.ForValue(factory.Document).Dispose();
+        ImmersiveSpace.ForValue(factory.Document, factory.Initial).Dispose();
+        ImmersiveSpace.CreateWithId("draft", factory.Plain).Dispose();
+        ImmersiveSpace.ForValueWithId("draft", factory.Document).Dispose();
+        ImmersiveSpace.ForValueWithId("draft", factory.Document, factory.Initial).Dispose();
+        try
+        {
+            using var invalid = WindowGroup.ForValueWithId(" ", factory.Document);
+            throw new Exception("Missing scene ID accepted");
+        }
+        catch (ArgumentException) { }
+        text.Dispose();
+        try
+        {
+            using var invalid = WindowGroup.Create(text, factory.Plain);
+            throw new Exception("Disposed title accepted");
+        }
+        catch (ObjectDisposedException) { }
+        if (factory.Calls != 0) throw new Exception("Eager scene construction");
+        return new WeakReference(factory);
+    }
+
+    public static int Run(bool useDefaults)
+    {
+        var factory = CheckFactories();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        if (factory.IsAlive) throw new Exception("Unlaunched window retained a scene factory");
+        Console.WriteLine("SwiftUI scene constructors and release PASS");
+        defaults = useDefaults;
+        using var title = new LocalizedStringResource("Welcome");
+        using var key = LocalizedStringKey.Create("Documents");
+        using var primary = defaults
+            ? WindowGroup.ForValue(title, Document, () => { defaultCalls++; return Initial; })
+            : WindowGroup.CreateWithId("Home", "launcher", () => Text.Create("Home"));
+        using var secondary = defaults ? null : WindowGroup.ForValueWithId(key, "documents", Document);
+        using var immersive = defaults ? ImmersiveSpace.ForValue(Space, () => "Gallery")
+                                      : ImmersiveSpace.ForValueWithId("space", Space);
+        using var configuration = new SceneConfiguration();
+        using var sized = configuration.DefaultSize(846, 560);
+        title.Dispose();
+        key.Dispose();
+        VisionApplication.ScenePhaseChanged += phase =>
+        {
+            if (phase != ScenePhase.Active || opened) return;
+            opened = true;
+            _ = Probe();
+        };
+        return VisionApplication.Main(primary, immersive, secondary, windowConfiguration: sized);
+    }
+
+    static async Task WaitFor(Func<bool> condition, string reason)
+    {
+        bool done = false;
+        for (int attempt = 0; attempt < 80 && !done; ++attempt)
+        {
+            await Task.Delay(100);
+            await MainThread.InvokeAsync(() => done = condition());
+        }
+        if (!done)
+        {
+            await MainThread.InvokeAsync(() =>
+                Console.WriteLine($"Window count {WindowMetrics.Count}, document={document}, space={space}"));
+            throw new Exception(reason);
+        }
+    }
+
+    static async Task Probe()
+    {
+        try
+        {
+            var count = defaults ? 1 : 2;
+            if (!defaults) await VisionApplication.OpenWindowForValueAsync(Initial, "documents");
+            await WaitFor(() => document == Initial && WindowMetrics.Count == count, "Initial document not displayed");
+            await MainThread.InvokeAsync(() =>
+            {
+                if (saved?.Value != Initial || (defaultCalls > 0) != defaults)
+                    throw new Exception("Lost window binding or unexpected default factory call");
+                try { _ = borrowed!.Value; throw new Exception("Borrowed binding escaped the callback"); }
+                catch (ObjectDisposedException) { }
+                if (defaults)
+                {
+                    try { saved.Value = null; throw new Exception("Required binding accepted null"); }
+                    catch (ArgumentNullException) { }
+                }
+                saved.Value = Updated;
+            });
+            await WaitFor(() => document == Updated && saved?.Value == Updated, "Window value did not update the scene");
+            Console.WriteLine($"SwiftUI scene value mutation PASS windows={count}, defaults={defaultCalls}");
+            if (!defaults)
+            {
+                await VisionApplication.DismissWindowForValueAsync(Updated, "documents");
+                await WaitFor(() => WindowMetrics.Count == 1, "Window did not close by ID and value");
+                await Task.Delay(400);
+                await VisionApplication.OpenWindowForValueAsync("");
+                await WaitFor(() => document == "" && WindowMetrics.Count == 2, "Empty value lost in type routing");
+                await VisionApplication.DismissWindowForValueAsync("");
+                await WaitFor(() => WindowMetrics.Count == 1, "Window did not close by type and value");
+                await Task.Delay(400);
+                await VisionApplication.OpenWindowAsync("documents");
+                await WaitFor(() => document == null && WindowMetrics.Count == 2, "ID-only routing did not produce nil");
+                await Task.Delay(500);
+                await VisionApplication.DismissCurrentWindowAsync();
+                await WaitFor(() => WindowMetrics.Count == 1, "Current window did not close");
+                Console.WriteLine("SwiftUI open and dismiss value routes PASS");
+            }
+            var result = await VisionApplication.OpenImmersiveSpaceForValueAsync(SpaceValue, defaults ? null : "space");
+            if (result != OpenImmersiveSpaceResult.Opened) throw new Exception($"Unexpected space result {result}");
+            await WaitFor(() => space == SpaceValue, "Missing immersive space payload");
+            await VisionApplication.DismissImmersiveSpaceAsync();
+            await MainThread.InvokeAsync(() => saved?.Dispose());
+            Console.WriteLine($"SwiftUI immersive value PASS defaults={defaults}");
+        }
+        catch (Exception error) { Console.Error.WriteLine(error); }
+    }
+}

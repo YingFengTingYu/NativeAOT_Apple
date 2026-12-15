@@ -105,6 +105,8 @@ public func vsbnewpresentationfactory(_ context: Int,
 @MainActor private enum VSBScenes {
     static var window: (id: String, view: AnyView)!
     static var space: (id: String, view: AnyView)?
+    static var windowID: String?
+    static var spaceID: String?
     static var configuredWindow: (any SwiftUI.Scene)!
     static var configuredSpace: (any SwiftUI.Scene)!
     static var phaseChanged: (@convention(c) (UInt8) -> Void)?
@@ -404,6 +406,8 @@ private typealias VSBHost = SwiftUI.UIHostingController<SwiftUI.AnyView>
                                         _ spaceConfiguration: UnsafeMutableRawPointer?,
                                         _ phaseChanged: @escaping @convention(c) (UInt8) -> Void) {
     VSBScenes.phaseChanged = phaseChanged
+    VSBScenes.windowID = VSBScenes.window.id
+    VSBScenes.spaceID = VSBScenes.space?.id
     let group = WindowGroup(id: VSBScenes.window.id, makeContent: { VSBRoot(content: VSBScenes.window.view) })
     let window = VSBSceneConfiguration.read(windowConfiguration).apply(group)
     guard let registered = VSBScenes.space else { vsbLaunchWindow(window); return }
@@ -420,11 +424,12 @@ public func vsbsceneaction(_ action: UInt8, _ context: Int, _ reply: @escaping @
     Task { @MainActor in
         guard let actions = VSBScenes.actions else { reply(context, 0); return }
         switch action {
-        case 0: actions.open(id: VSBScenes.window.id)
-        case 1: actions.dismiss(id: VSBScenes.window.id)
+        case 0, 1:
+            guard let id = VSBScenes.windowID else { reply(context, 0); return }
+            if action == 0 { actions.open(id: id) } else { actions.dismiss(id: id) }
         case 2:
-            guard let space = VSBScenes.space else { reply(context, 0); return }
-            switch await actions.enter(id: space.id) {
+            guard let id = VSBScenes.spaceID else { reply(context, 0); return }
+            switch await actions.enter(id: id) {
             case .opened: break
             case .userCancelled: reply(context, 2); return
             case .error: reply(context, 3); return

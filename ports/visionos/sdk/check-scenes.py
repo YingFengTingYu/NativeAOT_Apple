@@ -18,7 +18,11 @@ from publish import run, verify
 
 def probe(device, identifier, folder, mode):
     options = ['--' + mode] if mode else []
-    if mode == 'volume':
+    if mode in ('values', 'defaults'):
+        markers = ['SwiftUI scene constructors and release PASS', 'SwiftUI scene value mutation PASS', f'SwiftUI immersive value PASS defaults={mode == "defaults"}']
+        if mode == 'values':
+            markers.append('SwiftUI open and dismiss value routes PASS')
+    elif mode == 'volume':
         markers = ['SwiftUI volume geometry PASS']
     elif mode == 'window-only':
         markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI cross-module hosting PASS', 'SwiftUI window PASS']
@@ -77,6 +81,7 @@ def check(folder, device):
     source = folder / 'SwiftScenes'
     shutil.copytree(HERE.parent / 'SwiftScenes', source, ignore=shutil.ignore_patterns('bin', 'obj'))
     shutil.copy2(source / 'Checks.cs.in', source / 'Program.cs')
+    shutil.copy2(source / 'SceneValues.cs.in', source / 'SceneValues.cs')
     with (source / 'Scenes.swift').open('a') as swift:
         swift.write((source / 'WindowMetrics.swift.in').read_text())
     # A volume and an ordinary window require distinct preferred launch roles.
@@ -105,6 +110,15 @@ def check(folder, device):
                         probe(device, identifier, folder, mode)
                 finally:
                     run('xcrun', 'simctl', 'uninstall', device, identifier)
+                if not volume:
+                    # A newly installed app has no retained window restoration
+                    # sessions whose identities are incompatible with the next scene graph.
+                    for mode in ('values', 'defaults'):
+                        run('xcrun', 'simctl', 'install', device, bundle)
+                        try:
+                            probe(device, identifier, folder, mode)
+                        finally:
+                            run('xcrun', 'simctl', 'uninstall', device, identifier)
 
 
 if __name__ == '__main__':

@@ -174,6 +174,42 @@ class AccessibilityTests(unittest.TestCase):
             Emitter('Bridge', set()).module('SwiftUI', rows, {'AnyView': []}, {'AnyView': {'View': ['custom(_:)']}})
 
 
+class SceneFactoryTests(unittest.TestCase):
+    def test_reject_compositor_or_constrained_replacements(self):
+        from scenes import append
+        declarations = [
+            ('init(content:)', 'init<V>(@ContentBuilder content: @escaping () -> V) where Content == ImmersiveSpaceViewContent<V>, Data == Never, V : View'),
+            ('init(id:makeContent:)', 'init<V>(id: String, @ContentBuilder makeContent: @escaping () -> V) where Content == ImmersiveSpaceViewContent<V>, Data == Never, V : View'),
+        ]
+        for identified in (False, True):
+            labels = 'id:' if identified else ''
+            prefix = 'id: String, ' if identified else ''
+            declarations.extend([
+                (f'init({labels}for:content:)', f'init<V>({prefix}for type: Data.Type, @ContentBuilder content: @escaping (Binding<Data?>) -> V) where Content == ImmersiveSpaceViewContent<V>, V : View'),
+                (f'init({labels}for:content:defaultValue:)', f'init<V>({prefix}for type: Data.Type = Data.self, @ContentBuilder content: @escaping (Binding<Data>) -> V, defaultValue: @escaping () -> Data) where Content == ImmersiveSpaceViewContent<V>, V : View'),
+            ])
+        rows = [item(['ImmersiveSpace', selector], 'init', 'nonisolated ' + decl) for selector, decl in declarations]
+
+        def project(inputs):
+            emitter = Emitter('Bridge', set())
+            append(emitter, inputs, {'ImmersiveSpace': []})
+            return emitter
+
+        result = project(rows)
+        self.assertEqual(len(result.report), 6)
+        self.assertEqual(len(set(r['imports']['call']['method'] for r in result.report)), 6)
+        self.assertIn('for: String.self', '\n'.join(result.swift))
+        self.assertIn('ForValueWithId(string id, Func<SceneValueBinding, View> content, Func<string> defaultValue)',
+                      '\n'.join(result.managed))
+        for change in ('@CompositorContentBuilder', '@ImmersiveSpaceContentBuilder'):
+            with self.assertRaisesRegex(ValueError, 'Expected one public'):
+                project([dict(rows[0], declaration=rows[0]['declaration'].replace('@ContentBuilder', change)), *rows[1:]])
+        with self.assertRaisesRegex(ValueError, 'Expected one public'):
+            project(rows + [rows[1]])
+        with self.assertRaisesRegex(ValueError, 'Expected one public'):
+            project([*rows[:-1], dict(rows[-1], declaration=rows[-1]['declaration'] + ', V : Equatable')])
+
+
 class TextProjectionTests(unittest.TestCase):
     def test_single_string_constraint_and_resource_stay_distinct(self):
         view = item(['AnyView'], 'struct', 'struct AnyView')

@@ -108,6 +108,27 @@ using var host = UIHostingController.Restore(decoder, state =>
 
 工厂返回新建的视图后，桥接层取走副本并释放这一输入。返回 null 取消恢复。工厂抛出的异常在 Swift 返回后由 C# 重新抛出。这个入口用于应用主动传入解码器的场景。
 
+## 按值打开窗口和沉浸空间
+
+`WindowGroup` 和 `ImmersiveSpace` 的 C# 构造工厂使用 SwiftUI 的 View 构造器。启用 SwiftUI 应用宿主后，可在入口中创建普通主窗口、按值打开的第二组窗口和一个沉浸空间。
+
+```csharp
+using SwiftBindings.SwiftUI;
+
+using var home = WindowGroup.CreateWithId("Home", "home", () => Text.Create("Home"));
+using var documents = WindowGroup.ForValueWithId("documents",
+    binding => Text.Create(binding.Value ?? "Untitled"));
+using var gallery = ImmersiveSpace.ForValueWithId("gallery",
+    binding => Text.Create(binding.Value ?? "Gallery"));
+return VisionApplication.Main(home, gallery, documents);
+```
+
+在活动场景中调用 `await VisionApplication.OpenWindowForValueAsync("example", "documents")`。关闭时使用当前值和同一个 ID 调用 `DismissWindowForValueAsync`。不传 ID 会按值类型路由，适用于只有一个匹配的窗口组。使用 `OpenImmersiveSpaceForValueAsync` 打开带值的空间。构造器保留内容工厂，每次回调应返回一个新建的视图。
+
+当前类型特化为 Swift String，符合 Codable 和 Hashable。C# 收到的 `SceneValueBinding` 只在构造回调中有效。需要以后读写时，请在回调中调用 `Copy()`，保存独立包装器并在窗口关闭时释放。在主线程给 `Value` 赋值会触发 SwiftUI 更新。省略默认值工厂时，无初始值的窗口收到 null，空字符串会保留。传入 `Func<string>` 默认值工厂时，绑定不接受 null。构造器和路由不接受全空白的显式 ID。
+
+窗口标题支持普通字符串、Text、LocalizedStringKey 和 LocalizedStringResource。带 ID 的标题重载先传标题再传 ID。当前没有为其他 Swift 数据类型、CompositorContentBuilder 和 ImmersiveSpaceContentBuilder 生成这些入口。
+
 ## SwiftUI 场景配置
 
 `SceneConfiguration` 中每个修饰符返回一份新配置。Swift 在调用时复制所需的值，应用启动时按顺序将这些值应用到 WindowGroup 或 ImmersiveSpace。早先的配置和参数对象可以提前释放。需要不同窗口和空间配置时，向 `VisionApplication.Main` 分别传入 `windowConfiguration` 与 `spaceConfiguration`。

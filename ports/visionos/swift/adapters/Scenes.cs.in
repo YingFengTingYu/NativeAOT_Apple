@@ -1,0 +1,203 @@
+namespace SwiftBindings.SwiftUI
+{
+    /// <summary>The binding received by a scene builder is borrowed. Call Copy to use it after returning.</summary>
+    public sealed class SceneValueBinding : IDisposable
+    {
+        private readonly SwiftHandle handle;
+        internal SceneValueBinding(nint raw) => handle = new SwiftHandle(raw);
+
+        [DllImport("__Internal", EntryPoint = "@vsbscenevalueoptional@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Optional(SwiftHandle binding);
+
+        [DllImport("__Internal", EntryPoint = "@vsbscenevaluecopy@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Duplicate(SwiftHandle binding);
+
+        [DllImport("__Internal", EntryPoint = "@vsbscenevalueread@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Read(SwiftHandle binding);
+
+        [DllImport("__Internal", EntryPoint = "@vsbscenevaluewrite@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Write(SwiftHandle binding, [In] byte[] text, nint length);
+
+        public SceneValueBinding Copy()
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            return new SceneValueBinding(Duplicate(handle));
+        }
+
+        public bool IsOptional
+        {
+            get { global::UIKit.MainThread.VerifyAccess(); return Optional(handle) != 0; }
+        }
+
+        public string? Value
+        {
+            get
+            {
+                global::UIKit.MainThread.VerifyAccess();
+                var text = Read(handle);
+                return text == 0 ? null : SwiftHandle.Read(text);
+            }
+            set
+            {
+                global::UIKit.MainThread.VerifyAccess();
+                if (value == null && !IsOptional) throw new ArgumentNullException(nameof(value));
+                var bytes = Encoding.UTF8.GetBytes(value ?? "");
+                Write(handle, bytes, value == null ? -1 : bytes.Length);
+            }
+        }
+
+        public void Dispose() => handle.Dispose();
+    }
+
+    internal sealed class SceneFactory(Delegate content, Func<string>? defaultValue)
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbnewscenefactory@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint New(nint context, delegate* unmanaged<nint, byte, nint, nint> callback);
+
+        [DllImport("__Internal", EntryPoint = "@vsbscenedefault@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Initial([In] byte[] data, nint size);
+
+        internal static unsafe SwiftHandle Retain(Delegate content, Func<string>? defaultValue)
+        {
+            var token = GCHandle.Alloc(new SceneFactory(content, defaultValue));
+            try { return new SwiftHandle(New(GCHandle.ToIntPtr(token), &Invoke)); }
+            catch { token.Free(); throw; }
+        }
+
+        [UnmanagedCallersOnly]
+        private static nint Invoke(nint context, byte request, nint value)
+        {
+            var token = GCHandle.FromIntPtr(context);
+            if (request == 2) { token.Free(); return 0; }
+            try
+            {
+                using var binding = value == 0 ? null : new SceneValueBinding(value);
+                return ((SceneFactory)token.Target!).Build(request, binding);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                return 0;
+            }
+        }
+
+        private nint Build(byte request, SceneValueBinding? binding)
+        {
+            if (request == 1)
+            {
+                var bytes = Encoding.UTF8.GetBytes(defaultValue!());
+                return Initial(bytes, bytes.Length);
+            }
+            global::UIKit.MainThread.VerifyAccess();
+            using var view = binding == null ? ((Func<View>)content)() : ((Func<SceneValueBinding, View>)content)(binding);
+            return (view ?? throw new InvalidOperationException("Missing scene content.")).Export();
+        }
+    }
+
+    public sealed partial class WindowGroup : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        public string? Id { get; }
+        public bool AcceptsValue { get; }
+
+        private WindowGroup(nint raw, string? id, bool acceptsValue)
+        {
+            Handle = new SwiftHandle(raw);
+            Id = id;
+            AcceptsValue = acceptsValue;
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    public sealed partial class ImmersiveSpace : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        public string? Id { get; }
+        public bool AcceptsValue { get; }
+
+        private ImmersiveSpace(nint raw, string? id, bool acceptsValue)
+        {
+            Handle = new SwiftHandle(raw);
+            Id = id;
+            AcceptsValue = acceptsValue;
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    public static partial class VisionApplication
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbrunscenes@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe void RunScenes(SwiftHandle window, SwiftHandle secondary, SwiftHandle immersive,
+            SwiftHandle windowOptions, SwiftHandle secondaryOptions, SwiftHandle spaceOptions,
+            delegate* unmanaged<byte, void> phaseChanged);
+
+        public static unsafe int Main(WindowGroup window, ImmersiveSpace? immersiveSpace = null,
+            WindowGroup? secondaryWindow = null, SceneConfiguration? windowConfiguration = null,
+            SceneConfiguration? spaceConfiguration = null, SceneConfiguration? secondaryConfiguration = null)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(window);
+            if (started) throw new InvalidOperationException("The SwiftUI application is already running.");
+            if (secondaryWindow == null && secondaryConfiguration != null)
+                throw new ArgumentException("A second configuration requires a window.", nameof(secondaryConfiguration));
+            if (immersiveSpace == null && spaceConfiguration != null)
+                throw new ArgumentException("An immersive configuration requires a space.", nameof(spaceConfiguration));
+            if ((window.Id != null && (window.Id == secondaryWindow?.Id || window.Id == immersiveSpace?.Id)) ||
+                (secondaryWindow?.Id != null && secondaryWindow.Id == immersiveSpace?.Id))
+                throw new ArgumentException("Scene IDs must be distinct.");
+            if (secondaryWindow != null && secondaryWindow.Id == null && window.Id == null &&
+                window.AcceptsValue == secondaryWindow.AcceptsValue)
+                throw new ArgumentException("Indistinguishable window groups require an explicit ID.", nameof(secondaryWindow));
+            started = true;
+            try
+            {
+                RunScenes(window.Handle, secondaryWindow?.Handle ?? SwiftHandle.Nil, immersiveSpace?.Handle ?? SwiftHandle.Nil,
+                    windowConfiguration?.Handle ?? SwiftHandle.Nil, secondaryConfiguration?.Handle ?? SwiftHandle.Nil,
+                    spaceConfiguration?.Handle ?? SwiftHandle.Nil, &OnPhaseChanged);
+                return 0;
+            }
+            catch { started = false; throw; }
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsbscenevalueaction@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe void SendValue(byte action, [In] byte[] name, nint nameSize,
+            [In] byte[] data, nint size, nint context, delegate* unmanaged<nint, byte, void> done);
+
+        private static unsafe Task<OpenImmersiveSpaceResult> Route(byte action, string? id, string? value)
+        {
+            if (!started) throw new InvalidOperationException("Call VisionApplication.Main first.");
+            if (id != null) ArgumentException.ThrowIfNullOrWhiteSpace(id);
+            var name = Encoding.UTF8.GetBytes(id ?? "");
+            var data = Encoding.UTF8.GetBytes(value ?? "");
+            var source = new TaskCompletionSource<OpenImmersiveSpaceResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var token = GCHandle.Alloc(source);
+            try
+            {
+                SendValue(action, name, id == null ? -1 : name.Length, data, value == null ? -1 : data.Length,
+                          GCHandle.ToIntPtr(token), &Completed);
+            }
+            catch { token.Free(); throw; }
+            return source.Task;
+        }
+
+        public static Task OpenWindowAsync(string id) => Route(0, id ?? throw new ArgumentNullException(nameof(id)), null);
+        public static Task DismissWindowAsync(string id) => Route(1, id ?? throw new ArgumentNullException(nameof(id)), null);
+        public static Task DismissCurrentWindowAsync() => Route(1, null, null);
+        public static Task OpenWindowForValueAsync(string value, string? id = null) =>
+            Route(0, id, value ?? throw new ArgumentNullException(nameof(value)));
+        public static Task DismissWindowForValueAsync(string value, string? id = null) =>
+            Route(1, id, value ?? throw new ArgumentNullException(nameof(value)));
+        public static Task<OpenImmersiveSpaceResult> OpenImmersiveSpaceForValueAsync(string value, string? id = null) =>
+            Route(2, id, value ?? throw new ArgumentNullException(nameof(value)));
+    }
+}
