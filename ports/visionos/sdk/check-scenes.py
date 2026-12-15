@@ -21,7 +21,7 @@ def probe(device, identifier, folder, window_only, styled=False):
         'SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI space Opened', 'RealityView content PASS', 'RealityKit casts PASS', 'RealityView update PASS', 'SwiftUI immersion PASS']
     if styled:
         options.append('--styled')
-        markers.append('SwiftUI selected style PASS')
+        markers.extend(['SwiftUI selected style PASS', 'SwiftUI scene window size PASS'])
     log = folder / 'scene.log'
     with log.open('w') as stream, subprocess.Popen(
             ['xcrun', 'simctl', 'launch', '--console', device, identifier, '--check', *options],
@@ -47,6 +47,8 @@ def check(folder, device):
     source = folder / 'SwiftScenes'
     shutil.copytree(HERE.parent / 'SwiftScenes', source, ignore=shutil.ignore_patterns('bin', 'obj'))
     shutil.copy2(source / 'Checks.cs.in', source / 'Program.cs')
+    with (source / 'Scenes.swift').open('a') as swift:
+        swift.write((source / 'WindowMetrics.swift.in').read_text())
     identifier = 'org.nativeaot.scenes.' + uuid.uuid4().hex
     for rid in TARGETS:
         output = folder / rid
@@ -61,9 +63,11 @@ def check(folder, device):
         if device and rid == 'visionossimulator-arm64':
             run('xcrun', 'simctl', 'install', device, bundle)
             try:
+                # Test defaultSize on the initial presentation, before the system
+                # has a previous window geometry to restore for this application.
+                probe(device, identifier, folder, False, styled=True)
                 probe(device, identifier, folder, True)
                 probe(device, identifier, folder, False)
-                probe(device, identifier, folder, False, styled=True)
             finally:
                 run('xcrun', 'simctl', 'uninstall', device, identifier)
 

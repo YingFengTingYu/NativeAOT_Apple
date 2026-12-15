@@ -40,6 +40,20 @@ await foreach (var update in updates.WithCancellation(token))
 
 在模拟器上可用未启动追踪的 WorldTrackingProvider 验证取消等待。真实锚点的新增、更新、移除与时间戳需要在已授权且正在运行的会话上验证。
 
+## SwiftUI 场景配置
+
+`SceneConfiguration` 中每个修饰符返回一份新配置。Swift 在调用时复制所需的值，应用启动时按顺序将这些值应用到 WindowGroup 或 ImmersiveSpace。早先的配置和参数对象可以提前释放。需要不同窗口和空间配置时，向 `VisionApplication.Main` 分别传入 `windowConfiguration` 与 `spaceConfiguration`。
+
+```csharp
+using var defaults = new SceneConfiguration();
+using var sized = defaults.DefaultSize(844, 612);
+using var policy = WindowResizability.ContentMinSize;
+using var windowConfiguration = sized.WindowResizability(policy);
+return VisionApplication.Main(windowConfiguration, window);
+```
+
+默认尺寸影响首次展示，实际尺寸可能因布局约束和已保存的几何信息而变化。模拟器在刚激活时可短暂返回系统初始尺寸。[测试](../SwiftScenes/Checks.cs.in) 在布局稳定后从 UIKit 独立读取窗口尺寸。测试专用的 WindowMetrics 只编进临时项目。
+
 ## SwiftUI 沉浸样式
 
 通过 `ImmersionStyleSelection` 传入系统支持的样式，每种类型传入一个实例。Swift 持有值副本。首项为默认值，也可以在主线程通过 `SelectedIndex` 指定初始样式和运行时选择。旧版不指定样式的 `Main` 重载继续使用系统默认配置。

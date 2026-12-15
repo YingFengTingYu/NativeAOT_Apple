@@ -27,7 +27,8 @@ public func vsbnewviewaction(_ context: Int,
 @MainActor private enum VSBScenes {
     static var window: (id: String, view: AnyView)!
     static var space: (id: String, view: AnyView)?
-    static var styles: VSBImmersionStyles?
+    static var configuredWindow: (any SwiftUI.Scene)!
+    static var configuredSpace: (any SwiftUI.Scene)!
     static var phaseChanged: (@convention(c) (UInt8) -> Void)?
     static var contexts: [UUID: VSBActions] = [:]
     static var active: UUID?
@@ -82,9 +83,32 @@ private struct VSBActions {
     VSBScenes.phaseEnvironment.map { vsbRetain($0) }
 }
 
-@MainActor private struct VSBWindowApp: SwiftUI.App {
+// Opening the configured existential once gives App.Body a concrete type.
+// Only Swift stores these scenes and the closures that produce their content.
+@MainActor private struct VSBSceneConfiguration {
+    var apply: @MainActor (any SwiftUI.Scene) -> any SwiftUI.Scene = { $0 }
+
+    func appending(_ modify: @escaping @MainActor (any SwiftUI.Scene) -> any SwiftUI.Scene) -> Self {
+        Self { scene in modify(apply(scene)) }
+    }
+
+    static func read(_ raw: UnsafeMutableRawPointer?) -> Self {
+        raw.map { vsbBorrow($0, Self.self).value } ?? Self()
+    }
+}
+
+@MainActor public func vsbnewsceneconfiguration() -> UnsafeMutableRawPointer {
+    vsbRetain(VSBSceneConfiguration())
+}
+
+@MainActor private struct VSBWindowApp<Window: SwiftUI.Scene>: SwiftUI.App {
     var body: some SwiftUI.Scene {
-        WindowGroup(id: VSBScenes.window.id, makeContent: { VSBRoot(content: VSBScenes.window.view) })
+        VSBScenes.configuredWindow as! Window
+    }
+
+    static func run(_ window: Window) {
+        VSBScenes.configuredWindow = window
+        Self.main()
     }
 }
 
@@ -132,19 +156,32 @@ private struct VSBActions {
     return options.selected
 }
 
-@MainActor private struct VSBStyledSpaceApp: SwiftUI.App {
-    @ObservedObject private var styles = VSBScenes.styles!
+@MainActor private struct VSBStyledSpace: SwiftUI.Scene {
+    @ObservedObject var styles: VSBImmersionStyles
     var body: some SwiftUI.Scene {
-        WindowGroup(id: VSBScenes.window.id, makeContent: { VSBRoot(content: VSBScenes.window.view) })
         styles.apply(ImmersiveSpace(id: VSBScenes.space!.id, makeContent: { VSBRoot(content: VSBScenes.space!.view) }))
     }
 }
 
-@MainActor private struct VSBSpaceApp: SwiftUI.App {
+@MainActor private struct VSBSpaceApp<Window: SwiftUI.Scene, Space: SwiftUI.Scene>: SwiftUI.App {
     var body: some SwiftUI.Scene {
-        WindowGroup(id: VSBScenes.window.id, makeContent: { VSBRoot(content: VSBScenes.window.view) })
-        ImmersiveSpace(id: VSBScenes.space!.id, makeContent: { VSBRoot(content: VSBScenes.space!.view) })
+        VSBScenes.configuredWindow as! Window
+        VSBScenes.configuredSpace as! Space
     }
+
+    static func run(_ window: Window, _ space: Space) {
+        VSBScenes.configuredWindow = window
+        VSBScenes.configuredSpace = space
+        Self.main()
+    }
+}
+
+@MainActor private func vsbLaunchWindow<W: SwiftUI.Scene>(_ window: W) {
+    VSBWindowApp<W>.run(window)
+}
+
+@MainActor private func vsbLaunchSpace<W: SwiftUI.Scene, S: SwiftUI.Scene>(_ window: W, _ space: S) {
+    VSBSpaceApp<W, S>.run(window, space)
 }
 
 @MainActor private func vsbTakeView(_ raw: UnsafeMutableRawPointer) -> AnyView {
@@ -163,13 +200,21 @@ private struct VSBActions {
     if space == 0 { VSBScenes.window = scene } else { VSBScenes.space = scene }
 }
 
-@MainActor public func vsbrunapplication(_ styles: UnsafeMutableRawPointer?, _ phaseChanged: @escaping @convention(c) (UInt8) -> Void) {
+@MainActor public func vsbrunapplication(_ styles: UnsafeMutableRawPointer?,
+                                        _ windowConfiguration: UnsafeMutableRawPointer?,
+                                        _ spaceConfiguration: UnsafeMutableRawPointer?,
+                                        _ phaseChanged: @escaping @convention(c) (UInt8) -> Void) {
     VSBScenes.phaseChanged = phaseChanged
-    if VSBScenes.space == nil { VSBWindowApp.main() }
-    else if let styles {
-        VSBScenes.styles = vsbBorrow(styles, VSBImmersionStyles.self).value
-        VSBStyledSpaceApp.main()
-    } else { VSBSpaceApp.main() }
+    let group = WindowGroup(id: VSBScenes.window.id, makeContent: { VSBRoot(content: VSBScenes.window.view) })
+    let window = VSBSceneConfiguration.read(windowConfiguration).apply(group)
+    guard let registered = VSBScenes.space else { vsbLaunchWindow(window); return }
+    let space: any SwiftUI.Scene
+    if let styles {
+        space = VSBStyledSpace(styles: vsbBorrow(styles, VSBImmersionStyles.self).value)
+    } else {
+        space = ImmersiveSpace(id: registered.id, makeContent: { VSBRoot(content: registered.view) })
+    }
+    vsbLaunchSpace(window, VSBSceneConfiguration.read(spaceConfiguration).apply(space))
 }
 
 public func vsbsceneaction(_ action: UInt8, _ context: Int, _ reply: @escaping @convention(c) (Int, UInt8) -> Void) {

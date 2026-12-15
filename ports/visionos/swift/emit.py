@@ -111,6 +111,7 @@ def reason(row, owner, types):
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
     if any(not (row.get('view_action') and p in VIEW_ACTIONS)
+           and not (row.get('scene_modifier') and p in ('CGSize', 'Size3D'))
            and not (row.get('swiftui_ranges') and p in RANGES)
            and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
@@ -194,6 +195,12 @@ class Emitter:
         projection = {f'{proto}.{method}': owner for owner, groups in (protocols or {}).items()
                       for proto, methods in groups.items() for method in methods}
         required.update(projection)
+        if name == 'SwiftUI' and 'SceneConfiguration' in (protocols or {}):
+            scene, = (r for r in rows if r['name'] == 'Scene' and r['kind'] == 'protocol' and r['status'] == 'available')
+            # Keep the protocol ID for the audit. A configuration stores a transform,
+            # not a concrete SwiftUI scene, and has no public type symbol of its own.
+            owners['SceneConfiguration'] = scene
+            types.add('SceneConfiguration')
         properties = {(projection.get(r['name'], owner_name(r)), pascal(r['path'][-1]))
                       for r in rows if r['kind'].endswith('property') and (selection is None or r['name'] in required)}
         by_owner = defaultdict(list)
@@ -205,6 +212,11 @@ class Emitter:
             if (row['name'] in projection and owner in types and row['kind'] in ('type.method', 'type.property')
                     and row.get('concrete_self') == owners[owner]['id']):
                 row = dict(row, generic=False)
+            if name == 'SwiftUI' and owner == 'SceneConfiguration' and row['name'] in projection:
+                if (row['kind'] != 'method' or row['path'][0] != 'Scene' or row['result'] != 'some Scene'
+                        or 'async' in row['declaration'].split() or 'throws' in row['declaration'].split()):
+                    raise ValueError('Expected a synchronous SwiftUI scene modifier: ' + row['name'])
+                row = dict(row, result=owner, scene_modifier=True)
             if name == 'SwiftUI' and selection is not None and any(t in RANGES for t in row['parameters']):
                 row = dict(row, swiftui_ranges=True)
             if selection is not None and owner in types and hash_method(row):
@@ -365,7 +377,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         instance = kind in ('property', 'method')
         context = row['declaration'] + ' ' + info.get('declaration', '')
         main = ('@MainActor' in context or row.get('erase_view', False)
-                or (module == 'SwiftUI' and owner == 'EnvironmentValues'))
+                or row.get('scene_modifier', False) or (module == 'SwiftUI' and owner == 'EnvironmentValues'))
         asynchronous = 'async' in row['declaration'].split()
         throws = 'throws' in row['declaration'].split()
         result = row['result']
@@ -385,6 +397,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             prefix_swift = 'receiver' if asynchronous else f'vsbBorrow(me, {base}.self).value'
         callee = base if kind == 'init' else prefix_swift + '.`' + swift_name + '`'
         formals = ', '.join(f'{cs_type(p)} arg{i}' for i, p in enumerate(args))
+        if row.get('scene_modifier'):
+            callee = 'scene.`' + swift_name + '`'
+            scene_types = {'CGSize': 'global::CoreGraphics.CGSize', 'Size3D': 'global::SwiftBindings.Spatial.Size3D'}
+            formals = ', '.join(f'{scene_types.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
         if row.get('view_action'):
             formals = ', '.join(f'{VIEW_ACTIONS.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
         if row.get('hash_into'):
@@ -429,6 +445,16 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         method = {'(Bool) -> Void': 'changed',
                                   '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'immersionChanged'}.get(typ, 'perform')
                         sw = f'vsbBorrow({sw}, VSBViewAction.self).value.{method}'
+                elif row.get('scene_modifier') and typ == 'CGSize':
+                    swift_params.extend([f'_ {sw}Width: Double', f'_ {sw}Height: Double'])
+                    pinvoke_params.extend([f'double {sw}Width', f'double {sw}Height'])
+                    call.extend([f'(double){variable}.Width', f'(double){variable}.Height'])
+                    sw = f'CGSize(width: {sw}Width, height: {sw}Height)'
+                elif row.get('scene_modifier') and typ == 'Size3D':
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    call.append(variable + '.Handle')
+                    sw = f'vsbBorrow({sw}, Spatial.Size3D.self).value'
                 elif row.get('swiftui_ranges') and typ in RANGES:
                     shape, scalar = RANGES[typ]
                     bounds = {'ClosedRange': ('LowerBound', 'UpperBound'), 'PartialRangeFrom': ('LowerBound',),
@@ -529,6 +555,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if asynchronous:
                         copies.append(f'let input{i} = {sw}')
                         sw = f'input{i}'
+                if row.get('scene_modifier'):
+                    # Capture a Swift value while the P/Invoke argument is still
+                    # pinned. Scene construction runs later in the app host.
+                    copies.append(f'let input{i} = {sw}')
+                    sw = f'input{i}'
                 label = '_' if setter else labels(row)[i]
                 expr.append(sw if label == '_' else identifier(label) + ': ' + sw)
             if not can_import:
@@ -582,6 +613,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'({code}) ? 1 : 0'
                 elif ret.endswith('?'):
                     code = f'({code}).map {{ vsbRetain($0) }}'
+                elif row.get('scene_modifier'):
+                    config = 'vsbBorrow(me, VSBSceneConfiguration.self).value'
+                    code = '; '.join([*copies, f'return vsbRetain({config}.appending {{ scene in {code} }})'])
                 elif row.get('erase_view'):
                     code = f'vsbRetain(SwiftUI.AnyView({code}))'
                 elif ret not in SCALARS and ret not in SPECIAL:

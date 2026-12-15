@@ -30,6 +30,27 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual('[String: Int]', row['result'])
 
 
+class SceneTests(unittest.TestCase):
+    def test_scene_modifier_captures_the_swift_value_before_returning(self):
+        owner = item(['Scene'], 'protocol', 'protocol Scene')
+        argument = item(['Resizability'], 'struct', 'struct Resizability')
+        modifier = item(['Scene', 'resize(_:)'], 'method', 'func resize(_ size: Resizability) -> some Scene',
+                        'some Scene', ['Resizability'], '2.0.0')
+        selection = {'Resizability': []}
+        protocols = {'SceneConfiguration': {'Scene': ['resize(_:)']}}
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', [owner, argument, modifier], selection, protocols)
+        code = '\n'.join(emitter.swift)
+        self.assertIn('let input0 = vsbBorrow(a0, SwiftUI.Resizability.self).value', code)
+        self.assertIn('appending { scene in scene.`resize`(input0) }', code)
+        self.assertIn('public SceneConfiguration Resize(Resizability arg0)', '\n'.join(emitter.managed))
+        self.assertEqual('2.0.0', next(iter(emitter.wrappers.values()))[2])
+        for bad in (dict(modifier, result='some View'), dict(modifier, generic=True),
+                    dict(modifier, declaration='func resize(_ size: Resizability) async -> some Scene')):
+            with self.assertRaises(ValueError):
+                Emitter('Bridge', set()).module('SwiftUI', [owner, argument, bad], selection, protocols)
+
+
 class ConstrainedStyleTests(unittest.TestCase):
     def test_projection_requires_exact_concrete_self(self):
         owner = item(['CustomStyle'], 'struct', 'struct CustomStyle')
