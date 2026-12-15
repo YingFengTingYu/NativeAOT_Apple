@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Stage a private workload, leaving the system .NET SDK and other shells unchanged."""
+import argparse
+import json
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / 'apple'))
+from config import BIN, FRAMEWORK, MINIMUM, ROOT, TARGETS, VERSIONS, require_dotnet, sdk_version
+from publish import run
+
+
+def write_json(path, document):
+    path.write_text(json.dumps(document, indent=2) + '\n')
+
+
+def install(root):
+    sdk = require_dotnet()
+    band = sdk.rsplit('.', 1)[0] + '.' + str(int(sdk.split('.')[2].split('-')[0]) // 100 * 100)
+    platform = sdk_version('xros')
+    if platform != sdk_version('xrsimulator'):
+        sys.exit('Select matching device and simulator SDKs in Xcode.')
+    version = platform + '.' + VERSIONS['VisionOSPackRevision']
+    name = 'NativeAOT.visionOS.Sdk.' + FRAMEWORK
+    print(f'Staging {name} {version} for .NET SDK {sdk}')
+    run('dotnet', 'build', HERE.parent / 'Platform', '-c', 'Release', '--source', 'https://api.nuget.org/v3/index.json', cwd=ROOT)
+    manifest = root / 'manifests' / band / 'nativeaot.visionos' / version
+    manifest.mkdir(parents=True)
+    write_json(manifest / 'WorkloadManifest.json', {
+        'version': version,
+        'workloads': {'visionos': {'description': 'NativeAOT for visionOS', 'packs': [name]}},
+        'packs': {name: {'kind': 'sdk', 'version': version}},
+    })
+    (manifest / 'WorkloadManifest.targets').write_text(f"""<Project>
+  <ItemGroup Condition="'$(TargetFrameworkIdentifier)' == '.NETCoreApp'">
+    <SdkSupportedTargetPlatformIdentifier Include="visionos" DisplayName="visionOS" />
+  </ItemGroup>
+  <Import Project="Sdk.props" Sdk="{name}"
+          Condition="'$(TargetPlatformIdentifier)' == 'visionos' and '$(TargetFrameworkVersion)' == 'v{FRAMEWORK[3:]}'" />
+</Project>
+""")
+    pack = root / 'packs' / name / version
+    targets = pack / 'Sdk'
+    targets.mkdir(parents=True)
+    for source in [*HERE.glob('*.props'), *HERE.glob('*.targets')]:
+        shutil.copy2(source, targets)
+    doc = ET.Element('Project')
+    group = ET.SubElement(doc, 'PropertyGroup')
+    ET.SubElement(group, 'VisionOSSdkVersion').text = platform
+    ET.SubElement(group, 'VisionOSMinimumVersion').text = MINIMUM
+    ET.ElementTree(doc).write(targets / 'Platform.generated.props', encoding='utf-8')
+    graph = json.loads((dotnet_root(sdk) / 'PortableRuntimeIdentifierGraph.json').read_text())
+    for rid in TARGETS:
+        graph['runtimes'][rid] = {'#import': ['unix-arm64']}
+    write_json(targets / 'RuntimeIdentifierGraph.json', graph)
+    (pack / 'lib').mkdir()
+    for extension in ['dll', 'xml']:
+        shutil.copy2(BIN / f'Platform/NativeAOT.visionOS.{extension}', pack / 'lib')
+    return pack
+
+
+def dotnet_root(sdk):
+    for line in subprocess.check_output(['dotnet', '--list-sdks'], text=True).splitlines():
+        if line.startswith(sdk + ' ['):
+            return Path(line[len(sdk) + 2:-1]) / sdk
+    raise SystemExit('Cannot locate .NET SDK ' + sdk)
+
+
+def activate(root):
+    lines = []
+    for kind in ['manifests', 'packs']:
+        var = 'DOTNETSDK_WORKLOAD_' + kind[:-1].upper() + '_ROOTS'
+        path = root / kind if kind == 'manifests' else root
+        lines.append('export ' + var + '=' + shlex.quote(str(path)) + '"${' + var + ':+:$' + var + '}"')
+    (root / 'activate.sh').write_text('\n'.join(lines) + '\n')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/visionos-sdk')
+    args = parser.parse_args()
+    output = args.output.resolve()
+    if output.exists() and not (output / '.nativeaot-visionos').is_file():
+        sys.exit('Choose an unused output directory for the local workload.')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent) as folder:
+        stage = Path(folder) / 'staging'
+        install(stage)
+        (stage / '.nativeaot-visionos').touch()
+        if output.exists():
+            output.rename(Path(folder) / 'previous')
+        stage.rename(output)
+    activate(output)
+    print('Activate with: source ' + shlex.quote(str(output / 'activate.sh')))
+
+
+if __name__ == '__main__':
+    main()
