@@ -65,6 +65,10 @@ def array_element(typ):
     return match[1] if match else None
 
 
+def boxed(typ, types):
+    return array_element(typ) in types or typ.removesuffix('?') in types
+
+
 def reason(row, owner, types):
     if row['status'] != 'available':
         return row['status']
@@ -76,18 +80,22 @@ def reason(row, owner, types):
         return 'generic'
     if not re.fullmatch(r'[A-Za-z]\w*', row['path'][-1].split('(')[0], re.ASCII):
         return 'operator'
-    if 'async' in row['declaration'].split() and (
-            row['kind'] not in ('func', 'method', 'type.method') or 'mutating' in row['declaration'].split() or row['result'] not in (*SCALARS, 'Bool', 'String', 'Void', '()')
-            or any(p not in (*SCALARS, 'String', 'Bool', 'UUID') and p not in types for p in row['parameters'])):
-        return 'unsupported-async-signature'
+    if 'async' in row['declaration'].split():
+        result = row['result']
+        if ('mutating' in row['declaration'].split() or
+                (result not in (*SCALARS, 'Bool', 'String', 'Void', '()') and not boxed(result, types)) or
+                any(p not in (*SCALARS, 'String', 'Bool', 'UUID') and not boxed(p, types) for p in row['parameters'])):
+            return 'unsupported-async-signature'
     if re.search(r'\b(rethrows|consuming|borrowing|isolated|inout)\b|init!|throws\s*\(|@\w+Actor\b(?<!@MainActor)', row['declaration']):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
-    if any(array_element(p) not in types and p not in numerics.TYPES and p not in OPTIONAL_SCALARS and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') and p.removesuffix('?') not in types for p in row['parameters']):
+    if any(not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
+           and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if array_element(result) not in types and result not in numerics.TYPES and result not in OPTIONAL_SCALARS and result not in SCALARS and result not in SPECIAL and result.removesuffix('?') not in types:
+    if (not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
+            and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
     return None
 
@@ -176,7 +184,7 @@ class Emitter:
             if owner == 'RotationAxis3D' and row['kind'] == 'type.property' and member in ('X', 'Y', 'Z'):
                 member = 'Unit' + member
             if 'async' in row['declaration'].split():
-                member += 'Async'
+                member = ('Get' if row['kind'].endswith('property') else '') + member + 'Async'
             key = (owner, member, tuple(cs_type(t).rstrip('?') for t in row['parameters']))
             if (owner, member) in properties and not row['kind'].endswith('property'):
                 member += ''.join(pascal(k) for k in labels(row) if k != '_') or 'Value'
@@ -309,6 +317,9 @@ class Emitter:
                     base_type = f'{module}.{element}.self'
                     sw = (f'{sw}.map {{ vsbUnpackArray($0, {base_type}) }}' if nullable else
                           f'vsbUnpackArray({sw}, {base_type})')
+                    if asynchronous:
+                        copies.append(f'let array{i} = {sw}')
+                        sw = f'array{i}'
                 elif typ == 'UUID':
                     steps.append(f'var utf{i} = Encoding.ASCII.GetBytes({variable}.ToString("D"));')
                     swift_params.append(f'_ {sw}: UnsafeRawPointer')
@@ -475,15 +486,20 @@ class Emitter:
         # Capture Swift values before returning. No borrowed pointer enters the task.
         void = cs_type(ret) == 'void'
         st, ct = abi_type('UInt8' if void else ret)
-        if ret == 'String':
-            st += '?'
+        pointer = st.startswith('UnsafeMutableRawPointer')
+        if pointer:
+            st = 'UnsafeMutableRawPointer?'
         swift_params.extend(['_ context: Int', f'_ reply: @escaping @convention(c) (Int, UnsafeMutableRawPointer?, {st}) -> Void'])
         expression = ('try ' if throws else '') + 'await ' + code
         success = expression if void else 'let result = ' + expression
-        value = '0' if void else {'String': 'vsbCopy(result)', 'Bool': 'result ? 1 : 0'}.get(ret, 'result')
+        if pointer:
+            pack = 'vsbCopy' if ret == 'String' else 'vsbPackArray' if array_element(ret) else 'vsbRetain'
+            value = f'result.map {{ {pack}($0) }}' if ret.endswith('?') else f'{pack}(result)'
+        else:
+            value = '0' if void else 'result ? 1 : 0' if ret == 'Bool' else 'result'
         success += ('\n            ' if throws else '\n        ') + f'reply(context, nil, {value})'
         if throws:
-            default = 'nil' if ret == 'String' else '0'
+            default = 'nil' if pointer else '0'
             success = ('do {\n            ' + success + '\n        } catch {\n'
                        '            reply(context, vsbCopy(String(describing: error)), ' + default + ')\n        }')
         prelude = ''.join('    ' + line + '\n' for line in copies)
@@ -496,6 +512,12 @@ class Emitter:
         pinvoke_params.extend(['nint context', f'delegate* unmanaged<nint, nint, {ct}, void> reply'])
         call.extend(['GCHandle.ToIntPtr(handle)', '&' + symbol + 'Done'])
         result = 'true' if void else {'String': 'SwiftHandle.Read(data)', 'Bool': 'data != 0'}.get(ret, 'data')
+        if pointer and ret != 'String':
+            element = array_element(ret)
+            result = (f'SwiftHandle.Unpack(data, static item => new {element}(item))' if element
+                      else f'new {ret.rstrip("?")}(data)')
+            if ret.endswith('?'):
+                result = 'data == 0 ? null : ' + result
         managed = 'bool' if void else cs_type(ret)
         task = 'Task' if void else f'Task<{managed}>'
         source = f'TaskCompletionSource<{managed}>'

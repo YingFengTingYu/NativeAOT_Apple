@@ -3,6 +3,16 @@ public func optionalDouble(_ value: Double?) -> Double? { value }
 public func optionalBool(_ value: Bool?) -> Bool? { value }
 public func optionalInteger(_ value: Int?) -> Int? { value }
 public func meters(_ values: [Meter]?) -> [Meter]? { values }
+public func delayedList(_ values: [DelayedMeter], fail: Bool) async throws -> [DelayedMeter]? {
+    await Task.yield()
+    if fail { throw Trouble.failed }
+    return values.isEmpty ? nil : values
+}
+public func delayedObject(_ value: DelayedMeter?) async -> DelayedMeter? {
+    await Task.yield()
+    return value
+}
+
 public func zoom(_ x: Double) -> Double { x * 2 }
 public func greet(_ name: String) -> String { "Hello " + name }
 

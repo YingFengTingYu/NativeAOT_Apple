@@ -297,6 +297,8 @@ sealed partial class Window
                 catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
                 Console.WriteLine("ARKit event stream PASS");
                 using var running = world.State;
+                var anchors = await world.GetAllAnchorsAsync().WaitAsync(TimeSpan.FromSeconds(6));
+                if (anchors != null) foreach (var anchor in anchors) anchor.Dispose();
                 using var snapshot = session.DataProviders.Single();
                 using var observed = snapshot.State;
                 if (snapshot is not WorldTrackingProvider || observed.Kind != ProviderState.Running ||

@@ -82,6 +82,26 @@ using (var other = DelayedMeter.CreateValue(30))
 GC.Collect();
 if (await sum != 42) throw new Exception("Swift receiver or argument was released early");
 
+Task<DelayedMeter[]?> returnedList;
+Task<DelayedMeter?> returnedMeter;
+using (var input = DelayedMeter.CreateValue(314))
+{
+    returnedList = Functions.DelayedListAsync([input], false);
+    returnedMeter = Functions.DelayedObjectAsync(input);
+}
+GC.Collect();
+using var firstResult = (await returnedList)!.Single();
+using var secondResult = await returnedMeter;
+if (firstResult.Value != 314 || secondResult?.Value != 314 ||
+    await Functions.DelayedListAsync([], false) != null || await Functions.DelayedObjectAsync(null) != null)
+    throw new Exception("Swift async object or array lifetime failed");
+try
+{
+    await Functions.DelayedListAsync([], true);
+    throw new Exception("Expected async array error");
+}
+catch (InvalidOperationException) { }
+
 await Functions.WaitForTurnAsync();
 var pending = Enumerable.Range(0, 64).Select(i => Functions.EchoAsync(name + i, false)).ToArray();
 GC.Collect();

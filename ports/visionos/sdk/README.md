@@ -60,7 +60,7 @@ VisionApplication.ScenePhaseChanged += phase =>
 
 对实体调用 `GenerateCollisionShapes(true)` 可为层级创建碰撞形状。将实体加入场景并等待 RealityKit 同步后，在主线程使用 `entity.Scene` 取得场景。可通过 `Raycast` 传入起点与终点，或传入原点、方向与长度。`ConvexCast` 还可指定移动的形状和起止旋转。完整调用见[场景测试](../SwiftScenes/Checks.cs.in)。
 
-同步绑定可以传递已投影 Swift 类型的数组。返回的每个元素都持有独立引用，使用完需要逐个释放。输入数组可以为空集合，允许为空的数组还可以传 `null`。元素本身不能为 `null`。
+同步和异步绑定都可以传递已投影 Swift 类型的数组。返回的每个元素都持有独立引用，使用完需要逐个释放。输入数组可以为空集合，允许为空的数组还可以传 `null`。元素本身不能为 `null`。
 
 ## ARKit 会话
 
@@ -244,7 +244,7 @@ public struct Greeting: View {
 public func greet(_ name: String) async -> String { "Hello " + name }
 ```
 
-现在可以把上例的 `text`、`bold` 和 `controller` 三行替换为以下两行。异步 C# 方法中还可以调用 `await SwiftBindings.Greetings.Functions.GreetAsync("visionOS")`。
+现在可以把上例中从 `using var text` 到 `using var controller` 的代码替换成以下两行。异步 C# 方法中还可以调用 `await SwiftBindings.Greetings.Functions.GreetAsync("visionOS")`。
 
 ```csharp
 using var view = SwiftBindings.Greetings.Greeting.CreateName("来自 SwiftUI 的问候");
@@ -256,7 +256,7 @@ using var controller = view.CreateHostingController();
 - 输出在各 RID 的 `obj/.../visionos-swift/` 目录中。`SwiftBindings.g.cs` 给出实际的 C# 方法名。`swift-bound.json` 记录已提取符号的处理结果和跳过原因。私有或平台不可用的声明可能已被 Swift 工具过滤。
 - 简单数值函数会核对真实导出符号并直接使用 `CallConvSwift`。字符串按长度传递 UTF-8，支持内嵌零字节。框架内部可能对字符串另有限制，例如实测 RealityKit 的实体名会在零字节处截断。
 - 类和结构体由 Swift 保存。用 `using` 管理 C# 包装对象，按需读取和设置属性。支持可空字符串和同模块可空对象。同步 `@MainActor` 调用和视图托管须在主线程执行，可用 `UIKit.MainThread.InvokeAsync`。创建托管控制器时会传入视图的当前值。
-- 常规 `throws` 转为 `InvalidOperationException`。带标量、字符串、UUID 或同模块非空对象参数的顶层函数、静态方法和非修改型实例方法可以将 `async`、`async throws` 映射为 `Task` 或 `Task<T>`，返回值限标量、字符串或无返回值。尚未映射取消和类型化错误。
+- 常规 `throws` 转为 `InvalidOperationException`。生成器将支持的 `async`、`async throws` 映射为 `Task` 或 `Task<T>`。参数支持非空标量、字符串、UUID，以及同模块的对象和对象数组。返回值支持标量、字符串、对象、对象数组或无返回值。对象和对象数组可为空。异步属性通过 `Get…Async()` 读取，例如 `await world.GetAllAnchorsAsync()`。通用异步方法仍不支持取消和类型化错误。
 - 泛型、任意协议存在类型、闭包、集合和不透明返回值仍有限制。可在 Swift 内部实现复杂逻辑，公开一个支持的签名。识别到具体的 `SwiftUI.View` 后，生成器会在 Swift 侧实例化 `UIHostingController`，视图的 `body` 保留在 Swift 中。当前已接入基础 SwiftUI 应用和沉浸式宿主，复杂场景组合仍有限制。
 
 ### 验证与扩展
