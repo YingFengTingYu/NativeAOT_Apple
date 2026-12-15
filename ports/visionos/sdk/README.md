@@ -101,6 +101,7 @@ dotnet new list visionos
 | `SupportedOSPlatformVersion` | 设置应用最低系统版本。原生对象、最终链接与 `MinimumOSVersion` 使用同一值，不能低于运行时配置 |
 | `VisionOSInfoPlist` | 默认合并项目下的 `Info.plist`，可设置权限说明和 URL scheme。应用标识、版本等以项目属性为准 |
 | `BundleResource` | `LogicalName` 或 `Link` 指定包内相对路径。普通 `Content` 也可用 `CopyToPublishDirectory` |
+| `VisionOSSwiftSource` 和 `VisionOSSwiftModule` | 为应用编译 Swift 文件并生成 C# 绑定，默认模块名为 `AppSwift` |
 | `VisionOSNativeSource` 和 `VisionOSFramework` | 添加 Objective-C 源文件和要链接的 Apple 框架名 |
 | `NativeReference` 和 `VisionOSDirectPInvoke` | 添加目标平台的静态库路径和需要直接调用的 P/Invoke 模块名 |
 | `VisionOSSceneDelegate` | 使用自定义原生宿主时设置场景代理类，默认使用 SDK 的 UIKit 代理 |
@@ -122,6 +123,73 @@ python3 ports/visionos/sdk/check-ui.py "$VISION_SIM" --sdk "$sdk"
 - 运行时检查覆盖 GC、异常、线程、压缩、加密、本地化等，依赖源码树的构建产物。
 - 项目检查覆盖普通 .NET 项目隔离、平台 DLL、错误 RID、类库引用、两种平台、资源、签名和模拟器执行。
 - UI 检查验证场景、窗口、主队列、事件解绑、QuartzCore 图层、WebKit 本地页面与系统 URL 收发。传入 `--run` 可直接检查 `dotnet run`。需要复测外部链接时可在自有应用中注册 scheme，运行 `xcrun simctl openurl "$VISION_SIM" 'myapp://test/hello'` 并在模拟器确认。
+
+## Swift 自动绑定
+
+普通 `net11.0-visionos` 项目已经可以使用平台 DLL 中的 Swift 类型。以下代码在主线程创建 SwiftUI 内容并交给 UIKit 窗口显示。可将模板的 `WillConnect(UIWindowScene scene)` 方法体替换为这段代码，保留类里的 `window` 字段。
+
+```csharp
+using var text = SwiftBindings.SwiftUI.Text.CreateVerbatim("你好，visionOS");
+using var bold = text.Bold();
+using var controller = bold.CreateHostingController();
+window = new UIWindow(scene) { RootViewController = controller };
+window.MakeKeyAndVisible();
+```
+
+`SwiftBindings.Spatial` 提供三维点、向量、旋转和姿态，`SwiftBindings.RealityKit` 提供实体与网格等类型。可通过 `SwiftBindings.ARKit.WorldTrackingProvider.IsSupported` 查询能力。此查询不会请求授权或启动追踪。框架覆盖范围见[平台清单](../swift/platform.json)。
+
+### 添加应用自己的 Swift 代码
+
+在应用的项目文件中加入以下元素。模块名默认为 `AppSwift`，可用 `VisionOSSwiftModule` 指定。将 Swift 文件放在独立的源码子目录，避免通配符包含 `obj` 下的生成结果。
+
+```xml
+<PropertyGroup>
+  <VisionOSSwiftModule>Greetings</VisionOSSwiftModule>
+</PropertyGroup>
+<ItemGroup>
+  <VisionOSSwiftSource Include="Native/**/*.swift" />
+</ItemGroup>
+```
+
+新建 `Native/Greeting.swift`，公开需要从 C# 调用的类型、构造函数和函数。
+
+```swift
+import SwiftUI
+
+public struct Greeting: View {
+    public let name: String
+    public init(name: String) { self.name = name }
+    public var body: some View { Text(verbatim: name).bold().padding() }
+}
+
+public func greet(_ name: String) async -> String { "Hello " + name }
+```
+
+现在可以把上例的 `text`、`bold` 和 `controller` 三行替换为以下两行。异步 C# 方法中还可以调用 `await SwiftBindings.Greetings.Functions.GreetAsync("visionOS")`。
+
+```csharp
+using var view = SwiftBindings.Greetings.Greeting.CreateName("来自 SwiftUI 的问候");
+using var controller = view.CreateHostingController();
+```
+
+`dotnet build` 会为当前 RID 编译 Swift 模块，提取公开声明，生成 C# 和静态库。`dotnet publish` 自动链接对应的库。添加 Swift 源文件的应用会为生成代码启用 `AllowUnsafeBlocks`。请在应用项目中声明 `VisionOSSwiftSource`，目前不支持从引用的类库传递 Swift 静态库。
+
+- 输出在各 RID 的 `obj/.../visionos-swift/` 目录中。`SwiftBindings.g.cs` 给出实际的 C# 方法名。`swift-bound.json` 记录已提取符号的处理结果和跳过原因。私有或平台不可用的声明可能已被 Swift 工具过滤。
+- 简单数值函数会核对真实导出符号并直接使用 `CallConvSwift`。字符串按长度传递 UTF-8，支持内嵌零字节。框架内部可能对字符串另有限制，例如实测 RealityKit 的实体名会在零字节处截断。
+- 类和结构体由 Swift 保存。用 `using` 管理 C# 包装对象，按需读取和设置属性。支持可空字符串和同模块可空对象。同步 `@MainActor` 调用和视图托管须在主线程执行，可用 `UIKit.MainThread.InvokeAsync`。创建托管控制器时会传入视图的当前值。
+- 常规 `throws` 转为 `InvalidOperationException`。带标量或字符串参数的顶层函数和静态方法可以将 `async`、`async throws` 映射为 `Task` 或 `Task<T>`，返回值限标量、字符串或无返回值。尚未映射取消、类型化错误和异步实例方法。
+- 泛型、任意协议存在类型、闭包、集合和不透明返回值仍有限制。可在 Swift 内部实现复杂逻辑，公开一个支持的签名。识别到具体的 `SwiftUI.View` 后，生成器会在 Swift 侧实例化 `UIHostingController`，视图的 `body` 保留在 Swift 中。尚未实现完整 SwiftUI 应用生命周期和沉浸式空间宿主。
+
+### 验证与扩展
+
+激活 SDK 后从源码仓库运行下列命令。测试会复制[多文件示例](../SwiftBindings/Program.cs)到临时目录，验证两种目标的链接、签名、增量生成和模拟器调用。前面的 UI 检查还会将[自定义视图](../Sample/ProbeView.swift)和 SwiftUI 文本加入真实窗口。
+
+```sh
+python3 ports/visionos/sdk/check-swift-bindings.py --device "$VISION_SIM"
+python3 ports/visionos/swift/symbols.py ARKit RealityFoundation SwiftUICore Spatial --output artifacts/swift-index
+```
+
+[生成器](../swift/generate.py)使用 Xcode 公开符号图和最低部署版本。扩展平台清单时，按模块、类型和精确的 Swift 参数标签选取成员。重新构建工作负载会检查真机和模拟器的 C# 导入是否一致。平台绑定报告随工作负载放在 `tools/runtime/<rid>/swift-bound.json`。应用代码还可以参考下面的底层接口。
 
 ## Swift ABI 互操作
 
@@ -147,4 +215,4 @@ python3 ports/visionos/sdk/check-swift.py --device "$VISION_SIM"
 python3 ports/visionos/bindings/coverage.py --baseline /path/to/previous/bound.json
 ```
 
-报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation、UIKit、QuartzCore 和 WebKit 中可用的 Objective-C 方法和属性，并按类是否已纳入清单列出未生成的成员。手写绑定、无参默认构造函数、Swift 声明和其他框架不在生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。SwiftUI、RealityKit、ARKit 和沉浸式宿主尚未覆盖。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。
+报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation、UIKit、QuartzCore 和 WebKit 中可用的 Objective-C 方法和属性，并按类是否已纳入清单列出未生成的成员。手写绑定、无参默认构造函数、Swift 声明和其他框架不在生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。Swift 框架由独立清单和生成器管理。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。
