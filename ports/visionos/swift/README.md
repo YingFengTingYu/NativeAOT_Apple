@@ -14,3 +14,9 @@ python3 ports/visionos/swift/coverage.py
 - Swift 报告位于 `artifacts/obj/apple/visionos-swift/<rid>/coverage.json`。按 Swift 精确标识符去重，包含基础模块、跨模块扩展和覆盖模块中的方法、属性、构造器、枚举值、运算符和下标。暂不计入类型声明、别名、宏和编译器合成成员。已弃用和不可用项单独统计。新系统引入的 API 仍计入待办。
 - `notGenerated` 逐项给出声明和原因。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
+
+## 宿主重点清单
+
+[host-api.json](../host-api.json) 选择要优先检查的类型。范围随宿主依赖增加，不能用缩小清单来消除缺口。构建完成后运行 `python3 ports/visionos/host_coverage.py`。这会重新检查两类绑定，并在 `artifacts/obj/apple/visionos-host/` 生成 `coverage.md` 和 `coverage.json`。使用 `--reuse` 可在同一构建内复用刚生成的语言报告。使用 `--require-complete` 可拒绝存在缺口或未索引类型的结果。
+
+按模块和符号标识符合并两个 Swift SDK。Objective-C 按真机头文件声明统计，包含高于最低部署版本的成员。手工接通的代理按 `lifecycle.json` 记录，单独的生命周期报告只统计方法。其他手工接口如果没有可核对的映射，仍留在待办。类型本身存在但没有可统计成员时，在 `typeOnly` 单独列出。新绑定仍需检查接口语义、版本保护和运行结果。
