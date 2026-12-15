@@ -97,8 +97,17 @@ sealed partial class Window
         using var bold = text.Bold();
         using var custom = SwiftBindings.AppSwift.ProbeView.CreateName(entity.Name);
         if (custom.Name != entity.Name) throw new Exception("SwiftUI view data failed");
+        using var erased = custom.AsAnyView();
+        using var font = SwiftBindings.SwiftUI.Font.Title2;
+        using var title = erased.Font(font);
+        using var padded = title.Padding(4);
+        using var color = SwiftBindings.SwiftUI.Color.Blue;
+        using var shadow = padded.Shadow(color, 3, 1, 2);
+        using var styled = shadow.Tint(null);
+        using var label = bold.AsAnyView();
+        using var shifted = label.Offset(2, 3);
         using var root = window!.RootViewController!;
-        foreach (var value in new SwiftBindings.SwiftUI.View[] { bold, custom })
+        foreach (var value in new SwiftBindings.SwiftUI.View[] { bold, custom, styled, shifted })
         {
             using var host = value.CreateHostingController();
             using var content = host.View!;

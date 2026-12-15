@@ -40,11 +40,11 @@ def generate(target, output, module, sources, frameworks, bridge):
             emitter.module(module, target.inspect(module, work))
         for name, spec in frameworks.items():
             rows = target.inspect(spec.get('module', name))
+            for extra in spec.get('index', []):
+                rows.extend(target.inspect(extra, extensions=True))
             emitter.module(name, rows, spec['types'], spec.get('protocols'))
             if spec.get('adapters'):
                 from adapters import append
-                for extra in spec.get('index', []):
-                    rows.extend(target.inspect(extra, extensions=True))
                 append(emitter, name, rows, spec['adapters'])
         glue = work / 'Bindings.swift'
         glue.write_text('\n'.join(emitter.swift) + '\n')

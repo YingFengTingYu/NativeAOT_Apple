@@ -99,6 +99,11 @@ class Emitter:
             if 'TimeInterval' in row['parameters'] or row['result'] == 'TimeInterval':
                 row = dict(row, parameters=['Double' if t == 'TimeInterval' else t for t in row['parameters']],
                            result='Double' if row['result'] == 'TimeInterval' else row['result'])
+            if name == 'SwiftUI' and owner == 'AnyView' and row['result'] == 'some View':
+                # Keep opaque modifier result types inside Swift. Every returned handle stores
+                # exactly AnyView, even when the original view came from an app-specific module.
+                row = dict(row, result='AnyView', erase_view=True,
+                           parameters=['Double' if t == 'CGFloat' else t for t in row['parameters']])
             if row['result'] == 'Self' and owner in owners:
                 row = dict(row, result=owner)
             if row['name'] in types and len(row['path']) == 1:
@@ -186,7 +191,7 @@ class Emitter:
         prop = kind.endswith('property')
         instance = kind in ('property', 'method')
         context = row['declaration'] + ' ' + info.get('declaration', '')
-        main = '@MainActor' in context
+        main = '@MainActor' in context or row.get('erase_view', False)
         asynchronous = 'async' in row['declaration'].split()
         throws = 'throws' in row['declaration'].split()
         result = owner if kind == 'init' else row['result']
@@ -308,6 +313,8 @@ class Emitter:
                     code = f'({code}) ? 1 : 0'
                 elif ret.endswith('?'):
                     code = f'({code}).map {{ vsbRetain($0) }}'
+                elif row.get('erase_view'):
+                    code = f'vsbRetain(SwiftUI.AnyView({code}))'
                 elif ret not in SCALARS and ret not in SPECIAL:
                     code = f'vsbRetain({code})'
                 self.swift.append(('@MainActor ' if main else '') + f'public func {symbol}({", ".join(swift_params)})'

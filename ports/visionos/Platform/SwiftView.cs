@@ -5,6 +5,13 @@ namespace SwiftBindings.SwiftUI;
 /// <summary>A concrete SwiftUI view whose value and storage are owned by Swift.</summary>
 public abstract class View : IDisposable
 {
+    /// <summary>Copies this view into a SwiftUI.AnyView that can be styled independently.</summary>
+    public AnyView AsAnyView()
+    {
+        MainThread.VerifyAccess();
+        return AnyView.FromExport(ExportView());
+    }
+
     /// <summary>Creates a UIKit controller containing a snapshot of this view's current value.</summary>
     public UIViewController CreateHostingController()
     {

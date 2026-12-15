@@ -59,11 +59,19 @@ private struct VSBActions {
     }
 }
 
+@MainActor private func vsbTakeView(_ raw: UnsafeMutableRawPointer) -> AnyView {
+    let pointer = raw.assumingMemoryBound(to: AnyView.self)
+    defer { pointer.deallocate() }
+    return pointer.move()
+}
+
+@MainActor public func vsbconsumeview(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    vsbRetain(vsbTakeView(raw))
+}
+
 @MainActor public func vsbregisterview(_ raw: UnsafeMutableRawPointer, _ bytes: UnsafeRawPointer,
                                        _ length: Int, _ space: UInt8) {
-    let pointer = raw.assumingMemoryBound(to: AnyView.self)
-    let scene = (id: vsbString(bytes, length), view: pointer.move())
-    pointer.deallocate()
+    let scene = (id: vsbString(bytes, length), view: vsbTakeView(raw))
     if space == 0 { VSBScenes.window = scene } else { VSBScenes.space = scene }
 }
 
