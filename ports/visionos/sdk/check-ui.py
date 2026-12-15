@@ -63,7 +63,9 @@ def check(root, device, folder, use_run):
                 deadline = time.monotonic() + (240 if use_run else 45)
                 while time.monotonic() < deadline:
                     output = log.read_text(errors='replace')
-                    if ('Swift frameworks PASS' in output and 'WebKit local HTML PASS' in output and 'UIKit host PASS ' + identifier in output and
+                    if ('RealityKit hierarchy and System.Numerics PASS' in output and
+                            'Swift frameworks PASS' in output and 'ARKit authorization query PASS' in output and
+                            'WebKit local HTML PASS' in output and 'UIKit host PASS ' + identifier in output and
                             'UIKit open PASS' in output and
                             'UIKit URL PASS ' + scheme + ' test /hello' in output):
                         print(output)

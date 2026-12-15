@@ -64,7 +64,11 @@ def inventory(graph, minimum):
         result = spelling(signature.get('returns', [])) or 'Void'
         if kind.endswith('property') or kind == 'var':
             result = declaration.partition(':')[2].split('{')[0].strip()
-        rows.append(dict(name='.'.join(path), path=path, id=symbol['identifier']['precise'], kind=kind,
+        introduction = max((tuple(a['introduced'].get(k, 0) for k in ('major', 'minor', 'patch'))
+                            for a in symbol.get('availability', []) if 'introduced' in a and
+                            a.get('domain', '*').lower() in ('visionos', 'xros')), default=None)
+        rows.append(dict(introduced='.'.join(map(str, introduction)) if introduction else None,
+                         name='.'.join(path), path=path, id=symbol['identifier']['precise'], kind=kind,
                          view=symbol['identifier']['precise'] in views,
                          declaration=declaration, parameters=parameters, result=result,
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),

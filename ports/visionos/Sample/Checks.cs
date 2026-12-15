@@ -1,3 +1,4 @@
+using SwiftBindings.ARKit;
 using System.Numerics;
 using CoreGraphics;
 using Foundation;
@@ -102,6 +103,38 @@ sealed partial class Window
         Console.WriteLine("RealityKit hierarchy and System.Numerics PASS");
     }
 
+    private static async Task CheckARKit()
+    {
+        using var session = ARKitSession.Create();
+        using var world = WorldTrackingProvider.Create();
+        using var state = world.State;
+        if (state.Kind != ProviderState.Initialized) throw new Exception("Unexpected initial ARKit state");
+        using var planes = PlaneDetectionProvider.Create();
+        using var reconstruction = SceneReconstructionProvider.Create(true);
+        try
+        {
+            await session.RunAsync(world, planes, reconstruction, world);
+            throw new Exception("Duplicate providers accepted");
+        }
+        catch (ArgumentException) { }
+
+        var access = await session.QueryAuthorizationAsync(ARKitSession.AuthorizationType.WorldSensing,
+            ARKitSession.AuthorizationType.HandTracking).WaitAsync(TimeSpan.FromSeconds(12));
+        if (access.Count != 2 || !access.ContainsKey(ARKitSession.AuthorizationType.WorldSensing))
+            throw new Exception($"Missing ARKit authorization status ({access.Count})");
+        Console.WriteLine($"ARKit authorization query PASS ({access.Count})");
+        if (WorldTrackingProvider.IsSupported)
+        {
+            try
+            {
+                await session.RunAsync(world).WaitAsync(TimeSpan.FromSeconds(12));
+                using var running = world.State;
+                Console.WriteLine($"ARKit world session started ({running.Kind})");
+            }
+            finally { session.Stop(); }
+        }
+    }
+
     private async Task CheckWebKit()
     {
         WKWebView? browser = null;
@@ -148,6 +181,7 @@ sealed partial class Window
             try
             {
                 await MainThread.InvokeAsync(CheckSwift);
+                await CheckARKit();
                 await CheckWebKit();
                 Task<bool>? opened = null;
                 await MainThread.InvokeAsync(() =>

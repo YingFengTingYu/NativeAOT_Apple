@@ -1,0 +1,32 @@
+"""Plug in checked wrappers for framework signatures requiring protocol or generic specialization."""
+from pathlib import Path
+import re
+
+HERE = Path(__file__).resolve().parent / 'adapters'
+
+
+def append(emitter, name, rows, mapping):
+    by_name = {}
+    for row in rows:
+        if row['status'] in ('available', 'introduced-later'):
+            by_name.setdefault(row['name'], []).append(row)
+    source = (HERE / (name + '.swift')).read_text()
+    managed = (HERE / (name + '.cs.in')).read_text()
+    for selector, method in mapping.items():
+        matches = by_name.get(selector, [])
+        if len(matches) != 1:
+            raise ValueError(f'Expected one public {name}.{selector}, got {len(matches)}')
+        row = matches[0]
+        if row['status'] == 'introduced-later' and '@introduced(' + selector + ')@' not in source:
+            raise ValueError(f'Missing runtime availability guard for {selector}')
+        if not re.search(r'\b' + re.escape(method.split('.')[-1]) + r'\b', managed):
+            raise ValueError(f'Missing managed adapter for {selector}')
+        emitter.report.append(dict(module=name, name=selector, id=row['id'], status='adapter',
+                                   managed=f'SwiftBindings.{name}.{method}'))
+
+    def version(match):
+        row, = by_name[match[1]]
+        return row['introduced']
+
+    emitter.swift.append(re.sub(r'@introduced\(([^)]+)\)@', version, source))
+    emitter.managed.append(managed)

@@ -1,0 +1,163 @@
+namespace SwiftBindings.ARKit
+{
+    public interface IDataProvider : IDisposable
+    {
+        DataProviderState State { get; }
+        internal SwiftHandle ProviderHandle { get; }
+    }
+
+    public sealed partial class WorldTrackingProvider : IDataProvider
+    {
+        SwiftHandle IDataProvider.ProviderHandle => Handle;
+    }
+
+    public sealed partial class HandTrackingProvider : IDataProvider
+    {
+        SwiftHandle IDataProvider.ProviderHandle => Handle;
+    }
+
+    public sealed partial class PlaneDetectionProvider : IDataProvider
+    {
+        [Flags] public enum Alignment : byte { Horizontal = 1, Vertical = 2, Slanted = 4 }
+        SwiftHandle IDataProvider.ProviderHandle => Handle;
+
+        [DllImport("__Internal", EntryPoint = "@vsbplanes@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New(byte flags);
+
+        [DllImport("__Internal", EntryPoint = "@vsbslantedplanes@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte HasSlanted();
+
+        public static PlaneDetectionProvider Create(Alignment alignments = Alignment.Horizontal | Alignment.Vertical)
+        {
+            if ((uint)alignments is 0 or > 7) throw new ArgumentOutOfRangeException(nameof(alignments));
+            if ((alignments & Alignment.Slanted) != 0 && HasSlanted() == 0)
+                throw new PlatformNotSupportedException("Slanted plane detection requires a newer visionOS version.");
+            return new PlaneDetectionProvider(New((byte)alignments));
+        }
+    }
+
+    public sealed partial class SceneReconstructionProvider : IDataProvider
+    {
+        SwiftHandle IDataProvider.ProviderHandle => Handle;
+
+        [DllImport("__Internal", EntryPoint = "@vsbreconstruction@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New(byte classify);
+
+        public static SceneReconstructionProvider Create(bool classification = false) =>
+            new SceneReconstructionProvider(New(classification ? (byte)1 : (byte)0));
+    }
+
+    public enum ProviderState : byte { Unknown, Initialized, Running, Paused, Stopped }
+
+    public sealed partial class DataProviderState
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbproviderstate@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte ReadState(SwiftHandle handle);
+
+        public ProviderState Kind => (ProviderState)ReadState(Handle);
+    }
+
+    public sealed partial class ARKitSession
+    {
+        public enum AuthorizationType { HandTracking, WorldSensing, CameraAccess, AccessoryTracking }
+        public enum AuthorizationStatus { Allowed = 1, Denied, NotDetermined, Unknown }
+
+        [DllImport("__Internal", EntryPoint = "@vsbproviders@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint NewList();
+
+        [DllImport("__Internal", EntryPoint = "@vsbappendprovider@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Append(SwiftHandle list, SwiftHandle provider);
+
+        [DllImport("__Internal", EntryPoint = "@vsbrunsession@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe void Run(SwiftHandle session, SwiftHandle list, nint context,
+                                              delegate* unmanaged<nint, nint, uint, void> reply);
+
+        [DllImport("__Internal", EntryPoint = "@vsbsupportedpermissions@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern uint Supported();
+
+        [DllImport("__Internal", EntryPoint = "@vsbauthorizations@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe void Authorize(SwiftHandle session, uint mask, byte request, nint context,
+                                                    delegate* unmanaged<nint, nint, uint, void> reply);
+
+        [UnmanagedCallersOnly]
+        private static void Done(nint context, nint error, uint data)
+        {
+            var handle = GCHandle.FromIntPtr(context);
+            var source = (TaskCompletionSource<uint>)handle.Target!;
+            handle.Free();
+            try
+            {
+                if (error != 0) source.TrySetException(new InvalidOperationException(SwiftHandle.Read(error)));
+                else source.TrySetResult(data);
+            }
+            catch (Exception ex) { source.TrySetException(ex); }
+        }
+
+        private unsafe Task<uint> Start(SwiftHandle? providers, uint mask, bool request)
+        {
+            var source = new TaskCompletionSource<uint>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handle = GCHandle.Alloc(source);
+            try
+            {
+                if (providers != null) Run(Handle, providers, GCHandle.ToIntPtr(handle), &Done);
+                else Authorize(Handle, mask, request ? (byte)1 : (byte)0, GCHandle.ToIntPtr(handle), &Done);
+            }
+            catch { handle.Free(); throw; }
+            return source.Task;
+        }
+
+        public Task RunAsync(params IDataProvider[] providers)
+        {
+            ArgumentNullException.ThrowIfNull(providers);
+            if (providers.Length == 0) throw new ArgumentException("Supply at least one provider.", nameof(providers));
+            using var list = new SwiftHandle(NewList());
+            var seen = new System.Collections.Generic.HashSet<SwiftHandle>();
+            foreach (var provider in providers)
+            {
+                ArgumentNullException.ThrowIfNull(provider);
+                if (!seen.Add(provider.ProviderHandle) || Append(list, provider.ProviderHandle) == 0)
+                    throw new ArgumentException("Duplicate or invalid data provider.", nameof(providers));
+            }
+            return Start(list, 0, false);
+        }
+
+        public static bool IsAuthorizationAvailable(AuthorizationType type) =>
+            Enum.IsDefined(type) && (Supported() & (1u << (int)type)) != 0;
+
+        private async Task<System.Collections.Generic.IReadOnlyDictionary<AuthorizationType, AuthorizationStatus>>
+            GetAuthorizationAsync(bool request, AuthorizationType[] types)
+        {
+            ArgumentNullException.ThrowIfNull(types);
+            uint mask = 0;
+            foreach (var type in types)
+            {
+                if (!IsAuthorizationAvailable(type)) throw new PlatformNotSupportedException(type.ToString());
+                mask |= 1u << (int)type;
+            }
+            var values = new System.Collections.Generic.Dictionary<AuthorizationType, AuthorizationStatus>();
+            if (mask == 0) return values;
+            var result = await Start(null, mask, request).ConfigureAwait(false);
+            foreach (var type in Enum.GetValues<AuthorizationType>())
+            {
+                var status = (result >> (8 * (int)type)) & 255;
+                if (status != 0) values[type] = (AuthorizationStatus)status;
+            }
+            return values;
+        }
+
+        public Task<System.Collections.Generic.IReadOnlyDictionary<AuthorizationType, AuthorizationStatus>>
+            QueryAuthorizationAsync(params AuthorizationType[] types) => GetAuthorizationAsync(false, types);
+
+        public Task<System.Collections.Generic.IReadOnlyDictionary<AuthorizationType, AuthorizationStatus>>
+            RequestAuthorizationAsync(params AuthorizationType[] types) => GetAuthorizationAsync(true, types);
+    }
+}

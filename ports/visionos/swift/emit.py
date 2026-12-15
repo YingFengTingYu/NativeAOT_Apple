@@ -143,7 +143,7 @@ class Emitter:
                 view = owners[owner]['view']
                 base = 'global::SwiftBindings.SwiftUI.View' if view else 'IDisposable'
                 override = 'override ' if view else ''
-                self.managed.append(f'''public sealed class {owner} : {base} {{
+                self.managed.append(f'''public sealed partial class {owner} : {base} {{
     internal SwiftHandle Handle {{ get; }}
     internal {owner}(nint retained) => Handle = new SwiftHandle(retained);
     public {override}void Dispose() => Handle.Dispose();''')

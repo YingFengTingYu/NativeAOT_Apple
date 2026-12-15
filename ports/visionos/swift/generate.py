@@ -39,18 +39,23 @@ def generate(target, output, module, sources, frameworks, bridge):
         if sources:
             emitter.module(module, target.inspect(module, work))
         for name, spec in frameworks.items():
-            emitter.module(name, target.inspect(spec.get('module', name)), spec['types'], spec.get('protocols'))
+            rows = target.inspect(spec.get('module', name))
+            emitter.module(name, rows, spec['types'], spec.get('protocols'))
+            if spec.get('adapters'):
+                from adapters import append
+                append(emitter, name, rows, spec['adapters'])
         glue = work / 'Bindings.swift'
         glue.write_text('\n'.join(emitter.swift) + '\n')
         objects.append(compile_swift(target, bridge, [glue], work))
         # Discover real linker symbols instead of implementing Swift's mangling rules.
-        names = {}
-        for symbol in exported(objects[-1]):
-            for key in re.findall(r'vsb(?:[0-9a-f]{16}|release|free)', symbol):
-                if key in names:
-                    raise ValueError(f'Ambiguous Swift export: {key}')
-                names[key] = symbol
         managed = '\n'.join(emitter.managed) + '\n'
+        names = {}
+        symbols = exported(objects[-1])
+        for key in set(re.findall(r'@(vsb\w+)@', managed)):
+            matches = [s for s in symbols if str(len(key)) + key in s]
+            if len(matches) != 1:
+                raise ValueError(f'Expected one Swift export for {key}, found {matches}')
+            names[key] = matches[0]
         managed = re.sub(r'@(vsb\w+)@', lambda m: names[m[1]], managed)
         (work / 'SwiftBindings.g.cs').write_text(managed)
         report = dict(target=target.triple, sdk=target.sdk_version, symbols=emitter.report)
