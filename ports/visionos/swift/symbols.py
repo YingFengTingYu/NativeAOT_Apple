@@ -1,0 +1,111 @@
+"""Read the public, target-specific Swift symbol graph emitted by the active Xcode."""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+if not (Path(sys.path[0]) / 'config.py').exists():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'apple'))
+from config import MINIMUM, TARGETS, sdk_version
+
+
+def identifier(value):
+    if not re.fullmatch('[A-Za-z][A-Za-z0-9_]*', value):
+        raise ValueError(f'Expected a Swift identifier: {value!r}')
+    return value
+
+
+def version(text):
+    if not re.fullmatch(r'\d+\.\d+(\.\d+)?', text):
+        raise ValueError(f'Invalid deployment version {text}')
+    return tuple(map(int, (text + '.0').split('.')[:3]))
+
+
+def availability(symbol, minimum):
+    for attr in symbol.get('availability', []):
+        if attr.get('domain', '*').lower() not in ('*', 'visionos', 'xros'):
+            continue
+        if attr.get('isUnconditionallyUnavailable') or 'obsoleted' in attr:
+            return 'unavailable'
+        if attr.get('isUnconditionallyDeprecated') or 'deprecated' in attr:
+            return 'deprecated'
+        introduced = attr.get('introduced', {})
+        if tuple(introduced.get(k, 0) for k in ('major', 'minor', 'patch')) > version(minimum):
+            return 'introduced-later'
+    return 'available'
+
+
+def spelling(fragments):
+    return ''.join(part['spelling'] for part in fragments)
+
+
+def inventory(graph, minimum):
+    rows = []
+    for symbol in graph['symbols']:
+        path = symbol['pathComponents']
+        if (symbol.get('accessLevel') not in ('public', 'open') or not path
+                or any(name.startswith('_') for name in path)):
+            continue
+        signature = symbol.get('functionSignature', {})
+        declaration = spelling(symbol.get('declarationFragments', []))
+        kind = symbol['kind']['identifier'].removeprefix('swift.')
+        parameters = [spelling(arg['declarationFragments']).partition(':')[2].strip()
+                      for arg in signature.get('parameters', [])]
+        result = spelling(signature.get('returns', [])) or 'Void'
+        if kind.endswith('property') or kind == 'var':
+            result = declaration.partition(':')[2].split('{')[0].strip()
+        rows.append(dict(name='.'.join(path), path=path, id=symbol['identifier']['precise'], kind=kind,
+                         declaration=declaration, parameters=parameters, result=result,
+                         generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
+                         status=availability(symbol, minimum)))
+    owners = {r['path'][0]: r['status'] for r in rows if len(r['path']) == 1}
+    for row in rows:
+        if row['status'] == 'available':
+            row['status'] = owners.get(row['path'][0], 'available')
+    return sorted(rows, key=lambda r: (r['name'], r['id']))
+
+
+class Target:
+    def __init__(self, rid, minimum):
+        self.rid, self.minimum = rid, minimum
+        self.sdk, triple = TARGETS[rid]
+        self.sdk_version = sdk_version(self.sdk)
+        if not version(MINIMUM) <= version(minimum) <= version(self.sdk_version):
+            raise ValueError(f'Unsupported deployment target {minimum}')
+        self.triple = triple.replace('xros' + MINIMUM, 'xros' + minimum)
+        sdk = subprocess.check_output(['xcrun', '--sdk', self.sdk, '--show-sdk-path'], text=True).strip()
+        self.flags = ['-target', self.triple, '-sdk', sdk]
+
+    def inspect(self, module, search=None):
+        identifier(module)
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(['xcrun', 'swift-symbolgraph-extract', '-module-name', module, *self.flags,
+                            *(['-I', search] if search else []), '-minimum-access-level', 'public',
+                            '-skip-synthesized-members', '-skip-inherited-docs', '-active-platform-availability-only',
+                            '-output-dir', folder], check=True)
+            graph = json.loads((Path(folder) / (module + '.symbols.json')).read_text())
+        if graph['module']['name'] != module:
+            raise ValueError(f'Unexpected module {graph["module"]["name"]}')
+        return inventory(graph, self.minimum)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('module', nargs='+')
+    parser.add_argument('--rid', choices=TARGETS, default='visionossimulator-arm64')
+    parser.add_argument('--minimum', default=MINIMUM)
+    parser.add_argument('-I', '--search', type=Path)
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    target = Target(args.rid, args.minimum)
+    args.output.mkdir(parents=True, exist_ok=True)
+    for module in args.module:
+        rows = target.inspect(module, args.search)
+        result = dict(module=module, target=target.triple, sdk=target.sdk_version, symbols=rows)
+        (args.output / (module + '.json')).write_text(json.dumps(result, indent=2) + '\n')
+        print(module, dict(Counter(row['status'] for row in rows)))
