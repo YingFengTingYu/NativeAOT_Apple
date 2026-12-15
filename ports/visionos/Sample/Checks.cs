@@ -1,3 +1,4 @@
+using System.Numerics;
 using CoreGraphics;
 using Foundation;
 using QuartzCore;
@@ -27,6 +28,7 @@ sealed partial class Window
     {
         using var entity = SwiftBindings.RealityKit.Entity.Create();
         entity.Name = "实体 🌈";
+        CheckHierarchy(entity);
         using var match = entity.FindEntity(entity.Name);
         using var text = SwiftBindings.SwiftUI.Text.CreateVerbatim(entity.Name);
         using var bold = text.Bold();
@@ -60,6 +62,40 @@ sealed partial class Window
             v.Length != 13 || Math.Abs(angle.Radians - Math.PI / 2) > 1e-10)
             throw new Exception("Swift framework bindings failed");
         Console.WriteLine($"Swift frameworks PASS worldTracking={SwiftBindings.ARKit.WorldTrackingProvider.IsSupported}");
+    }
+
+    private static void CheckHierarchy(SwiftBindings.RealityKit.Entity parent)
+    {
+        using var child = SwiftBindings.RealityKit.Entity.Create();
+        child.Name = "child";
+        parent.AddChild(child, false);
+        using var owner = child.Parent;
+        using var found = parent.FindEntity(child.Name);
+        if (owner?.Id != parent.Id || found?.Id != child.Id)
+            throw new Exception("RealityKit parent/child identity failed");
+        var p = new Vector3(3, 4, 5);
+        var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI / 2);
+        var scale = new Vector3(2, 3, 4);
+        child.Position = p;
+        child.Orientation = q;
+        child.Scale = scale;
+        var matrix = Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(q) * Matrix4x4.CreateTranslation(p);
+        var expected = Vector3.Transform(Vector3.One, matrix);
+        var actual = child.TransformMatrix(parent);
+        if (child.PositionRelativeTo(parent) != p || child.Scale != scale ||
+            MathF.Abs(Quaternion.Dot(q, child.Orientation)) < 0.9999f ||
+            Vector3.Distance(Vector3.Transform(Vector3.One, actual), expected) > 0.0001f ||
+            Vector3.Distance(child.ConvertPositionTo(Vector3.One, parent), expected) > 0.0001f)
+            throw new Exception("RealityKit SIMD conversion failed");
+        using var clone = parent.Clone(true);
+        using var copy = clone.FindEntity(child.Name);
+        if (copy == null || copy.Id == child.Id) throw new Exception("RealityKit clone failed");
+        child.SetTransformMatrix(Matrix4x4.CreateTranslation(-p), parent);
+        if (child.Position != -p) throw new Exception("RealityKit matrix input failed");
+        child.RemoveFromParent(true);
+        if (child.Parent != null || parent.FindEntity(child.Name) != null)
+            throw new Exception("RealityKit detach failed");
+        Console.WriteLine("RealityKit hierarchy and System.Numerics PASS");
     }
 
     private async Task CheckWebKit()

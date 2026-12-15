@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
+import numerics
 from symbols import identifier
 
 HERE = Path(__file__).resolve().parent
@@ -42,15 +43,17 @@ def reason(row, owner, types):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
-    if any(p not in SCALARS and p not in ('Bool', 'String', 'String?') and p.removesuffix('?') not in types for p in row['parameters']):
+    if any(p not in numerics.TYPES and p not in SCALARS and p not in ('Bool', 'String', 'String?') and p.removesuffix('?') not in types for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if result not in SCALARS and result not in SPECIAL and result.removesuffix('?') not in types:
+    if result not in numerics.TYPES and result not in SCALARS and result not in SPECIAL and result.removesuffix('?') not in types:
         return 'unsupported-result'
     return None
 
 
 def cs_type(typ):
+    if typ in numerics.TYPES:
+        return numerics.managed(typ)
     return SCALARS.get(typ, SPECIAL.get(typ, typ))
 
 
@@ -71,7 +74,7 @@ class Emitter:
         self.managed = [(HERE / 'runtime.cs.in').read_text().replace('@BRIDGE@', bridge)]
         self.report = []
 
-    def module(self, name, rows, selection=None):
+    def module(self, name, rows, selection=None, protocols=None):
         identifier(name)
         self.swift.append('import ' + name)
         self.managed.append('namespace SwiftBindings.' + name + ' {')
@@ -79,12 +82,22 @@ class Emitter:
                   and not r['generic'] and r['status'] == 'available'}
         types = set(owners) if selection is None else set(selection) & set(owners)
         required = {f'{k}.{member}' for k, members in (selection or {}).items() for member in members}
+        # Swift declares members on protocols such as HasHierarchy. Expose the selected
+        # requirements on concrete managed types and let swiftc verify their conformance.
+        projection = {f'{proto}.{method}': owner for owner, groups in (protocols or {}).items()
+                      for proto, methods in groups.items() for method in methods}
+        required.update(projection)
+        properties = {(projection.get(r['name'], r['path'][0]), pascal(r['path'][-1]))
+                      for r in rows if r['kind'].endswith('property') and (selection is None or r['name'] in required)}
         by_owner = defaultdict(list)
         seen = set()
         for row in rows:
             if selection is not None and row['name'] not in required:
                 continue
             owner = row['path'][0] if len(row['path']) == 2 else 'Functions'
+            owner = projection.get(row['name'], owner)
+            if row['result'] == 'Self' and owner in owners:
+                row = dict(row, result=owner)
             if row['name'] in types and len(row['path']) == 1:
                 self.report.append(dict(module=name, name=row['name'], id=row['id'], status='type',
                                         managed=f'SwiftBindings.{name}.{row["name"]}'))
@@ -101,8 +114,14 @@ class Emitter:
             if 'async' in row['declaration'].split():
                 member += 'Async'
             key = (owner, member, tuple(cs_type(t).rstrip('?') for t in row['parameters']))
+            if (owner, member) in properties and not row['kind'].endswith('property'):
+                member += ''.join(pascal(k) for k in labels(row) if k != '_') or 'Value'
+                key = (owner, member, key[-1])
             if key in seen and row['kind'] != 'init':
                 member += ''.join(pascal(k) for k in labels(row) if k != '_')
+                key = (owner, member, key[-1])
+            if row['path'][-1].startswith('convert('):
+                member = 'Convert' + ''.join(pascal(k) for k in labels(row) if k != '_')
                 key = (owner, member, key[-1])
             if key in seen or member in ('Dispose', 'Handle', owner):
                 entry['status'] = 'name-collision'
@@ -205,6 +224,13 @@ class Emitter:
                         # The P/Invoke array is pinned only until the Swift task is scheduled.
                         copies.append(f'let text{i} = {sw}')
                         sw = f'text{i}'
+                elif typ in numerics.TYPES:
+                    if 'import simd' not in self.swift:
+                        self.swift.append('import simd')
+                    swift_params.append(f'_ {sw}: UnsafePointer<Float>')
+                    pinvoke_params.append(f'in {cs_type(typ)} {sw}')
+                    call.append('in ' + variable)
+                    sw = numerics.read(typ, sw)
                 elif typ in SCALARS or typ == 'Bool':
                     st, ct = abi_type(typ)
                     swift_params.append(f'_ {sw}: {st}')
@@ -236,7 +262,13 @@ class Emitter:
                     return
                 if throws:
                     code = 'try ' + code
-                if ret == 'String':
+                if ret in numerics.TYPES:
+                    swift_params.append('_ output: UnsafeMutablePointer<Float>')
+                    pinvoke_params.append(f'out {cs_type(ret)} output')
+                    call.append('out var data')
+                    code = numerics.write(ret, code)
+                    native_ret, pinvoke_ret = 'Void', 'void'
+                elif ret == 'String':
                     code = f'vsbCopy({code})'
                 elif ret == 'String?':
                     code = f'({code}).map {{ vsbCopy($0) }}'
@@ -258,7 +290,9 @@ class Emitter:
             steps.append(('var data = ' if pinvoke_ret != 'void' else '') + f'{symbol}({", ".join(call)});')
             if throws:
                 steps.append(f'SwiftHandle.Check(error, "{member}");')
-            if pinvoke_ret != 'void':
+            if ret in numerics.TYPES:
+                steps.append('return data;')
+            elif pinvoke_ret != 'void':
                 value = 'data'
                 if ret == 'String':
                     value = 'SwiftHandle.Read(data)'

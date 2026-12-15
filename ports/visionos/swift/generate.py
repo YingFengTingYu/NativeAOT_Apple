@@ -39,7 +39,7 @@ def generate(target, output, module, sources, frameworks, bridge):
         if sources:
             emitter.module(module, target.inspect(module, work))
         for name, spec in frameworks.items():
-            emitter.module(name, target.inspect(spec.get('module', name)), spec['types'])
+            emitter.module(name, target.inspect(spec.get('module', name)), spec['types'], spec.get('protocols'))
         glue = work / 'Bindings.swift'
         glue.write_text('\n'.join(emitter.swift) + '\n')
         objects.append(compile_swift(target, bridge, [glue], work))
