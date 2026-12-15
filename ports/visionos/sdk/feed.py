@@ -74,8 +74,11 @@ def pack_stage(feed, work, sdk, guide_path=HERE / 'README.md'):
     guide = re.sub(r'\[([^\]]+)\]\(\.\./[^)]+\)', r'\1', guide)
     title, body = guide.split('\n', 1)
     requirements = (f"工作负载 {version} 使用 .NET SDK {stamp['dotnet']}、visionOS SDK {stamp['sdk']} "
-                    f"（构建号 {stamp['sdkBuild']}）。首次安装请在本目录执行 `python3 bootstrap.py`，"
-                    "再执行脚本输出的两条命令。源码构建和绑定开发章节需另备 NativeAOT_Apple 源码。")
+                    f"（构建号 {stamp['sdkBuild']}）。")
+    if guide_path == HERE / 'README.md':
+        # Custom feeds provide their own isolated CLI paths and installation steps.
+        requirements += ("首次安装请在本目录执行 `python3 bootstrap.py`，再执行脚本输出的两条命令。"
+                         "源码构建和绑定开发章节需另备 NativeAOT_Apple 源码。")
     (feed / 'README.md').write_text(title + '\n\n' + requirements + '\n' + body)
     (feed / '.nativeaot-visionos-feed').touch()
     return f'NativeAOT.visionOS-{FRAMEWORK}-{version}-osx-arm64'
