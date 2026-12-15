@@ -18,6 +18,34 @@ public abstract class UIApplicationDelegate
 
 public abstract class UIWindowSceneDelegate
 {
+    internal UIWindowScene? ConnectedScene { get; set; }
+
+    [DllImport("__Internal")] private static extern nint NADelegateWindow(ObjCHandle scene);
+    [DllImport("__Internal")] private static extern void NASetDelegateWindow(ObjCHandle scene, ObjCHandle window);
+
+    public UIWindow? Window
+    {
+        get
+        {
+            MainThread.VerifyAccess();
+            if (ConnectedScene == null) return null;
+            var pointer = NADelegateWindow(ConnectedScene.NativeHandle);
+            return pointer == 0 ? null : new UIWindow(pointer);
+        }
+        set
+        {
+            MainThread.VerifyAccess();
+            if (ConnectedScene == null) throw new InvalidOperationException("The scene is not connected.");
+            NASetDelegateWindow(ConnectedScene.NativeHandle, NSObject.HandleOf(value));
+        }
+    }
+
+    public virtual void DidUpdateEffectiveGeometry(UIWindowScene scene, UIWindowSceneGeometry? previous) { }
+    public virtual UIInterfaceOrientationMask SupportedInterfaceOrientations(UIWindowScene scene) => UIInterfaceOrientationMask.All;
+    public virtual UISceneWindowingControlStyle? PreferredWindowingControlStyle(UIWindowScene scene) =>
+        UISceneWindowingControlStyle.AutomaticStyle;
+    public virtual void DidAcceptCloudKitShare(UIWindowScene scene, CloudKit.CKShareMetadata metadata) { }
+    public virtual Task<bool> PerformShortcutAsync(UIWindowScene scene, UIApplicationShortcutItem item) => Task.FromResult(false);
     public virtual void WillConnect(UIWindowScene scene) { }
     public virtual void WillConnect(UIWindowScene scene, UISceneConnectionOptions options) => WillConnect(scene);
     public virtual void OpenURLContexts(UIWindowScene scene, UIOpenURLContext[] contexts) { }
@@ -60,7 +88,8 @@ public partial class UIApplication
     {
         Launch, Terminate, Connect, Active, Resign, Foreground, Background, Disconnect, OpenURLs,
         WillContinue, Continue, FailedContinue, UpdatedActivity, SaveState, RestoreState,
-        WillLaunch, MemoryWarning, ProtectedAvailable, ProtectedUnavailable, TimeChange, DiscardSessions
+        WillLaunch, MemoryWarning, ProtectedAvailable, ProtectedUnavailable, TimeChange, DiscardSessions,
+        Geometry, Orientations, ControlStyle, AcceptShare, Shortcut
     }
     private static readonly Dictionary<nint, (UIWindowScene Scene, UIWindowSceneDelegate Delegate)> Scenes = new();
     private static UIApplicationDelegate? application;
@@ -106,7 +135,21 @@ public partial class UIApplication
 
     [DllImport("__Internal")] private static extern unsafe int NAApplicationMain(delegate* unmanaged<Transition, nint, nint, int> deliver);
     [DllImport("__Internal")] private static extern nint NARetain(nint obj);
-    [DllImport("__Internal", EntryPoint = "NARetain")] private static extern nint RetainActivity(ObjCHandle obj);
+    [DllImport("__Internal", EntryPoint = "NARetain")] private static extern nint RetainHandle(ObjCHandle obj);
+
+    [DllImport("__Internal")] private static extern void NACompleteShortcut(ObjCHandle reply, int handled);
+
+    private static async Task DispatchShortcut(UIWindowSceneDelegate callbacks, UIWindowScene scene,
+                                               UIApplicationShortcutItem item, ObjCHandle reply)
+    {
+        bool handled = false;
+        try { handled = await callbacks.PerformShortcutAsync(scene, item).ConfigureAwait(false); }
+        catch (Exception error) { Console.Error.WriteLine(error); }
+        finally
+        {
+            using (reply) NACompleteShortcut(reply, handled ? 1 : 0);
+        }
+    }
 
     [UnmanagedCallersOnly]
     private static int Receive(Transition change, nint pointer, nint context)
@@ -140,6 +183,7 @@ public partial class UIApplication
             {
                 var scene = new UIWindowScene(NARetain(pointer));
                 var handler = application!.CreateSceneDelegate(scene);
+                handler.ConnectedScene = scene;
                 Scenes.Add(pointer, (scene, handler));
                 handler.WillConnect(scene, new UISceneConnectionOptions(NARetain(context)));
                 return 1;
@@ -171,17 +215,36 @@ public partial class UIApplication
                     break;
                 case Transition.SaveState:
                     var activity = callbacks.StateRestorationActivity(window);
-                    if (activity != null) Marshal.WriteIntPtr(context, RetainActivity(activity.NativeHandle));
+                    if (activity != null) Marshal.WriteIntPtr(context, RetainHandle(activity.NativeHandle));
                     break;
                 case Transition.RestoreState:
                     // UIKit on a fresh simulator may deliver this callback with no saved activity.
                     callbacks.RestoreInteractionState(window, context == 0 ? null : new NSUserActivity(NARetain(context)));
+                    break;
+                case Transition.Geometry:
+                    callbacks.DidUpdateEffectiveGeometry(window, context == 0 ? null : new UIWindowSceneGeometry(NARetain(context)));
+                    break;
+                case Transition.Orientations:
+                    Marshal.WriteIntPtr(context, (nint)callbacks.SupportedInterfaceOrientations(window));
+                    break;
+                case Transition.ControlStyle:
+                    var style = callbacks.PreferredWindowingControlStyle(window);
+                    if (style != null) Marshal.WriteIntPtr(context, RetainHandle(style.NativeHandle));
+                    break;
+                case Transition.AcceptShare:
+                    callbacks.DidAcceptCloudKitShare(window, new CloudKit.CKShareMetadata(NARetain(context)));
+                    break;
+                case Transition.Shortcut:
+                    using (var pair = new ObjCHandle(NARetain(context)))
+                        _ = DispatchShortcut(callbacks, window, new UIApplicationShortcutItem(NAArrayRetain(pair, 0)),
+                            new ObjCHandle(NAArrayRetain(pair, 1)));
                     break;
                 case Transition.Disconnect:
                     Scenes.Remove(pointer);
                     try { callbacks.DidDisconnect(window); }
                     finally
                     {
+                        callbacks.ConnectedScene = null;
                         if (Scenes.Count == 0) UIControl.ClearActions();
                         window.Dispose();
                     }

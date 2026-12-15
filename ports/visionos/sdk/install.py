@@ -88,10 +88,14 @@ def install(root):
     if (HERE / 'native').is_dir():
         shutil.copytree(HERE / 'native', tools / 'native')
     api = ROOT / 'artifacts/obj/apple/visionos-api'
+    uikit = json.loads((api / 'UIKit.json').read_text())['symbols']
+    style, = (row['introduced'] for row in uikit if row['name'] == 'UISceneWindowingControlStyle.automaticStyle')
+    (tools / 'native/VisionAvailability.h').write_text(f'#define NA_WINDOW_STYLE {style}\n')
     for sdk, triple in TARGETS.values():
         sysroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
         run('xcrun', 'clang', '-target', triple, '-isysroot', sysroot, '-fsyntax-only', '-fobjc-arc',
-            '-fblocks', '-Werror=unguarded-availability', '-Werror=deprecated-declarations', api / 'bindings.m')
+            '-fblocks', '-Werror=unguarded-availability', '-Werror=deprecated-declarations', api / 'bindings.m',
+            *sorted((tools / 'native').glob('*.m')))
     shutil.copy2(api / 'bindings.m', tools / 'native')
     shutil.copy2(api / 'bound.json', pack)
     swift = api.parent / 'visionos-swift'

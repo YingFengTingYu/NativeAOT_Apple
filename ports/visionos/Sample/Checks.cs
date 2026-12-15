@@ -31,6 +31,19 @@ sealed partial class Window
     [System.Runtime.InteropServices.DllImport("__Internal")]
     private static extern int TestActivityCallbacks();
 
+    [System.Runtime.InteropServices.DllImport("__Internal")]
+    private static extern int TestShortcutResult();
+
+    public override UIInterfaceOrientationMask SupportedInterfaceOrientations(UIWindowScene scene) =>
+        UIInterfaceOrientationMask.Landscape;
+
+    public override async Task<bool> PerformShortcutAsync(UIWindowScene scene, UIApplicationShortcutItem item)
+    {
+        await Task.Yield();
+        return item.Type == "probe" && item.LocalizedTitle == "快捷操作";
+    }
+
+
     public override NSUserActivity StateRestorationActivity(UIWindowScene scene) =>
         new NSUserActivity(ActivityType) { Title = "恢复 ✓" };
 
@@ -247,6 +260,10 @@ sealed partial class Window
                         scene.Windows?.Any(w => w.RootViewController?.View?.Subviews?.Length > 0) != true ||
                         NSLocale.PreferredLanguages is not { Length: > 0 })
                         throw new Exception("Failed to enumerate scenes, windows or languages");
+                    using var ownedWindow = base.Window;
+                    if (ownedWindow == null || TestShortcutResult() != 1)
+                        throw new Exception("Shortcut completion or native window forwarding failed");
+                    Console.WriteLine("UIKit window delegate PASS");
                     using var label = new UILabel { LineBreakMode = NSLineBreakMode.NSLineBreakByTruncatingMiddle };
                     if (label.LineBreakMode != NSLineBreakMode.NSLineBreakByTruncatingMiddle ||
                         (long)WKNavigationType.Other != -1 || (ulong)UIInterfaceOrientationMask.All != 30 ||

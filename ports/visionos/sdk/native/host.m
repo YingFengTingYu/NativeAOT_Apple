@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import "VisionAvailability.h"
 
 typedef NS_ENUM(int, VisionTransition) {
     VTLaunch,
@@ -21,7 +22,12 @@ typedef NS_ENUM(int, VisionTransition) {
     VTProtectedAvailable,
     VTProtectedUnavailable,
     VTTimeChange,
-    VTDiscardSessions
+    VTDiscardSessions,
+    VTGeometry,
+    VTOrientations,
+    VTControlStyle,
+    VTAcceptShare,
+    VTShortcut
 };
 
 typedef int (*Lifecycle)(int event, void *object, void *context);
@@ -97,6 +103,32 @@ static Lifecycle deliver;
 {
     deliver(VTRestoreState, (__bridge void *)scene, (__bridge void *)activity);
 }
+- (void)windowScene:(UIWindowScene *)scene didUpdateEffectiveGeometry:(UIWindowSceneGeometry *)previous
+{
+    deliver(VTGeometry, (__bridge void *)scene, (__bridge void *)previous);
+}
+- (UIInterfaceOrientationMask)supportedInterfaceOrientationsForWindowScene:(UIWindowScene *)scene
+{
+    UIInterfaceOrientationMask mask = UIInterfaceOrientationMaskAll;
+    deliver(VTOrientations, (__bridge void *)scene, &mask);
+    return mask;
+}
+- (UISceneWindowingControlStyle *)preferredWindowingControlStyleForScene:(UIWindowScene *)scene API_AVAILABLE(visionos(NA_WINDOW_STYLE))
+{
+    void *retained = NULL;
+    deliver(VTControlStyle, (__bridge void *)scene, &retained);
+    return retained ? CFBridgingRelease(retained) : UISceneWindowingControlStyle.automaticStyle;
+}
+- (void)windowScene:(UIWindowScene *)scene userDidAcceptCloudKitShareWithMetadata:(CKShareMetadata *)metadata
+{
+    deliver(VTAcceptShare, (__bridge void *)scene, (__bridge void *)metadata);
+}
+- (void)windowScene:(UIWindowScene *)scene performActionForShortcutItem:(UIApplicationShortcutItem *)item
+    completionHandler:(void (^)(BOOL))reply
+{
+    NSArray *pair = @[item, [reply copy]];
+    if (!deliver(VTShortcut, (__bridge void *)scene, (__bridge void *)pair)) reply(NO);
+}
 - (void)sceneDidBecomeActive:(UIScene *)scene { deliver(VTActive, (__bridge void *)scene, NULL); }
 - (void)sceneWillResignActive:(UIScene *)scene { deliver(VTResign, (__bridge void *)scene, NULL); }
 - (void)sceneWillEnterForeground:(UIScene *)scene { deliver(VTForeground, (__bridge void *)scene, NULL); }
@@ -130,6 +162,22 @@ const void *NAWindow(UIWindowScene *scene)
     if ([scene.delegate isKindOfClass:VisionSceneDelegate.class])
         ((VisionSceneDelegate *)scene.delegate).window = window;
     return CFBridgingRetain(window);
+}
+
+const void *NADelegateWindow(UIWindowScene *scene)
+{
+    return CFBridgingRetain(((VisionSceneDelegate *)scene.delegate).window);
+}
+
+void NASetDelegateWindow(UIWindowScene *scene, UIWindow *window)
+{
+    ((VisionSceneDelegate *)scene.delegate).window = window;
+}
+
+void NACompleteShortcut(void (^reply)(BOOL), int handled)
+{
+    if (NSThread.isMainThread) reply(handled != 0);
+    else dispatch_async(dispatch_get_main_queue(), ^{ reply(handled != 0); });
 }
 
 int NAIsMainThread(void) { return NSThread.isMainThread; }

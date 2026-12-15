@@ -12,7 +12,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'apple'))
-from config import ROOT
+from config import ROOT, sdk_version
 
 
 def check(root, device, folder, use_run):
@@ -34,7 +34,8 @@ def check(root, device, folder, use_run):
         raise ValueError('Test code leaked into the project template')
     shutil.copy2(ROOT / 'ports/visionos/Sample/Checks.cs', folder / 'SceneProbe')
     shutil.copy2(ROOT / 'ports/visionos/Sample/ProbeView.swift', folder / 'SceneProbe')
-    shutil.copy2(ROOT / 'ports/visionos/Sample/ActivityProbe.m', folder / 'SceneProbe')
+    activity = (ROOT / 'ports/visionos/Sample/ActivityProbe.m').read_text()
+    (folder / 'SceneProbe/ActivityProbe.m').write_text(activity.replace('VISIONOS_TEST_SDK', sdk_version('xrsimulator')))
     project = folder / 'SceneProbe/SceneProbe.csproj'
     project.write_text(project.read_text().replace('</Project>',
         '<ItemGroup><VisionOSSwiftSource Include="ProbeView.swift" /><VisionOSNativeSource Include="ActivityProbe.m" /></ItemGroup></Project>'))
@@ -64,7 +65,7 @@ def check(root, device, folder, use_run):
                 deadline = time.monotonic() + (240 if use_run else 45)
                 while time.monotonic() < deadline:
                     output = log.read_text(errors='replace')
-                    if ('UIKit activities PASS' in output and 'RealityKit hierarchy and System.Numerics PASS' in output and
+                    if ('UIKit window delegate PASS' in output and 'UIKit activities PASS' in output and 'RealityKit hierarchy and System.Numerics PASS' in output and
                             'Swift frameworks PASS' in output and 'ARKit authorization query PASS' in output and
                             'WebKit local HTML PASS' in output and 'UIKit host PASS ' + identifier in output and
                             'UIKit open PASS' in output and

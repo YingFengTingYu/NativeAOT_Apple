@@ -43,6 +43,12 @@ def lifecycle(directory):
         n = sum(k.startswith(owner + '.') for k in routed)
         total = n + sum(k.startswith(owner + '.') for k in pending)
         print(f'{owner}: {n}/{total} selectors routed')
+    # The window property is backed by accessors, not a lifecycle transition.
+    if not all(f'{name}(' in managed and f'{name}(' in native for name in ('NADelegateWindow', 'NASetDelegateWindow')):
+        raise ValueError('Missing delegate window accessors')
+    if not any(r['name'] == 'UIWindowSceneDelegate.window' and r['status'] == 'available' for r in graph['symbols']):
+        raise ValueError('UIWindowSceneDelegate.window is no longer available')
+    routed['UIWindowSceneDelegate.window'] = 'UIWindowSceneDelegate.Window'
     report = dict(sdk=graph['sdk'], minimum=graph['minimum'], routed=routed, pending=pending)
     (directory / 'lifecycle.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
     return report
