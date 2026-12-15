@@ -200,7 +200,8 @@ class Emitter:
                            result='Double' if row['result'] == 'TimeInterval' else row['result'])
             if name == 'ARKit' and row['result'] == '[ARKitSession.AuthorizationType]' and row['kind'] == 'type.property':
                 row = dict(row, result='UInt32', permissions=True)
-            if name == 'SwiftUI' and owner == 'AnyView' and row['result'] == 'some View':
+            if (name == 'SwiftUI' and owner == 'AnyView' and row['result'] in
+                    ('some View', 'ModifiedContent<Self, AccessibilityAttachmentModifier>')):
                 # Keep opaque modifier result types inside Swift. Every returned handle stores
                 # exactly AnyView, even when the original view came from an app-specific module.
                 row = dict(row, result='AnyView', erase_view=True)

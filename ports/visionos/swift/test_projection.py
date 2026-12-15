@@ -70,6 +70,22 @@ class NestedTypeTests(unittest.TestCase):
                                            {'Outer.Child': []})
 
 
+class AccessibilityTests(unittest.TestCase):
+    def test_erase_only_verified_modified_content_shapes(self):
+        rows = [item(['AnyView'], 'struct', 'struct AnyView')]
+        for method, modifier in (('accessibilityHidden', 'AccessibilityAttachmentModifier'),
+                                 ('custom', 'OtherModifier')):
+            result = f'ModifiedContent<Self, {modifier}>'
+            rows.append(item(['View', method + '(_:)'], 'method', f'func {method}(_ hidden: Bool) -> {result}',
+                             result, ['Bool']))
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', rows, {'AnyView': []}, {'AnyView': {'View': ['accessibilityHidden(_:)']}})
+        self.assertIn('vsbRetain(SwiftUI.AnyView(', '\n'.join(emitter.swift))
+        self.assertIn('public AnyView AccessibilityHidden(bool arg0)', '\n'.join(emitter.managed))
+        with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+            Emitter('Bridge', set()).module('SwiftUI', rows, {'AnyView': []}, {'AnyView': {'View': ['custom(_:)']}})
+
+
 class HasherTests(unittest.TestCase):
     def test_shared_hasher_only_for_selected_hashable_requirements(self):
         emitter = Emitter('Bridge', set())
