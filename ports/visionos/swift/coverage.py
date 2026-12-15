@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Audit public Swift members against actual per-RID imports, including unselected APIs."""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+
+from build_platform import OUTPUT
+from emit import HERE, KINDS, reason
+from symbols import Target, TARGETS, MINIMUM
+
+MEMBERS = KINDS | {'enum.case', 'var', 'func.op', 'subscript', 'type.subscript'}
+BOUND = {'direct', 'swift-wrapper', 'swift-async', 'adapter'}
+BASELINE = HERE / 'baseline.json'
+
+
+def imports(report):
+    return {s['module'] + ':' + s['id']: s['managed'] for s in report['symbols'] if s['status'] in BOUND}
+
+
+def regressions(previous, current):
+    lost = [value for key, value in previous.items() if current.get(key) != value]
+    if lost:
+        raise ValueError(f'{len(lost)} lost or renamed Swift imports: ' + ', '.join(sorted(lost)[:10]))
+
+
+def audit(target, output, spec):
+    report = json.loads((output / 'swift-bound.json').read_text())
+    if (report['target'], report['sdk']) != (target.triple, target.sdk_version):
+        raise ValueError('Rebuild the Swift platform bindings for this Xcode SDK.')
+    managed = imports(report)
+    statuses = {s['module'] + ':' + s['id']: s['status'] for s in report['symbols']}
+    summary, missing, found = {}, {}, {}
+    for name, config in spec.items():
+        rows = {}
+        for module in [config.get('module', name), *config.get('index', [])]:
+            for row in target.inspect(module, extensions=True):
+                rows.setdefault(row['id'], row)
+        owners = {r['name']: r for r in rows.values() if r['kind'] in ('class', 'struct', 'enum')
+                  and len(r['path']) == 1 and r['status'] == 'available'}
+        available = Counter()
+        for row in rows.values():
+            if row['kind'] not in MEMBERS:
+                continue
+            key = name + ':' + row['id']
+            state = row['status']
+            if key in managed:
+                if state not in ('available', 'introduced-later'):
+                    raise ValueError(f'Unexpected {state} import: {key}')
+                state = 'bound' if state == 'available' else 'bound-later'
+                found[key] = managed[key]
+            elif state in ('available', 'introduced-later'):
+                owner = owners.get(row['path'][0])
+                why = statuses.get(key) or reason(row, owner, owners.keys()) or 'unselected'
+                missing[key] = dict(framework=name, name=row['name'], declaration=row['declaration'],
+                                    kind=row['kind'], status=state, reason=why)
+            available[state] += 1
+        total = sum(available[k] for k in ('available', 'bound', 'introduced-later', 'bound-later'))
+        bound = available['bound'] + available['bound-later']
+        summary[name] = dict(public=total, bound=bound, missing=total-bound, counts=dict(available))
+        print(f'{target.rid} {name}: {bound}/{total} Swift members, {available["introduced-later"]} newer unbound')
+    regressions(managed, found)
+    document = dict(target=target.triple, sdk=target.sdk_version, minimum=target.minimum,
+                    frameworks=summary, bound=found, notGenerated=missing)
+    (output / 'coverage.json').write_text(json.dumps(document, indent=2, sort_keys=True) + '\n')
+    print(f'{target.rid}: {len(found)} bound, {len(missing)} pending')
+    return found, missing
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--baseline', type=Path, default=BASELINE)
+    parser.add_argument('--record', action='store_true', help='Advance the baseline after both RID checks pass.')
+    parser.add_argument('--require-complete', action='store_true', help='Fail for any uncovered public member.')
+    args = parser.parse_args()
+    spec = json.loads((HERE / 'platform.json').read_text())
+    previous = json.loads(args.baseline.read_text()) if args.baseline.is_file() else {}
+    if not previous and not args.record:
+        parser.error('Missing Swift baseline. Use --record to create it.')
+    common = None
+    pending = set()
+    for rid in TARGETS:
+        current, missing = audit(Target(rid, MINIMUM), OUTPUT / rid, spec)
+        regressions(previous, current)
+        if common is not None and current != common:
+            raise ValueError('The two platform imports differ.')
+        common = current
+        pending.update(missing)
+    if args.record:
+        args.baseline.write_text(json.dumps(common, indent=2, sort_keys=True) + '\n')
+    if args.require_complete and pending:
+        raise SystemExit(f'{len(pending)} distinct Swift members remain uncovered')

@@ -87,14 +87,22 @@ class Target:
         sdk = subprocess.check_output(['xcrun', '--sdk', self.sdk, '--show-sdk-path'], text=True).strip()
         self.flags = ['-target', self.triple, '-sdk', sdk]
 
-    def inspect(self, module, search=None):
+    def inspect(self, module, search=None, *, extensions=False):
         identifier(module)
         with tempfile.TemporaryDirectory() as folder:
             subprocess.run(['xcrun', 'swift-symbolgraph-extract', '-module-name', module, *self.flags,
                             *(['-I', search] if search else []), '-minimum-access-level', 'public',
                             '-skip-synthesized-members', '-skip-inherited-docs', '-active-platform-availability-only',
                             '-output-dir', folder], check=True)
-            graph = json.loads((Path(folder) / (module + '.symbols.json')).read_text())
+            main = Path(folder) / (module + '.symbols.json')
+            graph = json.loads(main.read_text())
+            if extensions:
+                # The compiler emits separate graphs for extensions and cross-import overlays.
+                for file in sorted(Path(folder).glob('*.symbols.json')):
+                    if file != main:
+                        extra = json.loads(file.read_text())
+                        graph['symbols'].extend(extra['symbols'])
+                        graph['relationships'].extend(extra['relationships'])
         if graph['module']['name'] != module:
             raise ValueError(f'Unexpected module {graph["module"]["name"]}')
         return inventory(graph, self.minimum)
