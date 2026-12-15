@@ -50,6 +50,10 @@ def install(root):
     targets.mkdir(parents=True)
     for source in [*HERE.glob('*.props'), *HERE.glob('*.targets')]:
         shutil.copy2(source, targets)
+    props = ET.Element('Project')
+    group = ET.SubElement(props, 'PropertyGroup')
+    ET.SubElement(group, 'NativeAOTVisionOSTargetFramework').text = FRAMEWORK + '-visionos'
+    ET.ElementTree(props).write(targets / 'AutoImport.props', encoding='utf-8')
     doc = ET.Element('Project')
     group = ET.SubElement(doc, 'PropertyGroup')
     ET.SubElement(group, 'VisionOSSdkVersion').text = platform
