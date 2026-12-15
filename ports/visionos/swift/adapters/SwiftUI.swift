@@ -97,6 +97,21 @@ private struct VSBActions {
     }
 }
 
+private func vsbWindowStyle(_ raw: UnsafeMutableRawPointer, _ kind: UInt8) -> any SwiftUI.WindowStyle {
+    switch kind {
+    case 0: return vsbBorrow(raw, DefaultWindowStyle.self).value
+    case 1: return vsbBorrow(raw, PlainWindowStyle.self).value
+    case 2: return vsbBorrow(raw, VolumetricWindowStyle.self).value
+    default: preconditionFailure("Invalid window style")
+    }
+}
+
+public func vsbnewstrings() -> UnsafeMutableRawPointer { vsbRetain(Set<String>()) }
+
+public func vsbaddstring(_ raw: UnsafeMutableRawPointer, _ bytes: UnsafeRawPointer?, _ length: Int) {
+    vsbBorrow(raw, Set<String>.self).value.insert(vsbString(bytes, length))
+}
+
 @MainActor public func vsbnewsceneconfiguration() -> UnsafeMutableRawPointer {
     vsbRetain(VSBSceneConfiguration())
 }

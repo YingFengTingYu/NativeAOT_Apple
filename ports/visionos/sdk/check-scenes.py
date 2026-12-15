@@ -11,17 +11,23 @@ import uuid
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / 'apple'))
-from config import TARGETS
+from config import MINIMUM, TARGETS
+from bundle import metadata
 from publish import run, verify
 
 
-def probe(device, identifier, folder, window_only, styled=False):
-    options = ['--window-only'] if window_only else []
-    markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI window PASS'] if window_only else [
-        'SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI space Opened', 'RealityView content PASS', 'RealityKit casts PASS', 'RealityView update PASS', 'SwiftUI immersion PASS']
-    if styled:
-        options.append('--styled')
-        markers.extend(['SwiftUI selected style PASS', 'SwiftUI scene window size PASS'])
+def probe(device, identifier, folder, mode):
+    options = ['--' + mode] if mode else []
+    if mode == 'volume':
+        markers = ['SwiftUI volume geometry PASS']
+    elif mode == 'window-only':
+        markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI window PASS']
+    else:
+        markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI space Opened',
+                   'RealityView content PASS', 'RealityKit casts PASS', 'RealityView update PASS',
+                   'SwiftUI immersion PASS']
+        if mode == 'styled':
+            markers.extend(['SwiftUI selected style PASS', 'SwiftUI scene window size PASS'])
     log = folder / 'scene.log'
     with log.open('w') as stream, subprocess.Popen(
             ['xcrun', 'simctl', 'launch', '--console', device, identifier, '--check', *options],
@@ -43,33 +49,62 @@ def probe(device, identifier, folder, window_only, styled=False):
                 proc.terminate()
 
 
+def check_metadata(folder):
+    options = dict(Manifest='', Id='', Title='', Version='', Build='', Minimum=MINIMUM, AppHost='SwiftUI')
+    key = 'UIApplicationPreferredDefaultSceneSessionRole'
+    manifest = folder / 'Window.plist'
+    contents = {key: 'UIWindowSceneSessionRoleApplication', 'UIApplicationSupportsMultipleScenes': True}
+    manifest.write_bytes(plistlib.dumps({'UIApplicationSceneManifest': contents}))
+    for role in ('', 'Window'):
+        options.update(DefaultSceneRole=role, Manifest=str(manifest))
+        if metadata(options, 'Window', False)['UIApplicationSceneManifest'] != contents:
+            raise ValueError('Explicit scene manifest not preserved')
+    for role, host, reason in (('Volumetric', 'SwiftUI', 'conflicts'),
+                               ('WrongRole', 'SwiftUI', 'Window or Volumetric'),
+                               ('Volumetric', 'UIKit', 'requires VisionOSAppHost')):
+        try:
+            metadata(dict(options, DefaultSceneRole=role, AppHost=host), 'Window', False)
+        except ValueError as error:
+            if reason not in str(error):
+                raise
+        else:
+            raise ValueError('Unsupported or conflicting role accepted')
+    print('SwiftUI scene role validation PASS')
+
+
 def check(folder, device):
+    check_metadata(folder)
     source = folder / 'SwiftScenes'
     shutil.copytree(HERE.parent / 'SwiftScenes', source, ignore=shutil.ignore_patterns('bin', 'obj'))
     shutil.copy2(source / 'Checks.cs.in', source / 'Program.cs')
     with (source / 'Scenes.swift').open('a') as swift:
         swift.write((source / 'WindowMetrics.swift.in').read_text())
-    identifier = 'org.nativeaot.scenes.' + uuid.uuid4().hex
-    for rid in TARGETS:
-        output = folder / rid
-        run('dotnet', 'publish', source, '-c', 'Release', '-r', rid, '-o', output,
-            '-p:ApplicationId=' + identifier, cwd=folder)
-        bundle = output / 'SwiftScenes.app'
-        verify(bundle / 'SwiftScenes', rid.split('-')[0])
-        run('codesign', '--verify', '--strict', bundle)
-        manifest = plistlib.loads((bundle / 'Info.plist').read_bytes())['UIApplicationSceneManifest']
-        if not manifest['UIApplicationSupportsMultipleScenes'] or 'UISceneConfigurations' in manifest:
-            raise RuntimeError('A SwiftUI app must let SwiftUI configure its own scenes.')
-        if device and rid == 'visionossimulator-arm64':
-            run('xcrun', 'simctl', 'install', device, bundle)
-            try:
-                # Test defaultSize on the initial presentation, before the system
-                # has a previous window geometry to restore for this application.
-                probe(device, identifier, folder, False, styled=True)
-                probe(device, identifier, folder, True)
-                probe(device, identifier, folder, False)
-            finally:
-                run('xcrun', 'simctl', 'uninstall', device, identifier)
+    # A volume and an ordinary window require distinct preferred launch roles.
+    for volume in (True, False):
+        identifier = 'org.nativeaot.scenes.' + uuid.uuid4().hex
+        role = ['-p:VisionOSDefaultSceneRole=Volumetric'] if volume else []
+        for rid in TARGETS:
+            output = folder / ('volume' if volume else 'window') / rid
+            run('dotnet', 'publish', source, '-c', 'Release', '-r', rid, '-o', output,
+                '-p:ApplicationId=' + identifier, *role, cwd=folder)
+            bundle = output / 'SwiftScenes.app'
+            verify(bundle / 'SwiftScenes', rid.split('-')[0])
+            run('codesign', '--verify', '--strict', bundle)
+            manifest = plistlib.loads((bundle / 'Info.plist').read_bytes())['UIApplicationSceneManifest']
+            if not manifest['UIApplicationSupportsMultipleScenes'] or 'UISceneConfigurations' in manifest:
+                raise RuntimeError('A SwiftUI app must let SwiftUI configure its own scenes.')
+            expected = 'UIWindowSceneSessionRoleVolumetricApplication' if volume else None
+            if manifest.get('UIApplicationPreferredDefaultSceneSessionRole') != expected:
+                raise RuntimeError('Incorrect default SwiftUI scene role')
+            print(f'{rid} SwiftUI {expected or "default"} role PASS')
+            if device and rid == 'visionossimulator-arm64':
+                run('xcrun', 'simctl', 'install', device, bundle)
+                try:
+                    # Check defaultSize before the system has window geometry to restore.
+                    for mode in (['volume'] if volume else ['styled', 'window-only', '']):
+                        probe(device, identifier, folder, mode)
+                finally:
+                    run('xcrun', 'simctl', 'uninstall', device, identifier)
 
 
 if __name__ == '__main__':

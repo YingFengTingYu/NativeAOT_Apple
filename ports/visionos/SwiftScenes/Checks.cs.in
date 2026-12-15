@@ -5,6 +5,7 @@ using SwiftBindings.AppSwift;
 using SwiftBindings.SwiftUI;
 
 bool check = args.Contains("--check") && VisionOS.Platform.IsSimulator;
+if (check && args.Contains("--volume")) return CheckVolume();
 bool windowOnly = args.Contains("--window-only");
 bool styled = check && args.Contains("--styled");
 var progressiveAmount = new TaskCompletionSource<double>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -134,7 +135,12 @@ return VisionApplication.Main(windowOptions, window, observedSpace, spaceOptions
 static SceneConfiguration ConfigureWindow()
 {
     using var options = new SceneConfiguration();
-    using var size = options.DefaultSize(new CoreGraphics.CGSize(windowWidth, windowHeight));
+    using var plain = PlainWindowStyle.Plain;
+    using var flat = options.WindowStyle(plain);
+    using var defaults = Foundation.NSUserDefaults.StandardUserDefaults!;
+    using var storage = flat.DefaultAppStorage(defaults);
+    using var events = storage.HandlesExternalEvents(["gallery", "gallery", "空间"]);
+    using var size = events.DefaultSize(new CoreGraphics.CGSize(windowWidth, windowHeight));
     using var behavior = WindowResizability.ContentMinSize;
     using var resizing = size.WindowResizability(behavior);
     using var commands = resizing.CommandsRemoved();
@@ -270,4 +276,60 @@ async Task ProbeSpace()
         Console.WriteLine("SwiftUI immersion PASS");
     }
     catch (Exception error) { Console.Error.WriteLine(error); }
+}
+
+static int CheckVolume()
+{
+    using var probe = VolumeProbe.Create();
+    using var options = ConfigureVolume();
+    var launched = false;
+    VisionApplication.ScenePhaseChanged += phase =>
+    {
+        if (phase != ScenePhase.Active || launched) return;
+        launched = true;
+        _ = Measure();
+    };
+    return VisionApplication.Main(options, probe, windowId: "volume");
+
+    static SceneConfiguration ConfigureVolume()
+    {
+        using var options = new SceneConfiguration();
+        using var volume = VolumetricWindowStyle.Volumetric;
+        using var styled = options.WindowStyle(volume);
+        using var size = SwiftBindings.Spatial.Size3D.CreateWidthHeightDepth(720, 540, 360);
+        using var sized = styled.DefaultSize(size);
+        if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+        {
+            using var scaling = WorldScalingBehavior.Automatic;
+            using var aligned = WorldAlignmentBehavior.GravityAligned;
+            using var scaled = sized.DefaultWorldScaling(scaling);
+            return scaled.VolumeWorldAlignment(aligned);
+        }
+        return styled.DefaultSize(size);
+    }
+
+    static async Task Measure()
+    {
+        try
+        {
+            double width = 0, height = 0, depth = 0;
+            for (int attempt = 0; attempt < 40; ++attempt)
+            {
+                await Task.Delay(100);
+                await MainThread.InvokeAsync(() =>
+                {
+                    width = VolumeProbe.MeasuredWidth;
+                    height = VolumeProbe.MeasuredHeight;
+                    depth = VolumeProbe.MeasuredDepth;
+                });
+                if (Math.Abs(width - 720) <= 1 && Math.Abs(height - 540) <= 1 && Math.Abs(depth - 360) <= 1)
+                {
+                    Console.WriteLine($"SwiftUI volume geometry PASS {width} x {height} x {depth}");
+                    return;
+                }
+            }
+            throw new Exception($"Unexpected volume geometry {width} x {height} x {depth}");
+        }
+        catch (Exception error) { Console.Error.WriteLine(error); }
+    }
 }

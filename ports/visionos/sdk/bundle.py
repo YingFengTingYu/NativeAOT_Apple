@@ -45,9 +45,20 @@ def metadata(options, name, device):
         'MinimumOSVersion': options['Minimum'],
         'UIDeviceFamily': [7],
     })
+    role = options.get('DefaultSceneRole')
     if options.get('AppHost') == 'SwiftUI':
-        info.setdefault('UIApplicationSceneManifest', {'UIApplicationSupportsMultipleScenes': True})
+        scenes = info.setdefault('UIApplicationSceneManifest', {'UIApplicationSupportsMultipleScenes': True})
+        if role:
+            roles = {'Window': 'UIWindowSceneSessionRoleApplication',
+                     'Volumetric': 'UIWindowSceneSessionRoleVolumetricApplication'}
+            if role not in roles:
+                raise ValueError('VisionOSDefaultSceneRole must be Window or Volumetric.')
+            key = 'UIApplicationPreferredDefaultSceneSessionRole'
+            if scenes.setdefault(key, roles[role]) != roles[role]:
+                raise ValueError('VisionOSDefaultSceneRole conflicts with the preferred role in Info.plist.')
         return info
+    if role:
+        raise ValueError('VisionOSDefaultSceneRole requires VisionOSAppHost=SwiftUI.')
     if options.get('AppHost', 'UIKit') != 'UIKit':
         raise ValueError('VisionOSAppHost must be UIKit or SwiftUI.')
     info.setdefault('UIApplicationSceneManifest', {

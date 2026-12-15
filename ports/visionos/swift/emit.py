@@ -13,6 +13,10 @@ SCALARS = {'CGFloat': 'double', 'Int': 'nint', 'UInt': 'nuint', 'Double': 'doubl
            'Int32': 'int', 'UInt32': 'uint', 'Int64': 'long', 'UInt64': 'ulong'}
 SPECIAL = {'Bool': 'bool', 'String': 'string', 'String?': 'string?', 'UUID': 'global::System.Guid', 'Void': 'void', '()': 'void'}
 OPTIONAL_SCALARS = {t + '?' for t in (*SCALARS, 'Bool')}
+SCENE_TYPES = {
+    'CGSize': 'global::CoreGraphics.CGSize', 'Size3D': 'global::SwiftBindings.Spatial.Size3D',
+    'WindowStyle': 'IWindowStyle', 'UserDefaults': 'global::Foundation.NSUserDefaults', 'Set<String>': 'string[]',
+}
 RANGES = {f'{kind}<{scalar}>': (kind, scalar)
           for kind in ('ClosedRange', 'PartialRangeFrom', 'PartialRangeThrough') for scalar in ('Int', 'Double')}
 KINDS = {'func', 'init', 'property', 'type.property', 'method', 'type.method'}
@@ -111,7 +115,7 @@ def reason(row, owner, types):
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
     if any(not (row.get('view_action') and p in VIEW_ACTIONS)
-           and not (row.get('scene_modifier') and p in ('CGSize', 'Size3D'))
+           and not (row.get('scene_modifier') and p in SCENE_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
            and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
@@ -216,6 +220,9 @@ class Emitter:
                 if (row['kind'] != 'method' or row['path'][0] != 'Scene' or row['result'] != 'some Scene'
                         or 'async' in row['declaration'].split() or 'throws' in row['declaration'].split()):
                     raise ValueError('Expected a synchronous SwiftUI scene modifier: ' + row['name'])
+                if (row['name'] == 'Scene.windowStyle(_:)' and row['parameters'] == ['S'] and
+                        row['declaration'].strip() == 'nonisolated func windowStyle<S>(_ style: S) -> some Scene where S : WindowStyle'):
+                    row = dict(row, generic=False, parameters=['WindowStyle'])
                 row = dict(row, result=owner, scene_modifier=True)
             if name == 'SwiftUI' and selection is not None and any(t in RANGES for t in row['parameters']):
                 row = dict(row, swiftui_ranges=True)
@@ -399,8 +406,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         formals = ', '.join(f'{cs_type(p)} arg{i}' for i, p in enumerate(args))
         if row.get('scene_modifier'):
             callee = 'scene.`' + swift_name + '`'
-            scene_types = {'CGSize': 'global::CoreGraphics.CGSize', 'Size3D': 'global::SwiftBindings.Spatial.Size3D'}
-            formals = ', '.join(f'{scene_types.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
+            formals = ', '.join(f'{SCENE_TYPES.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
         if row.get('view_action'):
             formals = ', '.join(f'{VIEW_ACTIONS.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
         if row.get('hash_into'):
@@ -445,6 +451,24 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         method = {'(Bool) -> Void': 'changed',
                                   '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'immersionChanged'}.get(typ, 'perform')
                         sw = f'vsbBorrow({sw}, VSBViewAction.self).value.{method}'
+                elif row.get('scene_modifier') and typ == 'WindowStyle':
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    swift_params.extend([f'_ {sw}: UnsafeMutableRawPointer', f'_ kind{i}: UInt8'])
+                    pinvoke_params.extend([f'SwiftHandle {sw}', f'byte kind{i}'])
+                    call.extend([f'{variable}.NativeValue', f'{variable}.Kind'])
+                    sw = f'vsbWindowStyle({sw}, kind{i})'
+                elif row.get('scene_modifier') and typ == 'UserDefaults':
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    pinvoke_params.append(f'global::Foundation.ObjCHandle {sw}')
+                    call.append(variable + '.NativeHandle')
+                    sw = f'Unmanaged<Foundation.UserDefaults>.fromOpaque({sw}).takeUnretainedValue()'
+                elif row.get('scene_modifier') and typ == 'Set<String>':
+                    steps.append(f'using var conditions{i} = PackStrings({variable});')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    call.append(f'conditions{i}')
+                    sw = f'vsbBorrow({sw}, Set<String>.self).value'
                 elif row.get('scene_modifier') and typ == 'CGSize':
                     swift_params.extend([f'_ {sw}Width: Double', f'_ {sw}Height: Double'])
                     pinvoke_params.extend([f'double {sw}Width', f'double {sw}Height'])

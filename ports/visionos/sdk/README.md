@@ -323,3 +323,22 @@ python3 ports/visionos/bindings/coverage.py --baseline /path/to/previous/bound.j
 ```
 
 报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation、UIKit、Intents、CloudKit、QuartzCore 和 WebKit 中的 Objective-C 方法和属性，将最低部署版本和较新版本的绑定分开，并按类是否已纳入清单列出未生成的成员。明确声明且已投影的无参构造函数纳入统计。手写绑定、继承的默认构造函数、Swift 声明和其他框架不在 Objective-C 生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。另有 `lifecycle.json` 记录 UIKit 代理方法的路由情况。Swift 框架由独立清单和生成器管理，详见[逐符号覆盖率检查](../swift/README.md)。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。
+
+## 立体窗口
+
+要以立体窗口启动，在 C# 项目中将 `VisionOSAppHost` 设为 `SwiftUI`，将 `VisionOSDefaultSceneRole` 设为 `Volumetric`。也可以在发布时传入 `-p:VisionOSDefaultSceneRole=Volumetric`。这会写入启动角色，代码还需用 `VolumetricWindowStyle` 声明立体窗口。普通窗口无需设置该属性。自定义 Info.plist 已声明首选角色时，配置必须一致。
+
+```csharp
+using SwiftBindings.Spatial;
+using SwiftBindings.SwiftUI;
+
+using var text = Text.CreateVerbatim("Hello, volume");
+using var options = new SceneConfiguration();
+using var style = VolumetricWindowStyle.Volumetric;
+using var volume = options.WindowStyle(style);
+using var size = Size3D.CreateWidthHeightDepth(720, 540, 360);
+using var sized = volume.DefaultSize(size);
+return VisionApplication.Main(sized, text);
+```
+
+这里的尺寸以点为单位。SwiftUI 决定布局和实际显示比例。
