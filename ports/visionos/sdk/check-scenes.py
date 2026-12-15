@@ -23,9 +23,9 @@ def probe(device, identifier, folder, mode):
                    f'SwiftUI layer running and invalidation PASS compositor={mode.startswith("compositor")} value={mode.endswith("-value")}']
     elif mode in ('values', 'defaults', 'body'):
         markers = ['SwiftUI scene constructors and release PASS', 'SwiftUI scene value mutation PASS', f'SwiftUI immersive value PASS defaults={mode == "defaults"}']
-        markers.append('SwiftUI scene equality ordering and hashing PASS')
+        markers.extend(['SwiftUI scene equality ordering and hashing PASS', 'SwiftUI tracking environment PASS'])
         if mode == 'body':
-            markers.append('SwiftUI scene and app body ownership PASS')
+            markers.extend(['SwiftUI scene and app body ownership PASS', 'SwiftUI relative window placement PASS'])
         if mode != 'defaults':
             markers.append('SwiftUI open and dismiss value routes PASS')
     elif mode in ('centimeters', 'meters'):

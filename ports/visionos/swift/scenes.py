@@ -1,6 +1,7 @@
 """Checked closed specializations of SwiftUI's public scene constructors."""
 from hashlib import sha256
 from itertools import product
+from pathlib import Path
 
 
 def scene_symbol(identifier):
@@ -157,6 +158,28 @@ def emit_factory(emitter, row, owner, title, identified, mode, builder, attribut
                          + 'return vsbRetain(VSBSceneDefinition(scene, id: ' + ('id' if identified else 'nil') + ')) }')
 
 
+def append_placement(emitter, rows, selector):
+    expected = ('nonisolated func defaultWindowPlacement(_ makePlacement: @escaping '
+                '(WindowLayoutRoot, WindowPlacementContext) -> WindowPlacement) -> some Scene')
+    candidates = [r for r in rows if r['name'] == selector and r['declaration'].strip() == expected
+                  and r['kind'] == 'method' and r['status'] in ('available', 'introduced-later')]
+    if len(candidates) != 1 or not candidates[0]['introduced']:
+        raise ValueError('Missing default window placement declaration ' + selector)
+    row, = candidates
+    source = Path(__file__).resolve().parent / 'adapters'
+    helpers, entry = (source / 'Placement.swift').read_text().split('// entry point\n')
+    emitter.swift.append(helpers.replace('@minimum@', row['introduced']))
+    emitter.managed.append((source / 'Placement.cs.in').read_text())
+    symbol = 'vsbdefaultwindowplacement'
+    info = dict(module='SwiftUI', name=selector, id=row['id'], status='swift-wrapper',
+                managed='SwiftBindings.SwiftUI.SceneConfiguration.DefaultWindowPlacement',
+                imports={'call': dict(method=symbol, entryPoint='@' + symbol + '@')})
+    emitter.report.append(info)
+    minimum = row['introduced'] if row['status'] == 'introduced-later' else None
+    emitter.wrappers[len(emitter.swift)] = (symbol, info, minimum)
+    emitter.swift.append(entry)
+
+
 def append(emitter, rows, settings):
     by_signature = {}
     for row in rows:
@@ -165,6 +188,8 @@ def append(emitter, rows, settings):
             by_signature.setdefault((row['name'], decl), []).append(row)
     emitter.managed.append('namespace SwiftBindings.SwiftUI {')
     append_value_semantics(emitter, rows, settings.get('enums', {}))
+    if settings.get('placement'):
+        append_placement(emitter, rows, settings['placement'])
     for owner, titles in settings['factories'].items():
         if owner not in ('WindowGroup', 'ImmersiveSpace') or (owner == 'ImmersiveSpace' and titles):
             raise ValueError('Unsupported SwiftUI scene factory ' + owner)

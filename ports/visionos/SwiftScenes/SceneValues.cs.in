@@ -13,6 +13,26 @@ static class SceneValues
     static int defaultCalls, builds;
     static bool defaults;
     static bool opened;
+    static int placements;
+    const int Width = 654, Height = 474;
+
+    static WindowPlacement Place(WindowPlacementRequest request)
+    {
+        var size = request.SizeThatFits(720, 540);
+        Console.WriteLine($"Window placement count={request.Count}, suggested={size.Width} x {size.Height}");
+        if (size.Width <= 0 || size.Height <= 0) throw new Exception("Empty layout proposal");
+        try { _ = request[request.Count]; throw new Exception("Invalid window index accepted"); }
+        catch (ArgumentOutOfRangeException) { }
+        for (int i = 0; i < request.Count; ++i)
+        {
+            var window = request[i];
+            Console.WriteLine($"Relative window {window.Id}, phase {window.Phase}");
+            if (window.Id != "launcher" || window.Phase == ScenePhase.Unknown) continue;
+            Interlocked.Increment(ref placements);
+            return new(WindowPosition.Trailing, i, Width, Height);
+        }
+        throw new Exception("Missing launcher for relative window placement");
+    }
 
     static View Document(SceneValueBinding binding)
     {
@@ -41,6 +61,7 @@ static class SceneValues
         public int Calls;
         public View Plain() { Calls++; return Text.Create("Unused"); }
         public View Document(SceneValueBinding binding) => Plain();
+        public WindowPlacement Place(WindowPlacementRequest request) { Calls++; return default; }
         public void Render(LayerRenderer renderer) => Calls++;
         public void RenderDocument(SceneValueBinding value, LayerRenderer renderer) => Calls++;
         public string Initial() { Calls++; return "Unused"; }
@@ -83,6 +104,11 @@ static class SceneValues
         WindowGroup.CreateWithId("Title", "draft", factory.Plain).Dispose();
         WindowGroup.ForValueWithId("Title", "draft", factory.Document).Dispose();
         WindowGroup.ForValueWithId("Title", "draft", factory.Document, factory.Initial).Dispose();
+        if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+        {
+            using var root = new SceneConfiguration();
+            root.DefaultWindowPlacement(factory.Place).Dispose();
+        }
         ImmersiveSpace.CreateLayer(factory.Render).Dispose();
         ImmersiveSpace.CreateLayerWithId("draft", factory.Render).Dispose();
         ImmersiveSpace.ForLayerValue(factory.RenderDocument).Dispose();
@@ -139,7 +165,12 @@ static class SceneValues
                 }
                 catch (ArgumentException) { }
                 using var window = first.Configure(options);
-                using var pair = window.Combine(second);
+                if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+                    throw new PlatformNotSupportedException("Placement requires visionOS 2");
+                using var settings = new SceneConfiguration();
+                using var placement = settings.DefaultWindowPlacement(Place);
+                using var detail = second.Configure(placement);
+                using var pair = window.Combine(detail);
                 return pair.Combine(space);
             }
         }
@@ -162,6 +193,39 @@ static class SceneValues
         snapshot.Dispose();
         Console.WriteLine("SwiftUI scene and app body ownership PASS");
         return VisionApplication.Main(app);
+    }
+
+    static void CheckTrackingEnvironment()
+    {
+        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+            throw new PlatformNotSupportedException("World tracking limitations require visionOS 2");
+        using var scene = VisionApplication.GetSceneEnvironment()!;
+        using var pose = scene.ImmersiveSpaceDisplacement;
+        using var origin = pose.Position;
+        if (!double.IsFinite(origin.X) || !double.IsFinite(origin.Y) || !double.IsFinite(origin.Z))
+            throw new Exception("Invalid immersive space displacement");
+        using var translation = WorldTrackingLimitation.Translation;
+        using var orientation = WorldTrackingLimitation.Orientation;
+        using var hasher = new SwiftBindings.SwiftHasher();
+        orientation.HashInto(hasher);
+        if (hasher.GetCurrentHash() != orientation.HashValue || WorldTrackingLimitation.AreEqual(translation, orientation))
+            throw new Exception("Tracking limitation cases do not match");
+        scene.WorldTrackingLimitations = [orientation, translation, orientation];
+        var copy = scene.WorldTrackingLimitations;
+        try
+        {
+            scene.WorldTrackingLimitations = [];
+            bool hasTranslation = false, hasOrientation = false;
+            foreach (var item in copy)
+            {
+                hasTranslation |= WorldTrackingLimitation.AreEqual(item, translation);
+                hasOrientation |= WorldTrackingLimitation.AreEqual(item, orientation);
+            }
+            if (scene.WorldTrackingLimitations.Length != 0 || copy.Length != 2 || !hasTranslation || !hasOrientation)
+                throw new Exception("Tracking limitation set did not round trip");
+        }
+        finally { foreach (var item in copy) item.Dispose(); }
+        Console.WriteLine($"SwiftUI tracking environment PASS displacement={origin.X},{origin.Y},{origin.Z}");
     }
 
     static void CheckEnums()
@@ -222,7 +286,8 @@ static class SceneValues
         {
             if (phase != ScenePhase.Active || opened) return;
             opened = true;
-            _ = Probe();
+            CheckTrackingEnvironment();
+            _ = Probe(body);
         };
         if (body) return LaunchBody(primary, secondary!, immersive, sized);
         return VisionApplication.Main(primary, immersive, secondary, windowConfiguration: sized);
@@ -239,18 +304,25 @@ static class SceneValues
         if (!done)
         {
             await MainThread.InvokeAsync(() =>
-                Console.WriteLine($"Window count {WindowMetrics.Count}, document={document}, space={space}"));
+                Console.WriteLine($"Window count {WindowMetrics.Count}, sizes={WindowMetrics.WindowSizes}, document={document}, space={space}"));
             throw new Exception(reason);
         }
     }
 
-    static async Task Probe()
+    static async Task Probe(bool body)
     {
         try
         {
             var count = defaults ? 1 : 2;
             if (!defaults) await VisionApplication.OpenWindowForValueAsync(Initial, "documents");
             await WaitFor(() => document == Initial && WindowMetrics.Count == count, "Initial document not displayed");
+            if (body)
+            {
+                await MainThread.InvokeAsync(() => Console.WriteLine($"UIKit window sizes {WindowMetrics.WindowSizes}"));
+                await WaitFor(() => Volatile.Read(ref placements) != 0 && WindowMetrics.ContainsSize(Width, Height),
+                              "Window placement did not size the new window");
+                Console.WriteLine($"SwiftUI relative window placement PASS {Width} x {Height}");
+            }
             await MainThread.InvokeAsync(() =>
             {
                 if (saved?.Value != Initial || (defaultCalls > 0) != defaults)

@@ -175,6 +175,10 @@ using var windowConfiguration = sized.WindowResizability(policy);
 return VisionApplication.Main(windowConfiguration, window);
 ```
 
+在 visionOS 2 及以上版本，`DefaultWindowPlacement` 接收同步放置回调。回调通过 `request.Count`、`request[i].Id` 和 `request[i].Phase` 选择已有窗口，用 `request.SizeThatFits(width, height)` 测量内容，返回 `new WindowPlacement(WindowPosition.Trailing, i, Width: 654, Height: 474)` 等放置请求。相对位置也可选 Leading、Above 或 Below。没有参照窗口时可返回默认位置或 UtilityPanel。请求只能在回调中使用。回调异常会记录到标准错误并回退为系统默认放置。
+
+从场景环境的副本可读取 `ImmersiveSpaceDisplacement`（visionOS 1.1 起）和读写 `WorldTrackingLimitations`（visionOS 2 起）。前者返回独立的 Spatial.Pose3D。后者将 Swift Set 投影到 C# 数组，忽略重复项，顺序未定义。读取方需释放数组中的各项。更改环境副本不会改变系统的传感器权限或实际追踪状态。
+
 默认尺寸影响首次展示，实际尺寸可能因布局约束和已保存的几何信息而变化。模拟器在刚激活时可短暂返回系统初始尺寸。[测试](../SwiftScenes/Checks.cs.in) 在布局稳定后从 UIKit 独立读取窗口尺寸。测试专用的 WindowMetrics 只编进临时项目。
 
 立体窗口可以用物理单位指定初始尺寸。把 `UnitLength.Centimeters` 赋给一个 `using var` 局部变量 `cm`，再调用 `volume.DefaultSize(45, 36, 27, cm)`。也可以向 `DefaultSize` 传入 `SwiftBindings.Spatial.Size3D` 和 `UnitLength.Meters`。每次获取单位都会创建一份可释放的包装器。`new UnitLength("dm", 0.1)` 表示一个单位为 0.1 米。

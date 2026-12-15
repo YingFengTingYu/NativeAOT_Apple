@@ -213,7 +213,7 @@ def reason(row, owner, types):
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if (not row.get('anchor_type') and not row.get('metric_conversion') and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
+    if (not row.get('anchor_type') and not row.get('spatial_result') and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
             and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
     return None
@@ -324,7 +324,12 @@ class Emitter:
                     and row['path'][-1] in ('convert(_:from:)', 'convert(_:to:)')
                     and row['result'] in ('CGFloat', 'Size3D', 'Rect3D', 'Point3D')
                     and row['parameters'] == [row['result'], 'UnitLength']):
-                row = dict(row, metric_conversion=True)
+                row = dict(row, metric_conversion=True, spatial_result=row['result'] != 'CGFloat')
+            if name == 'SwiftUI' and selection is not None and owner == 'EnvironmentValues' and row['kind'] == 'property':
+                if row['name'] == 'EnvironmentValues.immersiveSpaceDisplacement' and row['result'] == 'Pose3D':
+                    row = dict(row, spatial_result=True)
+                if row['name'] == 'EnvironmentValues.worldTrackingLimitations' and row['result'] == 'Set<WorldTrackingLimitation>':
+                    row = dict(row, result='[WorldTrackingLimitation]', tracking_set=True)
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'Text'):
                 row = lower_text(row)
             if name == 'SwiftUI' and selection is not None and any(t in RANGES for t in row['parameters']):
@@ -495,8 +500,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if kind == 'init':
             result = owner + ('?' if 'init?' in row['declaration'] else '')
         managed_type = 'ARKitSession.AuthorizationType[]' if row.get('permissions') else cs_type(result)
-        if row.get('metric_conversion'):
-            managed_type = METRIC_TYPES.get(result, managed_type)
+        if row.get('spatial_result'):
+            managed_type = 'global::SwiftBindings.Spatial.' + result
         prefix = 'public ' + ('' if instance else 'static ') + managed_type + ' ' + member
         swift_name = row['path'][-1].split('(')[0]
         direct = '$s' + row['id'][2:]
@@ -759,7 +764,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     else:
                         code = op + expr[0] if len(expr) == 1 else f'{expr[0]} {op} {expr[1]}'
                 elif setter:
-                    code += ' = ' + expr[0]
+                    value = 'Set(' + expr[0] + ')' if row.get('tracking_set') else expr[0]
+                    code += ' = ' + value
                 elif not prop:
                     code += '(' + ', '.join(expr) + ')'
                 if asynchronous:
@@ -773,6 +779,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'vsbRequiredPermissions({code})'
                 elif row.get('anchor_type'):
                     code = f'vsbRetain(VSBAnchorStream({code}))'
+                elif row.get('tracking_set') and not setter:
+                    code = f'vsbPackArray(Array({code}))'
                 elif array_element(ret):
                     code = f'({code}).map {{ vsbPackArray($0) }}' if ret.endswith('?') else f'vsbPackArray({code})'
                 elif ret in OPTIONAL_SCALARS:
@@ -810,7 +818,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif ret not in SCALARS and ret not in SPECIAL:
                     # A static property can share a base name with a case constructor.
                     # Give overload resolution the exact type expected by vsbBorrow.
-                    namespace = 'Spatial' if row.get('metric_conversion') else module
+                    namespace = 'Spatial' if row.get('spatial_result') else module
                     code = f'vsbRetain({code} as {namespace}.{ret})'
                 self.swift.append(('@MainActor ' if main else '') + f'public func {symbol}({", ".join(swift_params)})'
                                   + (' throws' if throws else '') + f' -> {native_ret} {{ {code} }}')
@@ -848,7 +856,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif ret == 'Bool':
                     value = 'data != 0'
                 elif ret not in SCALARS:
-                    wrapper = managed_type if row.get('metric_conversion') else managed_name(ret.rstrip("?"))
+                    wrapper = managed_type if row.get('spatial_result') else managed_name(ret.rstrip("?"))
                     value = f'new {wrapper}(data)'
                     if ret.endswith('?'):
                         value = 'data == 0 ? null : ' + value

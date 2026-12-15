@@ -1,0 +1,90 @@
+    public enum WindowPosition : byte { Default, UtilityPanel, Leading, Trailing, Above, Below }
+    public readonly record struct WindowPlacement(WindowPosition Position = WindowPosition.Default, int RelativeTo = 0,
+                                                   double? Width = null, double? Height = null, double? Depth = null);
+    public readonly record struct WindowProxy(string? Id, ScenePhase Phase);
+    public delegate WindowPlacement WindowPlacementHandler(scoped WindowPlacementRequest request);
+
+    /// <summary>A snapshot of the available windows and a synchronous sizing query for the proposed content.</summary>
+    public readonly ref struct WindowPlacementRequest
+    {
+        private readonly nint pointer;
+        public int Count { get; }
+        internal WindowPlacementRequest(nint raw, int count) { pointer = raw; Count = count; }
+
+        [DllImport("__Internal", EntryPoint = "@vsbplacementwindow@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Window(nint raw, nint index, out byte phase);
+
+        [DllImport("__Internal", EntryPoint = "@vsbplacementsize@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Measure(nint raw, double width, double height, out double w, out double h);
+
+        public WindowProxy this[int index]
+        {
+            get
+            {
+                ArgumentOutOfRangeException.ThrowIfNegative(index);
+                ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, Count);
+                var name = Window(pointer, index, out var phase);
+                return new(name == 0 ? null : SwiftHandle.Read(name), (ScenePhase)phase);
+            }
+        }
+
+        public global::CoreGraphics.CGSize SizeThatFits(double? width = null, double? height = null)
+        {
+            if (pointer == 0) throw new InvalidOperationException("Missing window layout root.");
+            if (width is double w && !(w >= 0)) throw new ArgumentOutOfRangeException(nameof(width));
+            if (height is double h && !(h >= 0)) throw new ArgumentOutOfRangeException(nameof(height));
+            Measure(pointer, width ?? double.NaN, height ?? double.NaN, out var x, out var y);
+            return new(x, y);
+        }
+    }
+
+    public sealed partial class SceneConfiguration
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbnewplacementbuilder@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint RegisterPlacement(nint context,
+            delegate* unmanaged<nint, nint, nint, nint*, double*, byte> action);
+
+        [DllImport("__Internal", EntryPoint = "@vsbdefaultwindowplacement@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbdefaultwindowplacement(SwiftHandle config, SwiftHandle handler);
+
+        /*available:vsbdefaultwindowplacement*/public unsafe SceneConfiguration DefaultWindowPlacement(WindowPlacementHandler handler)
+        {
+            /*guard:vsbdefaultwindowplacement*/global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(handler);
+            var token = GCHandle.Alloc(handler);
+            nint raw;
+            try { raw = RegisterPlacement(GCHandle.ToIntPtr(token), &Placement); }
+            catch { token.Free(); throw; }
+            using var callback = new SwiftHandle(raw);
+            return new SceneConfiguration(vsbdefaultwindowplacement(Handle, callback));
+        }
+
+        [UnmanagedCallersOnly]
+        private static unsafe byte Placement(nint context, nint request, nint count, nint* index, double* dimensions)
+        {
+            var token = GCHandle.FromIntPtr(context);
+            if (request == 0) { token.Free(); return 0; }
+            try
+            {
+                var result = ((WindowPlacementHandler)token.Target!)(new WindowPlacementRequest(request, checked((int)count)));
+                if (result.Position > WindowPosition.Below) throw new ArgumentOutOfRangeException(nameof(result.Position));
+                if (result.Position >= WindowPosition.Leading && (result.RelativeTo < 0 || result.RelativeTo >= count))
+                    throw new ArgumentOutOfRangeException(nameof(result.RelativeTo));
+                static double Length(double? value) => value is not double size ? double.NaN :
+                    size >= 0 && double.IsFinite(size) ? size : throw new ArgumentOutOfRangeException(nameof(value));
+                var width = Length(result.Width);
+                var height = Length(result.Height);
+                var depth = Length(result.Depth);
+                *index = result.RelativeTo;
+                dimensions[0] = width;
+                dimensions[1] = height;
+                dimensions[2] = depth;
+                return (byte)result.Position;
+            }
+            catch (Exception error) { Console.Error.WriteLine(error); return 0; }
+        }
+    }

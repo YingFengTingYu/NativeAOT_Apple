@@ -41,6 +41,36 @@ class InventoryTests(unittest.TestCase):
 
 
 class SceneTests(unittest.TestCase):
+    def test_placement_requires_the_escaping_closure_and_sdk_version(self):
+        from scenes import append_placement
+        declaration = ('nonisolated func defaultWindowPlacement(_ makePlacement: @escaping '
+                       '(WindowLayoutRoot, WindowPlacementContext) -> WindowPlacement) -> some Scene')
+        row = item(['Scene', 'defaultWindowPlacement(_:)'], 'method', declaration, 'some Scene', minimum='2.0.0')
+        emitter = Emitter('Bridge', set())
+        append_placement(emitter, [row], row['name'])
+        name, binding, version = next(iter(emitter.wrappers.values()))
+        self.assertEqual((name, binding['id'], version), ('vsbdefaultwindowplacement', row['id'], '2.0.0'))
+        self.assertNotIn('@minimum@', '\n'.join(emitter.swift))
+        for bad in (dict(row, introduced=None), dict(row, declaration=declaration.replace('@escaping ', '')),
+                    dict(row, status='unavailable')):
+            with self.assertRaisesRegex(ValueError, 'Missing default window placement'):
+                append_placement(emitter, [bad], row['name'])
+
+    def test_tracking_limitations_preserve_both_set_accessors(self):
+        owner = item(['EnvironmentValues'], 'struct', 'struct EnvironmentValues')
+        limitation = item(['WorldTrackingLimitation'], 'struct', 'struct WorldTrackingLimitation')
+        prop = item(['EnvironmentValues', 'worldTrackingLimitations'], 'property',
+                    'var worldTrackingLimitations: Set<WorldTrackingLimitation> { get set }',
+                    'Set<WorldTrackingLimitation>', minimum='2.0.0')
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', [owner, limitation, prop],
+                       {'EnvironmentValues': ['worldTrackingLimitations'], 'WorldTrackingLimitation': []})
+        code = '\n'.join(emitter.swift)
+        self.assertIn('vsbPackArray(Array(', code)
+        self.assertIn(' = Set(vsbUnpackArray(', code)
+        self.assertIn('public WorldTrackingLimitation[] WorldTrackingLimitations', '\n'.join(emitter.managed))
+        self.assertEqual([v[2] for v in emitter.wrappers.values()], ['2.0.0', '2.0.0'])
+
     def test_physical_metrics_use_foundation_and_spatial_owners(self):
         owner = item(['PhysicalMetricsConverter'], 'struct', 'struct PhysicalMetricsConverter')
         method = item(['PhysicalMetricsConverter', 'convert(_:to:)'], 'method',
