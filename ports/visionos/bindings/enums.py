@@ -7,10 +7,18 @@ from surface import TARGETS
 UNDERLYING = {'NSInteger': 'long', 'NSUInteger': 'ulong', 'uint64_t': 'ulong', 'unsigned int': 'uint'}
 
 
-def evaluate(imports, identifiers, rid):
+def evaluate(imports, identifiers, rid, *, minimums=None):
     sdk, triple = TARGETS[rid]
     sysroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
-    decls = [f'const unsigned long long NAEnum_{name} = (unsigned long long){name};' for name in identifiers]
+    # An enum can be newer than the deployment target. Annotate only its
+    # probe so Clang still rejects a stale minimum or an unguarded reference.
+    decls = []
+    for name in identifiers:
+        version = (minimums or {}).get(name)
+        if version is not None and not re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)?', version):
+            raise ValueError(f'Invalid visionOS enum availability for {name}: {version}')
+        guard = f' API_AVAILABLE(visionos({version}))' if version is not None else ''
+        decls.append(f'const unsigned long long NAEnum_{name}{guard} = (unsigned long long){name};')
     probe = '\n'.join([*imports, *decls]) + '\n'
     ir = subprocess.run(['xcrun', 'clang', '-target', triple, '-isysroot', sysroot, '-x', 'objective-c',
                          '-fobjc-arc', '-fblocks', '-Werror=unguarded-availability', '-Werror=deprecated-declarations',
