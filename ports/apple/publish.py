@@ -32,7 +32,7 @@ def build(assembly, rid, output, sources, frameworks, libraries, imports, minimu
     sdk, triple = TARGETS[rid]
     triple = triple.replace('xros' + MINIMUM, 'xros' + minimum)
     runtime = BIN / rid
-    ilc = BIN / 'ilc/ilc'
+    ilc = BIN / 'ilc/ilc.dll'
     required = [ilc, runtime / 'libbootstrapper.o', runtime / 'System.Private.CoreLib.dll',
                 BIN / 'framework/System.Runtime.dll', *(runtime / f'lib{name}.a' for name in RUNTIME + LIBRARIES)]
     if not all(path.is_file() for path in required):
@@ -66,7 +66,7 @@ def build(assembly, rid, output, sources, frameworks, libraries, imports, minimu
     args += ['-r:' + str(p) for p in references.values()]
     args += ['--initassembly:System.Private.' + name for name in INITIALIZERS]
     args += ['--directpinvoke:' + name for name in LIBRARIES + ['__Internal'] + imports]
-    run(ilc, *args, env={**os.environ, 'XROS_DEPLOYMENT_TARGET': minimum})
+    run('dotnet', ilc, *args, env={**os.environ, 'XROS_DEPLOYMENT_TARGET': minimum})
     verify(obj, target)
 
     sysroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
