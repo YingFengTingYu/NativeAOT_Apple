@@ -90,6 +90,7 @@ class ConstrainedStyleTests(unittest.TestCase):
         output = Emitter('Bridge', set())
         output.module('SwiftUI', rows, {'AnyView': []}, {'AnyView': {'View': ['lineLimit(_:)']}})
         self.assertEqual(3, len(output.wrappers))
+        self.assertNotIn('VSBBoundContent', '\n'.join(output.swift))
         for bounds in ('a0LowerBound...a0UpperBound', 'a0LowerBound...', '...a0UpperBound'):
             self.assertIn(f'({bounds})', '\n'.join(output.swift))
         self.assertIn('LowerBound <= arg0.UpperBound', '\n'.join(output.managed))
@@ -171,6 +172,52 @@ class AccessibilityTests(unittest.TestCase):
         self.assertIn('public AnyView AccessibilityHidden(bool arg0)', '\n'.join(emitter.managed))
         with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
             Emitter('Bridge', set()).module('SwiftUI', rows, {'AnyView': []}, {'AnyView': {'View': ['custom(_:)']}})
+
+
+class BoolBindingTests(unittest.TestCase):
+    @staticmethod
+    def generate(modifier):
+        emitter = Emitter('Bridge', set())
+        view = item(['AnyView'], 'struct', 'struct AnyView')
+        emitter.module('SwiftUI', [view, modifier], {'AnyView': []}, {'AnyView': {'View': [modifier['path'][-1]]}})
+        return '\n'.join(emitter.managed), '\n'.join(emitter.swift)
+
+    def test_escaping_factory_has_a_native_owner_and_no_pinned_captures(self):
+        decl = ('nonisolated func sheet<Content>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, '
+                '@ContentBuilder content: @escaping () -> Content) -> some View where Content : View')
+        row = dict(item(['View', 'sheet(isPresented:onDismiss:content:)'], 'method', decl, 'some View',
+                        ['Binding<Bool>', '(() -> Void)?', '() -> Content']), generic=True)
+        managed, swift = self.generate(row)
+        self.assertIn('Sheet(BoolBinding arg0, Action? arg1, Func<View> arg2)', managed)
+        self.assertIn('PresentationFactory.Retain(arg2)', managed)
+        self.assertNotIn('new ContentFactory(', managed)
+        capture, body = swift.split('VSBBoundContent(state: state)')
+        self.assertIn('VSBPresentationFactory.self', capture)
+        self.assertIn('VSBViewAction.self', capture)
+        self.assertIn('VSBBoolState.self', capture)
+        self.assertIn('isPresented: binding, onDismiss: input1, content: { factory.build() }', body)
+        self.assertNotIn('vsbBorrow', body)
+        for bad in (decl.replace('@escaping ', ''), decl.replace('Content : View', 'Content : Scene'),
+                    decl.replace('() -> Content', '(Int) -> Content'), decl.replace('Bool', 'String')):
+            with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+                self.generate(dict(row, declaration=bad))
+
+    def test_observed_body_keeps_values_only_for_synchronous_builders(self):
+        decl = ('nonisolated func alert<S, A>(_ title: S, isPresented: Binding<Bool>, '
+                '@ContentBuilder actions: () -> A) -> some View where S : StringProtocol, A : View')
+        row = dict(item(['View', 'alert(_:isPresented:actions:)'], 'method', decl, 'some View',
+                        ['S', 'Binding<Bool>', '() -> A']), generic=True)
+        managed, swift = self.generate(row)
+        self.assertIn('Alert(string arg0, BoolBinding arg1, Func<View> arg2)', managed)
+        self.assertIn('builder2.Check(data)', managed)
+        capture, body = swift.split('VSBBoundContent(state: state)')
+        self.assertIn('let input0 = vsbString(a0, n0)', capture)
+        self.assertIn('let content2 = vsbBuildView(context2, make2)', capture)
+        self.assertIn('isPresented: binding, actions: { content2 }', body)
+        self.assertNotIn('context2', body)
+        for bad in (decl.replace('StringProtocol', 'Comparable'), decl.replace('actions: ()', 'actions: @escaping ()')):
+            with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+                self.generate(dict(row, declaration=bad))
 
 
 class ContentBuilderTests(unittest.TestCase):

@@ -114,6 +114,73 @@ namespace SwiftBindings.SwiftUI
         }
     }
 
+    public sealed class BoolBinding : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+
+        [DllImport("__Internal", EntryPoint = "@vsbnewboolbinding@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New(byte initial, SwiftHandle callback);
+
+        [DllImport("__Internal", EntryPoint = "@vsbreadboolbinding@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Read(SwiftHandle handle);
+
+        [DllImport("__Internal", EntryPoint = "@vsbwriteboolbinding@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Write(SwiftHandle handle, byte value);
+
+        public BoolBinding(bool initial = false, Action<bool>? changed = null)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            using var callback = ViewAction.Retain(changed);
+            Handle = new SwiftHandle(New(initial ? (byte)1 : (byte)0, callback ?? SwiftHandle.Nil));
+        }
+
+        public bool Value
+        {
+            get { global::UIKit.MainThread.VerifyAccess(); return Read(Handle) != 0; }
+            set { global::UIKit.MainThread.VerifyAccess(); Write(Handle, value ? (byte)1 : (byte)0); }
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    internal static class PresentationFactory
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbnewpresentationfactory@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint New(nint context, delegate* unmanaged<nint, byte, nint> invoke);
+
+        internal static unsafe SwiftHandle Retain(Func<View> create)
+        {
+            ArgumentNullException.ThrowIfNull(create);
+            var token = GCHandle.Alloc(create);
+            try { return new SwiftHandle(New(GCHandle.ToIntPtr(token), &Invoke)); }
+            catch { token.Free(); throw; }
+        }
+
+        [UnmanagedCallersOnly]
+        private static nint Invoke(nint context, byte release)
+        {
+            var token = GCHandle.FromIntPtr(context);
+            if (release != 0) { token.Free(); return 0; }
+            try
+            {
+                global::UIKit.MainThread.VerifyAccess();
+                using var view = ((Func<View>)token.Target!)() ?? throw new InvalidOperationException("Missing presentation content.");
+                return view.Export();
+            }
+            catch (Exception error)
+            {
+                // The original caller has already returned. Report the exception
+                // and let SwiftUI substitute an empty view without unwinding into Swift.
+                Console.Error.WriteLine(error);
+                return 0;
+            }
+        }
+    }
+
     public sealed partial class AnyView
     {
         [DllImport("__Internal", EntryPoint = "@vsbconsumeview@")]

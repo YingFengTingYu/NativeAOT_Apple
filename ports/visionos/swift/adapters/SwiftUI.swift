@@ -23,6 +23,64 @@ public func vsbnewviewaction(_ context: Int,
     vsbRetain(VSBViewAction(context, invoke))
 }
 
+// Bindings must be observable by the SwiftUI view tree. An unobserved
+// Binding(get:set:) alone would not redraw after a write made from C#.
+@MainActor private final class VSBBoolState: ObservableObject {
+    let changed: VSBViewAction?
+    @Published var value: Bool {
+        didSet { if oldValue != value { changed?.changed(value) } }
+    }
+
+    init(_ value: Bool, _ changed: VSBViewAction?) {
+        self.value = value
+        self.changed = changed
+    }
+}
+
+@MainActor private struct VSBBoundContent: SwiftUI.View {
+    @ObservedObject var state: VSBBoolState
+    let content: @MainActor (Binding<Bool>) -> AnyView
+
+    var body: some SwiftUI.View { content($state.value) }
+}
+
+@MainActor public func vsbnewboolbinding(_ initial: UInt8, _ callback: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer {
+    vsbRetain(VSBBoolState(initial != 0, callback.map { vsbBorrow($0, VSBViewAction.self).value }))
+}
+
+@MainActor public func vsbreadboolbinding(_ raw: UnsafeMutableRawPointer) -> UInt8 {
+    vsbBorrow(raw, VSBBoolState.self).value.value ? 1 : 0
+}
+
+@MainActor public func vsbwriteboolbinding(_ raw: UnsafeMutableRawPointer, _ value: UInt8) {
+    let state = vsbBorrow(raw, VSBBoolState.self).value
+    if state.value != (value != 0) { state.value = value != 0 }
+}
+
+// SwiftUI can create the presented content repeatedly, long after the
+// modifier call. The last native reference releases the managed factory.
+private final class VSBPresentationFactory {
+    let context: Int
+    let invoke: @convention(c) (Int, UInt8) -> UnsafeMutableRawPointer?
+
+    init(_ context: Int, _ invoke: @escaping @convention(c) (Int, UInt8) -> UnsafeMutableRawPointer?) {
+        self.context = context
+        self.invoke = invoke
+    }
+
+    @MainActor func build() -> AnyView {
+        guard let result = invoke(context, 0) else { return AnyView(EmptyView()) }
+        return vsbTakeView(result)
+    }
+
+    deinit { _ = invoke(context, 1) }
+}
+
+public func vsbnewpresentationfactory(_ context: Int,
+    _ invoke: @escaping @convention(c) (Int, UInt8) -> UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer {
+    vsbRetain(VSBPresentationFactory(context, invoke))
+}
+
 // Use the environment of a live SwiftUI scene, never a default-constructed EnvironmentValues.
 @MainActor private enum VSBScenes {
     static var window: (id: String, view: AnyView)!

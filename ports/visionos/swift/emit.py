@@ -112,6 +112,44 @@ def lower_content_builders(row):
     return dict(row, generic=False, parameters=params, content_builders=tuple(indexes))
 
 
+def lower_bool_modifier(row):
+    # Bind exactly one observed Bool. The native body can be recomputed long
+    # after this call, so only permit signatures with known capture semantics.
+    if (row['kind'] != 'method' or row['path'][0] != 'View' or row['result'] != 'some View'
+            or row['parameters'].count('Binding<Bool>') != 1):
+        return row
+    name = row['path'][-1].partition('(')[0]
+    params = list(row['parameters'])
+    decl = row['declaration'].strip().removeprefix('@export(implementation) ')
+    if name in ('sheet', 'fullScreenCover'):
+        if (params != ['Binding<Bool>', '(() -> Void)?', '() -> Content'] or
+                decl != f'nonisolated func {name}<Content>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, '
+                        '@ContentBuilder content: @escaping () -> Content) -> some View where Content : View'):
+            return row
+        params[2] = 'AnyView'
+        return dict(row, generic=False, parameters=params, bool_binding=0, presentation_factory=2)
+    if name not in ('alert', 'confirmationDialog', 'dialogSuppressionToggle', 'findNavigator', 'navigationDestination'):
+        return row
+    if params[0] == 'S':
+        # Specialize only a StringProtocol title, with no other use of S.
+        if not decl.startswith(f'nonisolated func {name}<S') or params.count('S') != 1 or '(_ title: S, ' not in decl:
+            return row
+        if decl.endswith(' where S : StringProtocol') and '<S>(' in decl:
+            decl = decl.replace('<S>(', '(').removesuffix(' where S : StringProtocol')
+        elif '<S, ' in decl and ' where S : StringProtocol, ' in decl:
+            decl = decl.replace('<S, ', '<', 1).replace(' where S : StringProtocol, ', ' where ', 1)
+        else:
+            return row
+        params[0] = 'String'
+        row = dict(row, parameters=params, declaration=decl.replace('(_ title: S, ', '(_ title: String, '),
+                   generic=' where ' in decl)
+    lowered = lower_content_builders(row)
+    if lowered['generic'] or any(p not in ('String', 'Text', 'LocalizedStringKey', 'Visibility', 'Binding<Bool>', 'AnyView')
+                                 for p in lowered['parameters']):
+        return row
+    return dict(lowered, bool_binding=params.index('Binding<Bool>'))
+
+
 def hash_method(row):
     # Only project the standard Hashable requirement. Other inout signatures
     # still need a lifetime and exclusivity model of their own.
@@ -146,6 +184,7 @@ def reason(row, owner, types):
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
     if any(not (row.get('view_action') and p in VIEW_ACTIONS)
+           and not ('bool_binding' in row and p == 'Binding<Bool>')
            and not (row.get('scene_modifier') and p in SCENE_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
            and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
@@ -170,6 +209,8 @@ def owner_name(row):
 
 
 def cs_type(typ):
+    if typ == 'Binding<Bool>':
+        return 'BoolBinding'
     if typ in RANGES:
         kind, scalar = RANGES[typ]
         return f'global::SwiftBindings.SwiftUI.{kind}<{SCALARS[scalar]}>'
@@ -281,7 +322,8 @@ class Emitter:
                     ('some View', 'ModifiedContent<Self, AccessibilityAttachmentModifier>')):
                 # Keep opaque modifier result types inside Swift. Every returned handle stores
                 # exactly AnyView, even when the original view came from an app-specific module.
-                row = dict(lower_content_builders(row), result='AnyView', erase_view=True)
+                lower = lower_bool_modifier if 'Binding<Bool>' in row['parameters'] else lower_content_builders
+                row = dict(lower(row), result='AnyView', erase_view=True)
                 if (row['kind'] == 'method' and row['path'][0] == 'View' and
                         sum(p in VIEW_ACTIONS for p in row['parameters']) == 1):
                     row = dict(row, view_action=True)
@@ -439,8 +481,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             callee = 'scene.`' + swift_name + '`'
             formals = ', '.join(f'{SCENE_TYPES.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
         builders = row.get('content_builders', ())
-        if row.get('view_action') or builders:
-            formals = ', '.join(f'Func<View> arg{i}' if i in builders else f'{VIEW_ACTIONS.get(p, cs_type(p))} arg{i}'
+        factory = row.get('presentation_factory')
+        binding_index = row.get('bool_binding')
+        if binding_index is not None:
+            callee = f'baseView.`{swift_name}`'
+        if row.get('view_action') or builders or factory is not None:
+            formals = ', '.join(f'Func<View> arg{i}' if i in builders or i == factory else f'{VIEW_ACTIONS.get(p, cs_type(p))} arg{i}'
                                 for i, p in enumerate(args))
         if builders:
             prefix = 'public unsafe ' + managed_type + ' ' + member
@@ -467,13 +513,29 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 swift_params.append('_ me: UnsafeMutableRawPointer')
                 pinvoke_params.append('SwiftHandle me')
                 call.append('Handle')
+                if binding_index is not None:
+                    copies.append(f'let baseView = vsbBorrow(me, {base}.self).value')
                 if asynchronous:
                     copies.append(f'let receiver = vsbBorrow(me, {base}.self).value')
             for i, typ in enumerate([result] if setter else args):
                 variable = 'value' if setter else f'arg{i}'
                 sw = f'a{i}'
                 nullable = typ.endswith('?')
-                if i in builders:
+                if i == binding_index:
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    call.append(variable + '.Handle')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    copies.append(f'let state = vsbBorrow({sw}, VSBBoolState.self).value')
+                    sw = 'binding'
+                elif i == factory:
+                    steps.append(f'using var factory{i} = PresentationFactory.Retain({variable});')
+                    call.append(f'factory{i}')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    copies.append(f'let factory = vsbBorrow({sw}, VSBPresentationFactory.self).value')
+                    sw = '{ factory.build() }'
+                elif i in builders:
                     steps.append(f'using var builder{i} = new ContentFactory({variable});')
                     call.extend([f'builder{i}.Context', '&ContentFactory.Make'])
                     pinvoke_params.extend([f'nint context{i}', f'delegate* unmanaged<nint, nint> make{i}'])
@@ -621,9 +683,13 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if asynchronous:
                         copies.append(f'let input{i} = {sw}')
                         sw = f'input{i}'
-                if row.get('scene_modifier'):
-                    # Capture a Swift value while the P/Invoke argument is still
-                    # pinned. Scene construction runs later in the app host.
+                if binding_index is not None and i in builders:
+                    # Nonescaping builders run exactly during this call. Only a
+                    # Swift value can survive into subsequent body evaluations.
+                    copies.append(f'let content{i} = vsbBuildView(context{i}, make{i})')
+                    sw = f'{{ content{i} }}'
+                elif row.get('scene_modifier') or (binding_index is not None and i != binding_index and i != factory):
+                    # Copy the Swift values while native arguments are pinned.
                     copies.append(f'let input{i} = {sw}')
                     sw = f'input{i}'
                 label = '_' if setter else labels(row)[i]
@@ -682,6 +748,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif row.get('scene_modifier'):
                     config = 'vsbBorrow(me, VSBSceneConfiguration.self).value'
                     code = '; '.join([*copies, f'return vsbRetain({config}.appending {{ scene in {code} }})'])
+                elif binding_index is not None:
+                    body = 'VSBBoundContent(state: state) { binding in SwiftUI.AnyView(' + code + ') }'
+                    code = '; '.join([*copies, f'return vsbRetain(SwiftUI.AnyView({body}))'])
                 elif row.get('erase_view'):
                     code = f'vsbRetain(SwiftUI.AnyView({code}))'
                 elif ret not in SCALARS and ret not in SPECIAL:
