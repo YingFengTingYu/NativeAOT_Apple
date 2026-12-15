@@ -7,6 +7,19 @@ using VisionOS;
 sealed partial class Window
 {
     private bool checkedEvents;
+    private bool connected;
+
+    public override void WillConnect(UIWindowScene scene, UISceneConnectionOptions options)
+    {
+        connected = options.URLContexts is not { Length: > 0 } && scene.Session != null;
+        WillConnect(scene);
+    }
+
+    public override void OpenURLContexts(UIWindowScene scene, UIOpenURLContext[] contexts)
+    {
+        if (checkedEvents && MainThread.IsMainThread && contexts is [{ URL: { } url, Options: not null }])
+            Console.WriteLine($"UIKit URL PASS {url.Scheme} {url.Host} {url.Path}");
+    }
 
     public override void DidBecomeActive(UIWindowScene scene)
     {
@@ -16,9 +29,10 @@ sealed partial class Window
         {
             try
             {
+                Task<bool>? opened = null;
                 await MainThread.InvokeAsync(() =>
                 {
-                    if (scene.EffectiveGeometry == null || !MainThread.IsMainThread || title.Text != "Hello, visionOS" ||
+                    if (!connected || scene.EffectiveGeometry == null || !MainThread.IsMainThread || title.Text != "Hello, visionOS" ||
                         title.Frame.Width != 560 || !Platform.IsVisionOS || window?.RootViewController == null)
                         throw new Exception("Invalid window state");
                     if (UIApplication.SharedApplication?.ConnectedScenes is not { Length: > 0 } ||
@@ -43,8 +57,19 @@ sealed partial class Window
                     if (count != 1 || amount.Text != "23%") throw new Exception("Slider callback failed");
                     reset.SendActions(UIControlEvents.PrimaryActionTriggered);
                     if (amount.Text != "65%") throw new Exception("Button callback failed");
+                    var scheme = Environment.GetCommandLineArgs().FirstOrDefault(a => a.StartsWith("visionprobe"));
+                    if (scheme != null)
+                    {
+                        using var url = NSURL.URLWithString(scheme + "://test/hello")!;
+                        opened = UIApplication.SharedApplication!.OpenURLAsync(url);
+                    }
                     Console.WriteLine($"UIKit host PASS {NSBundle.MainBundle!.BundleIdentifier} {window.Bounds.Size}");
                 });
+                if (opened != null)
+                {
+                    if (!await opened) throw new Exception("Opening test URL failed");
+                    Console.WriteLine("UIKit open PASS");
+                }
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); }
         });

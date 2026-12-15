@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 
-typedef int (*Lifecycle)(int event, void *object);
+typedef int (*Lifecycle)(int event, void *object, void *context);
 static Lifecycle deliver;
 
 @interface VisionAppDelegate : UIResponder <UIApplicationDelegate>
@@ -13,28 +13,33 @@ static Lifecycle deliver;
 @implementation VisionAppDelegate
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options
 {
-    return deliver(0, (__bridge void *)app) != 0;
+    return deliver(0, (__bridge void *)app, NULL) != 0;
 }
 
 - (void)applicationWillTerminate:(UIApplication *)application
 {
-    deliver(1, NULL);
+    deliver(1, NULL, NULL);
 }
 @end
 
 @implementation VisionSceneDelegate
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options
 {
-    if (![scene isKindOfClass:UIWindowScene.class] || !deliver(2, (__bridge void *)scene))
+    if (![scene isKindOfClass:UIWindowScene.class] || !deliver(2, (__bridge void *)scene, (__bridge void *)options))
         [UIApplication.sharedApplication requestSceneSessionDestruction:session options:nil errorHandler:nil];
 }
-- (void)sceneDidBecomeActive:(UIScene *)scene { deliver(3, (__bridge void *)scene); }
-- (void)sceneWillResignActive:(UIScene *)scene { deliver(4, (__bridge void *)scene); }
-- (void)sceneWillEnterForeground:(UIScene *)scene { deliver(5, (__bridge void *)scene); }
-- (void)sceneDidEnterBackground:(UIScene *)scene { deliver(6, (__bridge void *)scene); }
+- (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts
+{
+    NSArray *snapshot = contexts.allObjects;
+    deliver(8, (__bridge void *)scene, (__bridge void *)snapshot);
+}
+- (void)sceneDidBecomeActive:(UIScene *)scene { deliver(3, (__bridge void *)scene, NULL); }
+- (void)sceneWillResignActive:(UIScene *)scene { deliver(4, (__bridge void *)scene, NULL); }
+- (void)sceneWillEnterForeground:(UIScene *)scene { deliver(5, (__bridge void *)scene, NULL); }
+- (void)sceneDidEnterBackground:(UIScene *)scene { deliver(6, (__bridge void *)scene, NULL); }
 - (void)sceneDidDisconnect:(UIScene *)scene
 {
-    deliver(7, (__bridge void *)scene);
+    deliver(7, (__bridge void *)scene, NULL);
     self.window = nil;
 }
 @end
@@ -92,4 +97,9 @@ void NAControlSend(UIControl *control, UIControlEvents events)
 void NARequestGeometryUpdate(UIWindowScene *scene, UIWindowSceneGeometryPreferences *preferences)
 {
     [scene requestGeometryUpdateWithPreferences:preferences errorHandler:nil];
+}
+
+void NAOpenURL(UIApplication *application, NSURL *url, void *state, void (*reply)(void *, int))
+{
+    [application openURL:url options:@{} completionHandler:^(BOOL success) { reply(state, success); }];
 }

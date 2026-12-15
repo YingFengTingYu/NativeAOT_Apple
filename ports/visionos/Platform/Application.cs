@@ -12,7 +12,9 @@ public abstract class UIApplicationDelegate
 
 public abstract class UIWindowSceneDelegate
 {
-    public abstract void WillConnect(UIWindowScene scene);
+    public virtual void WillConnect(UIWindowScene scene) { }
+    public virtual void WillConnect(UIWindowScene scene, UISceneConnectionOptions options) => WillConnect(scene);
+    public virtual void OpenURLContexts(UIWindowScene scene, UIOpenURLContext[] contexts) { }
     public virtual void DidBecomeActive(UIWindowScene scene) { }
     public virtual void WillResignActive(UIWindowScene scene) { }
     public virtual void WillEnterForeground(UIWindowScene scene) { }
@@ -41,9 +43,32 @@ public partial class UIWindow
 
 public partial class UIApplication
 {
-    private enum Transition { Launch, Terminate, Connect, Active, Resign, Foreground, Background, Disconnect }
+    private enum Transition { Launch, Terminate, Connect, Active, Resign, Foreground, Background, Disconnect, OpenURLs }
     private static readonly Dictionary<nint, (UIWindowScene Scene, UIWindowSceneDelegate Delegate)> Scenes = new();
     private static UIApplicationDelegate? application;
+
+    /// <summary>Requests the system to open a URL using the default options.</summary>
+    public unsafe Task<bool> OpenURLAsync(NSURL url)
+    {
+        MainThread.VerifyAccess();
+        ArgumentNullException.ThrowIfNull(url);
+        var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handle = GCHandle.Alloc(result);
+        try { NAOpenURL(NativeHandle, url.NativeHandle, GCHandle.ToIntPtr(handle), &Opened); }
+        catch { handle.Free(); throw; }
+        return result.Task;
+    }
+
+    [DllImport("__Internal")] private static extern unsafe void NAOpenURL(
+        ObjCHandle app, ObjCHandle url, nint context, delegate* unmanaged<nint, int, void> reply);
+
+    [UnmanagedCallersOnly]
+    private static void Opened(nint context, int success)
+    {
+        var handle = GCHandle.FromIntPtr(context);
+        try { ((TaskCompletionSource<bool>)handle.Target!).TrySetResult(success != 0); }
+        finally { handle.Free(); }
+    }
 
     /// <summary>Starts UIKit on the main thread. Scene delegates remain alive until disconnection.</summary>
     public static unsafe int Main(UIApplicationDelegate app)
@@ -61,11 +86,11 @@ public partial class UIApplication
         }
     }
 
-    [DllImport("__Internal")] private static extern unsafe int NAApplicationMain(delegate* unmanaged<Transition, nint, int> deliver);
+    [DllImport("__Internal")] private static extern unsafe int NAApplicationMain(delegate* unmanaged<Transition, nint, nint, int> deliver);
     [DllImport("__Internal")] private static extern nint NARetain(nint obj);
 
     [UnmanagedCallersOnly]
-    private static int Receive(Transition change, nint pointer)
+    private static int Receive(Transition change, nint pointer, nint context)
     {
         try
         {
@@ -81,7 +106,7 @@ public partial class UIApplication
                 var scene = new UIWindowScene(NARetain(pointer));
                 var handler = application!.CreateSceneDelegate(scene);
                 Scenes.Add(pointer, (scene, handler));
-                handler.WillConnect(scene);
+                handler.WillConnect(scene, new UISceneConnectionOptions(NARetain(context)));
                 return 1;
             }
             if (!Scenes.TryGetValue(pointer, out var item)) return 0;
@@ -92,6 +117,10 @@ public partial class UIApplication
                 case Transition.Resign: callbacks.WillResignActive(window); break;
                 case Transition.Foreground: callbacks.WillEnterForeground(window); break;
                 case Transition.Background: callbacks.DidEnterBackground(window); break;
+                case Transition.OpenURLs:
+                    var urls = ReadArray(NARetain(context), static (a, i) => new UIOpenURLContext(NAArrayRetain(a, i)));
+                    callbacks.OpenURLContexts(window, urls ?? []);
+                    break;
                 case Transition.Disconnect:
                     Scenes.Remove(pointer);
                     try { callbacks.DidDisconnect(window); }

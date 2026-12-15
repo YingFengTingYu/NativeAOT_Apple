@@ -30,6 +30,10 @@ def check(root, device, folder):
     shutil.copy2(ROOT / 'ports/visionos/Sample/Checks.cs', folder / 'SceneProbe')
     output = folder / 'published'
     identifier = 'org.nativeaot.test.' + uuid.uuid4().hex
+    scheme = 'visionprobe' + uuid.uuid4().hex
+    (folder / 'SceneProbe/Info.plist').write_bytes(plistlib.dumps({
+        'CFBundleURLTypes': [{'CFBundleURLName': identifier, 'CFBundleURLSchemes': [scheme]}]
+    }))
     run('dotnet', 'publish', 'SceneProbe', '-c', 'Release', '-o', output,
         '-p:ApplicationId=' + identifier, timeout=240)
     bundle = output / 'SceneProbe.app'
@@ -39,13 +43,14 @@ def check(root, device, folder):
     log = folder / 'scene.log'
     try:
         with log.open('w') as stream, subprocess.Popen(
-                ['xcrun', 'simctl', 'launch', '--console', device, identifier, '--check'],
+                ['xcrun', 'simctl', 'launch', '--console', device, identifier, '--check', scheme],
                 stdout=stream, stderr=subprocess.STDOUT) as process:
             try:
                 deadline = time.monotonic() + 45
                 while time.monotonic() < deadline:
                     output = log.read_text(errors='replace')
-                    if 'UIKit host PASS ' + identifier in output:
+                    if ('UIKit host PASS ' + identifier in output and 'UIKit open PASS' in output and
+                            'UIKit URL PASS ' + scheme + ' test /hello' in output):
                         print(output)
                         return
                     if process.poll() is not None or 'Exception' in output:
