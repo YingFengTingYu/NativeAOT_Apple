@@ -67,7 +67,10 @@ def inventory(graph, minimum):
                       for arg in signature.get('parameters', [])]
         result = spelling(signature.get('returns', [])) or 'Void'
         if kind.endswith('property') or kind == 'var':
-            result = declaration.partition(':')[2].split('{')[0].strip()
+            # Availability attributes can contain colons before the actual type.
+            # Match the declared property, preserving colons inside types such as dictionaries.
+            prefixes = list(re.finditer(r'\b(?:let|var)\s+`?' + re.escape(path[-1]) + r'`?\s*:\s*', declaration))
+            result = declaration[prefixes[-1].end():].split('{', 1)[0].strip() if prefixes else ''
         introduction = max((tuple(a['introduced'].get(k, 0) for k in ('major', 'minor', 'patch'))
                             for a in symbol.get('availability', []) if 'introduced' in a and
                             a.get('domain', '*').lower() in ('visionos', 'xros')), default=None)

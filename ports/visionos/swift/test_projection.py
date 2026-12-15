@@ -8,6 +8,7 @@ from unittest.mock import patch
 from availability import guard_platform
 from emit import Emitter
 from generate import decorate_managed
+from symbols import inventory
 
 
 def item(path, kind, decl, result='Void', args=(), minimum=None):
@@ -15,6 +16,18 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
     return dict(name=name, path=path, id='test:' + name, kind=kind, declaration=decl,
                 parameters=list(args), result=result, provider=False, view=False, generic=False,
                 introduced=minimum, status='introduced-later' if minimum else 'available')
+
+
+class InventoryTests(unittest.TestCase):
+    def test_colons_inside_attributes_and_property_types(self):
+        graph = {'symbols': [{
+            'identifier': {'precise': 'test:settings'}, 'pathComponents': ['Options', 'settings'],
+            'accessLevel': 'public', 'kind': {'identifier': 'swift.type.property'},
+            'declarationFragments': [{'spelling': '@backDeployed(before: visionOS 26.1)\\n'
+                                      'static var settings: [String: Int] { get set }'}],
+        }]}
+        row, = inventory(graph, '1.0')
+        self.assertEqual('[String: Int]', row['result'])
 
 
 class NestedTypeTests(unittest.TestCase):
