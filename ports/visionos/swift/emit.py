@@ -10,7 +10,7 @@ HERE = Path(__file__).resolve().parent
 SCALARS = {'Int': 'nint', 'UInt': 'nuint', 'Double': 'double', 'Float': 'float',
            'Int8': 'sbyte', 'UInt8': 'byte', 'Int16': 'short', 'UInt16': 'ushort',
            'Int32': 'int', 'UInt32': 'uint', 'Int64': 'long', 'UInt64': 'ulong'}
-SPECIAL = {'Bool': 'bool', 'String': 'string', 'Void': 'void', '()': 'void'}
+SPECIAL = {'Bool': 'bool', 'String': 'string', 'String?': 'string?', 'Void': 'void', '()': 'void'}
 KINDS = {'func', 'init', 'property', 'type.property', 'method', 'type.method'}
 
 
@@ -35,14 +35,14 @@ def reason(row, owner, types):
     if not re.fullmatch(r'[A-Za-z]\w*', row['path'][-1].split('(')[0], re.ASCII):
         return 'operator'
     if 'async' in row['declaration'].split() and (
-            row['kind'] not in ('func', 'type.method') or row['result'] not in (*SCALARS, *SPECIAL)
+            row['kind'] not in ('func', 'type.method') or row['result'] not in (*SCALARS, 'Bool', 'String', 'Void', '()')
             or any(p not in (*SCALARS, 'String', 'Bool') for p in row['parameters'])):
         return 'unsupported-async-signature'
     if re.search(r'\b(rethrows|consuming|borrowing|isolated|inout)\b|init[?!]|throws\s*\(|@\w+Actor\b(?<!@MainActor)', row['declaration']):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
-    if any(p not in SCALARS and p not in ('Bool', 'String') and p not in types for p in row['parameters']):
+    if any(p not in SCALARS and p not in ('Bool', 'String', 'String?') and p.removesuffix('?') not in types for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
     if result not in SCALARS and result not in SPECIAL and result.removesuffix('?') not in types:
@@ -100,7 +100,7 @@ class Emitter:
             member = pascal(api)
             if 'async' in row['declaration'].split():
                 member += 'Async'
-            key = (owner, member, tuple(map(cs_type, row['parameters'])))
+            key = (owner, member, tuple(cs_type(t).rstrip('?') for t in row['parameters']))
             if key in seen and row['kind'] != 'init':
                 member += ''.join(pascal(k) for k in labels(row) if k != '_')
                 key = (owner, member, key[-1])
@@ -188,12 +188,19 @@ class Emitter:
             for i, typ in enumerate([result] if setter else args):
                 variable = 'value' if setter else f'arg{i}'
                 sw = f'a{i}'
-                if typ == 'String':
-                    steps.append(f'var utf{i} = Encoding.UTF8.GetBytes({variable});')
+                nullable = typ.endswith('?')
+                if typ in ('String', 'String?'):
+                    source = variable + ' ?? string.Empty' if nullable else variable
+                    steps.append(f'var utf{i} = Encoding.UTF8.GetBytes({source});')
                     swift_params.extend([f'_ {sw}: UnsafeRawPointer?', f'_ n{i}: Int'])
                     pinvoke_params.extend([f'[In] byte[] {sw}', f'nint n{i}'])
-                    call.extend([f'utf{i}', f'utf{i}.Length'])
+                    length = f'utf{i}.Length'
+                    if nullable:
+                        length = f'{variable} == null ? -1 : ' + length
+                    call.extend([f'utf{i}', length])
                     sw = f'vsbString({sw}, n{i})'
+                    if nullable:
+                        sw = f'n{i} < 0 ? nil : ' + sw
                     if asynchronous:
                         # The P/Invoke array is pinned only until the Swift task is scheduled.
                         copies.append(f'let text{i} = {sw}')
@@ -206,10 +213,14 @@ class Emitter:
                     if typ == 'Bool':
                         sw += ' != 0'
                 else:
-                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
                     pinvoke_params.append(f'SwiftHandle {sw}')
-                    call.append(variable + '.Handle')
-                    sw = f'vsbBorrow({sw}, {module}.{typ}.self).value'
+                    if nullable:
+                        call.append(variable + '?.Handle ?? SwiftHandle.Nil')
+                        sw = f'{sw}.map {{ vsbBorrow($0, {module}.{typ[:-1]}.self).value }}'
+                    else:
+                        call.append(variable + '.Handle')
+                        sw = f'vsbBorrow({sw}, {module}.{typ}.self).value'
                 label = '_' if setter else labels(row)[i]
                 expr.append(sw if label == '_' else identifier(label) + ': ' + sw)
             if not can_import:
@@ -227,6 +238,8 @@ class Emitter:
                     code = 'try ' + code
                 if ret == 'String':
                     code = f'vsbCopy({code})'
+                elif ret == 'String?':
+                    code = f'({code}).map {{ vsbCopy($0) }}'
                 elif ret == 'Bool':
                     code = f'({code}) ? 1 : 0'
                 elif ret.endswith('?'):
@@ -249,6 +262,8 @@ class Emitter:
                 value = 'data'
                 if ret == 'String':
                     value = 'SwiftHandle.Read(data)'
+                elif ret == 'String?':
+                    value = 'data == 0 ? null : SwiftHandle.Read(data)'
                 elif ret == 'Bool':
                     value = 'data != 0'
                 elif ret not in SCALARS:

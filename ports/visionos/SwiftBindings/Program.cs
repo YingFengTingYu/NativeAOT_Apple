@@ -21,6 +21,16 @@ meter.Value = 9;
 using var copy = meter.Copy(true);
 if (meter.Value != 9 || copy == null || !meter.Matches(copy) || meter.Copy(false) != null)
     throw new Exception("Swift object conversion failed");
+if (meter.Label != null || meter.Next != null) throw new Exception("Expected nil");
+meter.Label = "";
+meter.Next = copy;
+using var next = meter.Next;
+if (meter.Label != "" || next?.Value != 9) throw new Exception("Optional value failed");
+meter.Label = name;
+if (meter.Label != name) throw new Exception("Optional UTF-8 failed");
+meter.Label = null;
+meter.Next = null;
+if (meter.Label != null || meter.Next != null) throw new Exception("Clearing optional values failed");
 meter.Dispose();
 try
 {

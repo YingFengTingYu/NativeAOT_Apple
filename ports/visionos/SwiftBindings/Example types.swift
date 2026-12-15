@@ -1,5 +1,7 @@
 public final class Meter {
     public var value: Int32
+    public var label: String?
+    public var next: Meter?
     public init(start: Int32) { value = start }
     public func advance(by step: Int32) -> Int32 { value &+= step; return value }
     public static func twice(_ n: Int32) -> Int32 { n &* 2 }
