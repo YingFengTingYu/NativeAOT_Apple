@@ -21,6 +21,8 @@ def write_json(path, document):
 
 
 def install(root):
+    if not all((BIN / rid / 'System.Private.CoreLib.dll').exists() and up_to_date(rid) for rid in TARGETS):
+        run(sys.executable, ROOT / 'ports/apple/build.py')
     sdk = require_dotnet()
     band = sdk.rsplit('.', 1)[0] + '.' + str(int(sdk.split('.')[2].split('-')[0]) // 100 * 100)
     platform = sdk_version('xros')
@@ -56,6 +58,7 @@ def install(root):
     ET.ElementTree(props).write(targets / 'AutoImport.props', encoding='utf-8')
     doc = ET.Element('Project')
     group = ET.SubElement(doc, 'PropertyGroup')
+    ET.SubElement(group, 'VisionOSBaseFramework').text = FRAMEWORK
     ET.SubElement(group, 'VisionOSSdkVersion').text = platform
     ET.SubElement(group, 'VisionOSMinimumVersion').text = MINIMUM
     ET.ElementTree(doc).write(targets / 'Platform.generated.props', encoding='utf-8')
@@ -63,9 +66,9 @@ def install(root):
     for rid in TARGETS:
         graph['runtimes'][rid] = {'#import': ['unix-arm64']}
     write_json(targets / 'RuntimeIdentifierGraph.json', graph)
-    (pack / 'lib').mkdir()
+    (pack / 'lib' / FRAMEWORK).mkdir(parents=True)
     for extension in ['dll', 'xml']:
-        shutil.copy2(BIN / f'Platform/NativeAOT.visionOS.{extension}', pack / 'lib')
+        shutil.copy2(BIN / f'Platform/NativeAOT.visionOS.{extension}', pack / 'lib' / FRAMEWORK)
     tools = pack / 'tools'
     runtime = tools / 'runtime'
     (tools / 'notices').mkdir(parents=True)
@@ -84,7 +87,7 @@ def install(root):
     shutil.copy2(api / 'bindings.m', tools / 'native')
     shutil.copy2(api / 'bound.json', pack)
     for folder in ['ilc', 'framework']:
-        shutil.copytree(BIN / folder, runtime / folder)
+        shutil.copytree(BIN / folder, runtime / folder, ignore=shutil.ignore_patterns('ilc', '*.pdb'))
     for rid in TARGETS:
         (runtime / rid).mkdir()
         shutil.copy2(BIN / rid / 'toolchain.json', runtime / rid)
@@ -114,8 +117,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/visionos-sdk')
     args = parser.parse_args()
-    if not all((BIN / rid / 'System.Private.CoreLib.dll').exists() and up_to_date(rid) for rid in TARGETS):
-        run(sys.executable, ROOT / 'ports/apple/build.py')
     output = args.output.resolve()
     if output.exists() and not (output / '.nativeaot-visionos').is_file():
         sys.exit('Choose an unused output directory for the local workload.')
