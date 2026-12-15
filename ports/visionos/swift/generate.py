@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Build an app Swift module or a selected set of SDK frameworks and emit the matching C# imports."""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+from emit import Emitter, HERE
+from symbols import identifier, Target, MINIMUM, TARGETS
+
+
+def exported(obj):
+    names = subprocess.check_output(['xcrun', 'nm', '-gjU', obj], text=True)
+    return {n.removeprefix('_') for n in names.splitlines() if n.startswith('_$s')}
+
+
+def compile_swift(target, module, sources, work, emit_module=False):
+    obj = work / (module + '.o')
+    subprocess.run(['xcrun', 'swiftc', '-module-name', identifier(module), *target.flags, '-parse-as-library',
+                    '-O', '-whole-module-optimization', '-I', work, '-emit-object', '-o', obj,
+                    *(['-emit-module', '-emit-module-path', work / (module + '.swiftmodule')] if emit_module else []),
+                    *sources], check=True)
+    return obj
+
+
+def generate(target, output, module, sources, frameworks, bridge):
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as temp:
+        work = Path(temp)
+        objects = []
+        if sources:
+            if module in frameworks or module == bridge:
+                raise ValueError('The application Swift module must have a unique name.')
+            objects.append(compile_swift(target, module, sources, work, True))
+        emitter = Emitter(bridge, exported(objects[0]) if sources else set())
+        if sources:
+            emitter.module(module, target.inspect(module, work))
+        for name, spec in frameworks.items():
+            emitter.module(name, target.inspect(spec.get('module', name)), spec['types'])
+        glue = work / 'Bindings.swift'
+        glue.write_text('\n'.join(emitter.swift) + '\n')
+        objects.append(compile_swift(target, bridge, [glue], work))
+        # Discover real linker symbols instead of implementing Swift's mangling rules.
+        names = {}
+        for symbol in exported(objects[-1]):
+            for key in re.findall(r'vsb(?:[0-9a-f]{16}|release|free)', symbol):
+                if key in names:
+                    raise ValueError(f'Ambiguous Swift export: {key}')
+                names[key] = symbol
+        managed = '\n'.join(emitter.managed) + '\n'
+        managed = re.sub(r'@(vsb\w+)@', lambda m: names[m[1]], managed)
+        (work / 'SwiftBindings.g.cs').write_text(managed)
+        report = dict(target=target.triple, sdk=target.sdk_version, symbols=emitter.report)
+        (work / 'swift-bound.json').write_text(json.dumps(report, indent=2) + '\n')
+        subprocess.run(['xcrun', 'libtool', '-static', '-o', work / 'libSwiftBindings.a', *objects], check=True)
+        for path in (glue, work / 'SwiftBindings.g.cs', work / 'swift-bound.json', work / 'libSwiftBindings.a'):
+            path.replace(output / path.name)
+        print(target.rid, dict(Counter(row['status'] for row in emitter.report)))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--rid', required=True, choices=TARGETS)
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--minimum', default=MINIMUM)
+    parser.add_argument('--module', default='AppSwift')
+    parser.add_argument('--source', type=Path, action='append', default=[])
+    parser.add_argument('--frameworks', type=Path)
+    parser.add_argument('--bridge', default='AppSwiftBridge')
+    args = parser.parse_args()
+    spec = json.loads(args.frameworks.read_text()) if args.frameworks else {}
+    if not (args.source or spec):
+        parser.error('Specify Swift sources or a framework selection.')
+    generate(Target(args.rid, args.minimum), args.output, args.module, args.source, spec, identifier(args.bridge))
