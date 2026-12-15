@@ -31,6 +31,17 @@ class InventoryTests(unittest.TestCase):
 
 
 class NestedTypeTests(unittest.TestCase):
+    def test_disambiguates_static_property_and_case_constructor(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['Mode'], 'enum', 'enum Mode'),
+            item(['Mode', 'mirror'], 'type.property', 'static var mirror: Mode { get }', 'Mode'),
+            item(['Mode', 'mirror(in:)'], 'enum.case', 'case mirror(in: Int)'),
+        ])
+        code = '\n'.join(emitter.swift)
+        self.assertIn('vsbRetain(Example.Mode.`mirror` as Example.Mode)', code)
+        self.assertIn('vsbRetain(Example.Mode.`mirror`(in: a0) as Example.Mode)', code)
+
     def test_distinguish_types_with_the_same_leaf_name(self):
         emitter = Emitter('Bridge', set())
         rows = []

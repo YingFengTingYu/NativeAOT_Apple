@@ -469,7 +469,9 @@ class Emitter:
                 elif row.get('erase_view'):
                     code = f'vsbRetain(SwiftUI.AnyView({code}))'
                 elif ret not in SCALARS and ret not in SPECIAL:
-                    code = f'vsbRetain({code})'
+                    # A static property can share a base name with a case constructor.
+                    # Give overload resolution the exact type expected by vsbBorrow.
+                    code = f'vsbRetain({code} as {module}.{ret})'
                 self.swift.append(('@MainActor ' if main else '') + f'public func {symbol}({", ".join(swift_params)})'
                                   + (' throws' if throws else '') + f' -> {native_ret} {{ {code} }}')
             if throws:
