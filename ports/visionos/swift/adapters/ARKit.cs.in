@@ -254,54 +254,17 @@ namespace SwiftBindings.ARKit
         [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
         private static extern nint NewIterator(SwiftHandle session);
 
-        [DllImport("__Internal", EntryPoint = "@vsbnextsessionevent@")]
-        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
-        private static extern unsafe nint Next(SwiftHandle iterator, nint context,
-                                               delegate* unmanaged<nint, nint, void> reply);
-
-        [DllImport("__Internal", EntryPoint = "@vsbcancelnext@")]
-        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
-        private static extern void Cancel(SwiftHandle task);
-
-        [UnmanagedCallersOnly]
-        private static void OnEvent(nint context, nint data)
-        {
-            var handle = GCHandle.FromIntPtr(context);
-            var source = (TaskCompletionSource<nint>)handle.Target!;
-            handle.Free();
-            source.TrySetResult(data);
-        }
-
-        private static unsafe SwiftHandle BeginNext(SwiftHandle iterator, TaskCompletionSource<nint> source)
-        {
-            var context = GCHandle.Alloc(source);
-            try { return new SwiftHandle(Next(iterator, GCHandle.ToIntPtr(context), &OnEvent)); }
-            catch { context.Free(); throw; }
-        }
-
-        private static async Task<Event?> NextEventAsync(SwiftHandle iterator, CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested();
-            var source = new TaskCompletionSource<nint>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var task = BeginNext(iterator, source);
-            using var registration = token.Register(static state => Cancel((SwiftHandle)state!), task);
-            // Even on cancellation, let the Swift task finish before releasing callback state.
-            var result = await source.Task.ConfigureAwait(false);
-            if (token.IsCancellationRequested)
-            {
-                if (result != 0) new SwiftHandle(result).Dispose();
-                token.ThrowIfCancellationRequested();
-            }
-            return result == 0 ? null : new Event(result);
-        }
-
         public IAsyncEnumerable<Event> Events => GetEvents();
 
         public async IAsyncEnumerable<Event> GetEvents([EnumeratorCancellation] CancellationToken token = default)
         {
             using var iterator = new SwiftHandle(NewIterator(Handle));
-            while (await NextEventAsync(iterator, token).ConfigureAwait(false) is Event item)
-                yield return item;
+            while (true)
+            {
+                var item = await UpdateBridge.NextAsync(iterator, token).ConfigureAwait(false);
+                if (item == 0) yield break;
+                yield return new Event(item);
+            }
         }
     }
 }
@@ -351,6 +314,168 @@ namespace SwiftBindings.ARKit
             }
 
             public void Dispose() => handle.Dispose();
+        }
+    }
+}
+
+namespace SwiftBindings.ARKit
+{
+    using System.Collections.Generic;
+    using System.Threading;
+
+    internal static class UpdateBridge
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbanchoriterator@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        internal static extern nint NewIterator(SwiftHandle sequence);
+
+        [DllImport("__Internal", EntryPoint = "@vsbanchorvalue@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        internal static extern nint ReadAnchor(SwiftHandle update, out byte kind, out double timestamp);
+
+        [DllImport("__Internal", EntryPoint = "@vsbnextupdate@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint Next(SwiftHandle iterator, nint context,
+                                               delegate* unmanaged<nint, nint, void> reply);
+
+        [DllImport("__Internal", EntryPoint = "@vsbcancelnext@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Cancel(SwiftHandle task);
+
+        [UnmanagedCallersOnly]
+        private static void OnEvent(nint context, nint data)
+        {
+            var handle = GCHandle.FromIntPtr(context);
+            var source = (TaskCompletionSource<nint>)handle.Target!;
+            handle.Free();
+            source.TrySetResult(data);
+        }
+
+        private static unsafe SwiftHandle BeginNext(SwiftHandle iterator, TaskCompletionSource<nint> source)
+        {
+            var context = GCHandle.Alloc(source);
+            try { return new SwiftHandle(Next(iterator, GCHandle.ToIntPtr(context), &OnEvent)); }
+            catch { context.Free(); throw; }
+        }
+
+        internal static async Task<nint> NextAsync(SwiftHandle iterator, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var source = new TaskCompletionSource<nint>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var task = BeginNext(iterator, source);
+            using var registration = token.Register(static state => Cancel((SwiftHandle)state!), task);
+            // Even on cancellation, let the Swift task finish before releasing callback state.
+            var result = await source.Task.ConfigureAwait(false);
+            if (token.IsCancellationRequested)
+            {
+                if (result != 0) new SwiftHandle(result).Dispose();
+                token.ThrowIfCancellationRequested();
+            }
+            return result;
+        }
+    }
+
+    public enum AnchorUpdateEvent : byte { Unknown, Added, Updated, Removed }
+
+    /// <summary>Each update owns its anchor. Dispose it once the anchor is no longer needed.</summary>
+    public sealed class AnchorUpdate<T> : IDisposable where T : class, IDisposable
+    {
+        public T Anchor { get; }
+        public AnchorUpdateEvent Event { get; }
+        public double Timestamp { get; }
+
+        internal AnchorUpdate(T anchor, AnchorUpdateEvent kind, double timestamp) =>
+            (Anchor, Event, Timestamp) = (anchor, kind, timestamp);
+
+        public void Dispose() => Anchor.Dispose();
+    }
+
+    public sealed class AnchorUpdateSequence<T> : IAsyncEnumerable<AnchorUpdate<T>>, IDisposable where T : class, IDisposable
+    {
+        private readonly SwiftHandle sequence;
+        private readonly Func<nint, T> wrap;
+
+        internal AnchorUpdateSequence(nint value, Func<nint, T> wrap)
+        {
+            sequence = new SwiftHandle(value);
+            this.wrap = wrap;
+        }
+
+        public IAsyncEnumerator<AnchorUpdate<T>> GetAsyncEnumerator(CancellationToken cancellationToken = default) =>
+            new AnchorUpdateIterator<T>(UpdateBridge.NewIterator(sequence), wrap, cancellationToken);
+
+        public void Dispose() => sequence.Dispose();
+    }
+
+    public sealed class AnchorUpdateIterator<T> : IAsyncEnumerator<AnchorUpdate<T>> where T : class, IDisposable
+    {
+        private readonly SwiftHandle iterator;
+        private readonly Func<nint, T> wrap;
+        private readonly CancellationTokenSource lifetime;
+        private readonly object gate = new();
+        private Task<bool>? pending;
+        private bool disposed;
+        private bool finished;
+        private AnchorUpdate<T>? current;
+
+        internal AnchorUpdateIterator(nint value, Func<nint, T> wrap, CancellationToken token)
+        {
+            iterator = new SwiftHandle(value);
+            this.wrap = wrap;
+            lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+        }
+
+        public AnchorUpdate<T> Current => current ?? throw new InvalidOperationException("No current anchor update.");
+
+        public ValueTask<bool> MoveNextAsync()
+        {
+            lock (gate)
+            {
+                ObjectDisposedException.ThrowIf(disposed, this);
+                if (pending is { IsCompleted: false })
+                    throw new InvalidOperationException("An anchor read is already pending.");
+                if (finished) return ValueTask.FromResult(false);
+                pending = ReadAsync();
+                return new ValueTask<bool>(pending);
+            }
+        }
+
+        private async Task<bool> ReadAsync()
+        {
+            current = null;
+            var data = await UpdateBridge.NextAsync(iterator, lifetime.Token).ConfigureAwait(false);
+            if (data == 0)
+            {
+                finished = true;
+                return false;
+            }
+            using var sample = new SwiftHandle(data);
+            var anchor = wrap(UpdateBridge.ReadAnchor(sample, out var kind, out var timestamp));
+            current = new AnchorUpdate<T>(anchor, (AnchorUpdateEvent)kind, timestamp);
+            return true;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            Task<bool>? read;
+            lock (gate)
+            {
+                if (disposed) return;
+                disposed = true;
+                read = pending;
+            }
+            try
+            {
+                lifetime.Cancel();
+                if (read != null) await read.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+            finally
+            {
+                current = null;
+                iterator.Dispose();
+                lifetime.Dispose();
+            }
         }
     }
 }

@@ -30,6 +30,28 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual('[String: Int]', row['result'])
 
 
+class AnchorStreamTests(unittest.TestCase):
+    def test_only_known_provider_streams_are_lowered(self):
+        provider = dict(item(['ExampleProvider'], 'class', 'final class ExampleProvider'), provider=True)
+        anchor = item(['ExampleAnchor'], 'struct', 'struct ExampleAnchor')
+        method = item(['ExampleProvider', 'anchorUpdates(forID:)'], 'method',
+                      'func anchorUpdates(forID id: UUID) -> AnchorUpdateSequence<ExampleAnchor>',
+                      'AnchorUpdateSequence<ExampleAnchor>', ['UUID'], '26.0.0')
+        selection = {'ExampleProvider': ['anchorUpdates(forID:)'], 'ExampleAnchor': []}
+        emitter = Emitter('Bridge', set())
+        emitter.module('ARKit', [provider, anchor, method], selection)
+        self.assertIn('VSBAnchorStream(', '\n'.join(emitter.swift))
+        self.assertIn('AnchorUpdateSequence<ExampleAnchor> AnchorUpdates(global::System.Guid arg0)',
+                      '\n'.join(emitter.managed))
+        self.assertEqual('26.0.0', next(iter(emitter.wrappers.values()))[2])
+        for bad in (dict(method, result='AnchorUpdateSequence<Missing>'), dict(method, parameters=['Int']),
+                    dict(method, result='AnchorUpdateSequence<ExampleAnchor>?')):
+            with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+                Emitter('Bridge', set()).module('ARKit', [provider, anchor, bad], selection)
+        with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+            Emitter('Bridge', set()).module('ARKit', [dict(provider, provider=False), anchor, method], selection)
+
+
 class NestedTypeTests(unittest.TestCase):
     def test_disambiguates_static_property_and_case_constructor(self):
         emitter = Emitter('Bridge', set())

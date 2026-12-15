@@ -112,7 +112,7 @@ def reason(row, owner, types):
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if (not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
+    if (not row.get('anchor_type') and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
             and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
     return None
@@ -204,6 +204,15 @@ class Emitter:
             if 'TimeInterval' in row['parameters'] or row['result'] == 'TimeInterval':
                 row = dict(row, parameters=['Double' if t == 'TimeInterval' else t for t in row['parameters']],
                            result='Double' if row['result'] == 'TimeInterval' else row['result'])
+            if name == 'ARKit' and selection is not None and owners.get(owner, {}).get('provider'):
+                # Only the two concrete provider signatures have an iterator adapter.
+                match = re.fullmatch(r'AnchorUpdateSequence<([A-Za-z]\w*)>', row['result'])
+                if match and match[1] in types and (
+                        (row['kind'] == 'property' and row['path'][-1] == 'anchorUpdates' and
+                         not row['parameters'] and 'set' not in row['declaration']) or
+                        (row['kind'] == 'method' and row['path'][-1] == 'anchorUpdates(forID:)' and
+                         row['parameters'] == ['UUID'])):
+                    row = dict(row, anchor_type=match[1])
             if name == 'ARKit' and row['result'] == '[ARKitSession.AuthorizationType]' and row['kind'] == 'type.property':
                 row = dict(row, result='UInt32', permissions=True)
             if (name == 'SwiftUI' and owner == 'AnyView' and row['result'] in
@@ -514,6 +523,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = 'try ' + code
                 if row.get('permissions'):
                     code = f'vsbRequiredPermissions({code})'
+                elif row.get('anchor_type'):
+                    code = f'vsbRetain(VSBAnchorStream({code}))'
                 elif array_element(ret):
                     code = f'({code}).map {{ vsbPackArray($0) }}' if ret.endswith('?') else f'vsbPackArray({code})'
                 elif ret in OPTIONAL_SCALARS:
@@ -564,6 +575,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 value = 'data'
                 if row.get('permissions'):
                     value = 'ARKitSession.ReadRequired(data)'
+                elif anchor := row.get('anchor_type'):
+                    value = f'new AnchorUpdateSequence<{anchor}>(data, static item => new {anchor}(item))'
                 elif array_element(ret):
                     value = f'SwiftHandle.Unpack(data, static item => new {managed_name(array_element(ret))}(item))'
                     if ret.endswith('?'):

@@ -134,22 +134,69 @@ private func vsbStateCode(_ state: ARKit.DataProviderState) -> UInt8 {
 }
 
 // One outstanding next() per iterator. The task owns the iterator until it replies.
-private final class VSBSessionEvents {
-    var iterator: ARKit.ARKitSession.Events.Iterator
-    init(_ session: ARKit.ARKitSession) { iterator = session.events.makeAsyncIterator() }
+private final class VSBIterator {
+    let read: () async -> UnsafeMutableRawPointer?
+    init(_ read: @escaping () async -> UnsafeMutableRawPointer?) { self.read = read }
 }
 
 public func vsbevents(_ session: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
-    vsbRetain(VSBSessionEvents(vsbBorrow(session, ARKit.ARKitSession.self).value))
+    var iterator = vsbBorrow(session, ARKit.ARKitSession.self).value.events.makeAsyncIterator()
+    return vsbRetain(VSBIterator { await iterator.next().map { vsbRetain($0) } })
 }
 
-public func vsbnextsessionevent(_ handle: UnsafeMutableRawPointer, _ context: Int,
-                                _ reply: @escaping @convention(c) (Int, UnsafeMutableRawPointer?) -> Void)
-                                -> UnsafeMutableRawPointer {
-    let events = vsbBorrow(handle, VSBSessionEvents.self).value
+private struct VSBAnchorSample {
+    let kind: UInt8
+    let timestamp: Double
+    let retainAnchor: () -> UnsafeMutableRawPointer
+
+    init<A: ARKit.Anchor>(_ update: ARKit.AnchorUpdate<A>) {
+        switch update.event {
+        case .added: kind = 1
+        case .updated: kind = 2
+        case .removed: kind = 3
+        @unknown default: kind = 0
+        }
+        timestamp = update.timestamp
+        let anchor = update.anchor
+        retainAnchor = { vsbRetain(anchor) }
+    }
+}
+
+// The public sequence owns a concrete ARKit sequence. Each enumerator
+// gets a separate Swift iterator and retains it independently.
+private final class VSBAnchorStream {
+    let make: () -> VSBIterator
+
+    init<A: ARKit.Anchor>(_ sequence: ARKit.AnchorUpdateSequence<A>) {
+        make = {
+            var iterator = sequence.makeAsyncIterator()
+            return VSBIterator {
+                guard let update = await iterator.next() else { return nil }
+                return vsbRetain(VSBAnchorSample(update))
+            }
+        }
+    }
+}
+
+public func vsbanchoriterator(_ sequence: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    vsbRetain(vsbBorrow(sequence, VSBAnchorStream.self).value.make())
+}
+
+public func vsbanchorvalue(_ handle: UnsafeMutableRawPointer, _ kind: UnsafeMutablePointer<UInt8>,
+                           _ timestamp: UnsafeMutablePointer<Double>) -> UnsafeMutableRawPointer {
+    let sample = vsbBorrow(handle, VSBAnchorSample.self).value
+    kind.pointee = sample.kind
+    timestamp.pointee = sample.timestamp
+    return sample.retainAnchor()
+}
+
+public func vsbnextupdate(_ handle: UnsafeMutableRawPointer, _ context: Int,
+                          _ reply: @escaping @convention(c) (Int, UnsafeMutableRawPointer?) -> Void)
+                          -> UnsafeMutableRawPointer {
+    let iterator = vsbBorrow(handle, VSBIterator.self).value
     let task = Task {
-        let event = await events.iterator.next()
-        reply(context, event.map { vsbRetain($0) })
+        let item = await iterator.read()
+        reply(context, item)
     }
     return vsbRetain(task)
 }
