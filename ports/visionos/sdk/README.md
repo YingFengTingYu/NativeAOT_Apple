@@ -234,6 +234,12 @@ python3 ports/visionos/sdk/check-swift.py --device "$VISION_SIM"
 
 ## 公开 API 的覆盖范围
 
+Objective-C 枚举的整数值分别由真机和模拟器目标的 Clang 读取，只有两端一致时才生成公共类型。命名的 NSString 类型映射为 C# 字符串。晚于最低部署版本的已绑定成员会在托管端检查系统版本，原生端也使用 Xcode 的可用性条件。调用方可用 `VisionOS.Platform.IsAtLeast` 做版本分支，当前系统不支持的接口会抛出 `PlatformNotSupportedException`。
+
+`UIWindowSceneDelegate` 支持访问窗口、处理有效几何变化、选择方向、返回窗口控制样式、接收共享元数据和异步处理快捷操作。`PerformShortcutAsync` 返回的布尔值会通过主队列回复系统。应用自行决定如何处理 CloudKit 共享邀请，SDK 不会替应用接受共享。
+
+用 `python3 ports/visionos/host_coverage.py` 检查[宿主重点类型清单](../host-api.json)。`artifacts/obj/apple/visionos-host/coverage.md` 汇总每个类型已接通和待绑定的成员，`coverage.json` 提供逐符号明细。该统计包含后续系统版本引入的声明。
+
 [索引器](../bindings/surface.py) 通过 Clang 从本机公开头文件提取 Objective-C 符号。`python3 ports/visionos/bindings/surface.py` 可单独重新索引。修改[类型和方法清单](../bindings/types.json)以及[生成器](../bindings/generate.py)，再安装 SDK，会生成静态 C# 和 Objective-C ARC 桥，并在两个 SDK 上编译检查。
 
 生成器从 SDK 读取基类，保留已有方法的 C# 名称。新方法拼接选择子的各段，例如 `UIView.ConvertRectToView` 和 `UIView.ConvertRectFromView`。只有显式列出的初始化方法生成带参构造函数。块回调、指针、可变参数和专用内存管理方法需要单独处理。部分类型只有属性和方法，缺少可直接调用的构造函数。
@@ -244,4 +250,4 @@ python3 ports/visionos/sdk/check-swift.py --device "$VISION_SIM"
 python3 ports/visionos/bindings/coverage.py --baseline /path/to/previous/bound.json
 ```
 
-报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation、UIKit、QuartzCore 和 WebKit 中可用的 Objective-C 方法和属性，并按类是否已纳入清单列出未生成的成员。手写绑定、无参默认构造函数、Swift 声明和其他框架不在生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。另有 `lifecycle.json` 记录 UIKit 代理方法的路由情况。Swift 框架由独立清单和生成器管理，详见[逐符号覆盖率检查](../swift/README.md)。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。
+报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation、UIKit、CloudKit、QuartzCore 和 WebKit 中的 Objective-C 方法和属性，将最低部署版本和较新版本的绑定分开，并按类是否已纳入清单列出未生成的成员。手写绑定、无参默认构造函数、Swift 声明和其他框架不在生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。另有 `lifecycle.json` 记录 UIKit 代理方法的路由情况。Swift 框架由独立清单和生成器管理，详见[逐符号覆盖率检查](../swift/README.md)。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。
