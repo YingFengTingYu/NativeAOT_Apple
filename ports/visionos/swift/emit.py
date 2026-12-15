@@ -308,7 +308,7 @@ class Emitter:
                 elif typ in numerics.TYPES:
                     if 'import simd' not in self.swift:
                         self.swift.append('import simd')
-                    swift_params.append(f'_ {sw}: UnsafePointer<Float>')
+                    swift_params.append(f'_ {sw}: UnsafePointer<{numerics.scalar(typ)}>')
                     pinvoke_params.append(f'in {cs_type(typ)} {sw}')
                     call.append('in ' + variable)
                     sw = numerics.read(typ, sw)
@@ -355,7 +355,7 @@ class Emitter:
                 if throws:
                     code = 'try ' + code
                 if ret in numerics.TYPES:
-                    swift_params.append('_ output: UnsafeMutablePointer<Float>')
+                    swift_params.append(f'_ output: UnsafeMutablePointer<{numerics.scalar(ret)}>')
                     pinvoke_params.append(f'out {cs_type(ret)} output')
                     call.append('out var data')
                     code = numerics.write(ret, code)

@@ -1,5 +1,6 @@
 using SwiftBindings.ARKit;
 using SwiftBindings.Spatial;
+using SwiftBindings.Simd;
 using System.Numerics;
 using CoreGraphics;
 using Foundation;
@@ -171,6 +172,16 @@ sealed partial class Window
         Vector3D.AddAssign(offset, offset);
         if (!zero.IsZero || !Vector3D.AreEqual(twice, offset))
             throw new Exception("Spatial operators or aliased operands failed");
+        var translation = new Double3(1 + 1e-12, -99.125, 2.5);
+        var matrix = new Double4x3(new(1, 0, 0), new(0, 2, 0), new(0, 0, 3), translation);
+        using var affine = AffineTransform3D.CreateMatrix(matrix);
+        using var projection = ProjectiveTransform3D.CreateMatrix(affine.Matrix4x4);
+        using var identity = Rotation3D.Create(new QuaternionD(0, 0, 0, 1));
+        using var precise = Point3D.Create(translation);
+        if (affine.Matrix != matrix || affine.Matrix3x3.C2.Z != 3 ||
+            projection.Matrix.C3 != new Double4(translation.X, translation.Y, translation.Z, 1) ||
+            !identity.IsIdentity || identity.Quaternion.W != 1 || precise.Vector != translation)
+            throw new Exception("Spatial SIMD lanes or double precision failed");
         Console.WriteLine("Spatial geometry PASS");
     }
 

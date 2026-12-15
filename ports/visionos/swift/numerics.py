@@ -1,33 +1,47 @@
-"""Map System.Numerics fields explicitly. Swift SIMD3 uses four lanes of storage."""
+"""Pass unpadded scalar lanes. Swift SIMD3 uses four lanes of storage."""
 TYPES = {
     'SIMD2<Float>': ('Vector2', 2), 'SIMD3<Float>': ('Vector3', 3), 'SIMD4<Float>': ('Vector4', 4),
     'simd_float2': ('Vector2', 2), 'simd_float3': ('Vector3', 3), 'simd_float4': ('Vector4', 4),
     'simd_quatf': ('Quaternion', 4), 'float4x4': ('Matrix4x4', 16), 'simd_float4x4': ('Matrix4x4', 16),
+    'simd_double3': ('Double3', 3), 'simd_double4': ('Double4', 4), 'simd_packed_double4': ('Double4', 4),
+    'SIMD3<Double>': ('Double3', 3), 'SIMD4<Double>': ('Double4', 4), 'simd_quatd': ('QuaternionD', 4),
+    'simd_double3x3': ('Double3x3', 9), 'simd_double4x3': ('Double4x3', 12),
+    'simd_float4x3': ('Float4x3', 12), 'simd_double4x4': ('Double4x4', 16),
 }
 
 
 def managed(typ):
-    return 'global::System.Numerics.' + TYPES[typ][0]
+    name = TYPES[typ][0]
+    package = 'SwiftBindings.Simd' if name.startswith(('Double', 'Float')) or name == 'QuaternionD' else 'System.Numerics'
+    return f'global::{package}.{name}'
+
+
+def scalar(typ):
+    return 'Double' if 'double' in typ or 'Double' in typ or typ == 'simd_quatd' else 'Float'
 
 
 def read(typ, pointer):
     name, count = TYPES[typ]
     values = [f'{pointer}[{i}]' for i in range(count)]
-    if name == 'Matrix4x4':
-        # .NET row vectors correspond to Swift column vectors. Rows become columns.
-        columns = ['SIMD4<Float>(' + ', '.join(values[i:i+4]) + ')' for i in range(0, 16, 4)]
-        return 'simd_float4x4(columns: (' + ', '.join(columns) + '))'
-    vector = f'SIMD{count}<Float>(' + ', '.join(values) + ')'
-    return 'simd_quatf(vector: ' + vector + ')' if name == 'Quaternion' else vector
+    if count > 4:
+        # .NET Matrix4x4 uses row vectors. Its rows become Swift columns.
+        height = int(name[-1])
+        columns = [f'SIMD{height}<{scalar(typ)}>(' + ', '.join(values[i:i+height]) + ')'
+                   for i in range(0, count, height)]
+        matrix = 'simd_float4x4' if name == 'Matrix4x4' else typ
+        return matrix + '(columns: (' + ', '.join(columns) + '))'
+    vector = f'SIMD{count}<{scalar(typ)}>(' + ', '.join(values) + ')'
+    return typ + '(vector: ' + vector + ')' if name.startswith('Quaternion') else vector
 
 
 def write(typ, expression):
     name, count = TYPES[typ]
     values = []
     for i in range(count):
-        if name == 'Matrix4x4':
-            field = f'value.columns.{i // 4}[{i % 4}]'
+        if count > 4:
+            height = int(name[-1])
+            field = f'value.columns.{i // height}[{i % height}]'
         else:
-            field = ('value.vector' if name == 'Quaternion' else 'value') + f'[{i}]'
+            field = ('value.vector' if name.startswith('Quaternion') else 'value') + f'[{i}]'
         values.append(f'output[{i}] = {field}')
     return 'let value = ' + expression + '; ' + '; '.join(values)
