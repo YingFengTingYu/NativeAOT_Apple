@@ -6,7 +6,7 @@ import shutil
 import sys
 import tempfile
 
-from config import TARGETS, sdk_version
+from config import up_to_date
 from publish import build, run
 
 TOOLS = Path(__file__).resolve().parent
@@ -81,8 +81,8 @@ def publish(options):
     name = assembly.stem
     rid = options['Rid']
     device = rid == 'visionos-arm64'
-    if sdk_version(TARGETS[rid][0]) != options['SDK']:
-        sys.exit('Xcode SDK changed. Rebuild the visionOS workload.')
+    if not up_to_date(rid):
+        sys.exit('Xcode or .NET SDK changed. Rebuild the visionOS workload.')
     identity, profile, entitlements = (options[key] for key in ('Identity', 'Profile', 'Entitlements'))
     if (identity != '-' or profile or entitlements) and not (device and identity != '-' and profile and entitlements):
         sys.exit('Provisioned device signing requires CodesignKey, CodesignProvision and CodesignEntitlements.')

@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / 'apple'))
-from config import BIN, FRAMEWORK, MINIMUM, ROOT, TARGETS, VERSIONS, require_dotnet, sdk_version
+from config import BIN, FRAMEWORK, MINIMUM, ROOT, TARGETS, VERSIONS, require_dotnet, sdk_version, up_to_date
 from publish import run
 
 
@@ -87,6 +87,7 @@ def install(root):
         shutil.copytree(BIN / folder, runtime / folder)
     for rid in TARGETS:
         (runtime / rid).mkdir()
+        shutil.copy2(BIN / rid / 'toolchain.json', runtime / rid)
         for file in [*sorted((BIN / rid).glob('lib*.a')), BIN / rid / 'libbootstrapper.o',
                      BIN / rid / 'System.Private.CoreLib.dll']:
             shutil.copy2(file, runtime / rid)
@@ -113,7 +114,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/visionos-sdk')
     args = parser.parse_args()
-    if not all((BIN / rid / 'System.Private.CoreLib.dll').exists() for rid in TARGETS):
+    if not all((BIN / rid / 'System.Private.CoreLib.dll').exists() and up_to_date(rid) for rid in TARGETS):
         run(sys.executable, ROOT / 'ports/apple/build.py')
     output = args.output.resolve()
     if output.exists() and not (output / '.nativeaot-visionos').is_file():

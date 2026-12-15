@@ -1,4 +1,5 @@
 """One source for .NET, deployment and SDK versions across all build stages."""
+import json
 from pathlib import Path
 import subprocess
 import xml.etree.ElementTree as ET
@@ -26,3 +27,14 @@ def require_dotnet():
     if not sdk.startswith(FRAMEWORK[3:] + '.'):
         raise SystemExit(f'{FRAMEWORK} requires a matching .NET SDK, found {sdk}.')
     return sdk
+
+
+def toolchain(rid):
+    sdk = TARGETS[rid][0]
+    return {'versions': VERSIONS, 'rid': rid, 'dotnet': require_dotnet(), 'sdk': sdk_version(sdk),
+            'sdkBuild': subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-build-version'], text=True).strip()}
+
+
+def up_to_date(rid):
+    stamp = BIN / rid / 'toolchain.json'
+    return stamp.is_file() and json.loads(stamp.read_text()) == toolchain(rid)
