@@ -34,7 +34,11 @@ def reason(row, owner, types):
         return 'generic'
     if not re.fullmatch(r'[A-Za-z]\w*', row['path'][-1].split('(')[0], re.ASCII):
         return 'operator'
-    if re.search(r'\b(async|rethrows|consuming|borrowing|isolated|inout)\b|init[?!]|@\w+Actor\b(?<!@MainActor)', row['declaration']):
+    if 'async' in row['declaration'].split() and (
+            row['kind'] not in ('func', 'type.method') or row['result'] not in (*SCALARS, *SPECIAL)
+            or any(p not in (*SCALARS, 'String', 'Bool') for p in row['parameters'])):
+        return 'unsupported-async-signature'
+    if re.search(r'\b(rethrows|consuming|borrowing|isolated|inout)\b|init[?!]|throws\s*\(|@\w+Actor\b(?<!@MainActor)', row['declaration']):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
@@ -90,6 +94,8 @@ class Emitter:
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
             member = pascal(api)
+            if 'async' in row['declaration'].split():
+                member += 'Async'
             key = (owner, member, tuple(map(cs_type, row['parameters'])))
             if key in seen:
                 member += ''.join(pascal(k) for k in labels(row) if k != '_')
@@ -123,12 +129,13 @@ class Emitter:
         instance = kind in ('property', 'method')
         context = row['declaration'] + ' ' + info.get('declaration', '')
         main = '@MainActor' in context
+        asynchronous = 'async' in row['declaration'].split()
         throws = 'throws' in row['declaration'].split()
         result = owner if kind == 'init' else row['result']
         prefix = 'public ' + ('' if instance else 'static ') + cs_type(result) + ' ' + member
         swift_name = row['path'][-1].split('(')[0]
         direct = '$s' + row['id'][2:]
-        can_import = (kind == 'func' and not main and row['id'].startswith('s:') and direct in self.exports
+        can_import = (kind == 'func' and not main and not asynchronous and row['id'].startswith('s:') and direct in self.exports
                       and all(p in SCALARS for p in args) and result in (*SCALARS, '()', 'Void'))
         entry.update(status='direct' if can_import else 'swift-wrapper',
                      managed=f'SwiftBindings.{module}.{owner}.{member}')
@@ -148,7 +155,8 @@ class Emitter:
             ret = 'Void' if setter else result
             native_ret, pinvoke_ret = abi_type(ret)
             swift_params, pinvoke_params, call, expr, steps = [], [], [], [], []
-            if main:
+            copies = []
+            if main and not asynchronous:
                 steps.append('if (!global::UIKit.MainThread.IsMainThread) throw new InvalidOperationException("Swift @MainActor requires the main thread.");')
             if instance:
                 swift_params.append('_ me: UnsafeMutableRawPointer')
@@ -163,6 +171,10 @@ class Emitter:
                     pinvoke_params.extend([f'[In] byte[] {sw}', f'nint n{i}'])
                     call.extend([f'utf{i}', f'utf{i}.Length'])
                     sw = f'vsbString({sw}, n{i})'
+                    if asynchronous:
+                        # The P/Invoke array is pinned only until the Swift task is scheduled.
+                        copies.append(f'let text{i} = {sw}')
+                        sw = f'text{i}'
                 elif typ in SCALARS or typ == 'Bool':
                     st, ct = abi_type(typ)
                     swift_params.append(f'_ {sw}: {st}')
@@ -183,6 +195,11 @@ class Emitter:
                     code += ' = ' + expr[0]
                 elif not prop:
                     code += '(' + ', '.join(expr) + ')'
+                if asynchronous:
+                    entry['status'] = 'swift-async'
+                    self.async_member(member, symbol, imp, ret, throws, code, copies, swift_params,
+                                      pinvoke_params, formals, call, steps)
+                    return
                 if throws:
                     code = 'try ' + code
                 if ret == 'String':
@@ -222,3 +239,61 @@ class Emitter:
         else:
             body = '(' + formals + ') ' + bodies[0]
         self.managed.append('    ' + prefix + body)
+
+    def async_member(self, member, symbol, imp, ret, throws, code, copies, swift_params,
+                     pinvoke_params, formals, call, steps):
+        # Use a Swift entry point to start the task and a C callback for exactly one completion.
+        # Only Sendable scalars and owned Strings enter the task. No managed pointer is captured.
+        void = cs_type(ret) == 'void'
+        st, ct = abi_type('UInt8' if void else ret)
+        if ret == 'String':
+            st += '?'
+        swift_params.extend(['_ context: Int', f'_ reply: @escaping @convention(c) (Int, UnsafeMutableRawPointer?, {st}) -> Void'])
+        expression = ('try ' if throws else '') + 'await ' + code
+        success = expression if void else 'let result = ' + expression
+        value = '0' if void else {'String': 'vsbCopy(result)', 'Bool': 'result ? 1 : 0'}.get(ret, 'result')
+        success += ('\n            ' if throws else '\n        ') + f'reply(context, nil, {value})'
+        if throws:
+            default = 'nil' if ret == 'String' else '0'
+            success = ('do {\n            ' + success + '\n        } catch {\n'
+                       '            reply(context, vsbCopy(String(describing: error)), ' + default + ')\n        }')
+        prelude = ''.join('    ' + line + '\n' for line in copies)
+        self.swift.append(f'''public func {symbol}({", ".join(swift_params)}) {{
+{prelude}    Task {{
+        {success}
+    }}
+}}''')
+
+        pinvoke_params.extend(['nint context', f'delegate* unmanaged<nint, nint, {ct}, void> reply'])
+        call.extend(['GCHandle.ToIntPtr(handle)', '&' + symbol + 'Done'])
+        result = 'true' if void else {'String': 'SwiftHandle.Read(data)', 'Bool': 'data != 0'}.get(ret, 'data')
+        managed = 'bool' if void else cs_type(ret)
+        task = 'Task' if void else f'Task<{managed}>'
+        source = f'TaskCompletionSource<{managed}>'
+        setup = ''.join('        ' + step + '\n' for step in steps)
+        self.managed.append(f'''    [DllImport("__Internal", EntryPoint = "{imp}")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    private static extern unsafe void {symbol}({", ".join(pinvoke_params)});
+
+    [UnmanagedCallersOnly]
+    private static void {symbol}Done(nint context, nint error, {ct} data)
+    {{
+        var handle = GCHandle.FromIntPtr(context);
+        var source = ({source})handle.Target!;
+        handle.Free();
+        try
+        {{
+            if (error != 0) source.TrySetException(new InvalidOperationException(SwiftHandle.Read(error)));
+            else source.TrySetResult({result});
+        }}
+        catch (Exception ex) {{ source.TrySetException(ex); }}
+    }}
+
+    public static unsafe {task} {member}({formals})
+    {{
+{setup}        var source = new {source}(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handle = GCHandle.Alloc(source);
+        try {{ {symbol}({", ".join(call)}); }}
+        catch {{ handle.Free(); throw; }}
+        return source.Task;
+    }}''')

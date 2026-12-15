@@ -27,7 +27,7 @@ def check(folder, device):
         rows = json.loads(report.read_text())['symbols']
         statuses = {row['name']: row['status'] for row in rows}
         expected = {'add(_:to:)': 'direct', 'ratio(_:_:)': 'direct', 'identity(_:)': 'generic',
-                    'greet(_:)': 'swift-wrapper', 'Meter.copy(if:)': 'swift-wrapper'}
+                    'greet(_:)': 'swift-wrapper', 'echo(_:fail:)': 'swift-async', 'Meter.copy(if:)': 'swift-wrapper'}
         if any(statuses.get(name) != value for name, value in expected.items()):
             raise RuntimeError(statuses)
         if any(row.get('managed') for row in rows if row['name'] in ('hidden()', 'internalOnly()')):

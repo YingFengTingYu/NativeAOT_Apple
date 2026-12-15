@@ -32,4 +32,17 @@ catch (ObjectDisposedException) { }
 using var angle = Angle.CreateDegrees(90);
 if (Math.Abs(angle.Radians - Math.PI / 2) > 1e-10)
     throw new Exception("Platform and app bindings must coexist");
+await Functions.WaitForTurnAsync();
+var pending = Enumerable.Range(0, 64).Select(i => Functions.EchoAsync(name + i, false)).ToArray();
+GC.Collect();
+if (await Functions.LaterAsync(35) != 42 || !(await Task.WhenAll(pending)).SequenceEqual(
+        Enumerable.Range(0, 64).Select(i => name + i)))
+    throw new Exception("Swift task completion failed");
+try
+{
+    await Functions.EchoAsync(name, true);
+    throw new Exception("Expected Swift async error");
+}
+catch (InvalidOperationException error) when (error.Message.Contains("failed")) { }
+
 Console.WriteLine("Swift bindings PASS");

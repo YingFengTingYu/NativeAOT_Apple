@@ -14,3 +14,16 @@ public func identity<T>(_ value: T) -> T { value }
 @available(visionOS, unavailable)
 public func hidden() {}
 func internalOnly() {}
+
+public func later(_ value: Int32) async -> Int32 {
+    await Task.yield()
+    return value &+ 7
+}
+
+public func echo(_ text: String, fail: Bool) async throws -> String {
+    await Task.yield()
+    if fail { throw Trouble.failed }
+    return text
+}
+
+public func waitForTurn() async { await Task.yield() }
