@@ -347,9 +347,42 @@ sealed partial class Window
         }
     }
 
+    private static void CheckDictionaries(UISceneSession session)
+    {
+        using var prior = session.UserInfo;
+        using var child = new NSMutableDictionary();
+        child.SetString("label", "场景\0🌏");
+        child.SetString("empty", "");
+        using var options = new NSMutableDictionary();
+        using var number = NSNumber.NumberWithInt(7);
+        using var url = NSURL.URLWithString("https://example.invalid/test")!;
+        options.Set("n", number);
+        options.Set("url", url);
+        options.Set("child", child);
+        using (var token = NSData.FromBytes([0, 255, 17])) options.Set("token", token);
+        try
+        {
+            session.UserInfo = options;
+            options.Set("child", null);
+            using var copy = session.UserInfo!;
+            using var nested = copy.GetDictionary("child")!;
+            using var value = copy.GetNumber("n");
+            using var endpoint = copy.GetUrl("url");
+            using var binary = copy.GetData("token")!;
+            if (copy.Count != 4 || options.Count != 3 || nested.GetString("empty") != "" ||
+                nested.GetString("label") != "场景\0🌏" || copy.GetString("missing") != null ||
+                copy.GetString("n") != null || value?.IntValue != 7 || endpoint?.Path != "/test" ||
+                !binary.ToArray().SequenceEqual(new byte[] { 0, 255, 17 }))
+                throw new Exception("Scene userInfo conversion failed");
+            Console.WriteLine("Foundation dictionary PASS");
+        }
+        finally { session.UserInfo = prior; }
+    }
+
     private static void CheckSceneConfiguration(UIWindowScene scene, UIWindow current)
     {
         using var session = scene.Session!;
+        CheckDictionaries(session);
         using var configured = session.Configuration!;
         using var sceneClass = ObjCClass.FromName("UIWindowScene")!;
         using var delegateClass = configured.DelegateClass!;

@@ -25,6 +25,8 @@ def pascal(name):
 
 
 def binding_type(objc):
+    if re.fullmatch(r'NSDictionary<(?:NSString \*|id|\w+Key),\s*id> \*', objc):
+        return 'NSDictionary'
     if objc in VALUES:
         return VALUES[objc]
     if objc == 'NSString *':
