@@ -95,6 +95,68 @@ namespace SwiftBindings.SwiftUI
         /// <summary>Copies the Swift value. The caller may dispose the source view immediately.</summary>
         public UIHostingController(View rootView) : this(CreateHost(rootView)) { }
 
+        [DllImport("__Internal", EntryPoint = "@vsbdecodehost@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint DecodeHost(global::Foundation.ObjCHandle decoder, SwiftHandle view);
+
+        [DllImport("__Internal", EntryPoint = "@vsbrestorehost@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint RestoreHost(global::Foundation.ObjCHandle decoder, nint context,
+                                                     delegate* unmanaged<nint, nint> make);
+
+        /// <summary>Initialize from a decoder with an explicit SwiftUI root. The caller owns the input view.</summary>
+        public static UIHostingController? FromCoder(global::Foundation.NSCoder decoder, View rootView)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(decoder);
+            ArgumentNullException.ThrowIfNull(rootView);
+            using var content = rootView.AsAnyView();
+            var result = DecodeHost(decoder.NativeHandle, content.Handle);
+            return result == 0 ? null : new UIHostingController(result);
+        }
+
+        private sealed class Restoration
+        {
+            internal required global::Foundation.NSCoder Decoder;
+            internal required Func<global::Foundation.NSCoder, View?> Factory;
+            internal global::System.Runtime.ExceptionServices.ExceptionDispatchInfo? Error;
+        }
+
+        [UnmanagedCallersOnly]
+        private static nint MakeRestoredRoot(nint context)
+        {
+            var state = (Restoration)GCHandle.FromIntPtr(context).Target!;
+            try
+            {
+                using var content = state.Factory(state.Decoder);
+                return content?.Export() ?? 0;
+            }
+            catch (Exception error)
+            {
+                state.Error = global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
+                return 0;
+            }
+        }
+
+        /// <summary>Run the Swift subclass's required decoder initializer. Return a fresh view to transfer
+        /// ownership to the host, or null to decline restoration. The factory is invoked synchronously.</summary>
+        public static unsafe UIHostingController? Restore(global::Foundation.NSCoder decoder,
+                                                          Func<global::Foundation.NSCoder, View?> makeRoot)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(decoder);
+            ArgumentNullException.ThrowIfNull(makeRoot);
+            var state = new Restoration { Decoder = decoder, Factory = makeRoot };
+            var token = GCHandle.Alloc(state);
+            try
+            {
+                var result = RestoreHost(decoder.NativeHandle, GCHandle.ToIntPtr(token), &MakeRestoredRoot);
+                state.Error?.Throw();
+                return result == 0 ? null : new UIHostingController(result);
+            }
+            finally { token.Free(); }
+        }
+
         private global::Foundation.ObjCHandle CheckedHost
         {
             get

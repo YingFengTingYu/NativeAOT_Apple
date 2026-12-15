@@ -211,6 +211,42 @@ private typealias VSBHost = SwiftUI.UIHostingController<SwiftUI.AnyView>
     Unmanaged.passRetained(VSBHost(rootView: vsbTakeView(view))).toOpaque()
 }
 
+@MainActor public func vsbdecodehost(_ decoder: UnsafeMutableRawPointer,
+                                    _ view: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    let coder = Unmanaged<NSCoder>.fromOpaque(decoder).takeUnretainedValue()
+    let root = vsbBorrow(view, SwiftUI.AnyView.self).value
+    guard let host = VSBHost(coder: coder, rootView: root) else { return nil }
+    return Unmanaged.passRetained(host).toOpaque()
+}
+
+// The base class implementation of init(coder:) traps. SwiftUI requires
+// subclasses to implement that initializer and supply a root to super.
+@MainActor private final class VSBRestoringHost: VSBHost {
+    private static var request: (coder: NSCoder, make: () -> UnsafeMutableRawPointer?)?
+
+    required init?(coder: NSCoder) {
+        guard let current = Self.request, current.coder === coder else { return nil }
+        Self.request = nil
+        guard let view = current.make() else { return nil }
+        super.init(coder: coder, rootView: vsbTakeView(view))
+    }
+
+    static func restore(_ coder: NSCoder, make: @escaping () -> UnsafeMutableRawPointer?) -> VSBRestoringHost? {
+        // Main-actor only, consumed once. Nested decodes use their own request.
+        let previous = request
+        defer { request = previous }
+        request = (coder, make)
+        return VSBRestoringHost(coder: coder)
+    }
+}
+
+@MainActor public func vsbrestorehost(_ decoder: UnsafeMutableRawPointer, _ context: Int,
+                                    _ make: @escaping @convention(c) (Int) -> UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? {
+    let coder = Unmanaged<NSCoder>.fromOpaque(decoder).takeUnretainedValue()
+    guard let host = VSBRestoringHost.restore(coder, make: { make(context) }) else { return nil }
+    return Unmanaged.passRetained(host).toOpaque()
+}
+
 @MainActor public func vsbhostgetview(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
     vsbRetain(vsbHost(raw).rootView)
 }

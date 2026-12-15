@@ -58,6 +58,17 @@ host.RootView = initial;
 
 读取 RootView、SizingOptions 和 SafeAreaRegions 会得到独立的 Swift 值，需要由调用方释放。设置属性时控制器保留自己的副本。上例只测量内容，在可见的窗口中要保留控制器直至将它移除。运行 `sdk/check-scenes.py` 可验证跨模块视图替换、实际尺寸，以及原控制器释放后继续使用原始根视图。
 
+### 用 NSCoder 恢复托管内容
+
+给定现成的视图时，`UIHostingController.FromCoder(decoder, view)` 调用 Swift 的 `init(coder:rootView:)`，视图仍由调用方持有。需要从归档生成内容时，使用 `UIHostingController.Restore(decoder, makeRoot)`。SwiftUI 要求子类实现 `init(coder:)` 并调用带根视图的父类初始化函数。SDK 中的 Swift 子类在主线程同步调用一次工厂，允许工厂使用另一个解码器嵌套恢复。不要直接调用 SwiftUI 基类的无根视图解码初始化函数，系统会终止进程。
+
+```csharp
+using var host = UIHostingController.Restore(decoder, state =>
+    state.AllowsKeyedCoding ? Text.CreateVerbatim("Welcome back") : null);
+```
+
+工厂返回新建的视图后，桥接层取走副本并释放这一输入。返回 null 取消恢复。工厂抛出的异常在 Swift 返回后由 C# 重新抛出。这个入口用于应用主动传入解码器的场景。
+
 ## SwiftUI 场景配置
 
 `SceneConfiguration` 中每个修饰符返回一份新配置。Swift 在调用时复制所需的值，应用启动时按顺序将这些值应用到 WindowGroup 或 ImmersiveSpace。早先的配置和参数对象可以提前释放。需要不同窗口和空间配置时，向 `VisionApplication.Main` 分别传入 `windowConfiguration` 与 `spaceConfiguration`。
