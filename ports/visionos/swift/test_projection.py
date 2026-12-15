@@ -86,6 +86,32 @@ class AccessibilityTests(unittest.TestCase):
             Emitter('Bridge', set()).module('SwiftUI', rows, {'AnyView': []}, {'AnyView': {'View': ['custom(_:)']}})
 
 
+class ViewActionTests(unittest.TestCase):
+    def test_only_supported_escaping_handlers_on_anyview(self):
+        methods = [('onAppear(perform:)', '(() -> Void)?'), ('onHover(perform:)', '(Bool) -> Void'),
+                   ('onWorldRecenter(action:)', '@MainActor () -> Void'),
+                   ('refreshable(action:)', '@Sendable () async -> Void')]
+        rows = [item(['AnyView'], 'struct', 'struct AnyView')]
+        for selector, argument in methods:
+            rows.append(item(['View', selector], 'method', f'func {selector} {argument} -> some View',
+                             'some View', [argument]))
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', rows, {'AnyView': []},
+                       {'AnyView': {'View': [name for name, _ in methods[:3]]}})
+        managed = '\n'.join(emitter.managed)
+        swift = '\n'.join(emitter.swift)
+        self.assertIn('OnAppear(Action? arg0)', managed)
+        self.assertIn('OnHover(Action<bool> arg0)', managed)
+        self.assertIn('OnWorldRecenter(Action arg0)', managed)
+        self.assertEqual(3, managed.count('using var action0 = ViewAction.Retain(arg0)'))
+        self.assertEqual(2, managed.count('ArgumentNullException.ThrowIfNull(arg0)'))
+        self.assertIn('a0.map { vsbBorrow($0, VSBViewAction.self).value.perform }', swift)
+        self.assertIn('vsbBorrow(a0, VSBViewAction.self).value.changed', swift)
+        with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+            Emitter('Bridge', set()).module('SwiftUI', rows, {'AnyView': []},
+                                           {'AnyView': {'View': ['refreshable(action:)']}})
+
+
 class HasherTests(unittest.TestCase):
     def test_shared_hasher_only_for_selected_hashable_requirements(self):
         emitter = Emitter('Bridge', set())

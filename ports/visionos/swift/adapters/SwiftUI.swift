@@ -1,3 +1,24 @@
+// Every copy of the SwiftUI closure retains the same target. The temporary
+// storage used by the P/Invoke is released as soon as the modifier returns.
+private final class VSBViewAction {
+    let context: Int
+    let invoke: @convention(c) (Int, UInt8) -> Void
+
+    init(_ context: Int, _ invoke: @escaping @convention(c) (Int, UInt8) -> Void) {
+        self.context = context
+        self.invoke = invoke
+    }
+
+    func perform() { invoke(context, 0) }
+    func changed(_ value: Bool) { invoke(context, value ? 1 : 0) }
+    deinit { invoke(context, 2) }
+}
+
+public func vsbnewviewaction(_ context: Int,
+    _ invoke: @escaping @convention(c) (Int, UInt8) -> Void) -> UnsafeMutableRawPointer {
+    vsbRetain(VSBViewAction(context, invoke))
+}
+
 // Use the environment of a live SwiftUI scene, never a default-constructed EnvironmentValues.
 @MainActor private enum VSBScenes {
     static var window: (id: String, view: AnyView)!

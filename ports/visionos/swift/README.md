@@ -19,6 +19,8 @@ python3 ports/visionos/swift/coverage.py
 
 选中的 Hashable 类型通过 `HashInto(SwiftBindings.SwiftHasher)` 调用 Swift 的 `hash(into:)`。Swift 持有 Hasher 的真实存储，C# 在同一个句柄上串行追加、读取和释放。`GetCurrentHash()` 对副本执行 finalize，可以继续追加其他框架的值。哈希只用于当前进程，不能持久化。其他 inout 参数仍按各自的可变性和生命周期单独处理。
 
+SwiftUI 的 AnyView 修饰符支持返回 `some View` 和带 `AccessibilityAttachmentModifier` 的视图。对已选的无参数和 Bool 回调，Swift 闭包共同持有一个托管委托句柄。Swift 最后一个副本释放时归还句柄，临时 AnyView 可以先行释放。可选的 onAppear、onDisappear 接受 null。异步和带其他参数的回调继续单独列为缺口。
+
 嵌套类型在 Swift 一侧保留完整名称，C# 类型名按外层到内层拼接。例如 `HandSkeleton.JointName` 映射为 `HandSkeletonJointName`，`HandSkeleton.Joint` 映射为 `HandSkeletonJoint`。生成器拒绝拼接后重名的类型和未指定泛型实参的父类型。可空值、数组和异步返回值采用同一映射。可执行 `python3 ports/visionos/swift/test_projection.py` 测试命名与版本规则。应用内的三级嵌套类型、异步数组、值复制及释放由 `sdk/check-swift-bindings.py` 检查。
 
 ARKit 会话的 `Events.makeAsyncIterator()` 和 `Events.Iterator.next()` 通过公开的 `ARKitSession.GetEvents()` 投影，使用返回的 `IAsyncEnumerable<Event>` 创建枚举器并调用 `MoveNextAsync()`。私有的原生等待辅助函数不属于公开 API。

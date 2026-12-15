@@ -69,6 +69,11 @@ def boxed(typ, types):
     return array_element(typ) in types or typ.removesuffix('?') in types
 
 
+# Only for SwiftUI.View modifiers, whose result keeps the callback alive.
+VIEW_ACTIONS = {'() -> Void': 'Action', '@MainActor () -> Void': 'Action',
+                '(() -> Void)?': 'Action?', '(Bool) -> Void': 'Action<bool>'}
+
+
 def hash_method(row):
     # Only project the standard Hashable requirement. Other inout signatures
     # still need a lifetime and exclusivity model of their own.
@@ -102,7 +107,8 @@ def reason(row, owner, types):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
-    if any(not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
+    if any(not (row.get('view_action') and p in VIEW_ACTIONS)
+           and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
@@ -205,6 +211,9 @@ class Emitter:
                 # Keep opaque modifier result types inside Swift. Every returned handle stores
                 # exactly AnyView, even when the original view came from an app-specific module.
                 row = dict(row, result='AnyView', erase_view=True)
+                if (row['kind'] == 'method' and row['path'][0] == 'View' and
+                        sum(p in VIEW_ACTIONS for p in row['parameters']) == 1):
+                    row = dict(row, view_action=True)
             if row['result'] in ('Self', 'Self?') and owner in owners:
                 row = dict(row, result=row['result'].replace('Self', owner))
             if row['name'] in types and row['kind'] in ('struct', 'class', 'enum'):
@@ -353,6 +362,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             prefix_swift = 'receiver' if asynchronous else f'vsbBorrow(me, {base}.self).value'
         callee = base if kind == 'init' else prefix_swift + '.`' + swift_name + '`'
         formals = ', '.join(f'{cs_type(p)} arg{i}' for i, p in enumerate(args))
+        if row.get('view_action'):
+            formals = ', '.join(f'{VIEW_ACTIONS.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
         if row.get('hash_into'):
             formals = 'global::SwiftBindings.SwiftHasher hasher'
         write = prop and ('get set' in row['declaration'] or
@@ -382,7 +393,19 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 variable = 'value' if setter else f'arg{i}'
                 sw = f'a{i}'
                 nullable = typ.endswith('?')
-                if row.get('hash_into'):
+                if row.get('view_action') and typ in VIEW_ACTIONS:
+                    if not nullable:
+                        steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    steps.append(f'using var action{i} = ViewAction.Retain({variable});')
+                    call.append(f'action{i} ?? SwiftHandle.Nil')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
+                    if nullable:
+                        sw = f'{sw}.map {{ vsbBorrow($0, VSBViewAction.self).value.perform }}'
+                    else:
+                        method = 'changed' if typ == '(Bool) -> Void' else 'perform'
+                        sw = f'vsbBorrow({sw}, VSBViewAction.self).value.{method}'
+                elif row.get('hash_into'):
                     # A single writer per retained Swift.Hasher, even across modules.
                     steps.append('ArgumentNullException.ThrowIfNull(hasher);')
                     steps.append('lock (hasher.Handle)')
