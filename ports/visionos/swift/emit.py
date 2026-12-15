@@ -8,10 +8,11 @@ import numerics
 from symbols import identifier
 
 HERE = Path(__file__).resolve().parent
-SCALARS = {'Int': 'nint', 'UInt': 'nuint', 'Double': 'double', 'Float': 'float',
+SCALARS = {'CGFloat': 'double', 'Int': 'nint', 'UInt': 'nuint', 'Double': 'double', 'Float': 'float',
            'Int8': 'sbyte', 'UInt8': 'byte', 'Int16': 'short', 'UInt16': 'ushort',
            'Int32': 'int', 'UInt32': 'uint', 'Int64': 'long', 'UInt64': 'ulong'}
 SPECIAL = {'Bool': 'bool', 'String': 'string', 'String?': 'string?', 'UUID': 'global::System.Guid', 'Void': 'void', '()': 'void'}
+OPTIONAL_SCALARS = {t + '?' for t in (*SCALARS, 'Bool')}
 KINDS = {'func', 'init', 'property', 'type.property', 'method', 'type.method'}
 
 
@@ -78,15 +79,17 @@ def reason(row, owner, types):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
-    if any(p not in numerics.TYPES and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') and p.removesuffix('?') not in types for p in row['parameters']):
+    if any(p not in numerics.TYPES and p not in OPTIONAL_SCALARS and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') and p.removesuffix('?') not in types for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if result not in numerics.TYPES and result not in SCALARS and result not in SPECIAL and result.removesuffix('?') not in types:
+    if result not in numerics.TYPES and result not in OPTIONAL_SCALARS and result not in SCALARS and result not in SPECIAL and result.removesuffix('?') not in types:
         return 'unsupported-result'
     return None
 
 
 def cs_type(typ):
+    if typ in OPTIONAL_SCALARS:
+        return cs_type(typ[:-1]) + '?'
     if typ in numerics.TYPES:
         return numerics.managed(typ)
     return SCALARS.get(typ, SPECIAL.get(typ, typ))
@@ -145,8 +148,7 @@ class Emitter:
             if name == 'SwiftUI' and owner == 'AnyView' and row['result'] == 'some View':
                 # Keep opaque modifier result types inside Swift. Every returned handle stores
                 # exactly AnyView, even when the original view came from an app-specific module.
-                row = dict(row, result='AnyView', erase_view=True,
-                           parameters=['Double' if t == 'CGFloat' else t for t in row['parameters']])
+                row = dict(row, result='AnyView', erase_view=True)
             if row['result'] in ('Self', 'Self?') and owner in owners:
                 row = dict(row, result=row['result'].replace('Self', owner))
             if row['name'] in types and len(row['path']) == 1:
@@ -319,6 +321,16 @@ class Emitter:
                     pinvoke_params.append(f'in {cs_type(typ)} {sw}')
                     call.append('in ' + variable)
                     sw = numerics.read(typ, sw)
+                elif typ in OPTIONAL_SCALARS:
+                    st, ct = abi_type(typ[:-1])
+                    swift_params.extend([f'_ has{i}: UInt8', f'_ {sw}: {st}'])
+                    pinvoke_params.extend([f'byte has{i}', f'{ct} {sw}'])
+                    value = f'{variable}.GetValueOrDefault()'
+                    if typ == 'Bool?':
+                        value += ' ? (byte)1 : (byte)0'
+                        sw += ' != 0'
+                    call.extend([f'{variable}.HasValue ? (byte)1 : (byte)0', value])
+                    sw = f'has{i} == 0 ? nil : ({sw})'
                 elif typ in SCALARS or typ == 'Bool':
                     st, ct = abi_type(typ)
                     swift_params.append(f'_ {sw}: {st}')
@@ -363,6 +375,14 @@ class Emitter:
                     code = 'try ' + code
                 if row.get('permissions'):
                     code = f'vsbRequiredPermissions({code})'
+                elif ret in OPTIONAL_SCALARS:
+                    st, ct = abi_type(ret[:-1])
+                    swift_params.append(f'_ output: UnsafeMutablePointer<{st}>')
+                    pinvoke_params.append(f'out {ct} output')
+                    call.append('out var scalar')
+                    value = 'value ? 1 : 0' if ret == 'Bool?' else 'value'
+                    code = f'guard let value = {code} else {{ return 0 }}; output.pointee = {value}; return 1'
+                    native_ret, pinvoke_ret = 'UInt8', 'byte'
                 elif ret in numerics.TYPES:
                     swift_params.append(f'_ output: UnsafeMutablePointer<{numerics.scalar(ret)}>')
                     pinvoke_params.append(f'out {cs_type(ret)} output')
@@ -401,6 +421,8 @@ class Emitter:
                 value = 'data'
                 if row.get('permissions'):
                     value = 'ARKitSession.ReadRequired(data)'
+                elif ret in OPTIONAL_SCALARS:
+                    value = 'data == 0 ? null : ' + ('scalar != 0' if ret == 'Bool?' else 'scalar')
                 elif ret == 'UUID':
                     value = 'global::System.Guid.Parse(SwiftHandle.Read(data))'
                 elif ret == 'String':

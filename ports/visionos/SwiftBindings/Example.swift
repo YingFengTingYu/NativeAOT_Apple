@@ -1,4 +1,7 @@
 public func add(_ left: Int32, to right: Int32) -> Int32 { left &+ right }
+public func optionalDouble(_ value: Double?) -> Double? { value }
+public func optionalBool(_ value: Bool?) -> Bool? { value }
+public func optionalInteger(_ value: Int?) -> Int? { value }
 public func zoom(_ x: Double) -> Double { x * 2 }
 public func greet(_ name: String) -> String { "Hello " + name }
 

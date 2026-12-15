@@ -10,6 +10,12 @@ try
 }
 catch (InvalidOperationException) { }
 
+if (Functions.OptionalDouble(null) != null || Functions.OptionalDouble(0) != 0 ||
+    Functions.OptionalDouble(0.125) != 0.125 || Functions.OptionalBool(false) != false ||
+    Functions.OptionalBool(true) != true || Functions.OptionalBool(null) != null ||
+    Functions.OptionalInteger(-1) != -1 || Functions.OptionalInteger(null) != null)
+    throw new Exception("Optional scalar values failed");
+
 const string name = "风\0🌈";
 if (Functions.Greet(name) != "Hello " + name || Functions.Greet("") != "Hello ")
     throw new Exception("UTF-8 round trip failed");

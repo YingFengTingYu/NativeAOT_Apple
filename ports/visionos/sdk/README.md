@@ -181,11 +181,15 @@ using var text = SwiftBindings.SwiftUI.Text.CreateVerbatim("你好，visionOS");
 using var bold = text.Bold();
 using var view = bold.AsAnyView();
 using var padded = view.Padding(16);
-using var styled = padded.Opacity(0.9);
+using var center = SwiftBindings.SwiftUI.Alignment.Center;
+using var framed = padded.Frame(320, null, center);
+using var styled = framed.Opacity(0.9);
 using var controller = styled.CreateHostingController();
 window = new UIWindow(scene) { RootViewController = controller };
 window.MakeKeyAndVisible();
 ```
+
+上例指定宽度为 320，高度传入 `null` 交给 SwiftUI 决定。同步 Swift 调用的可选数值和布尔值对应 C# 可空值类型，`null` 与零、`false` 会分别传递。三维布局可以使用 `Frame(depth, depthAlignment)` 和 `ScaleEffect(x, y, z, anchor)`。
 
 在主线程调用 `AsAnyView()` 可以把平台视图和应用自定义视图转成可组合的 `AnyView`。布局、阴影、字体、焦点等修饰符会返回独立的 SwiftUI 视图值，可以直接交给 `VisionApplication.Main` 或 `CreateHostingController()`。中间视图用 `using` 及时释放。
 

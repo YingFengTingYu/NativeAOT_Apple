@@ -108,7 +108,8 @@ sealed partial class Window
         using var shadow = padded.Shadow(color, 3, 1, 2);
         using var styled = shadow.Tint(null);
         using var label = bold.AsAnyView();
-        using var shifted = label.Offset(2, 3);
+        using var unlimited = label.LineLimit(null);
+        using var shifted = unlimited.Offset(2, 3);
         using var root = window!.RootViewController!;
         foreach (var value in new SwiftBindings.SwiftUI.View[] { bold, custom, styled, shifted })
         {
