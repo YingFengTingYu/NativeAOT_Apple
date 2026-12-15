@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the .NET 11 NativeAOT compiler, CoreLib and Apple target libraries."""
+"""Build the NativeAOT compiler, CoreLib and Apple target libraries."""
 import argparse
 import json
 import os
@@ -8,11 +8,10 @@ import shutil
 import subprocess
 import xml.etree.ElementTree as ET
 
-from publish import BIN, ROOT, TARGETS, LIBRARIES, RUNTIME, run, verify
+from config import BIN, FRAMEWORK, HERE, MINIMUM, ROOT, TARGETS, VERSION, require_dotnet
+from publish import LIBRARIES, RUNTIME, run, verify
 
-HERE = Path(__file__).resolve().parent
 OBJ = ROOT / 'artifacts/obj'
-VERSION = '11.0.0'
 SOURCE = 'https://api.nuget.org/v3/index.json'
 
 
@@ -33,7 +32,7 @@ def prepare_framework():
     pack = packages / 'microsoft.netcore.app.runtime.nativeaot.ios-arm64' / VERSION
     framework = BIN / 'framework'
     framework.mkdir(parents=True, exist_ok=True)
-    for folder in ['lib/net11.0', 'native']:
+    for folder in ['lib/' + FRAMEWORK, 'native']:
         for dll in (pack / 'runtimes/ios-arm64' / folder).glob('*.dll'):
             if dll.name != 'System.Private.CoreLib.dll':
                 shutil.copy2(dll, framework)
@@ -43,7 +42,7 @@ def prepare_framework():
     resources = ET.parse(ROOT / 'src/libraries/System.Private.CoreLib/src/Resources/Strings.resx')
     source = '''namespace System
 {
-    public static partial class Environment { public static Version Version => new Version(11, 0, 0); }
+    public static partial class Environment { public static Version Version => new Version("RUNTIME_VERSION"); }
     internal static partial class SR
     {
         private static Resources.ResourceManager s_resourceManager;
@@ -56,9 +55,10 @@ def prepare_framework():
 }
 namespace System.Runtime.InteropServices
 {
-    public static partial class RuntimeInformation { public static string FrameworkDescription => ".NET 11.0.0"; }
+    public static partial class RuntimeInformation { public static string FrameworkDescription => ".NET RUNTIME_VERSION"; }
 }
 '''
+    source = source.replace("RUNTIME_VERSION", VERSION)
     if not generated.exists() or generated.read_text() != source:
         generated.write_text(source)
 
@@ -71,7 +71,7 @@ def build(rid):
     sysroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
     run('cmake', '-S', 'src/coreclr', '-B', obj, '-G', 'Ninja', '-C', 'eng/native/tryrun_ios_tvos.cmake',
         '-DCMAKE_SYSTEM_NAME=visionOS', '-DCMAKE_OSX_SYSROOT=' + sysroot,
-        '-DCMAKE_OSX_DEPLOYMENT_TARGET=1.0', '-DCMAKE_OSX_ARCHITECTURES=arm64',
+        '-DCMAKE_OSX_DEPLOYMENT_TARGET=' + MINIMUM, '-DCMAKE_OSX_ARCHITECTURES=arm64',
         '-DCMAKE_BUILD_TYPE=Release', '-DCLR_CMAKE_USE_SYSTEM_ZLIB=ON', '-DCLR_CMAKE_TARGET_ARCH=arm64',
         '-DCMAKE_INSTALL_PREFIX=' + str(dest), env={**os.environ, '__CMakeBinDir': str(dest)})
     run('cmake', '--build', obj, '--target', 'bootstrapper',
@@ -94,6 +94,7 @@ if __name__ == '__main__':
     parser.add_argument('rid', choices=[*TARGETS, 'all'], default='all', nargs='?')
     args = parser.parse_args()
     os.chdir(ROOT)
+    require_dotnet()
     OBJ.mkdir(parents=True, exist_ok=True)
     run('bash', 'eng/native/version/copy_version_files.sh')
     prepare_framework()

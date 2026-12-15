@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
 """Compile a built .NET application with a locally built Apple NativeAOT SDK."""
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
 
 
-ROOT = Path(__file__).resolve().parents[2]
-BIN = ROOT / 'artifacts/bin/apple'
-TARGETS = {
-    'visionos-arm64': ('xros', 'arm64-apple-xros1.0'),
-    'visionossimulator-arm64': ('xrsimulator', 'arm64-apple-xros1.0-simulator'),
-}
+from config import BIN, MINIMUM, ROOT, TARGETS
+
 LIBRARIES = ['System.Native', 'System.Globalization.Native', 'System.IO.Compression.Native',
              'System.Net.Security.Native', 'System.Security.Cryptography.Native.Apple']
 RUNTIME = ['Runtime.WorkstationGC', 'Runtime.VxsortDisabled', 'aotminipal',
@@ -68,7 +65,7 @@ def build(assembly, rid, output, sources, frameworks, libraries, imports):
     args += ['-r:' + str(p) for p in references.values()]
     args += ['--initassembly:System.Private.' + name for name in INITIALIZERS]
     args += ['--directpinvoke:' + name for name in LIBRARIES + ['__Internal'] + imports]
-    run(ilc, *args)
+    run(ilc, *args, env={**os.environ, 'XROS_DEPLOYMENT_TARGET': MINIMUM})
     verify(obj, target)
 
     sysroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()

@@ -279,7 +279,11 @@ namespace ILCompiler.ObjectWriter
                 case TargetOS.visionOSSimulator:
                     buildVersion.Platform = _targetOS == TargetOS.visionOS ? PLATFORM_VISIONOS : PLATFORM_VISIONOSSIMULATOR;
                     buildVersion.SdkVersion = 0; // The final link supplies the Xcode SDK version.
-                    buildVersion.MinimumPlatformVersion = 0x01_00_00; // 1.0.0
+                    // Use the same deployment target as the Xcode compiler and linker.
+                    if (Version.TryParse(Environment.GetEnvironmentVariable("XROS_DEPLOYMENT_TARGET"), out Version minimum))
+                    {
+                        buildVersion.MinimumPlatformVersion = (uint)(minimum.Major << 16 | minimum.Minor << 8 | Math.Max(0, minimum.Build));
+                    }
                     break;
 
                 case TargetOS.iOS:

@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 
 string rid = RuntimeInformation.RuntimeIdentifier;
 Console.WriteLine($"{RuntimeInformation.FrameworkDescription} {RuntimeInformation.OSDescription} {rid}");
-if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64 || Environment.Version.Major != 11 ||
+if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64 ||
     RuntimeFeature.IsDynamicCodeSupported || !OperatingSystem.IsOSPlatform("visionOS") ||
     OperatingSystem.IsIOS() || OperatingSystem.IsOSPlatform("ios") ||
     !RuntimeInformation.IsOSPlatform(OSPlatform.Create("VISIONOS")) || !RuntimeInformation.OSDescription.StartsWith("visionOS ") ||
