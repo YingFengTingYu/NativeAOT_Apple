@@ -6,6 +6,15 @@ using SwiftBindings.SwiftUI;
 
 bool check = args.Contains("--check") && VisionOS.Platform.IsSimulator;
 bool windowOnly = args.Contains("--window-only");
+bool styled = check && args.Contains("--styled");
+var progressiveAmount = new TaskCompletionSource<double>(TaskCreationOptions.RunContinuationsAsynchronously);
+var beyondRange = new TaskCompletionSource<double>(TaskCreationOptions.RunContinuationsAsynchronously);
+var mixedAmount = new TaskCompletionSource<double>(TaskCreationOptions.RunContinuationsAsynchronously);
+const double initialAmount = 0.4;
+const double upperBound = 0.6;
+int requested = 1;
+ImmersionStyleSelection? styles = null;
+ImmersionChangeContext? lastContext = null;
 using var window = CreateWindow();
 
 static AnyView CreateWindow()
@@ -88,7 +97,36 @@ VisionApplication.ScenePhaseChanged += phase =>
         else _ = ProbeSpace();
     }
 };
-return VisionApplication.Main(window, space, immersiveSpaceId: "gallery");
+if (!styled) return VisionApplication.Main(window, space, immersiveSpaceId: "gallery");
+if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+    throw new PlatformNotSupportedException("The style probe requires immersion changes.");
+using (var progressive = ProgressiveImmersionStyle.CreateProgressive(new ClosedRange<double>(0.2, upperBound), initialAmount))
+using (var mixed = MixedImmersionStyle.Mixed)
+using (var full = FullImmersionStyle.Full)
+{
+    styles = new ImmersionStyleSelection(mixed, progressive, full) { SelectedIndex = 1 };
+}
+using var choices = styles;
+using var erasedSpace = space!.AsAnyView();
+using var observedSpace = erasedSpace.OnImmersionChange(true, (previous, current) =>
+{
+    if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+        throw new PlatformNotSupportedException("Unexpected immersion callback");
+    var amount = current.Amount;
+    lastContext = current;
+    if (amount is not double value || previous.Amount == amount) return;
+    // The simulator may retain some passthrough in full immersion. Verify
+    // departure from the configured range, then a separate return to mixed.
+    bool reached = requested switch
+    {
+        1 when Math.Abs(value - initialAmount) < 0.001 => progressiveAmount.TrySetResult(value),
+        2 when value > upperBound + 0.01 => beyondRange.TrySetResult(value),
+        0 when value <= 0.001 => mixedAmount.TrySetResult(value),
+        _ => false
+    };
+    if (reached) Console.WriteLine($"SwiftUI immersion style {requested} change {previous.Amount} -> {value}");
+});
+return VisionApplication.Main(window, observedSpace, choices, immersiveSpaceId: "gallery");
 
 static async Task CheckCollision(Entity target, Task<ShapeResource> shape)
 {
@@ -129,13 +167,47 @@ static async Task CheckCollision(Entity target, Task<ShapeResource> shape)
     }
 }
 
-static async Task ProbeSpace()
+async Task ProbeSpace()
 {
     try
     {
         var result = await VisionApplication.OpenImmersiveSpaceAsync();
         Console.WriteLine($"SwiftUI space {result}");
         if (result != OpenImmersiveSpaceResult.Opened) return;
+        if (styles != null)
+        {
+            var initial = await progressiveAmount.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            await Task.Delay(700);
+            await MainThread.InvokeAsync(() =>
+            {
+                if (styles.SelectedIndex != 1) throw new Exception("Unexpected initial immersion selection");
+                requested = 2;
+                styles.SelectedIndex = requested;
+            });
+            var outside = await beyondRange.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            await Task.Delay(1500);
+            await MainThread.InvokeAsync(() =>
+            {
+                if (styles.SelectedIndex != 2) throw new Exception("SwiftUI did not retain the selected style");
+                requested = 0;
+                styles.SelectedIndex = requested;
+            });
+            var mixed = await mixedAmount.Task.WaitAsync(TimeSpan.FromSeconds(8));
+            await MainThread.InvokeAsync(() =>
+            {
+                if (styles.SelectedIndex != 0) throw new Exception("SwiftUI did not switch to mixed");
+                if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+                {
+                    try
+                    {
+                        _ = lastContext!.Amount;
+                        throw new Exception("An immersion change context escaped its callback");
+                    }
+                    catch (ObjectDisposedException) { }
+                }
+            });
+            Console.WriteLine($"SwiftUI selected style PASS progressive={initial}, beyondRange={outside}, mixed={mixed}");
+        }
         await Task.Delay(1200);
         await VisionApplication.DismissImmersiveSpaceAsync();
         Console.WriteLine("SwiftUI immersion PASS");

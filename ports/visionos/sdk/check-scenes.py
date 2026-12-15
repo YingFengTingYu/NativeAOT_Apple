@@ -15,10 +15,13 @@ from config import TARGETS
 from publish import run, verify
 
 
-def probe(device, identifier, folder, window_only):
+def probe(device, identifier, folder, window_only, styled=False):
     options = ['--window-only'] if window_only else []
     markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI window PASS'] if window_only else [
         'SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI space Opened', 'RealityView content PASS', 'RealityKit casts PASS', 'RealityView update PASS', 'SwiftUI immersion PASS']
+    if styled:
+        options.append('--styled')
+        markers.append('SwiftUI selected style PASS')
     log = folder / 'scene.log'
     with log.open('w') as stream, subprocess.Popen(
             ['xcrun', 'simctl', 'launch', '--console', device, identifier, '--check', *options],
@@ -27,11 +30,11 @@ def probe(device, identifier, folder, window_only):
             deadline = time.monotonic() + 50
             while time.monotonic() < deadline:
                 text = log.read_text(errors='replace')
+                if proc.poll() is not None or 'Exception' in text or 'SwiftUI space Error' in text:
+                    raise RuntimeError(text)
                 if all(m in text for m in markers):
                     print(text)
                     return
-                if proc.poll() is not None or 'Exception' in text or 'SwiftUI space Error' in text:
-                    raise RuntimeError(text)
                 time.sleep(0.2)
             raise TimeoutError(text)
         finally:
@@ -60,6 +63,7 @@ def check(folder, device):
             try:
                 probe(device, identifier, folder, True)
                 probe(device, identifier, folder, False)
+                probe(device, identifier, folder, False, styled=True)
             finally:
                 run('xcrun', 'simctl', 'uninstall', device, identifier)
 

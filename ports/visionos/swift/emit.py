@@ -73,7 +73,8 @@ def boxed(typ, types):
 
 # Only for SwiftUI.View modifiers, whose result keeps the callback alive.
 VIEW_ACTIONS = {'() -> Void': 'Action', '@MainActor () -> Void': 'Action',
-                '(() -> Void)?': 'Action?', '(Bool) -> Void': 'Action<bool>'}
+                '(() -> Void)?': 'Action?', '(Bool) -> Void': 'Action<bool>',
+                '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'Action<ImmersionChangeContext, ImmersionChangeContext>'}
 
 
 def hash_method(row):
@@ -425,7 +426,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if nullable:
                         sw = f'{sw}.map {{ vsbBorrow($0, VSBViewAction.self).value.perform }}'
                     else:
-                        method = 'changed' if typ == '(Bool) -> Void' else 'perform'
+                        method = {'(Bool) -> Void': 'changed',
+                                  '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'immersionChanged'}.get(typ, 'perform')
                         sw = f'vsbBorrow({sw}, VSBViewAction.self).value.{method}'
                 elif row.get('swiftui_ranges') and typ in RANGES:
                     shape, scalar = RANGES[typ]

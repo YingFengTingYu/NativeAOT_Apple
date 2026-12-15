@@ -39,16 +39,22 @@ namespace SwiftBindings.SwiftUI
     {
         [DllImport("__Internal", EntryPoint = "@vsbnewviewaction@")]
         [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
-        private static extern unsafe nint New(nint context, delegate* unmanaged<nint, byte, void> invoke);
+        private static extern unsafe nint New(nint context, delegate* unmanaged<nint, byte, nint, nint, void> invoke);
 
         [UnmanagedCallersOnly]
-        private static void Invoke(nint context, byte value)
+        private static void Invoke(nint context, byte value, nint previous, nint current)
         {
             var token = GCHandle.FromIntPtr(context);
             if (value == 2) { token.Free(); return; }
             try
             {
-                if (token.Target is Action action) action();
+                if (value == 3)
+                {
+                    using var oldValue = new ImmersionChangeContext(previous);
+                    using var newValue = new ImmersionChangeContext(current);
+                    ((Action<ImmersionChangeContext, ImmersionChangeContext>)token.Target!)(oldValue, newValue);
+                }
+                else if (token.Target is Action action) action();
                 else ((Action<bool>)token.Target!)(value != 0);
             }
             catch (Exception error) { Console.Error.WriteLine(error); }
@@ -75,6 +81,95 @@ namespace SwiftBindings.SwiftUI
     public enum ScenePhase : byte { Unknown, Active, Inactive, Background }
     public enum OpenImmersiveSpaceResult : byte { Opened = 1, UserCancelled, Error }
 
+    public interface IImmersionStyle : IDisposable
+    {
+        internal byte Kind { get; }
+        internal SwiftHandle NativeValue { get; }
+    }
+
+    public sealed partial class AutomaticImmersionStyle : IImmersionStyle
+    {
+        byte IImmersionStyle.Kind => 0;
+        SwiftHandle IImmersionStyle.NativeValue => Handle;
+    }
+
+    public sealed partial class MixedImmersionStyle : IImmersionStyle
+    {
+        byte IImmersionStyle.Kind => 1;
+        SwiftHandle IImmersionStyle.NativeValue => Handle;
+    }
+
+    public sealed partial class ProgressiveImmersionStyle : IImmersionStyle
+    {
+        byte IImmersionStyle.Kind => 2;
+        SwiftHandle IImmersionStyle.NativeValue => Handle;
+    }
+
+    public sealed partial class FullImmersionStyle : IImmersionStyle
+    {
+        byte IImmersionStyle.Kind => 3;
+        SwiftHandle IImmersionStyle.NativeValue => Handle;
+    }
+
+    /// <summary>SwiftUI owns copies of the styles. Select one on the main thread by its zero-based index.</summary>
+    public sealed class ImmersionStyleSelection : IDisposable
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbnewstyles@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New();
+
+        [DllImport("__Internal", EntryPoint = "@vsbaddstyle@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Add(SwiftHandle options, byte kind, SwiftHandle value);
+
+        [DllImport("__Internal", EntryPoint = "@vsbselectstyle@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Select(SwiftHandle options, nint index);
+
+        internal SwiftHandle Handle { get; }
+        public int Count { get; }
+
+        public ImmersionStyleSelection(params IImmersionStyle[] choices)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(choices);
+            if (choices.Length == 0) throw new ArgumentException("Provide an immersion style.", nameof(choices));
+            Handle = new SwiftHandle(New());
+            try
+            {
+                int seen = 0;
+                foreach (var item in choices)
+                {
+                    ArgumentNullException.ThrowIfNull(item);
+                    var flag = 1 << item.Kind;
+                    if ((seen & flag) != 0)
+                        throw new ArgumentException("A selection may contain each style type only once.", nameof(choices));
+                    seen |= flag;
+                    Add(Handle, item.Kind, item.NativeValue);
+                }
+                Count = choices.Length;
+            }
+            catch { Handle.Dispose(); throw; }
+        }
+
+        public int SelectedIndex
+        {
+            get
+            {
+                global::UIKit.MainThread.VerifyAccess();
+                return (int)Select(Handle, -1);
+            }
+            set
+            {
+                global::UIKit.MainThread.VerifyAccess();
+                if ((uint)value >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(value));
+                Select(Handle, value);
+            }
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
     public static class VisionApplication
     {
         [DllImport("__Internal", EntryPoint = "@vsbphaseenvironment@")]
@@ -98,7 +193,7 @@ namespace SwiftBindings.SwiftUI
 
         [DllImport("__Internal", EntryPoint = "@vsbrunapplication@")]
         [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
-        private static extern unsafe void Run(delegate* unmanaged<byte, void> phaseChanged);
+        private static extern unsafe void Run(SwiftHandle styles, delegate* unmanaged<byte, void> phaseChanged);
 
         [DllImport("__Internal", EntryPoint = "@vsbsceneaction@")]
         [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
@@ -111,8 +206,21 @@ namespace SwiftBindings.SwiftUI
             catch (Exception ex) { Console.Error.WriteLine(ex); }
         }
 
-        public static unsafe int Main(View window, View? immersiveSpace = null,
-                                      string windowId = "main", string immersiveSpaceId = "space")
+        public static int Main(View window, View? immersiveSpace = null,
+                               string windowId = "main", string immersiveSpaceId = "space") =>
+            Start(window, immersiveSpace, null, windowId, immersiveSpaceId);
+
+        public static int Main(View window, View immersiveSpace, ImmersionStyleSelection immersionStyles,
+                               string windowId = "main", string immersiveSpaceId = "space")
+        {
+            ArgumentNullException.ThrowIfNull(immersiveSpace);
+            ArgumentNullException.ThrowIfNull(immersionStyles);
+            ObjectDisposedException.ThrowIf(immersionStyles.Handle.IsClosed, immersionStyles);
+            return Start(window, immersiveSpace, immersionStyles, windowId, immersiveSpaceId);
+        }
+
+        private static unsafe int Start(View window, View? immersiveSpace, ImmersionStyleSelection? styles,
+                                        string windowId, string immersiveSpaceId)
         {
             global::UIKit.MainThread.VerifyAccess();
             ArgumentNullException.ThrowIfNull(window);
@@ -131,7 +239,7 @@ namespace SwiftBindings.SwiftUI
                 Register(immersiveSpace.Export(), name, name.Length, 1);
             }
             started = true;
-            Run(&OnPhaseChanged);
+            Run(styles?.Handle ?? SwiftHandle.Nil, &OnPhaseChanged);
             return 0;
         }
 

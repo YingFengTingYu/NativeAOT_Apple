@@ -40,6 +40,20 @@ await foreach (var update in updates.WithCancellation(token))
 
 在模拟器上可用未启动追踪的 WorldTrackingProvider 验证取消等待。真实锚点的新增、更新、移除与时间戳需要在已授权且正在运行的会话上验证。
 
+## SwiftUI 沉浸样式
+
+通过 `ImmersionStyleSelection` 传入系统支持的样式，每种类型传入一个实例。Swift 持有值副本。首项为默认值，也可以在主线程通过 `SelectedIndex` 指定初始样式和运行时选择。旧版不指定样式的 `Main` 重载继续使用系统默认配置。
+
+```csharp
+using var mixed = MixedImmersionStyle.Mixed;
+using var progressive = ProgressiveImmersionStyle.Progressive;
+using var full = FullImmersionStyle.Full;
+using var styles = new ImmersionStyleSelection(mixed, progressive, full);
+return VisionApplication.Main(window, space, styles);
+```
+
+较新的渐进范围构造、宽高比和沉浸变化回调需要先检查引入版本。范围使用 `ClosedRange<double>`、`PartialRangeFrom<double>` 或 `PartialRangeThrough<double>`，分别保留两个端点、下限或上限。AnyView.OnImmersionChange 的两个上下文只在回调期间有效，需跨回调使用时应复制 Amount 的可空数值。运行 `sdk/check-scenes.py` 可验证窗口、默认空间及带样式的空间。模拟器通过回调确认初始量、超出渐进区间、回到混合模式三步，不要求全沉浸时数值精确为 1。
+
 ## 宿主重点清单
 
 [host-api.json](../host-api.json) 选择要优先检查的类型。范围随宿主依赖增加，不能用缩小清单来消除缺口。构建完成后运行 `python3 ports/visionos/host_coverage.py`。这会重新检查两类绑定，并在 `artifacts/obj/apple/visionos-host/` 生成 `coverage.md`、逐符号数据 `coverage.json` 和按类型归类的待绑定声明 `pending.md`。使用 `--reuse` 可在同一构建内复用刚生成的语言报告。使用 `--require-complete` 可拒绝存在缺口或未索引类型的结果。
