@@ -1,4 +1,4 @@
-"""Checked closed specializations of SwiftUI's public View-based scene constructors."""
+"""Checked closed specializations of SwiftUI's public scene constructors."""
 from hashlib import sha256
 from itertools import product
 
@@ -7,7 +7,10 @@ def scene_symbol(identifier):
     return 'vsb' + sha256(('SwiftUI:' + identifier).encode()).hexdigest()[:16]
 
 
-def signature(owner, title, identified, mode):
+LAYER_BUILDERS = {'ImmersiveSpaceContentBuilder': 'Layer', 'CompositorContentBuilder': 'Compositor'}
+
+
+def signature(owner, title, identified, mode, attribute='ContentBuilder'):
     # Match the complete normalized public declaration, including constraints.
     # ContentBuilder, ImmersiveSpaceContentBuilder and CompositorContentBuilder
     # can have identical selector spellings and must never substitute for one another.
@@ -27,7 +30,19 @@ def signature(owner, title, identified, mode):
     if identified:
         parameters.append('id: String')
         labels.append('id')
-    if not window:
+    if attribute in LAYER_BUILDERS:
+        if window or title:
+            raise ValueError('Compositor layers require an ImmersiveSpace')
+        compositor = attribute == 'CompositorContentBuilder'
+        content = 'C' if compositor else 'Content'
+        if compositor:
+            generics.append('C')
+            constraints.append('Content == CompositorContentBuilder.Content<C>')
+        if not value:
+            constraints.append('Data == Never')
+        if compositor:
+            constraints.append('C : CompositorContent')
+    elif not window:
         generics.append('V')
         constraints.append('Content == ImmersiveSpaceViewContent<V>')
         if not value:
@@ -41,8 +56,10 @@ def signature(owner, title, identified, mode):
         parameters.append(f'for type: {data}.Type' + (f' = {data}.self' if default else ''))
         labels.append('for')
     builder = 'content' if value or (not window and not identified) else 'makeContent'
+    if attribute == 'CompositorContentBuilder':
+        builder = 'makeContent'
     binding = 'Binding<' + data + ('>' if default else '?>') if value else ''
-    parameters.append(f'@ContentBuilder {builder}: @escaping ({binding}) -> {content}')
+    parameters.append(f'@{attribute} {builder}: @escaping ({binding}) -> {content}')
     labels.append(builder)
     if default:
         parameters.append(f'defaultValue: @escaping () -> {data}')
@@ -53,9 +70,10 @@ def signature(owner, title, identified, mode):
     return name, f'nonisolated init{generic}(' + ', '.join(parameters) + ')' + clause, builder
 
 
-def emit_factory(emitter, row, owner, title, identified, mode, builder):
+def emit_factory(emitter, row, owner, title, identified, mode, builder, attribute):
     symbol = scene_symbol(row['id'])
-    method = ('Create' if mode == 'plain' else 'ForValue') + ('WithId' if identified else '')
+    layer = LAYER_BUILDERS.get(attribute, '')
+    method = ('Create' + layer if mode == 'plain' else 'For' + layer + 'Value') + ('WithId' if identified else '')
     info = dict(module='SwiftUI', name=row['name'], id=row['id'], status='swift-wrapper',
                 managed=f'SwiftBindings.SwiftUI.{owner}.{method}',
                 imports={'call': dict(method=symbol, entryPoint='@' + symbol + '@')})
@@ -90,7 +108,22 @@ def emit_factory(emitter, row, owner, title, identified, mode, builder):
         native.extend(['_ name: UnsafeRawPointer?', '_ length: Int'])
         prefix = 'let id = vsbString(name, length); '
         inputs.append('id: id')
-    if mode == 'plain':
+    scene_type = 'SwiftUI.' + owner
+    if layer:
+        # CompositorLayer conforms to both protocols on newer systems.
+        # Supplying the exact generic type prevents swiftc from switching builders.
+        result = 'CompositorLayer' if layer == 'Layer' else 'CompositorContentBuilder.Content<CompositorLayer>'
+        scene_type += f'<{result}, ' + ('Never' if mode == 'plain' else 'String') + '>'
+        renderer = 'global::SwiftBindings.CompositorServices.LayerRenderer'
+        if mode == 'plain':
+            formals.append(f'Action<{renderer}> content')
+            inputs.append(builder + ': { factory.layer(nil) }')
+        else:
+            formals.append(f'Action<SceneValueBinding, {renderer}> content')
+            inputs.append('for: String.self')
+            shape = 'required' if mode == 'default' else 'optional'
+            inputs.append(builder + ': { value in factory.layer(.' + shape + '(value)) }')
+    elif mode == 'plain':
         formals.append('Func<View> content')
         inputs.append(builder + ': { VSBRoot(content: factory.make(nil)) }')
     else:
@@ -98,10 +131,10 @@ def emit_factory(emitter, row, owner, title, identified, mode, builder):
         inputs.append('for: String.self')
         shape = 'required' if mode == 'default' else 'optional'
         inputs.append('content: { value in VSBValueRoot(value: value) { factory.make(.' + shape + '($0)) } }')
-        if mode == 'default':
-            formals.append('Func<string> defaultValue')
-            steps.append('ArgumentNullException.ThrowIfNull(defaultValue);')
-            inputs.append('defaultValue: { factory.initial() }')
+    if mode == 'default':
+        formals.append('Func<string> defaultValue')
+        steps.append('ArgumentNullException.ThrowIfNull(defaultValue);')
+        inputs.append('defaultValue: { factory.initial() }')
     initial = 'defaultValue' if mode == 'default' else 'null'
     steps.append('ArgumentNullException.ThrowIfNull(content);')
     steps.append(f'using var factory = SceneFactory.Retain(content, {initial});')
@@ -120,7 +153,7 @@ def emit_factory(emitter, row, owner, title, identified, mode, builder):
     emitter.wrappers[len(emitter.swift)] = (symbol, info, minimum)
     emitter.swift.append(f'@MainActor public func {symbol}({", ".join(native)}) -> UnsafeMutableRawPointer {{ '
                          + prefix + 'let factory = vsbBorrow(raw, VSBSceneFactory.self).value; '
-                         + f'let scene = SwiftUI.{owner}({", ".join(inputs)}); '
+                         + f'let scene = {scene_type}({", ".join(inputs)}); '
                          + 'return vsbRetain(VSBSceneDefinition(scene, id: ' + ('id' if identified else 'nil') + ')) }')
 
 
@@ -136,12 +169,19 @@ def append(emitter, rows, settings):
         if owner not in ('WindowGroup', 'ImmersiveSpace') or (owner == 'ImmersiveSpace' and titles):
             raise ValueError('Unsupported SwiftUI scene factory ' + owner)
         emitter.managed.append(f'public sealed partial class {owner} {{')
-        for title, identified, mode in product([None, *titles], [False, True], ['plain', 'optional', 'default']):
-            name, declaration, builder = signature(owner, title, identified, mode)
+        attributes = ['ContentBuilder']
+        if owner == 'ImmersiveSpace':
+            for kind in settings.get('layerBuilders', []):
+                if kind not in LAYER_BUILDERS or kind in attributes:
+                    raise ValueError('Invalid immersive content builder ' + kind)
+                attributes.append(kind)
+        for title, identified, mode, attribute in product(
+                [None, *titles], [False, True], ['plain', 'optional', 'default'], attributes):
+            name, declaration, builder = signature(owner, title, identified, mode, attribute)
             matches = by_signature.get((name, declaration), [])
             if len(matches) != 1:
                 raise ValueError(f'Expected one public {name}: {declaration}, found {len(matches)}')
-            emit_factory(emitter, matches[0], owner, title, identified, mode, builder)
+            emit_factory(emitter, matches[0], owner, title, identified, mode, builder, attribute)
         emitter.managed.append('}')
     emitter.managed.append('}')
 

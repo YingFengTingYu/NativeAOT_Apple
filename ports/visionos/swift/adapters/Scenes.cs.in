@@ -106,6 +106,14 @@ namespace SwiftBindings.SwiftUI
             if (request == 2) { token.Free(); return 0; }
             try
             {
+                if (request == 3)
+                {
+                    using var layer = new CompositorServices.LayerRenderer(value);
+                    global::UIKit.MainThread.VerifyAccess();
+                    using var data = layer.GetBinding();
+                    ((SceneFactory)token.Target!).Render(layer, data);
+                    return 0;
+                }
                 using var binding = value == 0 ? null : new SceneValueBinding(value);
                 return ((SceneFactory)token.Target!).Build(request, binding);
             }
@@ -114,6 +122,12 @@ namespace SwiftBindings.SwiftUI
                 Console.Error.WriteLine(error);
                 return 0;
             }
+        }
+
+        private void Render(CompositorServices.LayerRenderer layer, SceneValueBinding? data)
+        {
+            if (data == null) ((Action<CompositorServices.LayerRenderer>)content)(layer);
+            else ((Action<SceneValueBinding, CompositorServices.LayerRenderer>)content)(data, layer);
         }
 
         private nint Build(byte request, SceneValueBinding? binding)
@@ -346,5 +360,79 @@ namespace SwiftBindings.SwiftUI
             Route(1, id, value ?? throw new ArgumentNullException(nameof(value)));
         public static Task<OpenImmersiveSpaceResult> OpenImmersiveSpaceForValueAsync(string value, string? id = null) =>
             Route(2, id, value ?? throw new ArgumentNullException(nameof(value)));
+    }
+}
+
+namespace SwiftBindings.CompositorServices
+{
+    public enum LayerRendererState : byte { Unknown, Paused, Running, Invalidated }
+    public enum LayerLayout : byte { Unknown, Dedicated, Shared, Layered }
+    public readonly record struct LayerConfiguration(nint ViewCount, nint TextureCount, LayerLayout Layout,
+        nuint ColorFormat, nuint DepthFormat, bool IsFoveationEnabled);
+
+    /// <summary>The callback lends its renderer. Call Copy to retain it for a render loop.</summary>
+    public sealed class LayerRenderer : IDisposable
+    {
+        private readonly SwiftHandle handle;
+        internal LayerRenderer(nint raw) => handle = new SwiftHandle(raw);
+
+        [DllImport("__Internal", EntryPoint = "@vsblayerbinding@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Binding(SwiftHandle layer);
+
+        [DllImport("__Internal", EntryPoint = "@vsblayercopy@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Duplicate(SwiftHandle layer);
+
+        [DllImport("__Internal", EntryPoint = "@vsblayernative@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Native(nint layer);
+
+        [DllImport("__Internal", EntryPoint = "@vsblayerdevice@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Device(SwiftHandle layer);
+
+        [DllImport("__Internal", EntryPoint = "@vsblayerstate@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte ReadState(SwiftHandle layer);
+
+        [DllImport("__Internal", EntryPoint = "@vsblayerconfiguration@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte ReadConfiguration(SwiftHandle layer, out nint views, out nint textures,
+            out byte layout, out nuint color, out nuint depth);
+
+        internal SwiftUI.SceneValueBinding? GetBinding()
+        {
+            nint raw = Binding(handle);
+            return raw == 0 ? null : new SwiftUI.SceneValueBinding(raw);
+        }
+
+        public LayerRenderer Copy() => new(Duplicate(handle));
+        public string DeviceName => SwiftHandle.Read(Device(handle));
+        public LayerRendererState State => (LayerRendererState)ReadState(handle);
+        public LayerConfiguration Configuration
+        {
+            get
+            {
+                var foveation = ReadConfiguration(handle, out var views, out var textures,
+                    out var layout, out var color, out var depth);
+                return new(views, textures, (LayerLayout)layout, color, depth, foveation != 0);
+            }
+        }
+
+        /// <summary>Borrow the public cp_layer_renderer_t for the duration of a synchronous native call.</summary>
+        public void WithNativeRenderer(Action<nint> action)
+        {
+            ArgumentNullException.ThrowIfNull(action);
+            bool retained = false;
+            try
+            {
+                handle.DangerousAddRef(ref retained);
+                action(Native(handle.DangerousGetHandle()));
+            }
+            finally { if (retained) handle.DangerousRelease(); }
+        }
+
+        public void Dispose() => handle.Dispose();
     }
 }

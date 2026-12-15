@@ -127,7 +127,15 @@ return VisionApplication.Main(home, gallery, documents);
 
 当前类型特化为 Swift String，符合 Codable 和 Hashable。C# 收到的 `SceneValueBinding` 只在构造回调中有效。需要以后读写时，请在回调中调用 `Copy()`，保存独立包装器并在窗口关闭时释放。在主线程给 `Value` 赋值会触发 SwiftUI 更新。省略默认值工厂时，无初始值的窗口收到 null，空字符串会保留。传入 `Func<string>` 默认值工厂时，绑定不接受 null。构造器和路由不接受全空白的显式 ID。
 
-窗口标题支持普通字符串、Text、LocalizedStringKey 和 LocalizedStringResource。带 ID 的标题重载先传标题再传 ID。当前没有为其他 Swift 数据类型、CompositorContentBuilder 和 ImmersiveSpaceContentBuilder 生成这些入口。
+窗口标题支持普通字符串、Text、LocalizedStringKey 和 LocalizedStringResource。带 ID 的标题重载先传标题再传 ID。带值场景仍限于 String。
+
+### CompositorServices 沉浸空间
+
+使用 `ImmersiveSpace.CreateLayerWithId("layer", renderer => ...)` 为 ImmersiveSpaceContentBuilder 声明一个系统 CompositorLayer。visionOS 26 起可改用 `CreateCompositorWithId` 选择 CompositorContentBuilder。无 ID 的版本分别为 `CreateLayer`、`CreateCompositor`。使用 `ForLayerValue`、`ForCompositorValue` 或各自的 `WithId` 版本时，回调的参数依次是场景值绑定和渲染器。最后可传入 `Func<string>` 提供默认值。两组都使用系统默认 CompositorLayer 配置。
+
+回调在主线程执行，收到的 `SwiftBindings.CompositorServices.LayerRenderer` 只在回调期间有效。需要异步使用时，先 `Copy()`，在工作线程监视 `State`，在失效后结束循环并释放副本。渲染器副本不持有场景绑定。可以读取 `DeviceName`、`Configuration`，或用 `WithNativeRenderer` 把系统的 `cp_layer_renderer_t` 借给一个同步的原生调用。回调返回后不可保存裸指针。布局、纹理数和视图数取自实际运行设备，不能假设模拟器与真机相同。
+
+[测试](../SwiftScenes/LayerScenes.cs.in) 在释放初始场景后分别打开两类空间，校验可空和必填绑定的 Unicode 值，调用系统的 `cp_layer_renderer_get_state` 核对渲染器状态，关闭空间并等待失效。
 
 ## 组合 SwiftUI 应用
 

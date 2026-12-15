@@ -241,3 +241,71 @@ public func vsbscenevalueaction(_ action: UInt8, _ id: UnsafeRawPointer?, _ idLe
     VSBScenes.phaseChanged = phaseChanged
     vsbBorrow(raw, VSBAppInstance.self).value.launch()
 }
+
+import CompositorServices
+
+// A scene can outlive its C# owner. SwiftUI retains the renderer closure and
+// the scene binding until it no longer needs the layer.
+private struct VSBLayerContext {
+    let renderer: CompositorServices.LayerRenderer
+    let binding: VSBSceneBinding?
+}
+
+extension VSBSceneFactory {
+    @MainActor func layer(_ binding: VSBSceneBinding?) -> CompositorLayer {
+        func start(_ renderer: CompositorServices.LayerRenderer) {
+            let layer = VSBLayerContext(renderer: renderer, binding: binding)
+            _ = invoke(context, 3, vsbRetain(layer))
+        }
+        if #available(visionOS 2.0, *) {
+            return CompositorLayer(renderer: start)
+        }
+        // The original renderer callback did not guarantee MainActor isolation.
+        return CompositorLayer(renderer: { renderer in Task { @MainActor in start(renderer) } }, ())
+    }
+}
+
+@MainActor public func vsblayerbinding(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    vsbBorrow(raw, VSBLayerContext.self).value.binding.map { vsbRetain($0) }
+}
+
+public func vsblayercopy(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    // Renderer copies do not keep SwiftUI's scene binding alive.
+    vsbRetain(VSBLayerContext(renderer: vsbBorrow(raw, VSBLayerContext.self).value.renderer, binding: nil))
+}
+
+public func vsblayernative(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    Unmanaged.passUnretained(vsbBorrow(raw, VSBLayerContext.self).value.renderer).toOpaque()
+}
+
+public func vsblayerdevice(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    vsbCopy(vsbBorrow(raw, VSBLayerContext.self).value.renderer.device.name)
+}
+
+public func vsblayerstate(_ raw: UnsafeMutableRawPointer) -> UInt8 {
+    switch vsbBorrow(raw, VSBLayerContext.self).value.renderer.state {
+    case .paused: return 1
+    case .running: return 2
+    case .invalidated: return 3
+    @unknown default: return 0
+    }
+}
+
+public func vsblayerconfiguration(_ raw: UnsafeMutableRawPointer, _ views: UnsafeMutablePointer<Int>,
+        _ textures: UnsafeMutablePointer<Int>, _ layout: UnsafeMutablePointer<UInt8>,
+        _ color: UnsafeMutablePointer<UInt>, _ depth: UnsafeMutablePointer<UInt>) -> UInt8 {
+    let renderer = vsbBorrow(raw, VSBLayerContext.self).value.renderer
+    let properties = renderer.properties
+    views.pointee = properties.viewCount
+    textures.pointee = properties.textureTopologies.count
+    let config = renderer.configuration
+    switch config.layout {
+    case .dedicated: layout.pointee = 1
+    case .shared: layout.pointee = 2
+    case .layered: layout.pointee = 3
+    @unknown default: layout.pointee = 0
+    }
+    color.pointee = config.colorFormat.rawValue
+    depth.pointee = config.depthFormat.rawValue
+    return config.isFoveationEnabled ? 1 : 0
+}

@@ -1,0 +1,124 @@
+using System.Runtime.InteropServices;
+using SwiftBindings.CompositorServices;
+using SwiftBindings.SwiftUI;
+using UIKit;
+
+static class LayerScenes
+{
+    const string Payload = "Orbit 🪐";
+    static LayerRenderer? borrowed, retained;
+    static SceneValueBinding? binding;
+    static bool started, expectsRequired;
+
+    [DllImport("__Internal", EntryPoint = "cp_layer_renderer_get_state")]
+    static extern uint ReadNativeState(nint renderer);
+
+    public static int Run(bool compositor, bool value)
+    {
+        expectsRequired = compositor;
+        using var home = WindowGroup.CreateWithId("home", () => Text.Create("Compositor"));
+        using var space = BuildSpace(compositor, value);
+        using var first = home.Body;
+        using var second = space.Body;
+        using var pair = first.Combine(second);
+        using var app = new VisionApp(pair);
+        first.Dispose();
+        second.Dispose();
+        pair.Dispose();
+        home.Dispose();
+        space.Dispose();
+        VisionApplication.ScenePhaseChanged += phase =>
+        {
+            if (phase != ScenePhase.Active || started) return;
+            started = true;
+            _ = Check(compositor, value);
+        };
+        return VisionApplication.Main(app);
+    }
+
+    static ImmersiveSpace BuildSpace(bool compositor, bool value)
+    {
+        if (!compositor)
+            return value ? ImmersiveSpace.ForLayerValueWithId("layer", ReceiveValue)
+                         : ImmersiveSpace.CreateLayerWithId("layer", Receive);
+        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+            throw new PlatformNotSupportedException("CompositorContent requires visionOS 26");
+        return value ? ImmersiveSpace.ForCompositorValue(ReceiveValue, () => "Default")
+                     : ImmersiveSpace.CreateCompositorWithId("layer", Receive);
+    }
+
+    static void ReceiveValue(SceneValueBinding data, LayerRenderer layer)
+    {
+        MainThread.VerifyAccess();
+        Console.WriteLine($"Received layer value {data.Value}, optional={data.IsOptional}");
+        if (data.Value != Payload || data.IsOptional == expectsRequired) throw new Exception("Lost layer payload");
+        binding = data;
+        Receive(layer);
+    }
+
+    static void Receive(LayerRenderer layer)
+    {
+        MainThread.VerifyAccess();
+        var config = layer.Configuration;
+        Console.WriteLine($"Renderer {layer.DeviceName}, state={layer.State}, configuration={config}");
+        if (layer.DeviceName.Length == 0 || config.ViewCount <= 0 || config.TextureCount <= 0 ||
+            config.Layout == LayerLayout.Unknown || config.ColorFormat == 0 ||
+            layer.State is not (LayerRendererState.Paused or LayerRendererState.Running))
+            throw new Exception("Unexpected layer renderer");
+        if (retained != null) throw new Exception("Duplicate layer callback");
+        borrowed = layer;
+        System.Threading.Volatile.Write(ref retained, layer.Copy());
+    }
+
+    static async Task Check(bool compositor, bool value)
+    {
+        try
+        {
+            var result = value
+                ? await VisionApplication.OpenImmersiveSpaceForValueAsync(Payload, compositor ? null : "layer")
+                : await VisionApplication.OpenImmersiveSpaceAsync();
+            Console.WriteLine($"Open layer {result}");
+            if (result != OpenImmersiveSpaceResult.Opened) throw new Exception($"Open layer returned {result}");
+            for (int i = 0; i < 80 && System.Threading.Volatile.Read(ref retained) == null; i++)
+                await Task.Delay(100);
+            await MainThread.InvokeAsync(() =>
+            {
+                if (borrowed == null || retained == null || value != (binding != null)) throw new Exception("Missing callback");
+                try { _ = borrowed.State; throw new Exception("Renderer escaped callback"); }
+                catch (ObjectDisposedException) { }
+                if (binding != null)
+                {
+                    try { _ = binding.Value; throw new Exception("Scene binding escaped callback"); }
+                    catch (ObjectDisposedException) { }
+                }
+                using var duplicate = retained.Copy();
+                duplicate.WithNativeRenderer(pointer =>
+                {
+                    if (pointer == 0) throw new Exception("No native renderer");
+                    duplicate.Dispose();
+                    if (ReadNativeState(pointer) is not (1 or 2)) throw new Exception("Invalid native renderer");
+                });
+                try { duplicate.WithNativeRenderer(_ => { }); throw new Exception("Disposed renderer allowed access"); }
+                catch (ObjectDisposedException) { }
+            });
+            var renderer = retained!;
+            for (int i = 0; i < 60 && renderer.State == LayerRendererState.Paused; ++i)
+                await Task.Delay(100);
+            if (renderer.State != LayerRendererState.Running) throw new Exception($"Layer never ran, state={renderer.State}");
+            renderer.WithNativeRenderer(pointer =>
+            {
+                if (ReadNativeState(pointer) != 2) throw new Exception("Native layer not running");
+            });
+            await VisionApplication.DismissImmersiveSpaceAsync();
+            for (int i = 0; i < 80 && renderer.State != LayerRendererState.Invalidated; ++i)
+                await Task.Delay(100);
+            if (renderer.State != LayerRendererState.Invalidated) throw new Exception($"Layer still {renderer.State}");
+            renderer.Dispose();
+            try { _ = renderer.Configuration; throw new Exception("Renderer remained accessible after disposal"); }
+            catch (ObjectDisposedException) { }
+            Console.WriteLine($"SwiftUI layer running and invalidation PASS compositor={compositor} value={value}");
+        }
+        catch (Exception error) { Console.Error.WriteLine(error); }
+        finally { retained?.Dispose(); }
+    }
+}

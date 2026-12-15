@@ -18,7 +18,9 @@ from publish import run, verify
 
 def probe(device, identifier, folder, mode):
     options = ['--' + mode] if mode else []
-    if mode in ('values', 'defaults', 'body'):
+    if mode in ('layer', 'layer-value', 'compositor', 'compositor-value'):
+        markers = [f'SwiftUI layer running and invalidation PASS compositor={mode.startswith("compositor")} value={mode.endswith("-value")}']
+    elif mode in ('values', 'defaults', 'body'):
         markers = ['SwiftUI scene constructors and release PASS', 'SwiftUI scene value mutation PASS', f'SwiftUI immersive value PASS defaults={mode == "defaults"}']
         markers.append('SwiftUI scene equality ordering and hashing PASS')
         if mode == 'body':
@@ -86,7 +88,8 @@ def check(folder, device):
     source = folder / 'SwiftScenes'
     shutil.copytree(HERE.parent / 'SwiftScenes', source, ignore=shutil.ignore_patterns('bin', 'obj'))
     shutil.copy2(source / 'Checks.cs.in', source / 'Program.cs')
-    shutil.copy2(source / 'SceneValues.cs.in', source / 'SceneValues.cs')
+    for name in ('SceneValues', 'LayerScenes'):
+        shutil.copy2(source / (name + '.cs.in'), source / (name + '.cs'))
     with (source / 'Scenes.swift').open('a') as swift:
         swift.write((source / 'WindowMetrics.swift.in').read_text())
     # A volume and an ordinary window require distinct preferred launch roles.
@@ -117,7 +120,9 @@ def check(folder, device):
                     run('xcrun', 'simctl', 'uninstall', device, identifier)
                 # A newly installed app has no retained window restoration
                 # sessions whose identities are incompatible with the next scene graph.
-                for mode in (('centimeters', 'meters') if volume else ('values', 'defaults', 'body')):
+                fresh = ('centimeters', 'meters') if volume else (
+                    'values', 'defaults', 'body', 'layer', 'layer-value', 'compositor', 'compositor-value')
+                for mode in fresh:
                     run('xcrun', 'simctl', 'install', device, bundle)
                     try:
                         probe(device, identifier, folder, mode)

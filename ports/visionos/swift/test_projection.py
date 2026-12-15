@@ -212,6 +212,23 @@ class ConstructorAuditTests(unittest.TestCase):
 
 
 class SceneFactoryTests(unittest.TestCase):
+    def test_compositor_builders_keep_distinct_defaults_and_generic_types(self):
+        from scenes import emit_factory, signature
+        for attribute, expected, method in (
+                ('ImmersiveSpaceContentBuilder', 'CompositorLayer', 'ForLayerValueWithId'),
+                ('CompositorContentBuilder', 'CompositorContentBuilder.Content<CompositorLayer>', 'ForCompositorValueWithId')):
+            name, declaration, builder = signature('ImmersiveSpace', None, True, 'default', attribute)
+            self.assertIn('@' + attribute + ' ' + builder + ': @escaping (Binding<Data>)', declaration)
+            self.assertIn('defaultValue: @escaping () -> Data', declaration)
+            row = item(name.split('.'), 'init', declaration)
+            emitter = Emitter('Bridge', set())
+            emit_factory(emitter, row, 'ImmersiveSpace', None, True, 'default', builder, attribute)
+            self.assertIn('SwiftUI.ImmersiveSpace<' + expected + ', String>', emitter.swift[-1])
+            self.assertIn('factory.layer(.required(value))', emitter.swift[-1])
+            self.assertIn('defaultValue: { factory.initial() }', emitter.swift[-1])
+            self.assertIn(method + '(string id, Action<SceneValueBinding,', emitter.managed[-1])
+            self.assertIn('Func<string> defaultValue', emitter.managed[-1])
+
     def test_reject_compositor_or_constrained_replacements(self):
         from scenes import append
         declarations = [
