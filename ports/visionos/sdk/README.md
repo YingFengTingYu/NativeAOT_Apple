@@ -44,6 +44,18 @@ dotnet run --project MySpace -c Release
 - C# 可以在 `RealityView` 的创建和更新回调内操作 `RealityViewContent`。回调是同步的，返回后临时内容对象即失效。`GetEntities()` 和 `Entity.GetChildren()` 返回独立的实体快照，调用方应释放各包装对象。`ModelEntity.AsEntity()` 可用于层级和变换操作。`System.Numerics.Matrix4x4` 的行映射到 Swift 矩阵的列。
 - 在 UIKit 应用中，`UIWindowSceneDelegate.RestoreInteractionState` 可能收到空活动。可覆盖 `StateRestorationActivity` 返回用于恢复的 `NSUserActivity`，或在没有状态时返回空值。
 
+在主线程同步处理 `VisionApplication.ScenePhaseChanged` 时可调用 `GetSceneEnvironment()`，取得触发事件的窗口或沉浸式空间的环境副本。在回调外调用会返回 `null`。修改副本不会写回视图树。用 `using` 释放环境和从中读取的 Swift 对象。
+
+```csharp
+VisionApplication.ScenePhaseChanged += phase =>
+{
+    using var environment = VisionApplication.GetSceneEnvironment();
+    if (environment == null) return;
+    using var size = environment.DynamicTypeSize;
+    Console.WriteLine($"{phase}  scale={environment.DisplayScale}  accessibilitySize={size.IsAccessibilitySize}  reduceMotion={environment.AccessibilityReduceMotion}");
+};
+```
+
 ## ARKit 会话
 
 使用 `SwiftBindings.ARKit` 中的 `ARKitSession` 和 `WorldTrackingProvider`。下例只查询授权状态。其他追踪能力可能需要权限说明、授权或特定硬件。

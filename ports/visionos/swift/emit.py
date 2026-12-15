@@ -244,7 +244,8 @@ class Emitter:
         prop = kind.endswith('property')
         instance = kind in ('property', 'method')
         context = row['declaration'] + ' ' + info.get('declaration', '')
-        main = '@MainActor' in context or row.get('erase_view', False)
+        main = ('@MainActor' in context or row.get('erase_view', False)
+                or (module == 'SwiftUI' and owner == 'EnvironmentValues'))
         asynchronous = 'async' in row['declaration'].split()
         throws = 'throws' in row['declaration'].split()
         result = row['result']

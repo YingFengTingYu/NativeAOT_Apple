@@ -5,6 +5,7 @@
     static var phaseChanged: (@convention(c) (UInt8) -> Void)?
     static var contexts: [UUID: VSBActions] = [:]
     static var active: UUID?
+    static var phaseEnvironment: EnvironmentValues?
     static var actions: VSBActions? { active.flatMap { contexts[$0] } ?? contexts.values.first }
 }
 
@@ -18,6 +19,7 @@ private struct VSBActions {
 @MainActor private struct VSBRoot: SwiftUI.View {
     let content: AnyView
     @State private var token = UUID()
+    @Environment(\.self) private var environment
     @Environment(\.scenePhase) private var phase
     @Environment(\.openWindow) private var open
     @Environment(\.dismissWindow) private var dismiss
@@ -35,6 +37,10 @@ private struct VSBActions {
     }
 
     private func report() {
+        // Scope the value to the actual reporting scene, including reentrant callbacks.
+        let previous = VSBScenes.phaseEnvironment
+        VSBScenes.phaseEnvironment = environment
+        defer { VSBScenes.phaseEnvironment = previous }
         switch phase {
         case .active:
             VSBScenes.active = token
@@ -44,6 +50,10 @@ private struct VSBActions {
         @unknown default: VSBScenes.phaseChanged?(0)
         }
     }
+}
+
+@MainActor public func vsbphaseenvironment() -> UnsafeMutableRawPointer? {
+    VSBScenes.phaseEnvironment.map { vsbRetain($0) }
 }
 
 @MainActor private struct VSBWindowApp: SwiftUI.App {
