@@ -25,6 +25,8 @@ SwiftUI 的 AnyView 修饰符支持返回 `some View` 和带 `AccessibilityAttac
 
 ARKit 会话的 `Events.makeAsyncIterator()` 和 `Events.Iterator.next()` 通过公开的 `ARKitSession.GetEvents()` 投影，使用返回的 `IAsyncEnumerable<Event>` 创建枚举器并调用 `MoveNextAsync()`。私有的原生等待辅助函数不属于公开 API。
 
+ARKit 的平面方向、重建模式、会话授权类型、授权状态和错误码均可通过 Swift 原生值包装器读取说明、比较、计算哈希。PlaneDetectionProvider.Alignments 和 SceneReconstructionProvider.Modes 返回的数组各元素独立持有 Swift 值，调用者应释放它们。会话和提供器构造所用的 C# 枚举与标志位保持可用。覆盖率使用 12 个枚举项的直接 Swift 入口，每个符号只统计一次。
+
 ## 宿主重点清单
 
 [host-api.json](../host-api.json) 选择要优先检查的类型。范围随宿主依赖增加，不能用缩小清单来消除缺口。构建完成后运行 `python3 ports/visionos/host_coverage.py`。这会重新检查两类绑定，并在 `artifacts/obj/apple/visionos-host/` 生成 `coverage.md`、逐符号数据 `coverage.json` 和按类型归类的待绑定声明 `pending.md`。使用 `--reuse` 可在同一构建内复用刚生成的语言报告。使用 `--require-complete` 可拒绝存在缺口或未索引类型的结果。
