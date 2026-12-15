@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 from generate import MODULES
+from lifecycle import lifecycle
 from surface import OUTPUT
 
 MEMBERS = {'method', 'type.method', 'property', 'type.property'}
@@ -47,6 +48,7 @@ if __name__ == '__main__':
     parser.add_argument('--baseline', type=Path, help='Previous pack bound.json from before the SDK change')
     args = parser.parse_args()
     current = coverage(OUTPUT)
+    lifecycle(OUTPUT)
     if args.baseline:
         previous = json.loads(args.baseline.read_text())
         lost = {name for key, name in previous.items() if current.get(key) != name}

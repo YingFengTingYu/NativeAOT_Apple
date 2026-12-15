@@ -8,9 +8,58 @@ using VisionOS;
 using WebKit;
 
 // Added only to the simulator probe. The user template ships Program.cs alone.
+sealed partial class App
+{
+    internal static int Events;
+    public override bool WillFinishLaunching(UIApplication app) { Events |= 1; return true; }
+    public override void DidReceiveMemoryWarning(UIApplication app) => Events |= 2;
+    public override void SignificantTimeChange(UIApplication app) => Events |= 4;
+    public override void ProtectedDataWillBecomeUnavailable(UIApplication app) => Events |= 8;
+    public override void ProtectedDataDidBecomeAvailable(UIApplication app) => Events |= 16;
+    public override void DidDiscardSceneSessions(UIApplication app, UISceneSession[] sessions)
+    {
+        if (sessions.Length == 1 && sessions[0].PersistentIdentifier != null) Events |= 32;
+    }
+}
+
 sealed partial class Window
 {
+    private const string ActivityType = "org.nativeaot.test";
+    private int activities;
     private bool checkedEvents;
+
+    [System.Runtime.InteropServices.DllImport("__Internal")]
+    private static extern int TestActivityCallbacks();
+
+    public override NSUserActivity StateRestorationActivity(UIWindowScene scene) =>
+        new NSUserActivity(ActivityType) { Title = "恢复 ✓" };
+
+    public override void WillContinueUserActivity(UIWindowScene scene, string type)
+    {
+        if (type == ActivityType) activities |= 1;
+    }
+
+    public override void ContinueUserActivity(UIWindowScene scene, NSUserActivity activity)
+    {
+        if (activity.ActivityType == ActivityType) activities |= 2;
+    }
+
+    public override void DidUpdateUserActivity(UIWindowScene scene, NSUserActivity activity)
+    {
+        if (activity.Title == "恢复 ✓") activities |= 4;
+    }
+
+    public override void RestoreInteractionState(UIWindowScene scene, NSUserActivity? activity)
+    {
+        if (activity == null) activities |= 32;
+        else if (activity.Title == "恢复 ✓") activities |= 8;
+    }
+
+    public override void DidFailToContinueUserActivity(UIWindowScene scene, string type, NSError error)
+    {
+        if (type == ActivityType && error.Code == 42) activities |= 16;
+    }
+
     private bool connected;
 
     public override void WillConnect(UIWindowScene scene, UISceneConnectionOptions options)
@@ -178,6 +227,9 @@ sealed partial class Window
     {
         if (!Environment.GetCommandLineArgs().Contains("--check") || checkedEvents) return;
         checkedEvents = true;
+        if (TestActivityCallbacks() == 0 || activities != 63 || App.Events != 63)
+            throw new Exception($"Failed lifecycle delivery: {activities}, {App.Events}");
+        Console.WriteLine("UIKit activities PASS");
         _ = Task.Run(async () =>
         {
             try

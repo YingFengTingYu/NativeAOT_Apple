@@ -1,5 +1,29 @@
 #import <UIKit/UIKit.h>
 
+typedef NS_ENUM(int, VisionTransition) {
+    VTLaunch,
+    VTTerminate,
+    VTConnect,
+    VTActive,
+    VTResign,
+    VTForeground,
+    VTBackground,
+    VTDisconnect,
+    VTOpenURLs,
+    VTWillContinue,
+    VTContinue,
+    VTFailedContinue,
+    VTUpdatedActivity,
+    VTSaveState,
+    VTRestoreState,
+    VTWillLaunch,
+    VTMemoryWarning,
+    VTProtectedAvailable,
+    VTProtectedUnavailable,
+    VTTimeChange,
+    VTDiscardSessions
+};
+
 typedef int (*Lifecycle)(int event, void *object, void *context);
 static Lifecycle deliver;
 
@@ -11,35 +35,75 @@ static Lifecycle deliver;
 @end
 
 @implementation VisionAppDelegate
+- (BOOL)application:(UIApplication *)app willFinishLaunchingWithOptions:(NSDictionary *)options
+{
+    return deliver(VTWillLaunch, (__bridge void *)app, NULL) != 0;
+}
+- (void)applicationDidReceiveMemoryWarning:(UIApplication *)app { deliver(VTMemoryWarning, (__bridge void *)app, NULL); }
+- (void)applicationProtectedDataDidBecomeAvailable:(UIApplication *)app { deliver(VTProtectedAvailable, (__bridge void *)app, NULL); }
+- (void)applicationProtectedDataWillBecomeUnavailable:(UIApplication *)app { deliver(VTProtectedUnavailable, (__bridge void *)app, NULL); }
+- (void)applicationSignificantTimeChange:(UIApplication *)app { deliver(VTTimeChange, (__bridge void *)app, NULL); }
+- (void)application:(UIApplication *)app didDiscardSceneSessions:(NSSet<UISceneSession *> *)sessions
+{
+    NSArray *snapshot = sessions.allObjects;
+    deliver(VTDiscardSessions, (__bridge void *)app, (__bridge void *)snapshot);
+}
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options
 {
-    return deliver(0, (__bridge void *)app, NULL) != 0;
+    return deliver(VTLaunch, (__bridge void *)app, NULL) != 0;
 }
 
 - (void)applicationWillTerminate:(UIApplication *)application
 {
-    deliver(1, NULL, NULL);
+    deliver(VTTerminate, NULL, NULL);
 }
 @end
 
 @implementation VisionSceneDelegate
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options
 {
-    if (![scene isKindOfClass:UIWindowScene.class] || !deliver(2, (__bridge void *)scene, (__bridge void *)options))
+    if (![scene isKindOfClass:UIWindowScene.class] || !deliver(VTConnect, (__bridge void *)scene, (__bridge void *)options))
         [UIApplication.sharedApplication requestSceneSessionDestruction:session options:nil errorHandler:nil];
 }
 - (void)scene:(UIScene *)scene openURLContexts:(NSSet<UIOpenURLContext *> *)contexts
 {
     NSArray *snapshot = contexts.allObjects;
-    deliver(8, (__bridge void *)scene, (__bridge void *)snapshot);
+    deliver(VTOpenURLs, (__bridge void *)scene, (__bridge void *)snapshot);
 }
-- (void)sceneDidBecomeActive:(UIScene *)scene { deliver(3, (__bridge void *)scene, NULL); }
-- (void)sceneWillResignActive:(UIScene *)scene { deliver(4, (__bridge void *)scene, NULL); }
-- (void)sceneWillEnterForeground:(UIScene *)scene { deliver(5, (__bridge void *)scene, NULL); }
-- (void)sceneDidEnterBackground:(UIScene *)scene { deliver(6, (__bridge void *)scene, NULL); }
+- (void)scene:(UIScene *)scene willContinueUserActivityWithType:(NSString *)activityType
+{
+    deliver(VTWillContinue, (__bridge void *)scene, (void *)activityType.UTF8String);
+}
+- (void)scene:(UIScene *)scene continueUserActivity:(NSUserActivity *)activity
+{
+    deliver(VTContinue, (__bridge void *)scene, (__bridge void *)activity);
+}
+- (void)scene:(UIScene *)scene didFailToContinueUserActivityWithType:(NSString *)activityType error:(NSError *)error
+{
+    NSArray *pair = @[activityType, error];
+    deliver(VTFailedContinue, (__bridge void *)scene, (__bridge void *)pair);
+}
+- (void)scene:(UIScene *)scene didUpdateUserActivity:(NSUserActivity *)activity
+{
+    deliver(VTUpdatedActivity, (__bridge void *)scene, (__bridge void *)activity);
+}
+- (NSUserActivity *)stateRestorationActivityForScene:(UIScene *)scene
+{
+    void *retained = NULL;
+    deliver(VTSaveState, (__bridge void *)scene, &retained);
+    return CFBridgingRelease(retained);
+}
+- (void)scene:(UIScene *)scene restoreInteractionStateWithUserActivity:(NSUserActivity *)activity
+{
+    deliver(VTRestoreState, (__bridge void *)scene, (__bridge void *)activity);
+}
+- (void)sceneDidBecomeActive:(UIScene *)scene { deliver(VTActive, (__bridge void *)scene, NULL); }
+- (void)sceneWillResignActive:(UIScene *)scene { deliver(VTResign, (__bridge void *)scene, NULL); }
+- (void)sceneWillEnterForeground:(UIScene *)scene { deliver(VTForeground, (__bridge void *)scene, NULL); }
+- (void)sceneDidEnterBackground:(UIScene *)scene { deliver(VTBackground, (__bridge void *)scene, NULL); }
 - (void)sceneDidDisconnect:(UIScene *)scene
 {
-    deliver(7, (__bridge void *)scene, NULL);
+    deliver(VTDisconnect, (__bridge void *)scene, NULL);
     self.window = nil;
 }
 @end

@@ -5,6 +5,12 @@ namespace UIKit;
 
 public abstract class UIApplicationDelegate
 {
+    public virtual bool WillFinishLaunching(UIApplication application) => true;
+    public virtual void DidReceiveMemoryWarning(UIApplication application) { }
+    public virtual void ProtectedDataDidBecomeAvailable(UIApplication application) { }
+    public virtual void ProtectedDataWillBecomeUnavailable(UIApplication application) { }
+    public virtual void SignificantTimeChange(UIApplication application) { }
+    public virtual void DidDiscardSceneSessions(UIApplication application, UISceneSession[] sessions) { }
     public virtual bool FinishedLaunching(UIApplication application) => true;
     public abstract UIWindowSceneDelegate CreateSceneDelegate(UIWindowScene scene);
     public virtual void WillTerminate() { }
@@ -15,6 +21,12 @@ public abstract class UIWindowSceneDelegate
     public virtual void WillConnect(UIWindowScene scene) { }
     public virtual void WillConnect(UIWindowScene scene, UISceneConnectionOptions options) => WillConnect(scene);
     public virtual void OpenURLContexts(UIWindowScene scene, UIOpenURLContext[] contexts) { }
+    public virtual void WillContinueUserActivity(UIWindowScene scene, string activityType) { }
+    public virtual void ContinueUserActivity(UIWindowScene scene, NSUserActivity activity) { }
+    public virtual void DidFailToContinueUserActivity(UIWindowScene scene, string activityType, NSError error) { }
+    public virtual void DidUpdateUserActivity(UIWindowScene scene, NSUserActivity activity) { }
+    public virtual NSUserActivity? StateRestorationActivity(UIWindowScene scene) => null;
+    public virtual void RestoreInteractionState(UIWindowScene scene, NSUserActivity? activity) { }
     public virtual void DidBecomeActive(UIWindowScene scene) { }
     public virtual void WillResignActive(UIWindowScene scene) { }
     public virtual void WillEnterForeground(UIWindowScene scene) { }
@@ -43,7 +55,13 @@ public partial class UIWindow
 
 public partial class UIApplication
 {
-    private enum Transition { Launch, Terminate, Connect, Active, Resign, Foreground, Background, Disconnect, OpenURLs }
+    // Shared with the VisionTransition constants in the UIKit host.
+    private enum Transition
+    {
+        Launch, Terminate, Connect, Active, Resign, Foreground, Background, Disconnect, OpenURLs,
+        WillContinue, Continue, FailedContinue, UpdatedActivity, SaveState, RestoreState,
+        WillLaunch, MemoryWarning, ProtectedAvailable, ProtectedUnavailable, TimeChange, DiscardSessions
+    }
     private static readonly Dictionary<nint, (UIWindowScene Scene, UIWindowSceneDelegate Delegate)> Scenes = new();
     private static UIApplicationDelegate? application;
 
@@ -88,14 +106,31 @@ public partial class UIApplication
 
     [DllImport("__Internal")] private static extern unsafe int NAApplicationMain(delegate* unmanaged<Transition, nint, nint, int> deliver);
     [DllImport("__Internal")] private static extern nint NARetain(nint obj);
+    [DllImport("__Internal", EntryPoint = "NARetain")] private static extern nint RetainActivity(ObjCHandle obj);
 
     [UnmanagedCallersOnly]
     private static int Receive(Transition change, nint pointer, nint context)
     {
         try
         {
-            if (change == Transition.Launch)
-                return application!.FinishedLaunching(new UIApplication(NARetain(pointer))) ? 1 : 0;
+            if (change is Transition.Launch or >= Transition.WillLaunch and <= Transition.DiscardSessions)
+            {
+                var app = new UIApplication(NARetain(pointer));
+                switch (change)
+                {
+                    case Transition.WillLaunch: return application!.WillFinishLaunching(app) ? 1 : 0;
+                    case Transition.Launch: return application!.FinishedLaunching(app) ? 1 : 0;
+                    case Transition.MemoryWarning: application!.DidReceiveMemoryWarning(app); break;
+                    case Transition.ProtectedAvailable: application!.ProtectedDataDidBecomeAvailable(app); break;
+                    case Transition.ProtectedUnavailable: application!.ProtectedDataWillBecomeUnavailable(app); break;
+                    case Transition.TimeChange: application!.SignificantTimeChange(app); break;
+                    case Transition.DiscardSessions:
+                        var sessions = ReadArray(NARetain(context), static (a, i) => new UISceneSession(NAArrayRetain(a, i)));
+                        application!.DidDiscardSceneSessions(app, sessions ?? []);
+                        break;
+                }
+                return 1;
+            }
             if (change == Transition.Terminate)
             {
                 application!.WillTerminate();
@@ -121,6 +156,27 @@ public partial class UIApplication
                     var urls = ReadArray(NARetain(context), static (a, i) => new UIOpenURLContext(NAArrayRetain(a, i)));
                     callbacks.OpenURLContexts(window, urls ?? []);
                     break;
+                case Transition.WillContinue:
+                    callbacks.WillContinueUserActivity(window, Marshal.PtrToStringUTF8(context)!);
+                    break;
+                case Transition.Continue:
+                    callbacks.ContinueUserActivity(window, new NSUserActivity(NARetain(context)));
+                    break;
+                case Transition.FailedContinue:
+                    using (var pair = new ObjCHandle(NARetain(context)))
+                        callbacks.DidFailToContinueUserActivity(window, ReadArrayString(pair, 0), new NSError(NAArrayRetain(pair, 1)));
+                    break;
+                case Transition.UpdatedActivity:
+                    callbacks.DidUpdateUserActivity(window, new NSUserActivity(NARetain(context)));
+                    break;
+                case Transition.SaveState:
+                    var activity = callbacks.StateRestorationActivity(window);
+                    if (activity != null) Marshal.WriteIntPtr(context, RetainActivity(activity.NativeHandle));
+                    break;
+                case Transition.RestoreState:
+                    // UIKit on a fresh simulator may deliver this callback with no saved activity.
+                    callbacks.RestoreInteractionState(window, context == 0 ? null : new NSUserActivity(NARetain(context)));
+                    break;
                 case Transition.Disconnect:
                     Scenes.Remove(pointer);
                     try { callbacks.DidDisconnect(window); }
@@ -135,7 +191,7 @@ public partial class UIApplication
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine(ex);
+            Console.Error.WriteLine($"UIKit {change} (has sender {pointer != 0}, has context {context != 0}): {ex}");
             return 0;
         }
     }

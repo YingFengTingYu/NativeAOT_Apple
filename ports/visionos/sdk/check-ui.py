@@ -34,9 +34,10 @@ def check(root, device, folder, use_run):
         raise ValueError('Test code leaked into the project template')
     shutil.copy2(ROOT / 'ports/visionos/Sample/Checks.cs', folder / 'SceneProbe')
     shutil.copy2(ROOT / 'ports/visionos/Sample/ProbeView.swift', folder / 'SceneProbe')
+    shutil.copy2(ROOT / 'ports/visionos/Sample/ActivityProbe.m', folder / 'SceneProbe')
     project = folder / 'SceneProbe/SceneProbe.csproj'
     project.write_text(project.read_text().replace('</Project>',
-        '<ItemGroup><VisionOSSwiftSource Include="ProbeView.swift" /></ItemGroup></Project>'))
+        '<ItemGroup><VisionOSSwiftSource Include="ProbeView.swift" /><VisionOSNativeSource Include="ActivityProbe.m" /></ItemGroup></Project>'))
     output = folder / 'published'
     identifier = 'org.nativeaot.test.' + uuid.uuid4().hex
     scheme = 'visionprobe' + uuid.uuid4().hex
@@ -63,7 +64,7 @@ def check(root, device, folder, use_run):
                 deadline = time.monotonic() + (240 if use_run else 45)
                 while time.monotonic() < deadline:
                     output = log.read_text(errors='replace')
-                    if ('RealityKit hierarchy and System.Numerics PASS' in output and
+                    if ('UIKit activities PASS' in output and 'RealityKit hierarchy and System.Numerics PASS' in output and
                             'Swift frameworks PASS' in output and 'ARKit authorization query PASS' in output and
                             'WebKit local HTML PASS' in output and 'UIKit host PASS ' + identifier in output and
                             'UIKit open PASS' in output and

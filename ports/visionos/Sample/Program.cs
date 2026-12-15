@@ -6,7 +6,7 @@ using VisionOS;
 
 return UIApplication.Main(new App());
 
-sealed class App : UIApplicationDelegate
+sealed partial class App : UIApplicationDelegate
 {
     public override UIWindowSceneDelegate CreateSceneDelegate(UIWindowScene scene) => new Window();
 }
