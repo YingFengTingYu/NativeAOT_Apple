@@ -19,7 +19,8 @@ from publish import run, verify
 def probe(device, identifier, folder, mode):
     options = ['--' + mode] if mode else []
     if mode in ('layer', 'layer-value', 'compositor', 'compositor-value'):
-        markers = [f'SwiftUI layer running and invalidation PASS compositor={mode.startswith("compositor")} value={mode.endswith("-value")}']
+        markers = ['SwiftUI compositor GPU completion PASS',
+                   f'SwiftUI layer running and invalidation PASS compositor={mode.startswith("compositor")} value={mode.endswith("-value")}']
     elif mode in ('values', 'defaults', 'body'):
         markers = ['SwiftUI scene constructors and release PASS', 'SwiftUI scene value mutation PASS', f'SwiftUI immersive value PASS defaults={mode == "defaults"}']
         markers.append('SwiftUI scene equality ordering and hashing PASS')

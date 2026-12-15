@@ -1,0 +1,111 @@
+namespace SwiftBindings.CompositorServices
+{
+    public readonly record struct LayerFrame(ulong Index, double PresentationTimeSeconds);
+    public delegate void LayerRenderHandler(scoped LayerDrawable drawable);
+
+    /// <summary>Valid only inside the encoder callback. Finish all encoders before returning.
+    /// The SDK owns presentation and command buffer submission.</summary>
+    public readonly ref struct LayerDrawable
+    {
+        private readonly nint pointer;
+        private nint Handle => pointer != 0 ? pointer : throw new InvalidOperationException("No active drawable.");
+        public LayerFrame Frame { get; }
+        internal LayerDrawable(nint raw, LayerFrame frame) { pointer = raw; Frame = frame; }
+
+        [DllImport("__Internal", EntryPoint = "@vsblayercount@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Count(nint raw, byte kind);
+
+        [DllImport("__Internal", EntryPoint = "@vsblayertarget@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Target(nint raw, nint index, byte kind);
+
+        [DllImport("__Internal", EntryPoint = "@vsblayerclear@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte EncodeClear(nint raw, double r, double g, double b, double a, double depth);
+
+        public nint ViewCount => Count(Handle, 0);
+        public nint TextureCount => Count(Handle, 1);
+        /// <summary>Borrowed id&lt;MTLCommandBuffer&gt;. Do not retain, enqueue or commit it.</summary>
+        public nint NativeCommandBuffer => Target(Handle, 0, 0);
+        /// <summary>Borrowed id&lt;MTLTexture&gt; for this drawable.</summary>
+        public nint GetColorTexture(nint index) => Texture(index, 1);
+        /// <summary>Borrowed depth texture for this drawable.</summary>
+        public nint GetDepthTexture(nint index) => Texture(index, 2);
+
+        private nint Texture(nint index, byte kind)
+        {
+            nint texture = Target(Handle, index, kind);
+            return texture != 0 ? texture : throw new ArgumentOutOfRangeException(nameof(index));
+        }
+
+        /// <summary>Encode a Metal clear pass for each texture, including all array slices.</summary>
+        public void Clear(double red, double green, double blue, double alpha = 1, double depth = 0)
+        {
+            if (!double.IsFinite(red)) throw new ArgumentOutOfRangeException(nameof(red));
+            if (!double.IsFinite(green)) throw new ArgumentOutOfRangeException(nameof(green));
+            if (!double.IsFinite(blue)) throw new ArgumentOutOfRangeException(nameof(blue));
+            if (!(alpha >= 0 && alpha <= 1)) throw new ArgumentOutOfRangeException(nameof(alpha));
+            if (!(depth >= 0 && depth <= 1)) throw new ArgumentOutOfRangeException(nameof(depth));
+            if (EncodeClear(Handle, red, green, blue, alpha, depth) == 0)
+                throw new InvalidOperationException("Unable to encode the layer clear pass.");
+        }
+    }
+
+    public sealed partial class LayerRenderer
+    {
+        private sealed class Submission(LayerRenderHandler encode, Action<LayerFrame>? update)
+        {
+            internal System.Runtime.ExceptionServices.ExceptionDispatchInfo? Error;
+
+            internal void Invoke(LayerFrame frame, nint drawable)
+            {
+                if (drawable == 0) update?.Invoke(frame);
+                else encode(new LayerDrawable(drawable, frame));
+            }
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsblayerframe@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe byte Submit(SwiftHandle layer, byte wait, nint context,
+            delegate* unmanaged<nint, ulong, double, nint, byte> invoke);
+
+        [UnmanagedCallersOnly]
+        private static byte OnFrame(nint context, ulong index, double time, nint drawable)
+        {
+            var submission = (Submission)GCHandle.FromIntPtr(context).Target!;
+            try { submission.Invoke(new LayerFrame(index, time), drawable); return 1; }
+            catch (Exception error)
+            {
+                submission.Error = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
+                return 0;
+            }
+        }
+
+        /// <summary>Submit one frame on a render thread. Returns false for paused, invalidated
+        /// or cancelled frames. Copies of this renderer share the same submission lock.</summary>
+        public unsafe bool TryRenderFrame(LayerRenderHandler encode, Action<LayerFrame>? update = null,
+                                          bool waitForCompletion = false)
+        {
+            ArgumentNullException.ThrowIfNull(encode);
+            if (global::UIKit.MainThread.IsMainThread)
+                throw new InvalidOperationException("Render frames off the main thread.");
+            var submission = new Submission(encode, update);
+            var token = GCHandle.Alloc(submission);
+            try
+            {
+                byte result = Submit(handle, waitForCompletion ? (byte)1 : (byte)0, GCHandle.ToIntPtr(token), &OnFrame);
+                submission.Error?.Throw();
+                return result switch
+                {
+                    0 => false,
+                    1 => true,
+                    2 => throw new InvalidOperationException("A frame submission is already active."),
+                    3 => throw new InvalidOperationException("Unable to allocate a Metal queue or command buffer."),
+                    _ => throw new InvalidOperationException("The submitted Metal command buffer failed.")
+                };
+            }
+            finally { token.Free(); }
+        }
+    }
+}

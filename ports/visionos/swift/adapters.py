@@ -29,8 +29,9 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
     if scene_settings:
         if name != 'SwiftUI':
             raise ValueError('Only SwiftUI has supported scene factories')
-        source += '\n' + (HERE / 'Scenes.swift').read_text()
-        managed += '\n' + (HERE / 'Scenes.cs.in').read_text()
+        for adapter in ('Scenes', 'LayerFrames'):
+            source += '\n' + (HERE / (adapter + '.swift')).read_text()
+            managed += '\n' + (HERE / (adapter + '.cs.in')).read_text()
     for selector, method in mapping.items():
         selector, _, signature = selector.partition('|')
         matches = [r for r in by_name.get(selector, []) if signature in r['declaration']]

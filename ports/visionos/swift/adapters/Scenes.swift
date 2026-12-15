@@ -247,14 +247,15 @@ import CompositorServices
 // A scene can outlive its C# owner. SwiftUI retains the renderer closure and
 // the scene binding until it no longer needs the layer.
 private struct VSBLayerContext {
-    let renderer: CompositorServices.LayerRenderer
+    let session: VSBLayerSession
+    var renderer: CompositorServices.LayerRenderer { session.renderer }
     let binding: VSBSceneBinding?
 }
 
 extension VSBSceneFactory {
     @MainActor func layer(_ binding: VSBSceneBinding?) -> CompositorLayer {
         func start(_ renderer: CompositorServices.LayerRenderer) {
-            let layer = VSBLayerContext(renderer: renderer, binding: binding)
+            let layer = VSBLayerContext(session: VSBLayerSession(renderer), binding: binding)
             _ = invoke(context, 3, vsbRetain(layer))
         }
         if #available(visionOS 2.0, *) {
@@ -271,7 +272,7 @@ extension VSBSceneFactory {
 
 public func vsblayercopy(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
     // Renderer copies do not keep SwiftUI's scene binding alive.
-    vsbRetain(VSBLayerContext(renderer: vsbBorrow(raw, VSBLayerContext.self).value.renderer, binding: nil))
+    vsbRetain(VSBLayerContext(session: vsbBorrow(raw, VSBLayerContext.self).value.session, binding: nil))
 }
 
 public func vsblayernative(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {

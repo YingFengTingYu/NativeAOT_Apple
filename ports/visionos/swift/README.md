@@ -155,6 +155,10 @@ return VisionApplication.Main(app);
 
 `VisionApp` 将场景主体传给 SwiftUI App 的无参数初始化器。构造时会复制主体。读取 `app.Body` 可获取独立场景值，用于另一次组合。只启动最终的应用对象。使用这些入口时 SwiftUI 负责场景生命周期，应用代码不需要定义 Swift 文件。
 
+`LayerRenderer.TryRenderFrame` 在工作线程按系统预测的时序执行一次更新和提交。`update` 收到帧索引和预测呈现时间。`encode` 可能对同一帧的多个 drawable 依次调用。可直接调用 `LayerDrawable.Clear`，或把借用的命令缓冲区、颜色和深度纹理传给原生编码代码。回调返回前必须结束自建的编码器，不能自行提交命令缓冲区或持有裸指针。渲染器副本共享队列，重入会抛出异常。系统取消帧时方法返回 false。需要等待 GPU 实际执行完成时设置 `waitForCompletion: true`。
+
+回调抛出异常时，桥接层丢弃未完成的编码，在获取到的每个 drawable 上呈现透明帧，结束提交后重新抛出原异常。测试分别在更新和编码阶段注入错误，并检查后续四次实际提交的 GPU 完成状态。当前 API 不自动设置设备锚点或投影矩阵。
+
 ### 验证重载
 
 运行 `python3 ports/visionos/swift/coverage.py` 时，每个目标都会用当前 Xcode 的 swiftc 从实际桥接源码生成优化前的 Swift 中间表示（SIL）。对于 WindowGroup、ImmersiveSpace 和 Text 构造器，检查器要求静态库导出对应包装函数，并在该函数的 SIL 中查到与公开符号 ID 一致的初始化调用。这样即使优化阶段内联了构造器，也能发现同名重载选择错误。结果在每个目标的 `coverage.json` 中，路径为 `boundDeclarations[符号 ID].constructorCall`。

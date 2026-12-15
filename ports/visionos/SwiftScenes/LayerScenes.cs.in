@@ -66,8 +66,63 @@ static class LayerScenes
             layer.State is not (LayerRendererState.Paused or LayerRendererState.Running))
             throw new Exception("Unexpected layer renderer");
         if (retained != null) throw new Exception("Duplicate layer callback");
+        try { layer.TryRenderFrame(_ => { }); throw new Exception("Render on main thread accepted"); }
+        catch (InvalidOperationException) { }
         borrowed = layer;
         System.Threading.Volatile.Write(ref retained, layer.Copy());
+    }
+
+    static void Draw(LayerRenderer renderer)
+    {
+        if (MainThread.IsMainThread) throw new Exception("Main thread render");
+        using var copy = renderer.Copy();
+        var fault = new InvalidOperationException("Expected probe callback failure");
+        bool rejected = false, updateFailed = false, drawFailed = false;
+        int frames = 0, targets = 0, recovered = 0;
+        ulong? last = null;
+        LayerFrame current = default;
+        for (int i = 0; i < 90 && frames < 4; ++i)
+        {
+            try
+            {
+                bool submitted = renderer.TryRenderFrame(drawable =>
+                {
+                    if (!drawFailed) { drawFailed = true; throw fault; }
+                    if (current != drawable.Frame || drawable.ViewCount <= 0 || drawable.TextureCount <= 0 ||
+                        drawable.NativeCommandBuffer == 0)
+                        throw new Exception("Invalid layer submission");
+                    if (!rejected)
+                    {
+                        try { copy.TryRenderFrame(_ => { }); throw new Exception("Allowed recursive submission"); }
+                        catch (InvalidOperationException) { rejected = true; }
+                    }
+                    for (int j = 0; j < drawable.TextureCount; ++j)
+                        if (drawable.GetColorTexture(j) == 0 || drawable.GetDepthTexture(j) == 0)
+                            throw new Exception("No layer attachment");
+                    try { _ = drawable.GetColorTexture(-1); throw new Exception("Negative texture index accepted"); }
+                    catch (ArgumentOutOfRangeException) { }
+                    try { _ = drawable.GetDepthTexture(drawable.TextureCount); throw new Exception("Unexpected depth texture"); }
+                    catch (ArgumentOutOfRangeException) { }
+                    try { drawable.Clear(0, 0, 0, depth: double.NaN); throw new Exception("Invalid clear depth accepted"); }
+                    catch (ArgumentOutOfRangeException) { }
+                    drawable.Clear(0.02, 0.18, 0.30, depth: 0.5);
+                    targets++;
+                }, update: frame =>
+                {
+                    if (!updateFailed) { updateFailed = true; throw fault; }
+                    if (frame.Index <= last || !double.IsFinite(frame.PresentationTimeSeconds))
+                        throw new Exception("Invalid frame index or prediction");
+                    current = frame;
+                }, waitForCompletion: true);
+                if (!submitted) { Thread.Sleep(5); continue; }
+                last = current.Index;
+                frames++;
+            }
+            catch (InvalidOperationException error) when (ReferenceEquals(error, fault)) { recovered++; }
+        }
+        if (recovered != 2 || frames != 4 || targets < frames || !rejected || !updateFailed || !drawFailed)
+            throw new Exception($"Frame recovery failed after {frames} frames");
+        Console.WriteLine($"SwiftUI compositor GPU completion PASS frames={frames} drawables={targets}, last={last}");
     }
 
     static async Task Check(bool compositor, bool value)
@@ -109,10 +164,13 @@ static class LayerScenes
             {
                 if (ReadNativeState(pointer) != 2) throw new Exception("Native layer not running");
             });
+            await Task.Run(() => Draw(renderer));
             await VisionApplication.DismissImmersiveSpaceAsync();
             for (int i = 0; i < 80 && renderer.State != LayerRendererState.Invalidated; ++i)
                 await Task.Delay(100);
             if (renderer.State != LayerRendererState.Invalidated) throw new Exception($"Layer still {renderer.State}");
+            if (await Task.Run(() => renderer.TryRenderFrame(_ => { })))
+                throw new Exception("Invalidated layer submitted a frame");
             renderer.Dispose();
             try { _ = renderer.Configuration; throw new Exception("Renderer remained accessible after disposal"); }
             catch (ObjectDisposedException) { }
