@@ -29,8 +29,10 @@ def evaluate(imports, identifiers, rid, *, minimums=None):
     return result
 
 
-def emit(inventories, classes, known, imports, managed):
-    used = set()
+def emit(inventories, classes, known, imports, managed, *, swift_enums=()):
+    # Swift-only adapters may reference UIKit enums absent from the selected
+    # Objective-C signatures. Still derive the raw values on both targets.
+    used = set(swift_enums)
     for rows in inventories.values():
         for row in rows:
             if row['status'] == 'available' and row['name'].partition('.')[0] in classes:
@@ -73,6 +75,9 @@ def emit(inventories, classes, known, imports, managed):
             managed.append(f'    {member} = {number},')
         managed.append('} }')
         known[name] = name
+    missing = set(swift_enums) - known.keys()
+    if missing:
+        raise ValueError(f'Missing required Swift adapter enums: {sorted(missing)}')
     for name in strings:
         known[name] = 'string'
     print(f'Read {len(identifiers)} constants from both Apple SDKs and resolved {len(strings)} string aliases')

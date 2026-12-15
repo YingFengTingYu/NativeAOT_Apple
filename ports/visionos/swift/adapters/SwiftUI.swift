@@ -247,6 +247,26 @@ private typealias VSBHost = SwiftUI.UIHostingController<SwiftUI.AnyView>
     return Unmanaged.passRetained(host).toOpaque()
 }
 
+@MainActor public func vsbhostchildforstatusbarhidden(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    vsbHost(raw).childForStatusBarHidden.map { Unmanaged.passRetained($0).toOpaque() }
+}
+
+@MainActor public func vsbhostchildforstatusbarstyle(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    vsbHost(raw).childForStatusBarStyle.map { Unmanaged.passRetained($0).toOpaque() }
+}
+
+@MainActor public func vsbhostpreferredstatusbarstyle(_ raw: UnsafeMutableRawPointer) -> Int {
+    vsbHost(raw).preferredStatusBarStyle.rawValue
+}
+
+@MainActor public func vsbhostpreferredstatusbarupdateanimation(_ raw: UnsafeMutableRawPointer) -> Int {
+    vsbHost(raw).preferredStatusBarUpdateAnimation.rawValue
+}
+
+@MainActor public func vsbhostprefersstatusbarhidden(_ raw: UnsafeMutableRawPointer) -> UInt8 {
+    vsbHost(raw).prefersStatusBarHidden ? 1 : 0
+}
+
 @MainActor public func vsbhostgetview(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
     vsbRetain(vsbHost(raw).rootView)
 }

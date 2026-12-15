@@ -250,7 +250,7 @@ def generate():
                'using CoreGraphics;', *(f'using {module};' for module in MODULES)]
     report = {}
     inventories = {module: extract(module, OUTPUT)['symbols'] for module in MODULES}
-    enums.emit(inventories, CLASSES.union(DELEGATES), VALUES, native, managed)
+    enums.emit(inventories, CLASSES.union(DELEGATES), VALUES, native, managed, swift_enums=TYPES['swiftEnums'])
     parents = {}
     for module, rows in inventories.items():
         for row in rows:
