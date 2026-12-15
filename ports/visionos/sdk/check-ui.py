@@ -16,14 +16,19 @@ from config import ROOT
 
 
 def check(root, device, folder):
-    env = {**os.environ, 'DOTNETSDK_WORKLOAD_MANIFEST_ROOTS': str(root / 'manifests'),
-           'DOTNETSDK_WORKLOAD_PACK_ROOTS': str(root)}
+    env = dict(os.environ)
+    installed = (root / '.nativeaot-visionos-cli').is_file()
+    if not installed:
+        env.update(DOTNETSDK_WORKLOAD_MANIFEST_ROOTS=str(root / 'manifests'),
+                   DOTNETSDK_WORKLOAD_PACK_ROOTS=str(root))
 
     def run(*command, timeout=120, **kwargs):
         subprocess.run(command, cwd=folder, env=env, timeout=timeout, check=True, **kwargs)
 
-    hive = ['--debug:custom-hive', folder / 'hive']
-    run('dotnet', 'new', 'install', root / 'templates', *hive)
+    hive = []
+    if not installed:
+        hive = ['--debug:custom-hive', folder / 'hive']
+        run('dotnet', 'new', 'install', root / 'templates', *hive)
     run('dotnet', 'new', 'visionos', '-n', 'SceneProbe', *hive)
     if (folder / 'SceneProbe/Checks.cs').exists() or '--check' in (folder / 'SceneProbe/Program.cs').read_text():
         raise ValueError('Test code leaked into the project template')

@@ -115,8 +115,9 @@ if __name__ == '__main__':
     if 'UIWindow.screen' in bound.values() or 'UILabel.text' not in bound.values():
         sys.exit('Unexpected UIKit availability')
     print(f'Checked {len(bound)} generated members')
-    os.environ['DOTNETSDK_WORKLOAD_MANIFEST_ROOTS'] = str(root / 'manifests')
-    os.environ['DOTNETSDK_WORKLOAD_PACK_ROOTS'] = str(root)
+    if not (root / '.nativeaot-visionos-cli').is_file():
+        os.environ['DOTNETSDK_WORKLOAD_MANIFEST_ROOTS'] = str(root / 'manifests')
+        os.environ['DOTNETSDK_WORKLOAD_PACK_ROOTS'] = str(root)
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp))
         if args.publish:
