@@ -47,6 +47,17 @@ sealed partial class Window
                     if (preferences.MinimumSize.Width != 600 ||
                         preferences.ResizingRestrictions != UIWindowSceneResizingRestrictions.Freeform)
                         throw new Exception("Invalid geometry preferences");
+                    using var unique = NSUUID.UUID();
+                    using var urlRoot = NSURL.URLWithString("https://example.invalid/");
+                    using var page = urlRoot?.URLByAppendingPathComponent("sample");
+                    if (!Guid.TryParse(unique?.UUIDString, out _) || page?.Path != "/sample")
+                        throw new Exception("Foundation factory or path method failed");
+                    using var parent = new UIView { Frame = new CGRect(0, 0, 200, 200) };
+                    using var child = new UIView { Frame = new CGRect(12, 18, 50, 60) };
+                    parent.AddSubview(child);
+                    var converted = child.ConvertRectToView(child.Bounds, parent);
+                    if (converted != child.Frame || child.ConvertRectFromView(converted, parent) != child.Bounds)
+                        throw new Exception("Selector labels or geometry marshaling failed");
                     int count = 0;
                     using (slider.AddAction(UIControlEvents.ValueChanged, () => count++))
                     {

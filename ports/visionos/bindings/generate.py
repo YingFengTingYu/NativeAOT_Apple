@@ -117,24 +117,46 @@ def property_binding(row, native, managed, inherited):
     return True
 
 
-def method_binding(row, native, managed):
+def method_binding(row, native, managed, instance_selectors):
     owner, selector = row['name'].split('.')
-    if selector not in TYPES['methods'].get(owner, []):
-        return False
     method = row['declaration']
-    result = re.match(r'[+-] \(([^)]+)\)', method)[1]
+    # Lifecycle and ARC method families need their own ownership model. Skip variadic,
+    # block, pointer and other signatures until an explicit marshaller exists.
+    if (re.match(r'^(init|alloc|new|copy|mutableCopy)(?:$|[^a-z])', selector)
+            or selector in ('dealloc', 'retain', 'release', 'autorelease', 'retainCount')
+            or '...' in method or not re.fullmatch(r'\w+(?::(?:\w+:)*)?', selector)):
+        return False
+    match = re.match(r'[+-] \(([^)]+)\)', method)
+    if not match:
+        return False
+    result = match[1]
     if result == 'instancetype':
         result = owner + ' *'
     params = re.findall(r'(\w+):\(([^)]+)\) (\w+)', method)
-    if len(params) != selector.count(':') or not binding_type(result):
-        raise ValueError('Unsupported return type or parameters: ' + method)
-    args = [(ty, '@' + name) for key, ty, name in params]
+    if (len(params) != selector.count(':') or not binding_type(result)
+            or any(binding_type(ty) in (None, 'void') for _, ty, _ in params)):
+        return False
+    args, used = [], {'address'}
+    for key, ty, name in params:
+        candidate = name
+        while candidate in used:
+            candidate += str(len(args))
+        used.add(candidate)
+        args.append((ty, '@' + candidate))
     parts = [key + ':{' + str(i) + '}' for i, (key, _, _) in enumerate(params)]
     static = method.startswith('+')
     expression = '[' + (owner if static else 'obj') + ' ' + (' '.join(parts) or selector) + ']'
-    body = bridge(owner, 'call_' + selector.replace(':', '_'), static, expression, result, args, native, managed)
+    prefix = 'class_' if static else 'call_'
+    body = bridge(owner, prefix + selector.replace(':', '_'), static, expression, result, args, native, managed)
     signature = ', '.join(public_type(ty) + ' ' + n for ty, n in args)
-    name = pascal(selector.split(':')[0])
+    # Keep the original convenience names. New bindings use every label to distinguish
+    # e.g. convertPoint:fromView: and convertPoint:toView: despite identical .NET types.
+    if selector in TYPES['methods'].get(owner, []):
+        name = pascal(selector.split(':')[0])
+    else:
+        name = ''.join(pascal(label) for label in selector.split(':'))
+    if static and row['name'] in instance_selectors:
+        name = 'Class' + name
     managed.append(f'    public {"static " if static else ""}{public_type(result)} {name}({signature}) {{ {body} }}')
     return True
 
@@ -155,6 +177,7 @@ def generate():
                 elif row['name'].count('.') == 1:
                     by_owner[row['name'].split('.')[0]].append(row)
         managed.append('namespace ' + module + ' {')
+        instance_selectors = {row['name'] for row in rows if row['kind'] == 'method' and row['status'] == 'available'}
         property_names = {row['name'] for row in rows if row['kind'] == 'property' and row['status'] == 'available'}
         for owner, parent in TYPES[module].items():
             if owner not in classes:
@@ -173,7 +196,7 @@ def generate():
                         base = CLASSES[base]
                     included = property_binding(row, native, managed, base in CLASSES)
                 elif row['kind'] in ('method', 'type.method'):
-                    included = method_binding(row, native, managed)
+                    included = method_binding(row, native, managed, instance_selectors)
                 else:
                     continue
                 if included:
