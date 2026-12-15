@@ -55,6 +55,10 @@ sealed partial class Window
         using var sphere = SwiftBindings.RealityKit.MeshResource.GenerateSphere(0.2f);
         using var world = SwiftBindings.ARKit.WorldTrackingProvider.Create();
         using var state = world.State;
+        var pose = Matrix4x4.CreateTranslation(0.25f, -0.5f, -1);
+        using var anchor = SwiftBindings.ARKit.WorldAnchor.CreateOriginFromAnchorTransform(pose);
+        if (anchor.Id == Guid.Empty || anchor.OriginFromAnchorTransform != pose)
+            throw new Exception("ARKit WorldAnchor UUID or transform failed");
         if (string.IsNullOrEmpty(state.Description) || sphere.ExpectedMaterialCount < 1 ||
             Math.Abs(unit.Dot(unit) - 1) > 1e-10)
             throw new Exception("Swift provider state, mesh or vector operation failed");

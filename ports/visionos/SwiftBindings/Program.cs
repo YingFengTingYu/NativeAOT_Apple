@@ -52,6 +52,13 @@ await Task.Run(() =>
     catch (InvalidOperationException error) when (error.Message.Contains("@MainActor")) { }
 });
 
+Task<int> sum;
+using (var first = DelayedMeter.CreateValue(12))
+using (var other = DelayedMeter.CreateValue(30))
+    sum = first.SumAsync(other);
+GC.Collect();
+if (await sum != 42) throw new Exception("Swift receiver or argument was released early");
+
 await Functions.WaitForTurnAsync();
 var pending = Enumerable.Range(0, 64).Select(i => Functions.EchoAsync(name + i, false)).ToArray();
 GC.Collect();

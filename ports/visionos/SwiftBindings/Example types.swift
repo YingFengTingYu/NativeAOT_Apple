@@ -8,3 +8,12 @@ public final class Meter {
     public func matches(_ other: Meter) -> Bool { value == other.value }
     public func copy(if condition: Bool) -> Meter? { condition ? Meter(start: value) : nil }
 }
+
+public final class DelayedMeter: Sendable {
+    public let value: Int32
+    public init(value: Int32) { self.value = value }
+    public func sum(with other: DelayedMeter) async -> Int32 {
+        await Task.yield()
+        return value &+ other.value
+    }
+}

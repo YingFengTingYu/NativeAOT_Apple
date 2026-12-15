@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 SCALARS = {'Int': 'nint', 'UInt': 'nuint', 'Double': 'double', 'Float': 'float',
            'Int8': 'sbyte', 'UInt8': 'byte', 'Int16': 'short', 'UInt16': 'ushort',
            'Int32': 'int', 'UInt32': 'uint', 'Int64': 'long', 'UInt64': 'ulong'}
-SPECIAL = {'Bool': 'bool', 'String': 'string', 'String?': 'string?', 'Void': 'void', '()': 'void'}
+SPECIAL = {'Bool': 'bool', 'String': 'string', 'String?': 'string?', 'UUID': 'global::System.Guid', 'Void': 'void', '()': 'void'}
 KINDS = {'func', 'init', 'property', 'type.property', 'method', 'type.method'}
 
 
@@ -36,14 +36,14 @@ def reason(row, owner, types):
     if not re.fullmatch(r'[A-Za-z]\w*', row['path'][-1].split('(')[0], re.ASCII):
         return 'operator'
     if 'async' in row['declaration'].split() and (
-            row['kind'] not in ('func', 'type.method') or row['result'] not in (*SCALARS, 'Bool', 'String', 'Void', '()')
-            or any(p not in (*SCALARS, 'String', 'Bool') for p in row['parameters'])):
+            row['kind'] not in ('func', 'method', 'type.method') or 'mutating' in row['declaration'].split() or row['result'] not in (*SCALARS, 'Bool', 'String', 'Void', '()')
+            or any(p not in (*SCALARS, 'String', 'Bool', 'UUID') and p not in types for p in row['parameters'])):
         return 'unsupported-async-signature'
     if re.search(r'\b(rethrows|consuming|borrowing|isolated|inout)\b|init[?!]|throws\s*\(|@\w+Actor\b(?<!@MainActor)', row['declaration']):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
-    if any(p not in numerics.TYPES and p not in SCALARS and p not in ('Bool', 'String', 'String?') and p.removesuffix('?') not in types for p in row['parameters']):
+    if any(p not in numerics.TYPES and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') and p.removesuffix('?') not in types for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
     if result not in numerics.TYPES and result not in SCALARS and result not in SPECIAL and result.removesuffix('?') not in types:
@@ -96,6 +96,9 @@ class Emitter:
                 continue
             owner = row['path'][0] if len(row['path']) == 2 else 'Functions'
             owner = projection.get(row['name'], owner)
+            if 'TimeInterval' in row['parameters'] or row['result'] == 'TimeInterval':
+                row = dict(row, parameters=['Double' if t == 'TimeInterval' else t for t in row['parameters']],
+                           result='Double' if row['result'] == 'TimeInterval' else row['result'])
             if row['result'] == 'Self' and owner in owners:
                 row = dict(row, result=owner)
             if row['name'] in types and len(row['path']) == 1:
@@ -184,7 +187,7 @@ class Emitter:
         base = f'{module}.{owner}'
         prefix_swift = module if kind == 'func' else base
         if instance:
-            prefix_swift = f'vsbBorrow(me, {base}.self).value'
+            prefix_swift = 'receiver' if asynchronous else f'vsbBorrow(me, {base}.self).value'
         callee = base if kind == 'init' else prefix_swift + '.`' + swift_name + '`'
         formals = ', '.join(f'{cs_type(p)} arg{i}' for i, p in enumerate(args))
         write = prop and ('get set' in row['declaration'] or
@@ -204,11 +207,22 @@ class Emitter:
                 swift_params.append('_ me: UnsafeMutableRawPointer')
                 pinvoke_params.append('SwiftHandle me')
                 call.append('Handle')
+                if asynchronous:
+                    copies.append(f'let receiver = vsbBorrow(me, {base}.self).value')
             for i, typ in enumerate([result] if setter else args):
                 variable = 'value' if setter else f'arg{i}'
                 sw = f'a{i}'
                 nullable = typ.endswith('?')
-                if typ in ('String', 'String?'):
+                if typ == 'UUID':
+                    steps.append(f'var utf{i} = Encoding.ASCII.GetBytes({variable}.ToString("D"));')
+                    swift_params.append(f'_ {sw}: UnsafeRawPointer')
+                    pinvoke_params.append(f'[In] byte[] {sw}')
+                    call.append(f'utf{i}')
+                    sw = f'UUID(uuidString: vsbString({sw}, 36))!'
+                    if asynchronous:
+                        copies.append(f'let uuid{i} = {sw}')
+                        sw = f'uuid{i}'
+                elif typ in ('String', 'String?'):
                     source = variable + ' ?? string.Empty' if nullable else variable
                     steps.append(f'var utf{i} = Encoding.UTF8.GetBytes({source});')
                     swift_params.extend([f'_ {sw}: UnsafeRawPointer?', f'_ n{i}: Int'])
@@ -247,6 +261,9 @@ class Emitter:
                     else:
                         call.append(variable + '.Handle')
                         sw = f'vsbBorrow({sw}, {module}.{typ}.self).value'
+                    if asynchronous:
+                        copies.append(f'let input{i} = {sw}')
+                        sw = f'input{i}'
                 label = '_' if setter else labels(row)[i]
                 expr.append(sw if label == '_' else identifier(label) + ': ' + sw)
             if not can_import:
@@ -258,7 +275,7 @@ class Emitter:
                 if asynchronous:
                     entry['status'] = 'swift-async'
                     self.async_member(member, symbol, imp, ret, throws, code, copies, swift_params,
-                                      pinvoke_params, formals, call, steps)
+                                      pinvoke_params, formals, call, steps, instance)
                     return
                 if throws:
                     code = 'try ' + code
@@ -268,6 +285,8 @@ class Emitter:
                     call.append('out var data')
                     code = numerics.write(ret, code)
                     native_ret, pinvoke_ret = 'Void', 'void'
+                elif ret == 'UUID':
+                    code = f'vsbCopy(({code}).uuidString)'
                 elif ret == 'String':
                     code = f'vsbCopy({code})'
                 elif ret == 'String?':
@@ -294,7 +313,9 @@ class Emitter:
                 steps.append('return data;')
             elif pinvoke_ret != 'void':
                 value = 'data'
-                if ret == 'String':
+                if ret == 'UUID':
+                    value = 'global::System.Guid.Parse(SwiftHandle.Read(data))'
+                elif ret == 'String':
                     value = 'SwiftHandle.Read(data)'
                 elif ret == 'String?':
                     value = 'data == 0 ? null : SwiftHandle.Read(data)'
@@ -313,9 +334,9 @@ class Emitter:
         self.managed.append('    ' + prefix + body)
 
     def async_member(self, member, symbol, imp, ret, throws, code, copies, swift_params,
-                     pinvoke_params, formals, call, steps):
+                     pinvoke_params, formals, call, steps, instance):
         # Use a Swift entry point to start the task and a C callback for exactly one completion.
-        # Only Sendable scalars and owned Strings enter the task. No managed pointer is captured.
+        # Capture Swift values before returning. No borrowed pointer enters the task.
         void = cs_type(ret) == 'void'
         st, ct = abi_type('UInt8' if void else ret)
         if ret == 'String':
@@ -361,7 +382,7 @@ class Emitter:
         catch (Exception ex) {{ source.TrySetException(ex); }}
     }}
 
-    public static unsafe {task} {member}({formals})
+    public {'' if instance else 'static '}unsafe {task} {member}({formals})
     {{
 {setup}        var source = new {source}(TaskCreationOptions.RunContinuationsAsynchronously);
         var handle = GCHandle.Alloc(source);
