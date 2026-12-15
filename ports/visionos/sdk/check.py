@@ -54,14 +54,28 @@ System.Console.WriteLine(VisionOS.Platform.IsSimulator);
 
 
 def check_publish(folder, device):
-    app = project(folder / 'publisher test', FRAMEWORK + '-visionos',
+    tfm = FRAMEWORK + '-visionos'
+    library = folder / 'PlatformLib'
+    library.mkdir()
+    (library / 'PlatformLib.csproj').write_text(f'''<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>{tfm}</TargetFramework>
+  </PropertyGroup>
+</Project>''')
+    (library / 'Probe.cs').write_text('''public static class Probe
+{
+    public static bool IsSimulator => VisionOS.Platform.IsSimulator;
+}
+''')
+    app = project(folder / 'publisher test', tfm,
                   """using Foundation;
 using var process = NSProcessInfo.ProcessInfo ?? throw new System.Exception("No process info");
 if (string.IsNullOrEmpty(process.OperatingSystemVersionString))
     throw new System.Exception("Foundation string marshaling failed");
-System.Console.WriteLine("Managed app on simulator: " + VisionOS.Platform.IsSimulator);
+System.Console.WriteLine("Managed app on simulator: " + Probe.IsSimulator);
 """)
     app.write_text(app.read_text().replace('</Project>', """  <ItemGroup>
+    <ProjectReference Include="../PlatformLib/PlatformLib.csproj" />
     <BundleResource Include="message.txt" LogicalName="Assets/sub dir/message.txt" />
     <Content Include="data.txt" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
@@ -87,7 +101,7 @@ System.Console.WriteLine("Managed app on simulator: " + VisionOS.Platform.IsSimu
                                              stderr=subprocess.STDOUT, timeout=60, text=True)
             if 'Managed app on simulator: True' not in result:
                 raise RuntimeError(result)
-    print('PASS standalone publish, Mach-O targets, resources, Info.plist and signing')
+    print('PASS project reference, standalone publish, Mach-O targets, resources, Info.plist and signing')
 
 
 if __name__ == '__main__':
