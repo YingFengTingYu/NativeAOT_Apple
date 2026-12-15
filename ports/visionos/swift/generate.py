@@ -48,9 +48,14 @@ def generate(target, output, module, sources, frameworks, bridge):
                 append(emitter, name, rows, spec['adapters'])
         glue = work / 'Bindings.swift'
         glue.write_text('\n'.join(emitter.swift) + '\n')
+        guards = {}
+        if frameworks:
+            from availability import guard_platform
+            guards = guard_platform(target, bridge, glue, emitter)
         objects.append(compile_swift(target, bridge, [glue], work))
         # Discover real linker symbols instead of implementing Swift's mangling rules.
         managed = '\n'.join(emitter.managed) + '\n'
+        managed = re.sub(r'/\*guard:(vsb\w+)\*/ ?', lambda m: guards.get(m[1], ''), managed)
         names = {}
         symbols = exported(objects[-1])
         for key in set(re.findall(r'@(vsb\w+)@', managed)):

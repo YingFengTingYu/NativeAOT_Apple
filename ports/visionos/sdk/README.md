@@ -168,7 +168,7 @@ window.MakeKeyAndVisible();
 
 在主线程调用 `AsAnyView()` 可以把平台视图和应用自定义视图转成可组合的 `AnyView`。布局、阴影、字体、焦点等修饰符会返回独立的 SwiftUI 视图值，可以直接交给 `VisionApplication.Main` 或 `CreateHostingController()`。中间视图用 `using` 及时释放。
 
-`SwiftBindings.Spatial` 提供三维点、向量、旋转和姿态，`SwiftBindings.RealityKit` 提供实体与网格等类型。可通过 `SwiftBindings.ARKit.WorldTrackingProvider.IsSupported` 查询能力。此查询不会请求授权或启动追踪。框架覆盖范围见[平台清单](../swift/platform.json)。
+`SwiftBindings.Spatial` 提供三维点、向量、旋转、姿态、仿射与投影变换、射线和包围盒。Swift 的可失败构造器返回可空对象，例如 `Pose3D.CreateTransform(transform)`。`SwiftBindings.RealityKit` 提供实体与网格等类型。可通过 `SwiftBindings.ARKit.WorldTrackingProvider.IsSupported` 查询能力。此查询不会请求授权或启动追踪。框架覆盖范围见[平台清单](../swift/platform.json)。
 
 ### 添加应用自己的 Swift 代码
 

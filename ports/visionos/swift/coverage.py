@@ -30,6 +30,7 @@ def audit(target, output, spec):
         raise ValueError('Rebuild the Swift platform bindings for this Xcode SDK.')
     managed = imports(report)
     statuses = {s['module'] + ':' + s['id']: s['status'] for s in report['symbols']}
+    requires = {s['module'] + ':' + s['id']: s['requires'] for s in report['symbols'] if 'requires' in s}
     summary, missing, found = {}, {}, {}
     for name, config in spec.items():
         rows = {}
@@ -47,7 +48,7 @@ def audit(target, output, spec):
             if key in managed:
                 if state not in ('available', 'introduced-later'):
                     raise ValueError(f'Unexpected {state} import: {key}')
-                state = 'bound' if state == 'available' else 'bound-later'
+                state = 'bound' if state == 'available' and key not in requires else 'bound-later'
                 found[key] = managed[key]
             elif state in ('available', 'introduced-later'):
                 owner = owners.get(row['path'][0])
@@ -61,7 +62,7 @@ def audit(target, output, spec):
         print(f'{target.rid} {name}: {bound}/{total} Swift members, {available["introduced-later"]} newer unbound')
     regressions(managed, found)
     document = dict(target=target.triple, sdk=target.sdk_version, minimum=target.minimum,
-                    frameworks=summary, bound=found, notGenerated=missing)
+                    frameworks=summary, bound=found, requires=requires, notGenerated=missing)
     (output / 'coverage.json').write_text(json.dumps(document, indent=2, sort_keys=True) + '\n')
     print(f'{target.rid}: {len(found)} bound, {len(missing)} pending')
     return found, missing

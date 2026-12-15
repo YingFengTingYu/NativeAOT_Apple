@@ -73,10 +73,14 @@ def inventory(graph, minimum):
                          declaration=declaration, parameters=parameters, result=result,
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
                          status=availability(symbol, minimum)))
-    owners = {r['path'][0]: r['status'] for r in rows if len(r['path']) == 1}
+    owners = {r['path'][0]: r for r in rows if len(r['path']) == 1}
     for row in rows:
-        if row['status'] == 'available':
-            row['status'] = owners.get(row['path'][0], 'available')
+        parent = owners.get(row['path'][0])
+        if parent and row['status'] in ('available', 'introduced-later'):
+            if parent['status'] != 'available':
+                row['status'] = parent['status']
+            if parent['introduced'] and version(parent['introduced']) > version(row['introduced'] or '0.0'):
+                row['introduced'] = parent['introduced']
     return sorted(rows, key=lambda r: (r['name'], r['id']))
 
 

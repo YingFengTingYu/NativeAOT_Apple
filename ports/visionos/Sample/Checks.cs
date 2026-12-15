@@ -1,4 +1,5 @@
 using SwiftBindings.ARKit;
+using SwiftBindings.Spatial;
 using System.Numerics;
 using CoreGraphics;
 using Foundation;
@@ -92,6 +93,7 @@ sealed partial class Window
         using var entity = SwiftBindings.RealityKit.Entity.Create();
         entity.Name = "实体 🌈";
         CheckHierarchy(entity);
+        CheckSpatial();
         using var match = entity.FindEntity(entity.Name);
         using var text = SwiftBindings.SwiftUI.Text.CreateVerbatim(entity.Name);
         using var bold = text.Bold();
@@ -138,6 +140,32 @@ sealed partial class Window
             v.Length != 13 || Math.Abs(angle.Radians - Math.PI / 2) > 1e-10)
             throw new Exception("Swift framework bindings failed");
         Console.WriteLine($"Swift frameworks PASS worldTracking={SwiftBindings.ARKit.WorldTrackingProvider.IsSupported}");
+    }
+
+    private static void CheckSpatial()
+    {
+        using var point = Point3D.CreateXYZ(1, 2, 3);
+        using var offset = Vector3D.CreateXYZ(6, 3, -5);
+        using var transform = AffineTransform3D.CreateTranslation(offset);
+        using var moved = point.Applying(transform);
+        using var back = moved.Unapplying(transform);
+        using var rigid = Pose3D.CreateTransform(transform);
+        using var invalid = Pose3D.Create(new Matrix4x4());
+        if (moved.X != 7 || moved.Y != 5 || moved.Z != -2 || back.Distance(point) > 1e-9 ||
+            rigid == null || invalid != null)
+            throw new Exception("Spatial translation or failable pose failed");
+
+        using var size = Size3D.CreateWidthHeightDepth(2, 2, 2);
+        using var box = Rect3D.CreateOriginSize(point, size);
+        using var ray = Ray3D.CreateOriginDirection(new Vector3(0, 3, 4), Vector3.UnitX);
+        using var axis = RotationAxis3D.UnitZ;
+        using var angle = Angle2D.CreateDegrees(90);
+        using var rotation = Rotation3D.CreateAngleAxis(angle, axis);
+        using var right = Vector3D.Right;
+        using var up = right.Rotated(rotation);
+        if (!ray.Intersects(box) || Math.Abs(up.Y - 1) > 1e-9)
+            throw new Exception("Spatial ray or axis-angle rotation failed");
+        Console.WriteLine("Spatial geometry PASS");
     }
 
     private static void CheckHierarchy(SwiftBindings.RealityKit.Entity parent)

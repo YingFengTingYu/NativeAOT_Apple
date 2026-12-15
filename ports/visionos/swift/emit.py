@@ -24,6 +24,18 @@ def labels(row):
     return text.rstrip(':').split(':') if text else []
 
 
+def lower_case(row, owner):
+    # The symbol graph omits functionSignature for associated enum values. Only
+    # accept a complete, flat parameter list with simple explicit labels.
+    spelling = row['declaration'].partition('(')
+    if not spelling[1]:
+        return dict(row, kind='type.property', result=owner)
+    params = spelling[2].removesuffix(')').split(', ')
+    if all(re.fullmatch(r'[A-Za-z]\w*: [A-Za-z]\w*', arg) for arg in params):
+        return dict(row, kind='type.method', result=owner, parameters=[p.split(': ')[1] for p in params])
+    return row
+
+
 def reason(row, owner, types):
     if row['status'] != 'available':
         return row['status']
@@ -39,7 +51,7 @@ def reason(row, owner, types):
             row['kind'] not in ('func', 'method', 'type.method') or 'mutating' in row['declaration'].split() or row['result'] not in (*SCALARS, 'Bool', 'String', 'Void', '()')
             or any(p not in (*SCALARS, 'String', 'Bool', 'UUID') and p not in types for p in row['parameters'])):
         return 'unsupported-async-signature'
-    if re.search(r'\b(rethrows|consuming|borrowing|isolated|inout)\b|init[?!]|throws\s*\(|@\w+Actor\b(?<!@MainActor)', row['declaration']):
+    if re.search(r'\b(rethrows|consuming|borrowing|isolated|inout)\b|init!|throws\s*\(|@\w+Actor\b(?<!@MainActor)', row['declaration']):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
@@ -73,13 +85,15 @@ class Emitter:
         self.swift = [(HERE / 'runtime.swift').read_text()]
         self.managed = [(HERE / 'runtime.cs.in').read_text().replace('@BRIDGE@', bridge)]
         self.report = []
+        self.wrappers = {}
 
     def module(self, name, rows, selection=None, protocols=None):
         identifier(name)
         self.swift.append('import ' + name)
         self.managed.append('namespace SwiftBindings.' + name + ' {')
         owners = {r['name']: r for r in rows if r['kind'] in ('class', 'struct', 'enum') and len(r['path']) == 1
-                  and not r['generic'] and r['status'] == 'available'}
+                  and not r['generic'] and (r['status'] == 'available' or
+                  (selection is not None and not r['view'] and r['status'] == 'introduced-later'))}
         types = set(owners) if selection is None else set(selection) & set(owners)
         required = {f'{k}.{member}' for k, members in (selection or {}).items() for member in members}
         # Swift declares members on protocols such as HasHierarchy. Expose the selected
@@ -96,6 +110,8 @@ class Emitter:
                 continue
             owner = row['path'][0] if len(row['path']) == 2 else 'Functions'
             owner = projection.get(row['name'], owner)
+            if row['kind'] == 'enum.case' and owner in types:
+                row = lower_case(row, owner)
             if 'TimeInterval' in row['parameters'] or row['result'] == 'TimeInterval':
                 row = dict(row, parameters=['Double' if t == 'TimeInterval' else t for t in row['parameters']],
                            result='Double' if row['result'] == 'TimeInterval' else row['result'])
@@ -104,12 +120,14 @@ class Emitter:
                 # exactly AnyView, even when the original view came from an app-specific module.
                 row = dict(row, result='AnyView', erase_view=True,
                            parameters=['Double' if t == 'CGFloat' else t for t in row['parameters']])
-            if row['result'] == 'Self' and owner in owners:
-                row = dict(row, result=owner)
+            if row['result'] in ('Self', 'Self?') and owner in owners:
+                row = dict(row, result=row['result'].replace('Self', owner))
             if row['name'] in types and len(row['path']) == 1:
                 self.report.append(dict(module=name, name=row['name'], id=row['id'], status='type',
                                         managed=f'SwiftBindings.{name}.{row["name"]}'))
                 continue
+            if selection is not None and row['status'] == 'introduced-later' and row['introduced']:
+                row = dict(row, status='available', requires=row['introduced'])
             skip = reason(row, owners.get(owner), types)
             entry = dict(module=name, name=row['name'], id=row['id'], status=skip)
             self.report.append(entry)
@@ -119,6 +137,8 @@ class Emitter:
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
             member = pascal(api)
+            if owner == 'RotationAxis3D' and row['kind'] == 'type.property' and member in ('X', 'Y', 'Z'):
+                member = 'Unit' + member
             if 'async' in row['declaration'].split():
                 member += 'Async'
             key = (owner, member, tuple(cs_type(t).rstrip('?') for t in row['parameters']))
@@ -194,7 +214,9 @@ class Emitter:
         main = '@MainActor' in context or row.get('erase_view', False)
         asynchronous = 'async' in row['declaration'].split()
         throws = 'throws' in row['declaration'].split()
-        result = owner if kind == 'init' else row['result']
+        result = row['result']
+        if kind == 'init':
+            result = owner + ('?' if 'init?' in row['declaration'] else '')
         prefix = 'public ' + ('' if instance else 'static ') + cs_type(result) + ' ' + member
         swift_name = row['path'][-1].split('(')[0]
         direct = '$s' + row['id'][2:]
@@ -219,6 +241,8 @@ class Emitter:
             native_ret, pinvoke_ret = abi_type(ret)
             swift_params, pinvoke_params, call, expr, steps = [], [], [], [], []
             copies = []
+            if not can_import:
+                steps.append('/*guard:' + symbol + '*/')
             if main and not asynchronous:
                 steps.append('if (!global::UIKit.MainThread.IsMainThread) throw new InvalidOperationException("Swift @MainActor requires the main thread.");')
             if instance:
@@ -285,6 +309,7 @@ class Emitter:
                 label = '_' if setter else labels(row)[i]
                 expr.append(sw if label == '_' else identifier(label) + ': ' + sw)
             if not can_import:
+                self.wrappers[len(self.swift)] = (symbol, entry, row.get('requires'))
                 code = callee
                 if setter:
                     code += ' = ' + expr[0]
