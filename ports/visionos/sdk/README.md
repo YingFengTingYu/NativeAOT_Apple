@@ -4,10 +4,11 @@
 
 ## 已安装时直接创建项目
 
-在新的 bash 或 zsh 会话中运行。项目放在运行时源码树外，避免继承仓库的构建设置。
+以下示例使用标准 CLI 安装模式。在新的 bash 或 zsh 会话中运行。项目放在运行时源码树外，避免继承仓库的构建设置。
 
 ```sh
-source "$HOME/.local/share/NativeAOT_Apple/visionos-sdk/activate.sh"
+source "$HOME/.local/share/NativeAOT_Apple/visionos-cli/activate.sh"
+dotnet workload list
 cd "$HOME/repos"
 dotnet new visionos -n HelloVision
 dotnet publish HelloVision -c Release -r visionossimulator-arm64 -o out/sim
@@ -20,15 +21,50 @@ dotnet publish HelloVision -c Release -r visionos-arm64 -o out/device
 xcrun simctl list devices available
 export VISION_SIM='<Apple Vision Pro 模拟器 UDID>'
 xcrun simctl bootstatus "$VISION_SIM" -b
-xcrun simctl install "$VISION_SIM" out/sim/HelloVision.app
-xcrun simctl launch "$VISION_SIM" org.nativeaot.HelloVision
+dotnet run --project HelloVision -c Release
 ```
+
+`dotnet run` 会打包、安装并启动应用，控制台输出保留在当前终端。只有一个 visionOS 模拟器已启动时，可以省略 `VISION_SIM`。指定的 UDID 必须对应已开机的 visionOS 模拟器。可用 `--` 向应用传参。真机请使用发布命令和自己的签名。
 
 [模板示例](../Sample/Program.cs) 使用 C# 创建 UIKit 窗口、设置最小窗口尺寸、读取资源、响应滑块和按钮。UI 操作在主线程执行，后台任务可使用 `await MainThread.InvokeAsync(...)`。`UIControl.AddAction` 返回的订阅可在主线程释放。`WillConnect` 接收启动选项，`OpenURLContexts` 接收运行期间打开的 URL。自定义 scheme 需在 `Info.plist` 的 `CFBundleURLTypes` 声明。
 
-## 从源码安装
+## 用本地 NuGet 源安装工作负载
+
+已安装者可以跳过本节。使用解压后的工作负载目录或从源代码生成的 `artifacts/visionos-feed`。需要与构建工具链匹配的 Apple Silicon .NET SDK、Xcode（包含真机和模拟器 SDK）和 Python 3.9+。以下操作可在普通用户权限下完成。
+
+```sh
+python3 bootstrap.py
+source "$HOME/.local/share/NativeAOT_Apple/visionos-cli/activate.sh"
+dotnet workload search visionos
+dotnet workload install visionos --source "$VISIONOS_WORKLOAD_FEED" --skip-manifest-update
+dotnet new list visionos
+```
+
+`bootstrap.py` 在全新目录中复制本机 .NET 主机、匹配的 SDK、基础引用包及本地源，预置 visionOS manifest。可使用 `--output` 指定其他尚不存在的目录。它不会覆盖已有 SDK。`dotnet workload install` 从本地源安装 SDK 包和模板包。该源只包含自定义工作负载，使用 `--skip-manifest-update` 可保留已选的清单。这里的 `visionos` 由此项目提供，未发布到微软的公共源。
+
+激活脚本仅对当前 shell 及子进程生效，选择独立的 `dotnet`、`DOTNET_ROOT` 和 `DOTNET_CLI_HOME`。不会继承其他已安装工作负载。关闭终端即可恢复系统环境。请在新终端中激活，避免与下文开发模式的 manifest 和 pack 路径混用。
+
+在已激活的私有 CLI 中可以卸载、从应用项目恢复工作负载。请在项目所在目录的上级执行。
+
+```sh
+dotnet workload uninstall visionos
+dotnet workload restore HelloVision/HelloVision.csproj --source "$VISIONOS_WORKLOAD_FEED" --skip-manifest-update
+```
+
+## 从源码生成本地源
 
 在含有本目录的 NativeAOT_Apple 仓库根目录运行。需要 Apple Silicon、与[版本配置](../../apple/Versions.props)匹配的 .NET SDK、完整 Xcode 及匹配的 XROS 和 XRSimulator SDK、Python 3.9+、CMake 3.24+、Ninja 和首次 NuGet 还原所需的网络。运行 UI 测试还需安装模拟器运行时。
+
+```sh
+python3 ports/visionos/sdk/feed.py --archive
+python3 ports/visionos/sdk/check-workload.py --device "$VISION_SIM"
+```
+
+第一条命令生成本地源和带版本号的 ZIP 文件，第二条命令在临时 .NET 目录中测试安装、模板发现、卸载、缺包诊断、项目自动恢复、两种发布目标和模拟器启动。省略 `--device` 可在未启动模拟器时检查打包。新版本应提高 pack 修订号并生成新源，先在新目录验证后再切换激活脚本。
+
+### 开发模式
+
+只需调试平台 DLL、原生桥或发布目标时，也可以跳过 NuGet 打包，使用以下方式直接加载工作负载目录。与上面的独立 CLI 任选其一。
 
 ```sh
 sdk="$HOME/.local/share/NativeAOT_Apple/visionos-sdk"
@@ -38,7 +74,7 @@ source "$sdk/activate.sh"
 dotnet new list visionos
 ```
 
-安装脚本默认输出到仓库的 `artifacts/visionos-sdk`。指定 `--output` 可选择专用目录。重装会替换该目录，请将自己的项目保存在其他位置。模板只需注册一次，可用 `dotnet new uninstall "$sdk/templates"` 注销。激活脚本仅改变当前终端的 `DOTNETSDK_WORKLOAD_MANIFEST_ROOTS` 和 `DOTNETSDK_WORKLOAD_PACK_ROOTS`，关闭终端即可退出。系统 SDK 保持原样。当前使用本地 manifest 和 pack，暂未通过 `dotnet workload install visionos` 分发。
+安装脚本默认输出到仓库的 `artifacts/visionos-sdk`。指定 `--output` 可选择专用目录。重装会替换该目录，请将自己的项目保存在其他位置。模板只需注册一次，可用 `dotnet new uninstall "$sdk/templates"` 注销。激活脚本仅改变当前终端的 `DOTNETSDK_WORKLOAD_MANIFEST_ROOTS` 和 `DOTNETSDK_WORKLOAD_PACK_ROOTS`，关闭终端即可退出。系统 SDK 保持原样。开发模式不注册 CLI 安装记录。
 
 ## 接入现有项目
 
@@ -75,7 +111,7 @@ dotnet new list visionos
 
 [Versions.props](../../apple/Versions.props) 集中维护运行时和依赖版本、最低部署版本、pack 修订号。安装时根据 `dotnet --version` 推导 SDK 功能带，用 `xcrun` 读取两个 SDK 的版本与构建号，生成工作负载 manifest、TFM、RID 图和模板。切换 Xcode 或 .NET SDK 后重新安装，脚本会检测不匹配的运行时产物。编辑编译器或运行时源码后主动运行 `python3 ports/apple/build.py`。跨 .NET 大版本升级还需要合入相应的 `dotnet/runtime` 源码并验证其依赖和 ABI。
 
-在仓库根目录设置 `sdk` 和 `VISION_SIM` 后运行以下检查。前两项可独立执行，最后一项会安装和卸载一个使用随机标识的测试应用。
+开发模式可以在仓库根目录设置 `sdk` 和 `VISION_SIM` 后运行以下检查。前两项可独立执行，最后一项会安装和卸载一个使用随机标识的测试应用。
 
 ```sh
 python3 ports/visionos/smoke.py --device "$VISION_SIM"
@@ -85,11 +121,13 @@ python3 ports/visionos/sdk/check-ui.py "$VISION_SIM" --sdk "$sdk"
 
 - 运行时检查覆盖 GC、异常、线程、压缩、加密、本地化等，依赖源码树的构建产物。
 - 项目检查覆盖普通 .NET 项目隔离、平台 DLL、错误 RID、类库引用、两种平台、资源、签名和模拟器执行。
-- UI 检查使用临时模板目录，验证场景、窗口、主队列、事件解绑、系统 URL 发送及接收。需要复测外部链接时可在自有应用中注册 scheme，运行 `xcrun simctl openurl "$VISION_SIM" 'myapp://test/hello'` 并在模拟器确认。
+- UI 检查验证场景、窗口、主队列、事件解绑、QuartzCore 图层、WebKit 本地页面与系统 URL 收发。传入 `--run` 可直接检查 `dotnet run`。需要复测外部链接时可在自有应用中注册 scheme，运行 `xcrun simctl openurl "$VISION_SIM" 'myapp://test/hello'` 并在模拟器确认。
 
 ## 公开 API 的覆盖范围
 
-[索引器](../bindings/surface.py) 通过 Clang 从本机公开头文件提取 Objective-C 符号。`python3 ports/visionos/bindings/surface.py UIKit Foundation` 可单独重新索引。修改[类型和方法清单](../bindings/types.json)以及[生成器](../bindings/generate.py)，再安装 SDK，会生成静态 C# 和 Objective-C ARC 桥，并在两个 SDK 上编译检查。
+[索引器](../bindings/surface.py) 通过 Clang 从本机公开头文件提取 Objective-C 符号。`python3 ports/visionos/bindings/surface.py` 可单独重新索引。修改[类型和方法清单](../bindings/types.json)以及[生成器](../bindings/generate.py)，再安装 SDK，会生成静态 C# 和 Objective-C ARC 桥，并在两个 SDK 上编译检查。
+
+生成器从 SDK 读取基类，保留已有方法的 C# 名称。新方法拼接选择子的各段，例如 `UIView.ConvertRectToView` 和 `UIView.ConvertRectFromView`。只有显式列出的初始化方法生成带参构造函数。块回调、指针、可变参数和专用内存管理方法需要单独处理。部分类型只有属性和方法，缺少可直接调用的构造函数。
 
 升级前可保存旧 pack 的 `bound.json`。生成新绑定后运行以下命令。省略 `--baseline` 可只生成报告。
 
@@ -97,4 +135,4 @@ python3 ports/visionos/sdk/check-ui.py "$VISION_SIM" --sdk "$sdk"
 python3 ports/visionos/bindings/coverage.py --baseline /path/to/previous/bound.json
 ```
 
-报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation 和 UIKit 中可用的 Objective-C 方法和属性，并按类是否已纳入清单列出未生成的成员。手写绑定、构造函数、Swift 声明和其他框架不在生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。SwiftUI、RealityKit、ARKit 和沉浸式宿主尚未覆盖。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。
+报告位于 `artifacts/obj/apple/visionos-api/coverage.json`。它统计 Foundation、UIKit、QuartzCore 和 WebKit 中可用的 Objective-C 方法和属性，并按类是否已纳入清单列出未生成的成员。手写绑定、无参默认构造函数、Swift 声明和其他框架不在生成数量内。报告只检查符号增减，行为和 ABI 仍需运行测试。SwiftUI、RealityKit、ARKit 和沉浸式宿主尚未覆盖。运行时当前复用 iOS NativeAOT 包中除 CoreLib 之外的托管框架 IL，原生库面向 visionOS 单独构建。更多限制见[运行时指南](../README.md)。

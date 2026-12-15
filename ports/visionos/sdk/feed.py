@@ -8,7 +8,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-from install import HERE, ROOT, install, run, write_json
+from install import FRAMEWORK, HERE, ROOT, install, run, write_json
 
 
 def pack(feed, work, package, version, kind, files):
@@ -57,14 +57,16 @@ def build(feed, work):
     pack(feed, work, template, version, 'Template', tree(stage / 'templates', 'content/'))
     pack(feed, work, f'{identifier}.Manifest-{band}', version, 'DotnetPlatform', tree(manifest.parent, 'data/'))
     shutil.copytree(stage / 'manifests', feed / 'sdk-manifests')
-    for script in ('bootstrap.py', 'activate.sh'):
-        shutil.copy2(HERE / script, feed)
+    for file in ('bootstrap.py', 'activate.sh', 'README.md'):
+        shutil.copy2(HERE / file, feed)
     (feed / '.nativeaot-visionos-feed').touch()
+    return f'NativeAOT.visionOS-{FRAMEWORK}-{version}-osx-arm64'
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/visionos-feed')
+    parser.add_argument('--archive', action='store_true', help='Create a portable, versioned zip next to the feed')
     args = parser.parse_args()
     output = args.output.resolve()
     if output.exists() and not (output / '.nativeaot-visionos-feed').is_file():
@@ -73,7 +75,14 @@ def main():
     with tempfile.TemporaryDirectory(dir=output.parent) as folder:
         work = Path(folder)
         feed = work / 'feed'
-        build(feed, work)
+        name = build(feed, work)
+        if args.archive:
+            archive = work / (name + '.zip')
+            with ZipFile(archive, 'w') as package:
+                for target, file in sorted(tree(feed).items()):
+                    package.write(file, name + '/' + target)
+            archive.replace(output.parent / archive.name)
+            print('Workload archive:', output.parent / archive.name)
         old = work / 'previous'
         if output.exists():
             output.rename(old)
