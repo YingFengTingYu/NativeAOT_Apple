@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,9 @@ def check(root, device, folder):
     hive = ['--debug:custom-hive', folder / 'hive']
     run('dotnet', 'new', 'install', root / 'templates', *hive)
     run('dotnet', 'new', 'visionos', '-n', 'SceneProbe', *hive)
+    if (folder / 'SceneProbe/Checks.cs').exists() or '--check' in (folder / 'SceneProbe/Program.cs').read_text():
+        raise ValueError('Test code leaked into the project template')
+    shutil.copy2(ROOT / 'ports/visionos/Sample/Checks.cs', folder / 'SceneProbe')
     output = folder / 'published'
     identifier = 'org.nativeaot.test.' + uuid.uuid4().hex
     run('dotnet', 'publish', 'SceneProbe', '-c', 'Release', '-o', output,

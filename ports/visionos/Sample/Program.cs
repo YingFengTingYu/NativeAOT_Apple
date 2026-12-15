@@ -4,21 +4,20 @@ using System.Runtime.InteropServices;
 using UIKit;
 using VisionOS;
 
-return UIApplication.Main(new App(args.Contains("--check")));
+return UIApplication.Main(new App());
 
-sealed class App(bool verify) : UIApplicationDelegate
+sealed class App : UIApplicationDelegate
 {
-    public override UIWindowSceneDelegate CreateSceneDelegate(UIWindowScene scene) => new Window(verify);
+    public override UIWindowSceneDelegate CreateSceneDelegate(UIWindowScene scene) => new Window();
 }
 
-sealed class Window(bool verify) : UIWindowSceneDelegate
+sealed partial class Window : UIWindowSceneDelegate
 {
     private readonly UILabel title = Label(49, bold: true);
     private readonly UILabel amount = Label(72, bold: true);
     private readonly UISlider slider = new() { MinimumValue = 0, MaximumValue = 100, Value = 65 };
     private readonly UIButton reset = new();
     private UIWindow? window;
-    private bool checkedEvents;
 
     public override void WillConnect(UIWindowScene scene)
     {
@@ -60,44 +59,7 @@ sealed class Window(bool verify) : UIWindowSceneDelegate
             MinimumSize = new CGSize(600, 460),
             ResizingRestrictions = UIWindowSceneResizingRestrictions.Freeform
         };
-        if (verify && (preferences.MinimumSize.Width != 600 ||
-                       preferences.ResizingRestrictions != UIWindowSceneResizingRestrictions.Freeform))
-            throw new Exception("Invalid geometry preferences");
         scene.RequestGeometryUpdate(preferences);
-    }
-
-    public override void DidBecomeActive(UIWindowScene scene)
-    {
-        if (!verify || checkedEvents) return;
-        checkedEvents = true;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await MainThread.InvokeAsync(() =>
-                {
-                    if (scene.EffectiveGeometry == null || !MainThread.IsMainThread || title.Text != "Hello, visionOS" ||
-                        title.Frame.Width != 560 || !Platform.IsVisionOS || window?.RootViewController == null)
-                        throw new Exception("Invalid window state");
-                    if (UIApplication.SharedApplication?.ConnectedScenes is not { Length: > 0 } ||
-                        scene.Windows?.Any(w => w.RootViewController?.View?.Subviews?.Length > 0) != true ||
-                        NSLocale.PreferredLanguages is not { Length: > 0 })
-                        throw new Exception("Failed to enumerate scenes, windows or languages");
-                    int count = 0;
-                    using (slider.AddAction(UIControlEvents.ValueChanged, () => count++))
-                    {
-                        slider.Value = 23;
-                        slider.SendActions(UIControlEvents.ValueChanged);
-                    }
-                    slider.SendActions(UIControlEvents.ValueChanged);
-                    if (count != 1 || amount.Text != "23%") throw new Exception("Slider callback failed");
-                    reset.SendActions(UIControlEvents.PrimaryActionTriggered);
-                    if (amount.Text != "65%") throw new Exception("Button callback failed");
-                    Console.WriteLine($"UIKit host PASS {NSBundle.MainBundle!.BundleIdentifier} {window.Bounds.Size}");
-                });
-            }
-            catch (Exception ex) { Console.Error.WriteLine(ex); }
-        });
     }
 
     private void Refresh() => amount.Text = $"{(int)slider.Value}%";
