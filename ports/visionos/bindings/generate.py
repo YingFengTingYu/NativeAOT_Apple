@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Generate typed, non-reflective C# and Objective-C bindings from the selected SDK."""
+from collections import defaultdict
+import json
+import re
+
+from surface import extract, HERE, OUTPUT
+
+TYPES = json.loads((HERE / 'types.json').read_text())
+MODULES = ('Foundation', 'UIKit')
+CLASSES = {name: parent for framework in MODULES for name, parent in TYPES[framework].items()}
+VALUES = {'void': 'void', 'BOOL': 'bool', 'NSInteger': 'nint', 'NSUInteger': 'nuint', 'int': 'int',
+          'CGFloat': 'double', 'float': 'float', 'double': 'double', 'NSTimeInterval': 'double',
+          'UIWindowLevel': 'double', 'UILayoutPriority': 'float'}
+for name in ('CGPoint CGSize CGRect UIEdgeInsets NSTextAlignment UILayoutConstraintAxis UIStackViewDistribution '
+             'UIStackViewAlignment UISceneActivationState UIUserInterfaceStyle UIViewContentMode '
+             'UIControlState UIViewAutoresizing').split():
+    VALUES[name] = name
+
+
+def pascal(name):
+    return name[:1].upper() + name[1:]
+
+
+def binding_type(objc):
+    if objc in VALUES:
+        return VALUES[objc]
+    if objc == 'NSString *':
+        return 'string'
+    if objc.endswith(' *') and objc[:-2] in CLASSES:
+        return objc[:-2]
+    return None
+
+
+def bridge(owner, suffix, static, expression, result, parameters, native, managed):
+    symbol = f'NA_{owner}_{suffix}'
+    args, call, declaration = [], [], []
+    if not static:
+        args.append(owner + ' *obj')
+        declaration.append('ObjCHandle obj')
+        call.append('NativeHandle')
+    for index, (objc, name) in enumerate(parameters):
+        typ, arg = binding_type(objc), 'p' + str(index)
+        args.append(('int' if typ == 'bool' else 'const char *' if typ == 'string' else objc) + ' ' + arg)
+        signature = ('int' if typ == 'bool' else 'ObjCHandle' if typ in CLASSES else
+                     '[MarshalAs(UnmanagedType.LPUTF8Str)] string?' if typ == 'string' else typ)
+        declaration.append(signature + ' ' + arg)
+        call.append(f'HandleOf({name})' if typ in CLASSES else f'{name} ? 1 : 0' if typ == 'bool' else name)
+        replacement = f'({arg} ? @({arg}) : nil)' if typ == 'string' else arg
+        expression = expression.replace('{' + str(index) + '}', replacement)
+    invoke = f"{symbol}({', '.join(call)})"
+    typ = binding_type(result)
+    cresult, csresult = result, typ
+    value = 'return ' + expression + ';'
+    body = 'return ' + invoke + ';'
+    if typ in CLASSES:
+        cresult, csresult = 'const void *', 'nint'
+        value = f'return CFBridgingRetain({expression});'
+        body = f'var address = {invoke}; return address == 0 ? null : new {typ}(address);'
+    elif typ == 'string':
+        cresult, csresult = 'char *', 'nint'
+        value = f'const char *s = [{expression} UTF8String]; return s ? strdup(s) : NULL;'
+        body = f'return ReadString({invoke});'
+    elif typ == 'bool':
+        cresult, csresult = 'int', 'int'
+        body = f'return {invoke} != 0;'
+    elif typ == 'void':
+        value, body = expression + ';', invoke + ';'
+    native.append(f"{cresult} {symbol}({', '.join(args) or 'void'}) {{ {value} }}")
+    managed.append(f'    [DllImport("__Internal")] private static extern {csresult} {symbol}({", ".join(declaration)});')
+    return body
+
+
+def public_type(objc):
+    typ = binding_type(objc)
+    return typ + ('?' if typ == 'string' or typ in CLASSES else '')
+
+
+def property_binding(row, native, managed, inherited):
+    owner, name = row['name'].split('.')
+    match = re.fullmatch(r'@property(?:\s*\(([^)]*)\))?\s+(.+?)\s+' + name + ';', row['declaration'])
+    if not match:
+        return False
+    attrs, objc = match.groups()
+    attrs = attrs or ''
+    if binding_type(objc) in (None, 'void') or 'weak' in attrs:
+        return False
+    static = row['kind'] == 'type.property'
+    # The property is visible in the symbol graph, but its getter is unavailable on XROS.
+    if row['name'] == 'UIScrollView.scrollIndicatorInsets':
+        return False
+    if row['name'] == 'NSDate.timeIntervalSinceReferenceDate' and static:
+        return False
+    target = (owner if static else 'obj') + '.' + name
+    getter = bridge(owner, 'get_' + name, static, target, objc, [], native, managed)
+    setter = ''
+    if 'readonly' not in attrs:
+        code = bridge(owner, 'set_' + name, static, target + ' = {0}', 'void', [(objc, 'value')], native, managed)
+        setter = f' set {{ {code} }}'
+    managed.append(f'    public {"new " if inherited else ""}{"static " if static else ""}{public_type(objc)} {pascal(name)} {{ get {{ {getter} }}{setter} }}')
+    return True
+
+
+def method_binding(row, native, managed):
+    owner, selector = row['name'].split('.')
+    if selector not in TYPES['methods'].get(owner, []):
+        return False
+    method = row['declaration']
+    result = re.match(r'[+-] \(([^)]+)\)', method)[1]
+    if result == 'instancetype':
+        result = owner + ' *'
+    params = re.findall(r'(\w+):\(([^)]+)\) (\w+)', method)
+    if len(params) != selector.count(':') or not binding_type(result):
+        raise ValueError('Unsupported return type or parameters: ' + method)
+    args = [(ty, '@' + name) for key, ty, name in params]
+    parts = [key + ':{' + str(i) + '}' for i, (key, _, _) in enumerate(params)]
+    static = method.startswith('+')
+    expression = '[' + (owner if static else 'obj') + ' ' + (' '.join(parts) or selector) + ']'
+    body = bridge(owner, 'call_' + selector.replace(':', '_'), static, expression, result, args, native, managed)
+    signature = ', '.join(public_type(ty) + ' ' + n for ty, n in args)
+    name = pascal(selector.split(':')[0])
+    managed.append(f'    public {"static " if static else ""}{public_type(result)} {name}({signature}) {{ {body} }}')
+    return True
+
+
+def generate():
+    native = ['#import <UIKit/UIKit.h>']
+    managed = ['// Generated from public Apple SDK headers.', '#nullable enable', 'using System.Runtime.InteropServices;',
+               'using CoreGraphics;', 'using Foundation;', 'using UIKit;']
+    report = {}
+    for module in MODULES:
+        rows = extract(module, OUTPUT)['symbols']
+        by_owner = defaultdict(list)
+        classes = set()
+        for row in rows:
+            if row['status'] == 'available':
+                if row['kind'] == 'class':
+                    classes.add(row['name'])
+                elif row['name'].count('.') == 1:
+                    by_owner[row['name'].split('.')[0]].append(row)
+        managed.append('namespace ' + module + ' {')
+        property_names = {row['name'] for row in rows if row['kind'] == 'property' and row['status'] == 'available'}
+        for owner, parent in TYPES[module].items():
+            if owner not in classes:
+                raise ValueError(f'{owner} no longer available. Check the selected SDK.')
+            managed.append(f'public partial class {owner} : {parent} {{')
+            managed.append(f'    internal {owner}(nint retained) : base(retained) {{ }}')
+            if owner in TYPES['constructors']:
+                native.append(f'const void *NA_new_{owner}(void) {{ return CFBridgingRetain([{owner} new]); }}')
+                managed.append(f'    [DllImport("__Internal")] private static extern nint NA_new_{owner}();')
+                managed.append(f'    public {owner}() : this(NA_new_{owner}()) {{ }}')
+            for row in by_owner[owner]:
+                if row['kind'] in ('property', 'type.property'):
+                    base = parent
+                    member = row['name'].split('.')[1]
+                    while base in CLASSES and base + '.' + member not in property_names:
+                        base = CLASSES[base]
+                    included = property_binding(row, native, managed, base in CLASSES)
+                elif row['kind'] in ('method', 'type.method'):
+                    included = method_binding(row, native, managed)
+                else:
+                    continue
+                if included:
+                    report[row['id']] = row['name']
+            managed.append('}')
+        managed.append('}')
+    for owner, selectors in TYPES['methods'].items():
+        for selector in selectors:
+            if owner + '.' + selector not in report.values():
+                raise ValueError(f'Missing required selector {owner}.{selector}')
+    (OUTPUT / 'Bindings.g.cs').write_text('\n'.join(managed) + '\n')
+    (OUTPUT / 'bindings.m').write_text('\n'.join(native) + '\n')
+    (OUTPUT / 'bound.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
+    print(f'Generated {len(CLASSES)} classes, {len(report)} properties and methods')
+
+
+if __name__ == '__main__':
+    generate()

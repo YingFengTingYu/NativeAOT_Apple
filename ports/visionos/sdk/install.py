@@ -72,6 +72,13 @@ def install(root):
     shutil.copy2(HERE / 'bundle.py', tools)
     if (HERE / 'native').is_dir():
         shutil.copytree(HERE / 'native', tools / 'native')
+    api = ROOT / 'artifacts/obj/apple/visionos-api'
+    for sdk, triple in TARGETS.values():
+        sysroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
+        run('xcrun', 'clang', '-target', triple, '-isysroot', sysroot, '-fsyntax-only', '-fobjc-arc',
+            '-fblocks', '-Werror=unguarded-availability', '-Werror=deprecated-declarations', api / 'bindings.m')
+    shutil.copy2(api / 'bindings.m', tools / 'native')
+    shutil.copy2(api / 'bound.json', pack)
     for folder in ['ilc', 'framework']:
         shutil.copytree(BIN / folder, runtime / folder)
     for rid in TARGETS:

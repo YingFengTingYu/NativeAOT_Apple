@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import os
+import json
 import plistlib
 import subprocess
 import sys
@@ -54,7 +55,12 @@ System.Console.WriteLine(VisionOS.Platform.IsSimulator);
 
 def check_publish(folder, device):
     app = project(folder / 'publisher test', FRAMEWORK + '-visionos',
-                  'System.Console.WriteLine("Managed app on simulator: " + VisionOS.Platform.IsSimulator);')
+                  """using Foundation;
+using var process = NSProcessInfo.ProcessInfo ?? throw new System.Exception("No process info");
+if (string.IsNullOrEmpty(process.OperatingSystemVersionString))
+    throw new System.Exception("Foundation string marshaling failed");
+System.Console.WriteLine("Managed app on simulator: " + VisionOS.Platform.IsSimulator);
+""")
     app.write_text(app.read_text().replace('</Project>', """  <ItemGroup>
     <BundleResource Include="message.txt" LogicalName="Assets/sub dir/message.txt" />
     <Content Include="data.txt" CopyToPublishDirectory="PreserveNewest" />
@@ -91,6 +97,10 @@ if __name__ == '__main__':
     parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
     root = args.sdk.resolve()
+    bound = json.loads(next(root.glob('packs/*/*/bound.json')).read_text())
+    if 'UIWindow.screen' in bound.values() or 'UILabel.text' not in bound.values():
+        sys.exit('Unexpected UIKit availability')
+    print(f'Checked {len(bound)} generated members')
     os.environ['DOTNETSDK_WORKLOAD_MANIFEST_ROOTS'] = str(root / 'manifests')
     os.environ['DOTNETSDK_WORKLOAD_PACK_ROOTS'] = str(root)
     with tempfile.TemporaryDirectory() as tmp:
