@@ -20,6 +20,23 @@ const string name = "风\0🌈";
 if (Functions.Greet(name) != "Hello " + name || Functions.Greet("") != "Hello ")
     throw new Exception("UTF-8 round trip failed");
 
+if (Functions.Meters(null) != null || Functions.Meters([])?.Length != 0)
+    throw new Exception("Swift array optionality failed");
+Meter[] retained;
+using (var source = Meter.CreateStart(123))
+{
+    retained = Functions.Meters([source, source])!;
+    try
+    {
+        Functions.Meters([source, null!]);
+        throw new Exception("Accepted a null array element");
+    }
+    catch (ArgumentNullException) { }
+}
+using (retained[0]) retained[0].Value = 234;
+using (retained[1])
+    if (retained[1].Value != 234) throw new Exception("Swift reference identity or lifetime failed");
+
 using var meter = Meter.CreateStart(2);
 if (meter.Advance(3) != 5 || Meter.Twice(6) != 12)
     throw new Exception("Swift class methods failed");

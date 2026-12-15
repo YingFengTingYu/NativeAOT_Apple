@@ -60,6 +60,11 @@ def lower_case(row, owner):
     return row
 
 
+def array_element(typ):
+    match = re.fullmatch(r'\[([A-Za-z]\w*)\]\??', typ)
+    return match[1] if match else None
+
+
 def reason(row, owner, types):
     if row['status'] != 'available':
         return row['status']
@@ -79,15 +84,17 @@ def reason(row, owner, types):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
-    if any(p not in numerics.TYPES and p not in OPTIONAL_SCALARS and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') and p.removesuffix('?') not in types for p in row['parameters']):
+    if any(array_element(p) not in types and p not in numerics.TYPES and p not in OPTIONAL_SCALARS and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') and p.removesuffix('?') not in types for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if result not in numerics.TYPES and result not in OPTIONAL_SCALARS and result not in SCALARS and result not in SPECIAL and result.removesuffix('?') not in types:
+    if array_element(result) not in types and result not in numerics.TYPES and result not in OPTIONAL_SCALARS and result not in SCALARS and result not in SPECIAL and result.removesuffix('?') not in types:
         return 'unsupported-result'
     return None
 
 
 def cs_type(typ):
+    if array_element(typ):
+        return array_element(typ) + '[]' + ('?' if typ.endswith('?') else '')
     if typ in OPTIONAL_SCALARS:
         return cs_type(typ[:-1]) + '?'
     if typ in numerics.TYPES:
@@ -290,7 +297,19 @@ class Emitter:
                 variable = 'value' if setter else f'arg{i}'
                 sw = f'a{i}'
                 nullable = typ.endswith('?')
-                if typ == 'UUID':
+                if array_element(typ):
+                    element = array_element(typ)
+                    create = f'SwiftHandle.Pack({variable}, static item => item.Handle)'
+                    if nullable:
+                        create = f'{variable} == null ? null : ' + create
+                    steps.append(f'using var list{i} = {create};')
+                    swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    call.append(f'list{i}' + (' ?? SwiftHandle.Nil' if nullable else ''))
+                    base_type = f'{module}.{element}.self'
+                    sw = (f'{sw}.map {{ vsbUnpackArray($0, {base_type}) }}' if nullable else
+                          f'vsbUnpackArray({sw}, {base_type})')
+                elif typ == 'UUID':
                     steps.append(f'var utf{i} = Encoding.ASCII.GetBytes({variable}.ToString("D"));')
                     swift_params.append(f'_ {sw}: UnsafeRawPointer')
                     pinvoke_params.append(f'[In] byte[] {sw}')
@@ -376,6 +395,8 @@ class Emitter:
                     code = 'try ' + code
                 if row.get('permissions'):
                     code = f'vsbRequiredPermissions({code})'
+                elif array_element(ret):
+                    code = f'({code}).map {{ vsbPackArray($0) }}' if ret.endswith('?') else f'vsbPackArray({code})'
                 elif ret in OPTIONAL_SCALARS:
                     st, ct = abi_type(ret[:-1])
                     swift_params.append(f'_ output: UnsafeMutablePointer<{st}>')
@@ -422,6 +443,10 @@ class Emitter:
                 value = 'data'
                 if row.get('permissions'):
                     value = 'ARKitSession.ReadRequired(data)'
+                elif array_element(ret):
+                    value = f'SwiftHandle.Unpack(data, static item => new {array_element(ret)}(item))'
+                    if ret.endswith('?'):
+                        value = 'data == 0 ? null : ' + value
                 elif ret in OPTIONAL_SCALARS:
                     value = 'data == 0 ? null : ' + ('scalar != 0' if ret == 'Bool?' else 'scalar')
                 elif ret == 'UUID':

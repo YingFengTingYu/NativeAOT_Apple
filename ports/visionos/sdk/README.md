@@ -56,6 +56,12 @@ VisionApplication.ScenePhaseChanged += phase =>
 };
 ```
 
+## RealityKit 碰撞查询
+
+对实体调用 `GenerateCollisionShapes(true)` 可为层级创建碰撞形状。将实体加入场景并等待 RealityKit 同步后，在主线程使用 `entity.Scene` 取得场景。可通过 `Raycast` 传入起点与终点，或传入原点、方向与长度。`ConvexCast` 还可指定移动的形状和起止旋转。完整调用见[场景测试](../SwiftScenes/Checks.cs.in)。
+
+同步绑定可以传递已投影 Swift 类型的数组。返回的每个元素都持有独立引用，使用完需要逐个释放。输入数组可以为空集合，允许为空的数组还可以传 `null`。元素本身不能为 `null`。
+
 ## ARKit 会话
 
 使用 `SwiftBindings.ARKit` 中的 `ARKitSession` 和 `WorldTrackingProvider`。下例只查询授权状态。其他追踪能力可能需要权限说明、授权或特定硬件。

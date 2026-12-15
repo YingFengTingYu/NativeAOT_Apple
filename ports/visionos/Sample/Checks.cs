@@ -159,6 +159,14 @@ sealed partial class Window
 
         using var size = Size3D.CreateWidthHeightDepth(2, 2, 2);
         using var box = Rect3D.CreateOriginSize(point, size);
+        var corners = box.CornerPoints;
+        try
+        {
+            using var rebuilt = Rect3D.CreatePoints(corners);
+            if (corners.Length != 8 || !Rect3D.AreEqual(rebuilt, box) || !box.Contains(corners))
+                throw new Exception("Swift geometry array failed");
+        }
+        finally { foreach (var corner in corners) corner.Dispose(); }
         using var ray = Ray3D.CreateOriginDirection(new Vector3(0, 3, 4), Vector3.UnitX);
         using var axis = RotationAxis3D.UnitZ;
         using var angle = Angle2D.CreateDegrees(90);

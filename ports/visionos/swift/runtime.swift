@@ -42,3 +42,27 @@ public func vsbrelease(_ pointer: UnsafeMutableRawPointer) {
 public func vsbfree(_ pointer: UnsafeMutableRawPointer) {
     pointer.deallocate()
 }
+
+// Retain type-specific storage, not pointers into a temporary Swift array.
+private func vsbPackArray<T>(_ values: [T]) -> UnsafeMutableRawPointer {
+    vsbRetain(values.map { VSBStorage($0) as AnyObject })
+}
+
+private func vsbUnpackArray<T>(_ list: UnsafeMutableRawPointer, _: T.Type) -> [T] {
+    vsbBorrow(list, [AnyObject].self).value.map { ($0 as! VSBStorage<T>).value }
+}
+
+public func vsbnewarray() -> UnsafeMutableRawPointer { vsbRetain([AnyObject]()) }
+
+public func vsbappendarray(_ list: UnsafeMutableRawPointer, _ item: UnsafeMutableRawPointer) {
+    let value = Unmanaged<AnyObject>.fromOpaque(item).takeUnretainedValue()
+    vsbBorrow(list, [AnyObject].self).value.append(value)
+}
+
+public func vsbarraycount(_ list: UnsafeMutableRawPointer) -> Int {
+    vsbBorrow(list, [AnyObject].self).value.count
+}
+
+public func vsbarrayat(_ list: UnsafeMutableRawPointer, _ index: Int) -> UnsafeMutableRawPointer {
+    Unmanaged.passRetained(vsbBorrow(list, [AnyObject].self).value[index]).toOpaque()
+}
