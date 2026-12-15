@@ -32,6 +32,19 @@ def check(folder, device):
             raise RuntimeError(statuses)
         if any(row.get('managed') for row in rows if row['name'] in ('hidden()', 'internalOnly()')):
             raise RuntimeError('Non-public or unavailable APIs were bound')
+        links = {row['name']: row['imports'] for row in rows if 'imports' in row}
+        if set(links['Meter.value']) != {'get', 'set'} or set(links['DelayedMeter.value']) != {'get'}:
+            raise RuntimeError('Swift read-only and writable accessors were not distinguished')
+        if any(set(links[key]) != {'call'} for key in ['add(_:to:)', 'echo(_:fail:)']):
+            raise RuntimeError('Missing direct or async Swift import')
+        native = subprocess.check_output(['xcrun', 'nm', '-gjU', report.parent / 'libSwiftBindings.a'],
+                                         text=True).splitlines()
+        for row in rows:
+            if bool(row.get('imports')) != (row['status'] in ('direct', 'swift-wrapper', 'swift-async')):
+                raise RuntimeError(f'Unexpected Swift import status: {row}')
+            for link in row.get('imports', {}).values():
+                if '_' + link['entryPoint'] not in native:
+                    raise RuntimeError(f'Undeclared Swift linker symbol: {link}')
         if device and rid == 'visionossimulator-arm64':
             result = subprocess.run(['xcrun', 'simctl', 'spawn', device, binary],
                                     stderr=subprocess.STDOUT, stdout=subprocess.PIPE, timeout=60, text=True)

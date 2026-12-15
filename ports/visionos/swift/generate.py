@@ -65,6 +65,13 @@ def generate(target, output, module, sources, frameworks, bridge):
             names[key] = matches[0]
         managed = re.sub(r'@(vsb\w+)@', lambda m: names[m[1]], managed)
         (work / 'SwiftBindings.g.cs').write_text(managed)
+        linked = symbols | emitter.exports
+        for row in emitter.report:
+            for link in row.get('imports', {}).values():
+                if link['entryPoint'].startswith('@'):
+                    link['entryPoint'] = names[link['method']]
+                if link['entryPoint'] not in linked:
+                    raise ValueError(f'Missing Swift entry point for {row["id"]}: {link}')
         report = dict(target=target.triple, sdk=target.sdk_version, symbols=emitter.report)
         (work / 'swift-bound.json').write_text(json.dumps(report, indent=2) + '\n')
         subprocess.run(['xcrun', 'libtool', '-static', '-o', work / 'libSwiftBindings.a', *objects], check=True)

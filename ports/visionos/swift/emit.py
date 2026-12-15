@@ -287,6 +287,8 @@ class Emitter:
             key = module + ':' + row['id'] + ('-set' if setter else '')
             symbol = 'vsb' + sha256(key.encode()).hexdigest()[:16]
             imp = direct if can_import else '@' + symbol + '@'
+            role = 'set' if setter else ('get' if prop else 'call')
+            entry.setdefault('imports', {})[role] = dict(method=symbol, entryPoint=imp)
             ret = 'Void' if setter else result
             native_ret, pinvoke_ret = abi_type(ret)
             swift_params, pinvoke_params, call, expr, steps = [], [], [], [], []
