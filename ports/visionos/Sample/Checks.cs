@@ -262,21 +262,22 @@ sealed partial class Window
                 await using var events = session.Events.GetAsyncEnumerator(timeout.Token);
                 var next = events.MoveNextAsync().AsTask();
                 await session.RunAsync(world).WaitAsync(TimeSpan.FromSeconds(12));
-                while (await next)
+                while (true)
                 {
+                    if (!await next) throw new Exception("Missing ARKit running event");
                     using var item = events.Current;
                     Console.WriteLine($"ARKit event {item.Kind} {item.NewState}");
                     if (item.NewState == ProviderState.Running)
                     {
                         using var provider = item.DataProviders.Single();
-                        if (provider is not WorldTrackingProvider || item.Error != null ||
+                        using var error = item.Error;
+                        if (provider is not WorldTrackingProvider || error != null ||
                             string.IsNullOrEmpty(item.Description) || item.Permission != null)
                             throw new Exception("ARKit provider event payload failed");
                         break;
                     }
                     next = events.MoveNextAsync().AsTask();
                 }
-                if (!next.Result) throw new Exception("Missing ARKit running event");
                 next = events.MoveNextAsync().AsTask();
                 timeout.Cancel();
                 try

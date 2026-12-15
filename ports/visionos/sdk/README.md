@@ -57,7 +57,7 @@ var states = await session.QueryAuthorizationAsync(ARKitSession.AuthorizationTyp
 
 明确需要请求权限时再调用 `RequestAuthorizationAsync`。`IsAuthorizationAvailable` 判断该系统能否表示指定的授权类型。运行会话前还应检查对应提供程序的 `IsSupported`。用 `await session.RunAsync(world)` 启动已创建的跟踪提供程序，结束时调用 `session.Stop()`。模拟器测试会验证会话状态、权限查询和数据转换。真实传感器数据与交互授权仍需设备验证。
 
-通过 `session.Events` 逐条等待 ARKit 的状态和授权事件。要观察启动过程，应先开始迭代，再从另一个任务调用 `RunAsync`。用 `CancellationToken` 取消挂起的等待。事件与每次读取 `DataProviders` 得到的对象各自持有一个 Swift 引用，需要独立释放。
+通过 `session.Events` 逐条等待 ARKit 的状态和授权事件。要观察启动过程，应先开始迭代，再从另一个任务调用 `RunAsync`。用 `CancellationToken` 取消挂起的等待。事件、`item.Error` 和每次读取 `DataProviders` 得到的对象各自持有一个 Swift 引用，需要独立释放。
 
 ```csharp
 static async Task Observe(ARKitSession session, CancellationToken token)
@@ -67,6 +67,8 @@ static async Task Observe(ARKitSession session, CancellationToken token)
         using (item)
         {
             Console.WriteLine(item.Description);
+            using var error = item.Error;
+            if (error != null) Console.WriteLine($"{error.Code} {error.FailureReason} {error.RecoverySuggestion}");
             foreach (var provider in item.DataProviders)
                 using (provider) Console.WriteLine(provider.GetType().Name);
         }

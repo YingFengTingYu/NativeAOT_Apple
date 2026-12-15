@@ -182,6 +182,31 @@ public func vsbeventdescription(_ handle: UnsafeMutableRawPointer) -> UnsafeMuta
 
 public func vsbeventerror(_ handle: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
     let event = vsbBorrow(handle, ARKit.ARKitSession.Event.self).value
-    if case .dataProviderStateChanged(_, _, let error) = event { return error.map { vsbCopy($0.description) } }
+    if case .dataProviderStateChanged(_, _, let error) = event { return error.map { vsbRetain($0) } }
     return nil
+}
+
+public func vsbsessionerrorcode(_ handle: UnsafeMutableRawPointer) -> UInt8 {
+    switch vsbBorrow(handle, ARKit.ARKitSession.Error.self).value.code {
+    case .dataProviderFailedToRun: return 1
+    case .dataProviderNotAuthorized: return 2
+    @unknown default: return 0
+    }
+}
+
+public func vsbsessionerrortext(_ handle: UnsafeMutableRawPointer, _ field: UInt8) -> UnsafeMutableRawPointer? {
+    let error = vsbBorrow(handle, ARKit.ARKitSession.Error.self).value
+    switch field {
+    case 0: return vsbCopy(error.description)
+    case 1: return error.errorDescription.map { vsbCopy($0) }
+    case 2: return error.failureReason.map { vsbCopy($0) }
+    case 3: return error.recoverySuggestion.map { vsbCopy($0) }
+    default: return nil
+    }
+}
+
+public func vsbsessionerrorprovider(_ handle: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    guard let provider = vsbBorrow(handle, ARKit.ARKitSession.Error.self).value.dataProvider else { return nil }
+    let providers: [any ARKit.DataProvider] = [provider]
+    return vsbRetain(providers)
 }
