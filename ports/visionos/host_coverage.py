@@ -28,14 +28,17 @@ def inventory(selected):
     type_only = set()
     versions = set()
 
-    def add(module, key, name, state, why, rid):
+    def add(module, key, name, state, why, rid, source):
         owner = name.partition('.')[0]
         if owner not in selected.get(module, ()):
             return
         data = entries.setdefault(module + ':' + key, dict(module=module, owner=owner, name=name, targets={}))
         if data['name'] != name:
             raise ValueError(f'Different names for {key} on different platforms')
-        data['targets'][rid] = dict(status=state, detail=why)
+        target = dict(status=state, detail=why)
+        if state == 'pending':
+            target.update(declaration=source['declaration'].strip(), introduced=source.get('introduced'))
+        data['targets'][rid] = target
 
     objc = read(OBJC / 'bound.json')
     routed = read(OBJC / 'lifecycle.json')['routed']
@@ -55,7 +58,7 @@ def inventory(selected):
                 state, why = 'routed', routed[name]
             else:
                 state, why = 'pending', item['status']
-            add(module, key, name, state, why, 'objc-headers')
+            add(module, key, name, state, why, 'objc-headers', item)
 
     for rid in TARGETS:
         directory = SWIFT / rid
@@ -64,13 +67,39 @@ def inventory(selected):
         for row in read(directory / 'swift-bound.json')['symbols']:
             identifier = row['module'] + ':' + row['id']
             if identifier in graph['bound'] and row.get('managed') == graph['bound'][identifier]:
-                add(row['module'], row['id'], row['name'], row['status'], row['managed'], rid)
+                add(row['module'], row['id'], row['name'], row['status'], row['managed'], rid, row)
         for identifier, row in graph['notGenerated'].items():
-            add(row['framework'], identifier.partition(':')[2], row['name'], 'pending', row['reason'], rid)
+            add(row['framework'], identifier.partition(':')[2], row['name'], 'pending', row['reason'], rid, row)
     expected = {(sdk_version(sdk), MINIMUM) for sdk, _ in TARGETS.values()}
     if versions != expected:
         raise ValueError('Rebuild reports for the current SDK and deployment target.')
     return entries, type_only
+
+
+def pending_report(doc):
+    groups = {}
+    for key, row in doc['members'].items():
+        pending = [(rid, t) for rid, t in row['targets'].items() if t['status'] == 'pending']
+        if pending:
+            groups.setdefault(row['module'] + '.' + row['owner'], []).append((row['name'], key, pending))
+    lines = [f"# visionOS {doc['sdk']} 宿主待绑定声明", "",
+             f"共 {doc['pending']} 项，按类型归类。最低版本取自符号图或头文件，未标注版本时仍需编译器确认。",
+             "同一符号在两个目标上声明不同时分别列出。精确标识符可用于核对重载。", ""]
+    for owner, rows in sorted(groups.items()):
+        lines.extend([f"## {owner}（{len(rows)}）", ""])
+        for name, key, pending in sorted(rows):
+            lines.append(f"- `` {name} ``")
+            declarations = {}
+            for rid, target in pending:
+                group = (target['declaration'], target['introduced'], target['detail'])
+                declarations.setdefault(group, []).append(rid)
+            for (signature, minimum, detail), rids in declarations.items():
+                version = f' · visionOS {minimum}' if minimum else ''
+                lines.append(f"  - {', '.join(rids)}{version} · `{detail}`")
+                lines.append("  - `` " + " ".join(signature.split()) + " ``")
+            lines.append(f"  - `` {key} ``")
+        lines.append("")
+    return '\n'.join(lines)
 
 
 def snapshot(doc):
@@ -132,10 +161,11 @@ def main():
                unindexed=incomplete, typeOnly=type_only, owners=summary, members=entries)
     REPORT.mkdir(parents=True, exist_ok=True)
     (REPORT / 'coverage.json').write_text(json.dumps(doc, sort_keys=True, indent=2) + '\n')
+    (REPORT / 'pending.md').write_text(pending_report(doc))
     lines = [f"# visionOS {doc['sdk']} 应用宿主绑定进度", "",
              f"重点类型清单共 {len(entries)} 个成员，已生成或接通 {len(entries)-missing} 个，待绑定 {missing} 个。",
              "Swift 取真机和模拟器声明的并集。Objective-C 使用真机公开头文件。一个符号在任一适用目标缺失就计为待绑定。",
-             "统计反映签名与代理路由，行为另行验证。逐符号数据见同目录的 coverage.json。", "",
+             "统计反映签名与代理路由，行为另行验证。可查阅[待绑定声明](pending.md)和[逐符号数据](coverage.json)。", "",
              "| 框架 | 已接通 | 待绑定 | 合计 |", "|---|---:|---:|---:|"]
     for module in selected:
         group = [v for k, v in summary.items() if k.startswith(module + '.')]

@@ -1,7 +1,7 @@
 """Exercise the coverage gate without regenerating the Apple SDKs."""
 import unittest
 
-from host_coverage import check_baseline, snapshot
+from host_coverage import check_baseline, pending_report, snapshot
 
 
 class HostCoverageTests(unittest.TestCase):
@@ -19,6 +19,20 @@ class HostCoverageTests(unittest.TestCase):
             target['status'] = 'generated'
         check_baseline(self.previous, self.doc)
         self.assertNotEqual(self.previous, snapshot(self.doc))
+
+    def test_pending_report_distinguishes_overloads_and_targets(self):
+        doc = dict(sdk='test', pending=2, members={})
+        for key in ('first', 'second'):
+            doc['members'][key] = dict(module='Kit', owner='Scene', name='Scene.run(_:)', targets={
+                'device': dict(status='pending', detail='generic', declaration='func run(_ input: T)', introduced=None),
+                'simulator': dict(status='pending', detail='generic', declaration='func run(_ input: U)', introduced=None)
+            })
+        report = pending_report(doc)
+        self.assertEqual(report.count('Scene.run(_:)'), 2)
+        self.assertEqual(report.count('func run(_ input: T)'), 2)
+        self.assertEqual(report.count('func run(_ input: U)'), 2)
+        self.assertIn('first', report)
+        self.assertIn('second', report)
 
     def test_missing_pending_symbol(self):
         del self.doc['members']['unbound']
