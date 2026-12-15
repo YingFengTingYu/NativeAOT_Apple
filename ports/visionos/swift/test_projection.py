@@ -173,6 +173,37 @@ class AccessibilityTests(unittest.TestCase):
             Emitter('Bridge', set()).module('SwiftUI', rows, {'AnyView': []}, {'AnyView': {'View': ['custom(_:)']}})
 
 
+class ContentBuilderTests(unittest.TestCase):
+    def test_specialize_only_synchronous_non_escaping_view_factories(self):
+        view = item(['AnyView'], 'struct', 'struct AnyView')
+        name = 'contextMenu(menuItems:preview:)'
+        decl = ('nonisolated func contextMenu<M, P>(@ContentBuilder menuItems: () -> M, '
+                '@ContentBuilder preview: () -> P) -> some View where M : View, P : View')
+        row = dict(item(['View', name], 'method', decl, 'some View', ['() -> M', '() -> P']), generic=True)
+
+        def generate(modifier):
+            emitter = Emitter('Bridge', set())
+            emitter.module('SwiftUI', [view, modifier], {'AnyView': []}, {'AnyView': {'View': [name]}})
+            return emitter
+
+        emitter = generate(row)
+        managed = '\n'.join(emitter.managed)
+        native = '\n'.join(emitter.swift)
+        self.assertIn('ContextMenu(Func<View> arg0, Func<View> arg1)', managed)
+        for index in (0, 1):
+            self.assertIn(f'using var builder{index} = new ContentFactory(arg{index})', managed)
+            self.assertIn(f'builder{index}.Check(data)', managed)
+            self.assertIn(f'vsbBuildView(context{index}, make{index})', native)
+        for bad in [decl.replace('P : View', 'P : ToolbarContent'),
+                    decl.replace('P : View', 'P : View, P : Equatable'),
+                    decl.replace('preview: ()', 'preview: @escaping ()'),
+                    decl.replace('preview: ()', 'preview: (Bool)'),
+                    decl.replace(') -> some', ') async -> some'),
+                    decl.replace('@ContentBuilder ', '', 1)]:
+            with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+                generate(dict(row, declaration=bad))
+
+
 class ViewActionTests(unittest.TestCase):
     def test_only_supported_escaping_handlers_on_anyview(self):
         methods = [('onAppear(perform:)', '(() -> Void)?'), ('onHover(perform:)', '(Bool) -> Void'),

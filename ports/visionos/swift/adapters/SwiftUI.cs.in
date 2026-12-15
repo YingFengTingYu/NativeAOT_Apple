@@ -35,6 +35,51 @@ namespace SwiftBindings.SwiftUI
         }
     }
 
+    // The Swift closure is nonescaping. A token is valid only for the
+    // synchronous modifier call and is also freed if argument marshalling fails.
+    internal sealed class ContentFactory : IDisposable
+    {
+        private readonly Func<View> create;
+        private GCHandle token;
+        private global::System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure;
+
+        internal ContentFactory(Func<View> create)
+        {
+            ArgumentNullException.ThrowIfNull(create);
+            this.create = create;
+            token = GCHandle.Alloc(this);
+        }
+
+        internal nint Context => GCHandle.ToIntPtr(token);
+        public void Dispose() => token.Free();
+
+        [UnmanagedCallersOnly]
+        internal static nint Make(nint context)
+        {
+            var state = (ContentFactory)GCHandle.FromIntPtr(context).Target!;
+            if (state.failure != null) return 0;
+            try
+            {
+                global::UIKit.MainThread.VerifyAccess();
+                using var root = state.create() ?? throw new InvalidOperationException("The content factory returned null.");
+                return root.Export();
+            }
+            catch (Exception error)
+            {
+                state.failure = global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
+                return 0;
+            }
+        }
+
+        internal void Check(nint result)
+        {
+            if (failure == null) return;
+            // Release the temporary view produced while unwinding the Swift call.
+            new SwiftHandle(result).Dispose();
+            failure.Throw();
+        }
+    }
+
     internal static class ViewAction
     {
         [DllImport("__Internal", EntryPoint = "@vsbnewviewaction@")]

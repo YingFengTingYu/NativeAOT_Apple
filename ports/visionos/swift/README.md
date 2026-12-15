@@ -40,6 +40,22 @@ await foreach (var update in updates.WithCancellation(token))
 
 在模拟器上可用未启动追踪的 WorldTrackingProvider 验证取消等待。真实锚点的新增、更新、移除与时间戳需要在已授权且正在运行的会话上验证。
 
+## SwiftUI 内容构建器
+
+当 SwiftUI 修饰符的 `@ContentBuilder` 同步返回符合 View 的内容且闭包不逃逸时，C# 接受 `Func<View>`。Swift 在需要内容时调用工厂，每次调用都应返回新创建的视图。SDK 复制其值后立即释放工厂返回的 C# 包装对象。要复用已有视图，请在工厂中返回 `existing.AsAnyView()`。工厂返回 null 会引发 InvalidOperationException，工厂抛出的异常会在调用返回到 C# 后重新抛出。工厂内创建的 onAppear 等回调仍由结果视图持有。
+
+```csharp
+using var title = Text.CreateVerbatim("Inbox");
+using var content = title.AsAnyView();
+using var center = Alignment.Center;
+using var panel = content.Frame(320, 160, center);
+using var corner = Alignment.TopTrailing;
+using var overlay = panel.Overlay(corner, () => Text.CreateVerbatim("3"));
+using var host = new UIHostingController(overlay);
+```
+
+两个构建器的 contextMenu 允许菜单和预览分别返回内容。需要选择数据、异步结果或 ToolbarContent 的泛型重载另行跟踪。属性和方法的系统版本要求按每个 Swift 精确符号生成。
+
 ## 从 UIKit 托管 SwiftUI
 
 在主线程用 `new UIHostingController(view)` 创建可替换内容的 UIKit 控制器。它对应 Swift 的 `UIHostingController<AnyView>`，可以直接用作窗口的根控制器或子控制器。应用自定义的 Swift 视图也可以作为构造参数。已有的 `view.CreateHostingController()` 继续返回承载原始具体类型的 UIViewController。

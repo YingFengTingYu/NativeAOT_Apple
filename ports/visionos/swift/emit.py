@@ -81,6 +81,37 @@ VIEW_ACTIONS = {'() -> Void': 'Action', '@MainActor () -> Void': 'Action',
                 '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'Action<ImmersionChangeContext, ImmersionChangeContext>'}
 
 
+def lower_content_builders(row):
+    # A synchronous, nonescaping @ContentBuilder whose only constraint is
+    # Content : View can be specialized to AnyView. Never lower ToolbarContent,
+    # data-dependent builders, opaque results in parameters or escaping factories.
+    if (not row['generic'] or row['kind'] != 'method' or row['path'][0] != 'View'
+            or row['result'] != 'some View' or '@ContentBuilder' not in row['declaration']):
+        return row
+    declaration = row['declaration'].strip()
+    signature = re.fullmatch(r'(?:@export\(implementation\) )?(?:nonisolated )?func \w+<([\w, ]+)>'
+                             r'\((.*)\) -> some View where (.+)', declaration)
+    if not signature:
+        return row
+    names = signature[1].split(', ')
+    if signature[3] != ', '.join(n + ' : View' for n in names):
+        return row
+    params = list(row['parameters'])
+    indexes = []
+    for name in names:
+        closure = '() -> ' + name
+        # Match the full builder argument. Type names alone lose its attributes.
+        if (params.count(closure) != 1 or not re.search(
+                r'(?:^|, )@ContentBuilder (?:\w+ )?\w+: \(\) -> ' + name + r'(?:, |$)', signature[2])):
+            return row
+        index = params.index(closure)
+        indexes.append(index)
+        params[index] = 'AnyView'
+    if len(names) != declaration.count('@ContentBuilder'):
+        return row
+    return dict(row, generic=False, parameters=params, content_builders=tuple(indexes))
+
+
 def hash_method(row):
     # Only project the standard Hashable requirement. Other inout signatures
     # still need a lifetime and exclusivity model of their own.
@@ -250,7 +281,7 @@ class Emitter:
                     ('some View', 'ModifiedContent<Self, AccessibilityAttachmentModifier>')):
                 # Keep opaque modifier result types inside Swift. Every returned handle stores
                 # exactly AnyView, even when the original view came from an app-specific module.
-                row = dict(row, result='AnyView', erase_view=True)
+                row = dict(lower_content_builders(row), result='AnyView', erase_view=True)
                 if (row['kind'] == 'method' and row['path'][0] == 'View' and
                         sum(p in VIEW_ACTIONS for p in row['parameters']) == 1):
                     row = dict(row, view_action=True)
@@ -407,8 +438,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if row.get('scene_modifier'):
             callee = 'scene.`' + swift_name + '`'
             formals = ', '.join(f'{SCENE_TYPES.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
-        if row.get('view_action'):
-            formals = ', '.join(f'{VIEW_ACTIONS.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
+        builders = row.get('content_builders', ())
+        if row.get('view_action') or builders:
+            formals = ', '.join(f'Func<View> arg{i}' if i in builders else f'{VIEW_ACTIONS.get(p, cs_type(p))} arg{i}'
+                                for i, p in enumerate(args))
+        if builders:
+            prefix = 'public unsafe ' + managed_type + ' ' + member
         if row.get('hash_into'):
             formals = 'global::SwiftBindings.SwiftHasher hasher'
         write = prop and ('get set' in row['declaration'] or
@@ -438,7 +473,14 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 variable = 'value' if setter else f'arg{i}'
                 sw = f'a{i}'
                 nullable = typ.endswith('?')
-                if row.get('view_action') and typ in VIEW_ACTIONS:
+                if i in builders:
+                    steps.append(f'using var builder{i} = new ContentFactory({variable});')
+                    call.extend([f'builder{i}.Context', '&ContentFactory.Make'])
+                    pinvoke_params.extend([f'nint context{i}', f'delegate* unmanaged<nint, nint> make{i}'])
+                    swift_params.extend([f'_ context{i}: Int',
+                                         f'_ make{i}: @convention(c) (Int) -> UnsafeMutableRawPointer?'])
+                    sw = f'{{ vsbBuildView(context{i}, make{i}) }}'
+                elif row.get('view_action') and typ in VIEW_ACTIONS:
                     if not nullable:
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     steps.append(f'using var action{i} = ViewAction.Retain({variable});')
@@ -652,9 +694,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 steps.append('SwiftError error = default;')
                 pinvoke_params.append('ref SwiftError error')
                 call.append('ref error')
+            unsafe = 'unsafe ' if builders else ''
             self.managed.append(f'''    [DllImport("__Internal", EntryPoint = "{imp}")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
-    private static extern {pinvoke_ret} {symbol}({", ".join(pinvoke_params)});''')
+    private static extern {unsafe}{pinvoke_ret} {symbol}({", ".join(pinvoke_params)});''')
             steps.append(('var data = ' if pinvoke_ret != 'void' else '') + f'{symbol}({", ".join(call)});')
             if throws:
                 steps.append(f'SwiftHandle.Check(error, "{member}");')
@@ -684,6 +727,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = f'new {managed_name(ret.rstrip("?"))}(data)'
                     if ret.endswith('?'):
                         value = 'data == 0 ? null : ' + value
+                for index in builders:
+                    steps.append(f'builder{index}.Check(data);')
                 steps.append('return ' + value + ';')
             bodies.append('{ ' + ' '.join(steps) + ' }')
         if prop:

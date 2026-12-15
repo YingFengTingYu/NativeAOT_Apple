@@ -304,6 +304,13 @@ private typealias VSBHost = SwiftUI.UIHostingController<SwiftUI.AnyView>
     return pointer.move()
 }
 
+@MainActor private func vsbBuildView(_ context: Int, _ make: @convention(c) (Int) -> UnsafeMutableRawPointer?) -> AnyView {
+    // Errors cannot cross the unmanaged frame. C# discards the whole result
+    // and rethrows the captured failure immediately after the modifier returns.
+    guard let view = make(context) else { return AnyView(EmptyView()) }
+    return vsbTakeView(view)
+}
+
 @MainActor public func vsbconsumeview(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
     vsbRetain(vsbTakeView(raw))
 }
