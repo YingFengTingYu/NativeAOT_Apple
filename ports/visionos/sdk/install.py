@@ -62,6 +62,23 @@ def install(root):
     (pack / 'lib').mkdir()
     for extension in ['dll', 'xml']:
         shutil.copy2(BIN / f'Platform/NativeAOT.visionOS.{extension}', pack / 'lib')
+    tools = pack / 'tools'
+    runtime = tools / 'runtime'
+    (tools / 'notices').mkdir(parents=True)
+    for notice in ['LICENSE.TXT', 'THIRD-PARTY-NOTICES.TXT']:
+        shutil.copy2(ROOT / notice, tools / 'notices')
+    for file in ['publish.py', 'config.py', 'Versions.props']:
+        shutil.copy2(ROOT / 'ports/apple' / file, tools)
+    shutil.copy2(HERE / 'bundle.py', tools)
+    if (HERE / 'native').is_dir():
+        shutil.copytree(HERE / 'native', tools / 'native')
+    for folder in ['ilc', 'framework']:
+        shutil.copytree(BIN / folder, runtime / folder)
+    for rid in TARGETS:
+        (runtime / rid).mkdir()
+        for file in [*sorted((BIN / rid).glob('lib*.a')), BIN / rid / 'libbootstrapper.o',
+                     BIN / rid / 'System.Private.CoreLib.dll']:
+            shutil.copy2(file, runtime / rid)
     return pack
 
 
@@ -85,6 +102,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/visionos-sdk')
     args = parser.parse_args()
+    if not all((BIN / rid / 'System.Private.CoreLib.dll').exists() for rid in TARGETS):
+        run(sys.executable, ROOT / 'ports/apple/build.py')
     output = args.output.resolve()
     if output.exists() and not (output / '.nativeaot-visionos').is_file():
         sys.exit('Choose an unused output directory for the local workload.')

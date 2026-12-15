@@ -3,13 +3,15 @@
 import argparse
 from pathlib import Path
 import os
+import plistlib
 import subprocess
 import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / 'apple'))
-from config import FRAMEWORK, ROOT
+from config import FRAMEWORK, MINIMUM, ROOT, TARGETS
+from publish import verify
 
 
 def project(folder, tfm, body):
@@ -50,12 +52,48 @@ System.Console.WriteLine(VisionOS.Platform.IsSimulator);
     print('PASS platform selection, implicit reference, isolation and RID validation')
 
 
+def check_publish(folder, device):
+    app = project(folder / 'publisher test', FRAMEWORK + '-visionos',
+                  'System.Console.WriteLine("Managed app on simulator: " + VisionOS.Platform.IsSimulator);')
+    app.write_text(app.read_text().replace('</Project>', """  <ItemGroup>
+    <BundleResource Include="message.txt" LogicalName="Assets/sub dir/message.txt" />
+    <Content Include="data.txt" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>"""))
+    (app.parent / 'message.txt').write_text("你好")
+    (app.parent / 'data.txt').write_text('Resource')
+    (app.parent / 'Info.plist').write_bytes(plistlib.dumps({'CustomKey': 'Sample'}))
+    for rid in TARGETS:
+        output = folder / ('publish ' + rid)
+        subprocess.run(['dotnet', 'publish', app, '-c', 'Release', '-r', rid, '-o', output,
+                        '-p:ApplicationId=org.nativeaot.publishprobe'], check=True, cwd=folder)
+        bundle = output / 'Sample.app'
+        verify(bundle / 'Sample', rid.split('-')[0])
+        subprocess.run(['codesign', '--verify', '--strict', bundle], check=True)
+        info = plistlib.loads((bundle / 'Info.plist').read_bytes())
+        if (set(output.iterdir()) != {bundle} or info['CustomKey'] != 'Sample' or
+                info['MinimumOSVersion'] != MINIMUM or info['CFBundleIdentifier'] != 'org.nativeaot.publishprobe' or
+                (bundle / 'Assets/sub dir/message.txt').read_text() != '你好' or
+                (bundle / 'data.txt').read_text() != 'Resource' or list(bundle.rglob('*.dll'))):
+            raise RuntimeError(f'Invalid application bundle {bundle}')
+        if device and rid == 'visionossimulator-arm64':
+            result = subprocess.check_output(['xcrun', 'simctl', 'spawn', device, bundle / 'Sample'],
+                                             stderr=subprocess.STDOUT, timeout=60, text=True)
+            if 'Managed app on simulator: True' not in result:
+                raise RuntimeError(result)
+    print('PASS standalone publish, Mach-O targets, resources, Info.plist and signing')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sdk', type=Path, default=ROOT / 'artifacts/visionos-sdk')
+    parser.add_argument('--device', help='Booted simulator UDID')
+    parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
     root = args.sdk.resolve()
     os.environ['DOTNETSDK_WORKLOAD_MANIFEST_ROOTS'] = str(root / 'manifests')
     os.environ['DOTNETSDK_WORKLOAD_PACK_ROOTS'] = str(root)
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp))
+        if args.publish:
+            check_publish(Path(tmp), args.device)

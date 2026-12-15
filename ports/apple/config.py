@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-BIN = ROOT / 'artifacts/bin/apple'
+BIN = HERE / 'runtime' if (HERE / 'runtime').is_dir() else ROOT / 'artifacts/bin/apple'
 VERSIONS = {node.tag: node.text for node in
             ET.parse(HERE / 'Versions.props').find("PropertyGroup[@Label='Versions']")}
 VERSION = VERSIONS['AppleRuntimeVersion']

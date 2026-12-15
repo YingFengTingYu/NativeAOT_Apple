@@ -27,9 +27,10 @@ def verify(path, target):
         raise ValueError(f'Incorrect platform for {path}: {info}')
 
 
-def build(assembly, rid, output, sources, frameworks, libraries, imports):
+def build(assembly, rid, output, sources, frameworks, libraries, imports, minimum=MINIMUM):
     target, arch = rid.split('-')
     sdk, triple = TARGETS[rid]
+    triple = triple.replace('xros' + MINIMUM, 'xros' + minimum)
     runtime = BIN / rid
     ilc = BIN / 'ilc/ilc'
     required = [ilc, runtime / 'libbootstrapper.o', runtime / 'System.Private.CoreLib.dll',
@@ -65,7 +66,7 @@ def build(assembly, rid, output, sources, frameworks, libraries, imports):
     args += ['-r:' + str(p) for p in references.values()]
     args += ['--initassembly:System.Private.' + name for name in INITIALIZERS]
     args += ['--directpinvoke:' + name for name in LIBRARIES + ['__Internal'] + imports]
-    run(ilc, *args, env={**os.environ, 'XROS_DEPLOYMENT_TARGET': MINIMUM})
+    run(ilc, *args, env={**os.environ, 'XROS_DEPLOYMENT_TARGET': minimum})
     verify(obj, target)
 
     sysroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
