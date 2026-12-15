@@ -13,7 +13,10 @@ SCALARS = {'CGFloat': 'double', 'Int': 'nint', 'UInt': 'nuint', 'Double': 'doubl
            'Int32': 'int', 'UInt32': 'uint', 'Int64': 'long', 'UInt64': 'ulong'}
 SPECIAL = {'Bool': 'bool', 'String': 'string', 'String?': 'string?', 'UUID': 'global::System.Guid', 'Void': 'void', '()': 'void'}
 OPTIONAL_SCALARS = {t + '?' for t in (*SCALARS, 'Bool')}
+METRIC_TYPES = {'UnitLength': 'UnitLength', **{name: 'global::SwiftBindings.Spatial.' + name
+                for name in ('Size3D', 'Rect3D', 'Point3D')}}
 SCENE_TYPES = {
+    'UnitLength': 'UnitLength',
     'CGSize': 'global::CoreGraphics.CGSize', 'Size3D': 'global::SwiftBindings.Spatial.Size3D',
     'WindowStyle': 'IWindowStyle', 'UserDefaults': 'global::Foundation.NSUserDefaults', 'Set<String>': 'string[]',
 }
@@ -204,12 +207,13 @@ def reason(row, owner, types):
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
            and not ('bool_binding' in row and p == 'Binding<Bool>')
            and not (row.get('scene_modifier') and p in SCENE_TYPES)
+           and not (row.get('metric_conversion') and p in METRIC_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
            and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if (not row.get('anchor_type') and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
+    if (not row.get('anchor_type') and not row.get('metric_conversion') and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
             and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
     return None
@@ -316,6 +320,11 @@ class Emitter:
                         row['declaration'].strip() == 'nonisolated func windowStyle<S>(_ style: S) -> some Scene where S : WindowStyle'):
                     row = dict(row, generic=False, parameters=['WindowStyle'])
                 row = dict(row, result=owner, scene_modifier=True)
+            if (name == 'SwiftUI' and selection is not None and owner == 'PhysicalMetricsConverter'
+                    and row['path'][-1] in ('convert(_:from:)', 'convert(_:to:)')
+                    and row['result'] in ('CGFloat', 'Size3D', 'Rect3D', 'Point3D')
+                    and row['parameters'] == [row['result'], 'UnitLength']):
+                row = dict(row, metric_conversion=True)
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'Text'):
                 row = lower_text(row)
             if name == 'SwiftUI' and selection is not None and any(t in RANGES for t in row['parameters']):
@@ -486,6 +495,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if kind == 'init':
             result = owner + ('?' if 'init?' in row['declaration'] else '')
         managed_type = 'ARKitSession.AuthorizationType[]' if row.get('permissions') else cs_type(result)
+        if row.get('metric_conversion'):
+            managed_type = METRIC_TYPES.get(result, managed_type)
         prefix = 'public ' + ('' if instance else 'static ') + managed_type + ' ' + member
         swift_name = row['path'][-1].split('(')[0]
         direct = '$s' + row['id'][2:]
@@ -502,6 +513,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if row.get('scene_modifier'):
             callee = 'scene.`' + swift_name + '`'
             formals = ', '.join(f'{SCENE_TYPES.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
+        if row.get('metric_conversion'):
+            formals = ', '.join(f'{METRIC_TYPES.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
         builders = row.get('content_builders', ())
         factory = row.get('presentation_factory')
         binding_index = row.get('bool_binding')
@@ -600,11 +613,14 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.extend([f'double {sw}Width', f'double {sw}Height'])
                     call.extend([f'(double){variable}.Width', f'(double){variable}.Height'])
                     sw = f'CGSize(width: {sw}Width, height: {sw}Height)'
-                elif row.get('scene_modifier') and typ == 'Size3D':
+                elif ((row.get('scene_modifier') and typ in ('Size3D', 'UnitLength')) or
+                      (row.get('metric_conversion') and typ in METRIC_TYPES)):
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append(variable + '.Handle')
-                    sw = f'vsbBorrow({sw}, Spatial.Size3D.self).value'
+                    namespace = 'Foundation' if typ == 'UnitLength' else 'Spatial'
+                    sw = f'vsbBorrow({sw}, {namespace}.{typ}.self).value'
                 elif row.get('swiftui_ranges') and typ in RANGES:
                     shape, scalar = RANGES[typ]
                     bounds = {'ClosedRange': ('LowerBound', 'UpperBound'), 'PartialRangeFrom': ('LowerBound',),
@@ -794,7 +810,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif ret not in SCALARS and ret not in SPECIAL:
                     # A static property can share a base name with a case constructor.
                     # Give overload resolution the exact type expected by vsbBorrow.
-                    code = f'vsbRetain({code} as {module}.{ret})'
+                    namespace = 'Spatial' if row.get('metric_conversion') else module
+                    code = f'vsbRetain({code} as {namespace}.{ret})'
                 self.swift.append(('@MainActor ' if main else '') + f'public func {symbol}({", ".join(swift_params)})'
                                   + (' throws' if throws else '') + f' -> {native_ret} {{ {code} }}')
             if throws:
@@ -831,7 +848,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif ret == 'Bool':
                     value = 'data != 0'
                 elif ret not in SCALARS:
-                    value = f'new {managed_name(ret.rstrip("?"))}(data)'
+                    wrapper = managed_type if row.get('metric_conversion') else managed_name(ret.rstrip("?"))
+                    value = f'new {wrapper}(data)'
                     if ret.endswith('?'):
                         value = 'data == 0 ? null : ' + value
                 for index in builders:

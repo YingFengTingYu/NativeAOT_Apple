@@ -5,7 +5,7 @@ import re
 HERE = Path(__file__).resolve().parent / 'adapters'
 
 
-def append(emitter, name, rows, mapping, selection, scene_factories=None):
+def append(emitter, name, rows, mapping, selection, scene_settings=None):
     by_name = {}
     for row in rows:
         if row['status'] in ('available', 'introduced-later'):
@@ -26,7 +26,7 @@ def append(emitter, name, rows, mapping, selection, scene_factories=None):
             cases.append(f'                        {index} => new {typ}(raw),')
         source = source.replace('@providerTypes@', '\n'.join(casts))
         managed = managed.replace('@providerTypes@', '\n'.join(cases))
-    if scene_factories:
+    if scene_settings:
         if name != 'SwiftUI':
             raise ValueError('Only SwiftUI has supported scene factories')
         source += '\n' + (HERE / 'Scenes.swift').read_text()
@@ -52,6 +52,6 @@ def append(emitter, name, rows, mapping, selection, scene_factories=None):
 
     emitter.swift.append(re.sub(r'@introduced\(([^)]+)\)@', version, source))
     emitter.managed.append(managed)
-    if scene_factories:
+    if scene_settings:
         import scenes
-        scenes.append(emitter, rows, scene_factories)
+        scenes.append(emitter, rows, scene_settings)

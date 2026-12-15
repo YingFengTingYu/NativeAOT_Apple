@@ -161,6 +161,12 @@ return VisionApplication.Main(windowConfiguration, window);
 
 默认尺寸影响首次展示，实际尺寸可能因布局约束和已保存的几何信息而变化。模拟器在刚激活时可短暂返回系统初始尺寸。[测试](../SwiftScenes/Checks.cs.in) 在布局稳定后从 UIKit 独立读取窗口尺寸。测试专用的 WindowMetrics 只编进临时项目。
 
+立体窗口可以用物理单位指定初始尺寸。把 `UnitLength.Centimeters` 赋给一个 `using var` 局部变量 `cm`，再调用 `volume.DefaultSize(45, 36, 27, cm)`。也可以向 `DefaultSize` 传入 `SwiftBindings.Spatial.Size3D` 和 `UnitLength.Meters`。每次获取单位都会创建一份可释放的包装器。`new UnitLength("dm", 0.1)` 表示一个单位为 0.1 米。
+
+在 visionOS 2 及以上版本，可在 `ScenePhaseChanged` 回调内通过 `VisionApplication.GetSceneEnvironment()` 复制环境，从中获取独立的 `PhysicalMetrics` 换算器。回调之外无法取得报告该事件的场景环境。换算器在主线程用 `ConvertFrom` 将指定单位的值转换为布局点，用 `ConvertTo` 从布局点转回物理单位。现支持标量和 Spatial 的三维点、尺寸、矩形。用完后释放环境、换算器和返回的三维对象。比例来自当前场景，窗口环境变化后应重新读取。
+
+`ScenePhase` 和 `OpenImmersiveSpaceResult` 可以用 `AreEqual`、`GetSwiftHashValue`、`HashInto` 调用原生 Swift 实现。场景阶段的顺序通过 `LessThan` 比较。无对应 Swift 枚举值的输入会抛出异常。Swift 哈希仅在当前进程内有效。
+
 ## SwiftUI 沉浸样式
 
 通过 `ImmersionStyleSelection` 传入系统支持的样式，每种类型传入一个实例。Swift 持有值副本。首项为默认值，也可以在主线程通过 `SelectedIndex` 指定初始样式和运行时选择。旧版不指定样式的 `Main` 重载继续使用系统默认配置。

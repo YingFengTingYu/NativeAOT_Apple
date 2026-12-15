@@ -41,6 +41,23 @@ class InventoryTests(unittest.TestCase):
 
 
 class SceneTests(unittest.TestCase):
+    def test_physical_metrics_use_foundation_and_spatial_owners(self):
+        owner = item(['PhysicalMetricsConverter'], 'struct', 'struct PhysicalMetricsConverter')
+        method = item(['PhysicalMetricsConverter', 'convert(_:to:)'], 'method',
+                      'func convert(_ size: Size3D, to unit: UnitLength) -> Size3D',
+                      'Size3D', ['Size3D', 'UnitLength'])
+        selection = {'PhysicalMetricsConverter': ['convert(_:to:)']}
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', [owner, method], selection)
+        code = '\n'.join(emitter.swift)
+        self.assertIn('vsbBorrow(a0, Spatial.Size3D.self).value', code)
+        self.assertIn('vsbBorrow(a1, Foundation.UnitLength.self).value', code)
+        self.assertIn('as Spatial.Size3D', code)
+        self.assertIn('return new global::SwiftBindings.Spatial.Size3D(data)', '\n'.join(emitter.managed))
+        for bad in (dict(method, result='Rect3D'), dict(method, parameters=['Size3D', 'UnitMass'])):
+            with self.assertRaises(ValueError):
+                Emitter('Bridge', set()).module('SwiftUI', [owner, bad], selection)
+
     def test_scene_modifier_captures_the_swift_value_before_returning(self):
         owner = item(['Scene'], 'protocol', 'protocol Scene')
         argument = item(['Resizability'], 'struct', 'struct Resizability')
@@ -192,7 +209,7 @@ class SceneFactoryTests(unittest.TestCase):
 
         def project(inputs):
             emitter = Emitter('Bridge', set())
-            append(emitter, inputs, {'ImmersiveSpace': []})
+            append(emitter, inputs, {'factories': {'ImmersiveSpace': []}})
             return emitter
 
         result = project(rows)

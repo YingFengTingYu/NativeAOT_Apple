@@ -127,7 +127,8 @@ def append(emitter, rows, settings):
             decl = row['declaration'].strip().removeprefix('@export(implementation) ')
             by_signature.setdefault((row['name'], decl), []).append(row)
     emitter.managed.append('namespace SwiftBindings.SwiftUI {')
-    for owner, titles in settings.items():
+    append_value_semantics(emitter, rows, settings.get('enums', {}))
+    for owner, titles in settings['factories'].items():
         if owner not in ('WindowGroup', 'ImmersiveSpace') or (owner == 'ImmersiveSpace' and titles):
             raise ValueError('Unsupported SwiftUI scene factory ' + owner)
         emitter.managed.append(f'public sealed partial class {owner} {{')
@@ -139,3 +140,74 @@ def append(emitter, rows, settings):
             emit_factory(emitter, matches[0], owner, title, identified, mode, builder)
         emitter.managed.append('}')
     emitter.managed.append('}')
+
+
+def append_value_semantics(emitter, rows, settings):
+    # The two callback enums already have public C# values. Keep those names
+    # and marshal them by case, never by assuming a Swift enum's ABI layout.
+    for owner, spec in settings.items():
+        managed = spec['managed']
+        extensions = managed + 'Extensions'
+        helper = 'vsbRead' + managed
+        cases = []
+        for index, name in enumerate(spec['cases'], 1):
+            if not any(r['name'] == owner + '.' + name and r['kind'] == 'enum.case'
+                       and r['status'] == 'available' for r in rows):
+                raise ValueError('Missing SwiftUI case ' + owner + '.' + name)
+            cases.append(f'case {index}: return .{name}')
+        emitter.swift.append(f'private func {helper}(_ index: UInt8) -> SwiftUI.{owner} {{ switch index {{ '
+                             + '; '.join(cases) + '; default: preconditionFailure("Invalid case") } }')
+        emitter.managed.append(f'public static class {extensions} {{')
+        emitter.managed.append(f'    private static byte Code({managed} value) => value switch {{')
+        for index, name in enumerate(spec['cases'], 1):
+            emitter.managed.append(f'        {managed}.{name[:1].upper() + name[1:]} => {index},')
+        emitter.managed.append('        _ => throw new ArgumentOutOfRangeException(nameof(value)) };')
+        operations = [
+            ('hash(into:)', 'func hash(into hasher: inout Hasher)', 'HashInto'),
+            ('hashValue', 'var hashValue: Int { get }', 'GetSwiftHashValue'),
+            ('==(_:_:)', f'static func == (a: {owner}, b: {owner}) -> Bool', 'AreEqual'),
+        ]
+        if spec.get('ordered'):
+            operations.append(('<(_:_:)', f'static func < (a: {owner}, b: {owner}) -> Bool', 'LessThan'))
+        for selector, declaration, method in operations:
+            target = owner + '.' + selector
+            candidates = [r for r in rows if r['name'] == target and r['status'] == 'available'
+                          and r['declaration'].strip() == declaration]
+            if len(candidates) != 1:
+                raise ValueError(f'Expected exactly one supported {target}, found {len(candidates)}')
+            row, = candidates
+            symbol = 'vsb' + sha256(('SwiftUI:' + row['id']).encode()).hexdigest()[:16]
+            info = dict(module='SwiftUI', name=target, id=row['id'], status='swift-wrapper',
+                        managed=f'SwiftBindings.SwiftUI.{extensions}.{method}',
+                        imports={'call': dict(method=symbol, entryPoint='@' + symbol + '@')})
+            emitter.report.append(info)
+            emitter.wrappers[len(emitter.swift)] = (symbol, info, None)
+            if method == 'HashInto':
+                signature = '_ value: UInt8, _ hasher: UnsafeMutableRawPointer'
+                native_type, result, exported = 'Void', 'void', 'void'
+                operation = helper + '(value).hash(into: &vsbBorrow(hasher, Swift.Hasher.self).value)'
+                parameters = 'byte value, SwiftHandle hasher'
+                extra = ', global::SwiftBindings.SwiftHasher hasher'
+                body = ('ArgumentNullException.ThrowIfNull(hasher); lock (hasher.Handle) '
+                        + symbol + '(Code(value), hasher.Handle);')
+            elif method == 'GetSwiftHashValue':
+                signature = '_ value: UInt8'
+                native_type, result, exported = 'Int', 'nint', 'nint'
+                operation = helper + '(value).hashValue'
+                parameters, extra = 'byte value', ''
+                body = 'return ' + symbol + '(Code(value));'
+            else:
+                signature = '_ value: UInt8, _ other: UInt8'
+                native_type, result, exported = 'UInt8', 'byte', 'bool'
+                op = '==' if method == 'AreEqual' else '<'
+                operation = f'{helper}(value) {op} {helper}(other) ? 1 : 0'
+                parameters, extra = 'byte value, byte other', f', {managed} other'
+                body = 'return ' + symbol + '(Code(value), Code(other)) != 0;'
+            emitter.swift.append(f'public func {symbol}({signature}) -> {native_type} {{ {operation} }}')
+            emitter.managed.append(f'''    [DllImport("__Internal", EntryPoint = "@{symbol}@")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    private static extern {result} {symbol}({parameters});
+    /*available:{symbol}*/public static {exported} {method}(this {managed} value{extra}) {{
+        /*guard:{symbol}*/{body}
+    }}''')
+        emitter.managed.append('}')

@@ -1,3 +1,17 @@
+public func vsblengthunit(_ kind: UInt8, _ symbol: UnsafeRawPointer?, _ length: Int, _ scale: Double) -> UnsafeMutableRawPointer {
+    let value: Foundation.UnitLength
+    switch kind {
+    case 0: value = .meters
+    case 1: value = .centimeters
+    case 2: value = .millimeters
+    case 3: value = .inches
+    case 4: value = .feet
+    default:
+        value = Foundation.UnitLength(symbol: vsbString(symbol, length), converter: UnitConverterLinear(coefficient: scale))
+    }
+    return vsbRetain(value)
+}
+
 // The SwiftUI scene retains the factory. No bare pointer borrowed from a
 // constructor survives its return. String satisfies Codable and Hashable on
 // both sides of SwiftUI's window and immersive-space routing.

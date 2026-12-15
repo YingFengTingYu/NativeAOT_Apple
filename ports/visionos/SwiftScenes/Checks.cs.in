@@ -7,7 +7,9 @@ using SwiftBindings.SwiftUI;
 bool check = args.Contains("--check") && VisionOS.Platform.IsSimulator;
 if (check && (args.Contains("--values") || args.Contains("--defaults") || args.Contains("--body")))
     return SceneValues.Run(args.Contains("--defaults"), args.Contains("--body"));
-if (check && args.Contains("--volume")) return CheckVolume();
+if (check && args.Contains("--volume")) return CheckVolume(null);
+if (check && args.Contains("--centimeters")) return CheckVolume("centimeters");
+if (check && args.Contains("--meters")) return CheckVolume("meters");
 bool windowOnly = args.Contains("--window-only");
 bool styled = check && args.Contains("--styled");
 var progressiveAmount = new TaskCompletionSource<double>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -284,7 +286,7 @@ async Task ProbeSpace()
     catch (Exception error) { Console.Error.WriteLine(error); }
 }
 
-static int CheckVolume()
+static int CheckVolume(string? units)
 {
     using var probe = VolumeProbe.Create();
     using var options = ConfigureVolume();
@@ -293,15 +295,30 @@ static int CheckVolume()
     {
         if (phase != ScenePhase.Active || launched) return;
         launched = true;
-        _ = Measure();
+        using var environment = VisionApplication.GetSceneEnvironment() ??
+            throw new Exception("Missing volume environment");
+        if (units == null) _ = Measure(null);
+        else if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)) _ = Measure(environment.PhysicalMetrics);
+        else throw new PlatformNotSupportedException("Reading physicalMetrics requires visionOS 2");
     };
     return VisionApplication.Main(options, probe, windowId: "volume");
 
-    static SceneConfiguration ConfigureVolume()
+    SceneConfiguration ConfigureVolume()
     {
         using var options = new SceneConfiguration();
         using var volume = VolumetricWindowStyle.Volumetric;
         using var styled = options.WindowStyle(volume);
+        if (units == "centimeters")
+        {
+            using var unit = UnitLength.Centimeters;
+            return styled.DefaultSize(45, 36, 27, unit);
+        }
+        if (units == "meters")
+        {
+            using var unit = UnitLength.Meters;
+            using var dimensions = SwiftBindings.Spatial.Size3D.CreateWidthHeightDepth(0.45, 0.36, 0.27);
+            return styled.DefaultSize(dimensions, unit);
+        }
         using var size = SwiftBindings.Spatial.Size3D.CreateWidthHeightDepth(720, 540, 360);
         using var sized = styled.DefaultSize(size);
         if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
@@ -314,11 +331,12 @@ static int CheckVolume()
         return styled.DefaultSize(size);
     }
 
-    static async Task Measure()
+    async Task Measure(PhysicalMetricsConverter? converter)
     {
         try
         {
-            double width = 0, height = 0, depth = 0;
+            double width = 0, height = 0, depth = 0, nativeMeters = 0;
+            bool matched = false;
             for (int attempt = 0; attempt < 40; ++attempt)
             {
                 await Task.Delay(100);
@@ -327,16 +345,50 @@ static int CheckVolume()
                     width = VolumeProbe.MeasuredWidth;
                     height = VolumeProbe.MeasuredHeight;
                     depth = VolumeProbe.MeasuredDepth;
+                    if (converter == null || width == 0) return;
+                    nativeMeters = VolumeProbe.MeasuredMeters;
+                    using var meters = UnitLength.Meters;
+                    using var cm = UnitLength.Centimeters;
+                    using var dm = new UnitLength("分米", 0.1);
+                    using var expected = SwiftBindings.Spatial.Size3D.CreateWidthHeightDepth(45, 36, 27);
+                    using var points = converter.ConvertFrom(expected, cm);
+                    using var measured = SwiftBindings.Spatial.Size3D.CreateWidthHeightDepth(width, height, depth);
+                    using var physical = converter.ConvertTo(measured, meters);
+                    matched = Math.Abs(width - points.Width) <= 1 && Math.Abs(height - points.Height) <= 1 &&
+                        Math.Abs(depth - points.Depth) <= 1 && Math.Abs(nativeMeters - physical.Width) < 0.00001 &&
+                        Math.Abs(converter.ConvertFrom(4.5, dm) - width) <= 1 &&
+                        Math.Abs(converter.ConvertTo(width, cm) - 45) < 0.2 &&
+                        Math.Abs(physical.Height - 0.36) < 0.002 && Math.Abs(physical.Depth - 0.27) < 0.002;
+                    if (!matched) return;
+                    using var origin = SwiftBindings.Spatial.Point3D.CreateXYZ(-1, 2, -3);
+                    using var box = SwiftBindings.Spatial.Rect3D.CreateOriginSize(origin, expected);
+                    using var scaled = converter.ConvertFrom(box, cm);
+                    using var restored = converter.ConvertTo(scaled, meters);
+                    using var position = restored.Origin;
+                    using var extent = restored.Size;
+                    using var translated = converter.ConvertFrom(origin, cm);
+                    using var reverted = converter.ConvertTo(translated, meters);
+                    if (Math.Abs(position.X + 0.01) > 1e-6 || Math.Abs(position.Y - 0.02) > 1e-6 ||
+                        Math.Abs(position.Z + 0.03) > 1e-6 || Math.Abs(extent.Width - 0.45) > 1e-6 ||
+                        Math.Abs(reverted.Z - position.Z) > 1e-6)
+                        throw new Exception("Spatial metric conversion mismatch");
                 });
+                if (units != null)
+                {
+                    if (!matched) continue;
+                    Console.WriteLine($"SwiftUI {units} geometry PASS {width} x {height} x {depth}, {nativeMeters} m wide");
+                    return;
+                }
                 if (Math.Abs(width - 720) <= 1 && Math.Abs(height - 540) <= 1 && Math.Abs(depth - 360) <= 1)
                 {
                     Console.WriteLine($"SwiftUI volume geometry PASS {width} x {height} x {depth}");
                     return;
                 }
             }
-            throw new Exception($"Unexpected volume geometry {width} x {height} x {depth}");
+            throw new Exception($"Unexpected volume geometry {width} x {height} x {depth}, {nativeMeters} m wide");
         }
         catch (Exception error) { Console.Error.WriteLine(error); }
+        finally { converter?.Dispose(); }
     }
 }
 

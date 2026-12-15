@@ -20,10 +20,13 @@ def probe(device, identifier, folder, mode):
     options = ['--' + mode] if mode else []
     if mode in ('values', 'defaults', 'body'):
         markers = ['SwiftUI scene constructors and release PASS', 'SwiftUI scene value mutation PASS', f'SwiftUI immersive value PASS defaults={mode == "defaults"}']
+        markers.append('SwiftUI scene equality ordering and hashing PASS')
         if mode == 'body':
             markers.append('SwiftUI scene and app body ownership PASS')
         if mode != 'defaults':
             markers.append('SwiftUI open and dismiss value routes PASS')
+    elif mode in ('centimeters', 'meters'):
+        markers = [f'SwiftUI {mode} geometry PASS']
     elif mode == 'volume':
         markers = ['SwiftUI volume geometry PASS']
     elif mode == 'window-only':
@@ -112,15 +115,14 @@ def check(folder, device):
                         probe(device, identifier, folder, mode)
                 finally:
                     run('xcrun', 'simctl', 'uninstall', device, identifier)
-                if not volume:
-                    # A newly installed app has no retained window restoration
-                    # sessions whose identities are incompatible with the next scene graph.
-                    for mode in ('values', 'defaults', 'body'):
-                        run('xcrun', 'simctl', 'install', device, bundle)
-                        try:
-                            probe(device, identifier, folder, mode)
-                        finally:
-                            run('xcrun', 'simctl', 'uninstall', device, identifier)
+                # A newly installed app has no retained window restoration
+                # sessions whose identities are incompatible with the next scene graph.
+                for mode in (('centimeters', 'meters') if volume else ('values', 'defaults', 'body')):
+                    run('xcrun', 'simctl', 'install', device, bundle)
+                    try:
+                        probe(device, identifier, folder, mode)
+                    finally:
+                        run('xcrun', 'simctl', 'uninstall', device, identifier)
 
 
 if __name__ == '__main__':
