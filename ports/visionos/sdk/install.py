@@ -86,6 +86,15 @@ def install(root):
         for file in [*sorted((BIN / rid).glob('lib*.a')), BIN / rid / 'libbootstrapper.o',
                      BIN / rid / 'System.Private.CoreLib.dll']:
             shutil.copy2(file, runtime / rid)
+    template = root / 'templates' / 'visionos'
+    (template / '.template.config').mkdir(parents=True)
+    shutil.copy2(HERE / 'template.json', template / '.template.config/template.json')
+    sample = HERE.parent / 'Sample'
+    for path in (sample / 'Welcome.txt', sample / 'Program.cs'):
+        shutil.copy2(path, template)
+    project = (sample / 'VisionSample.csproj').read_text()
+    (template / 'VisionSample.csproj').write_text(project.replace('$(VisionOSTargetFramework)', FRAMEWORK + '-visionos'))
+    shutil.copy2(HERE / 'activate.sh', root)
     return pack
 
 
@@ -94,15 +103,6 @@ def dotnet_root(sdk):
         if line.startswith(sdk + ' ['):
             return Path(line[len(sdk) + 2:-1]) / sdk
     raise SystemExit('Cannot locate .NET SDK ' + sdk)
-
-
-def activate(root):
-    lines = []
-    for kind in ['manifests', 'packs']:
-        var = 'DOTNETSDK_WORKLOAD_' + kind[:-1].upper() + '_ROOTS'
-        path = root / kind if kind == 'manifests' else root
-        lines.append('export ' + var + '=' + shlex.quote(str(path)) + '"${' + var + ':+:$' + var + '}"')
-    (root / 'activate.sh').write_text('\n'.join(lines) + '\n')
 
 
 def main():
@@ -122,7 +122,6 @@ def main():
         if output.exists():
             output.rename(Path(folder) / 'previous')
         stage.rename(output)
-    activate(output)
     print('Activate with: source ' + shlex.quote(str(output / 'activate.sh')))
 
 
