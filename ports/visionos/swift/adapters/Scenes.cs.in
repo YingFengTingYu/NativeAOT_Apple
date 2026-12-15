@@ -100,11 +100,127 @@ namespace SwiftBindings.SwiftUI
         }
     }
 
-    public sealed partial class WindowGroup : IDisposable
+    /// <summary>Each read transfers a new, independently disposable scene body to the caller.</summary>
+    public interface IScene
+    {
+        SceneBody Body { get; }
+    }
+
+    public sealed class SceneBody : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        internal string[] Ids { get; }
+
+        internal SceneBody(nint raw, string[] ids)
+        {
+            Handle = new SwiftHandle(raw);
+            Ids = ids;
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsbscenebody@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Read(SwiftHandle scene, byte space);
+
+        [DllImport("__Internal", EntryPoint = "@vsbcombinedbody@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Pair(SwiftHandle first, SwiftHandle second);
+
+        [DllImport("__Internal", EntryPoint = "@vsbconfiguredbody@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Apply(SwiftHandle body, SwiftHandle options);
+
+        internal static SceneBody FromScene(SwiftHandle scene, string? id, byte space)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            return new SceneBody(Read(scene, space), id == null ? [] : [id]);
+        }
+
+        public SceneBody Combine(SceneBody next)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(next);
+            foreach (var id in next.Ids)
+                if (Array.IndexOf(Ids, id) >= 0) throw new ArgumentException("Scene IDs must be distinct.", nameof(next));
+            return new SceneBody(Pair(Handle, next.Handle), [.. Ids, .. next.Ids]);
+        }
+
+        public SceneBody Configure(SceneConfiguration options)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(options);
+            return new SceneBody(Apply(Handle, options.Handle), Ids);
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    /// <summary>A SwiftUI App specialized to the concrete scene type supplied at initialization.</summary>
+    public sealed class VisionApp : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        private readonly string[] ids;
+
+        [DllImport("__Internal", EntryPoint = "@vsbnewapp@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New(SwiftHandle body);
+
+        [DllImport("__Internal", EntryPoint = "@vsbappbody@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Read(SwiftHandle app);
+
+        public VisionApp(IScene scene)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(scene);
+            using var body = scene.Body ?? throw new InvalidOperationException("Missing SwiftUI scene body");
+            Handle = new SwiftHandle(New(body.Handle));
+            ids = body.Ids;
+        }
+
+        public VisionApp(SceneBody body)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(body);
+            Handle = new SwiftHandle(New(body.Handle));
+            ids = body.Ids;
+        }
+
+        public SceneBody Body
+        {
+            get
+            {
+                global::UIKit.MainThread.VerifyAccess();
+                return new SceneBody(Read(Handle), ids);
+            }
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    public static partial class VisionApplication
+    {
+        [DllImport("__Internal", EntryPoint = "@vsblaunchapp@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe void Launch(SwiftHandle app, delegate* unmanaged<byte, void> phaseChanged);
+
+        public static unsafe int Main(VisionApp app)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(app);
+            if (started) throw new InvalidOperationException("The SwiftUI application is already running.");
+            started = true;
+            try { Launch(app.Handle, &OnPhaseChanged); return 0; }
+            catch { started = false; throw; }
+        }
+    }
+
+    public sealed partial class WindowGroup : IDisposable, IScene
     {
         internal SwiftHandle Handle { get; }
         public string? Id { get; }
         public bool AcceptsValue { get; }
+
+        public SceneBody Body => SceneBody.FromScene(Handle, Id, 0);
 
         private WindowGroup(nint raw, string? id, bool acceptsValue)
         {
@@ -116,11 +232,13 @@ namespace SwiftBindings.SwiftUI
         public void Dispose() => Handle.Dispose();
     }
 
-    public sealed partial class ImmersiveSpace : IDisposable
+    public sealed partial class ImmersiveSpace : IDisposable, IScene
     {
         internal SwiftHandle Handle { get; }
         public string? Id { get; }
         public bool AcceptsValue { get; }
+
+        public SceneBody Body => SceneBody.FromScene(Handle, Id, 1);
 
         private ImmersiveSpace(nint raw, string? id, bool acceptsValue)
         {

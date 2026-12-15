@@ -129,6 +129,24 @@ return VisionApplication.Main(home, gallery, documents);
 
 窗口标题支持普通字符串、Text、LocalizedStringKey 和 LocalizedStringResource。带 ID 的标题重载先传标题再传 ID。当前没有为其他 Swift 数据类型、CompositorContentBuilder 和 ImmersiveSpaceContentBuilder 生成这些入口。
 
+## 组合 SwiftUI 应用
+
+`WindowGroup` 和 `ImmersiveSpace` 实现 `IScene`，其 `Body` 属性读取原生 SwiftUI 的场景主体。每次访问都返回新的 `SceneBody` 包装器，由调用者释放。可用 `Configure` 应用配置，用 `Combine` 按顺序声明更多窗口或空间。公开的 C# 自定义场景同样可以实现 `IScene`，每次返回一个新的主体。
+
+```csharp
+using SwiftBindings.SwiftUI;
+
+using var window = WindowGroup.CreateWithId("home", () => Text.Create("Home"));
+using var space = ImmersiveSpace.CreateWithId("gallery", () => Text.Create("Gallery"));
+using var first = window.Body;
+using var second = space.Body;
+using var combined = first.Combine(second);
+using var app = new VisionApp(combined);
+return VisionApplication.Main(app);
+```
+
+`VisionApp` 将场景主体传给 SwiftUI App 的无参数初始化器。构造时会复制主体。读取 `app.Body` 可获取独立场景值，用于另一次组合。只启动最终的应用对象。使用这些入口时 SwiftUI 负责场景生命周期，应用代码不需要定义 Swift 文件。
+
 ## SwiftUI 场景配置
 
 `SceneConfiguration` 中每个修饰符返回一份新配置。Swift 在调用时复制所需的值，应用启动时按顺序将这些值应用到 WindowGroup 或 ImmersiveSpace。早先的配置和参数对象可以提前释放。需要不同窗口和空间配置时，向 `VisionApplication.Main` 分别传入 `windowConfiguration` 与 `spaceConfiguration`。

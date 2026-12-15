@@ -150,3 +150,80 @@ public func vsbscenevalueaction(_ action: UInt8, _ id: UnsafeRawPointer?, _ idLe
         reply(context, 1)
     }
 }
+
+// Only the SwiftUI constructors with a known non-primitive Body are passed
+// through this accessor. Primitive scenes may use Never and cannot be read.
+@MainActor private func vsbReadSceneBody<S: SwiftUI.Scene>(_ scene: S) -> any SwiftUI.Scene {
+    scene.body
+}
+
+@MainActor private struct VSBBody {
+    let value: any SwiftUI.Scene
+    let window: String?
+    let space: String?
+}
+
+@MainActor public func vsbscenebody(_ raw: UnsafeMutableRawPointer, _ space: UInt8) -> UnsafeMutableRawPointer {
+    let definition = vsbBorrow(raw, VSBSceneDefinition.self).value
+    return vsbRetain(VSBBody(value: vsbReadSceneBody(definition.scene),
+        window: space == 0 ? definition.id : nil, space: space == 0 ? nil : definition.id))
+}
+
+@MainActor public func vsbcombinedbody(_ a: UnsafeMutableRawPointer, _ b: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    let first = vsbBorrow(a, VSBBody.self).value
+    let second = vsbBorrow(b, VSBBody.self).value
+    return vsbRetain(VSBBody(value: vsbPair(first.value, second.value),
+        window: first.window ?? second.window, space: first.space ?? second.space))
+}
+
+@MainActor public func vsbconfiguredbody(_ raw: UnsafeMutableRawPointer, _ options: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    let body = vsbBorrow(raw, VSBBody.self).value
+    return vsbRetain(VSBBody(value: VSBSceneConfiguration.read(options).apply(body.value),
+                             window: body.window, space: body.space))
+}
+
+// SwiftUI calls App.init() without arguments. Scope the typed scene to that
+// initialization, restoring the previous value after constructing a draft.
+@MainActor private enum VSBAppContext {
+    static var initial: (any SwiftUI.Scene)?
+}
+
+@MainActor private struct VSBClientApp<Content: SwiftUI.Scene>: SwiftUI.App {
+    let body: Content
+    init() { body = VSBAppContext.initial as! Content }
+}
+
+@MainActor private struct VSBAppInstance {
+    let read: @MainActor () -> VSBBody
+    let launch: @MainActor () -> Void
+
+    init<S: SwiftUI.Scene>(_ content: S, window: String?, space: String?) {
+        let previous = VSBAppContext.initial
+        VSBAppContext.initial = content
+        defer { VSBAppContext.initial = previous }
+        let app = VSBClientApp<S>()
+        read = { VSBBody(value: app.body, window: window, space: space) }
+        launch = {
+            VSBScenes.windowID = window
+            VSBScenes.spaceID = space
+            VSBAppContext.initial = content
+            defer { VSBAppContext.initial = nil }
+            VSBClientApp<S>.main()
+        }
+    }
+}
+
+@MainActor public func vsbnewapp(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    let body = vsbBorrow(raw, VSBBody.self).value
+    return vsbRetain(VSBAppInstance(body.value, window: body.window, space: body.space))
+}
+
+@MainActor public func vsbappbody(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    vsbRetain(vsbBorrow(raw, VSBAppInstance.self).value.read())
+}
+
+@MainActor public func vsblaunchapp(_ raw: UnsafeMutableRawPointer,
+    _ phaseChanged: @escaping @convention(c) (UInt8) -> Void) {
+    VSBScenes.phaseChanged = phaseChanged
+    vsbBorrow(raw, VSBAppInstance.self).value.launch()
+}

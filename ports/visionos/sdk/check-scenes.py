@@ -18,9 +18,11 @@ from publish import run, verify
 
 def probe(device, identifier, folder, mode):
     options = ['--' + mode] if mode else []
-    if mode in ('values', 'defaults'):
+    if mode in ('values', 'defaults', 'body'):
         markers = ['SwiftUI scene constructors and release PASS', 'SwiftUI scene value mutation PASS', f'SwiftUI immersive value PASS defaults={mode == "defaults"}']
-        if mode == 'values':
+        if mode == 'body':
+            markers.append('SwiftUI scene and app body ownership PASS')
+        if mode != 'defaults':
             markers.append('SwiftUI open and dismiss value routes PASS')
     elif mode == 'volume':
         markers = ['SwiftUI volume geometry PASS']
@@ -113,7 +115,7 @@ def check(folder, device):
                 if not volume:
                     # A newly installed app has no retained window restoration
                     # sessions whose identities are incompatible with the next scene graph.
-                    for mode in ('values', 'defaults'):
+                    for mode in ('values', 'defaults', 'body'):
                         run('xcrun', 'simctl', 'install', device, bundle)
                         try:
                             probe(device, identifier, folder, mode)
