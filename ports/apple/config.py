@@ -31,7 +31,9 @@ def require_dotnet():
 
 def toolchain(rid):
     sdk = TARGETS[rid][0]
-    return {'versions': VERSIONS, 'rid': rid, 'dotnet': require_dotnet(), 'sdk': sdk_version(sdk),
+    # NuGet-only revisions do not affect the compiler, CoreLib or native libraries.
+    inputs = {key: value for key, value in VERSIONS.items() if key != 'VisionOSPackRevision'}
+    return {'versions': inputs, 'rid': rid, 'dotnet': require_dotnet(), 'sdk': sdk_version(sdk),
             'sdkBuild': subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-build-version'], text=True).strip()}
 
 
