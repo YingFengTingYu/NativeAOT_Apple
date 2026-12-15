@@ -1,6 +1,15 @@
-# .NET Runtime
+# NativeAOT for Apple platforms
 
-**visionOS ARM64** · [Build the .NET 11 NativeAOT port and run the simulator checks](ports/visionos/README.md)
+This repository maintains experimental Apple platform ports based on [dotnet/runtime](https://github.com/dotnet/runtime). The current port targets arm64 visionOS devices and the Apple Vision Pro simulator. See the [build and simulator guide](ports/visionos/README.md).
+
+The Apple build tools live in `ports/apple`. Platform-specific examples and probes live in `ports/visionos`. The original port commit and its .NET upstream ancestry are preserved. To compare local changes with the runtime release, add the upstream remote in a full clone.
+
+```sh
+git remote add upstream https://github.com/dotnet/runtime.git
+git fetch upstream --tags
+```
+
+## Upstream .NET Runtime
 
 [![Build Status](https://dev.azure.com/dnceng-public/public/_apis/build/status/dotnet/runtime/runtime?branchName=main)](https://dev.azure.com/dnceng-public/public/_build/latest?definitionId=129&branchName=main)
 [![Help Wanted](https://img.shields.io/github/issues/dotnet/runtime/help%20wanted?style=flat-square&color=%232EA043&label=help%20wanted)](https://github.com/dotnet/runtime/labels/help%20wanted)

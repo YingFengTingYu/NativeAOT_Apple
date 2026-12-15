@@ -38,7 +38,7 @@ python3 ports/apple/publish.py artifacts/bin/apple/Release/net11.0/Smoke.dll \
 xcrun vtool -show-build artifacts/bin/apple/SmokeSimulator
 ```
 
-For an app with an Objective-C host, repeat `--source`, `--framework`, `--library` and `--direct-pinvoke` as needed. The host can export C functions for `DllImport("__Internal")`. Use AOT-safe code and source-generated serializers. The script links a Mach-O executable. The app project supplies resources, bundle metadata, signing and deployment. See the [WindEngine integration](https://github.com/YingFengTingYu/WindEngine/blob/codex/visionos/docs/platforms/visionOS.md) for a UIKit and Metal example.
+For an app with an Objective-C host, repeat `--source`, `--framework`, `--library` and `--direct-pinvoke` as needed. The host can export C functions for `DllImport("__Internal")`. Use AOT-safe code and source-generated serializers. The script links a Mach-O executable. The app project supplies resources, bundle metadata, signing and deployment.
 
 ## What is built
 
