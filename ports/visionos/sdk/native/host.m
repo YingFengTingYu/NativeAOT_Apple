@@ -88,3 +88,8 @@ void NAControlSend(UIControl *control, UIControlEvents events)
 {
     [control sendActionsForControlEvents:events];
 }
+
+void NARequestGeometryUpdate(UIWindowScene *scene, UIWindowSceneGeometryPreferences *preferences)
+{
+    [scene requestGeometryUpdateWithPreferences:preferences errorHandler:nil];
+}

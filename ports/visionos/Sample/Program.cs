@@ -55,6 +55,15 @@ sealed class Window(bool verify) : UIWindowSceneDelegate
         content.AddSubview(reset);
         Refresh();
         window.MakeKeyAndVisible();
+        using var preferences = new UIWindowSceneGeometryPreferencesVision
+        {
+            MinimumSize = new CGSize(600, 460),
+            ResizingRestrictions = UIWindowSceneResizingRestrictions.Freeform
+        };
+        if (verify && (preferences.MinimumSize.Width != 600 ||
+                       preferences.ResizingRestrictions != UIWindowSceneResizingRestrictions.Freeform))
+            throw new Exception("Invalid geometry preferences");
+        scene.RequestGeometryUpdate(preferences);
     }
 
     public override void DidBecomeActive(UIWindowScene scene)
@@ -67,7 +76,7 @@ sealed class Window(bool verify) : UIWindowSceneDelegate
             {
                 await MainThread.InvokeAsync(() =>
                 {
-                    if (!MainThread.IsMainThread || title.Text != "Hello, visionOS" ||
+                    if (scene.EffectiveGeometry == null || !MainThread.IsMainThread || title.Text != "Hello, visionOS" ||
                         title.Frame.Width != 560 || !Platform.IsVisionOS || window?.RootViewController == null)
                         throw new Exception("Invalid window state");
                     int count = 0;

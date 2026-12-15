@@ -28,6 +28,7 @@ namespace UIKit
     public enum UILayoutConstraintAxis : long { Horizontal, Vertical }
     public enum UIStackViewDistribution : long { Fill, FillEqually, FillProportionally, EqualSpacing, EqualCentering }
     public enum UIStackViewAlignment : long { Fill, Leading, Top = Leading, FirstBaseline, Center, Trailing, Bottom = Trailing, LastBaseline }
+    public enum UIWindowSceneResizingRestrictions : long { Unspecified, None, Uniform, Freeform }
     public enum UISceneActivationState : long { Unattached = -1, ForegroundActive, ForegroundInactive, Background }
     public enum UIUserInterfaceStyle : long { Unspecified, Light, Dark }
     public enum UIViewContentMode : long { ScaleToFill, ScaleAspectFit, ScaleAspectFill, Redraw, Center, Top, Bottom, Left, Right, TopLeft, TopRight, BottomLeft, BottomRight }

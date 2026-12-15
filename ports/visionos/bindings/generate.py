@@ -14,7 +14,7 @@ VALUES = {'void': 'void', 'BOOL': 'bool', 'NSInteger': 'nint', 'NSUInteger': 'nu
           'UIWindowLevel': 'double', 'UILayoutPriority': 'float'}
 for name in ('CGPoint CGSize CGRect UIEdgeInsets NSTextAlignment UILayoutConstraintAxis UIStackViewDistribution '
              'UIStackViewAlignment UISceneActivationState UIUserInterfaceStyle UIViewContentMode '
-             'UIControlState UIViewAutoresizing').split():
+             'UIControlState UIViewAutoresizing UIWindowSceneResizingRestrictions').split():
     VALUES[name] = name
 
 
@@ -146,7 +146,7 @@ def generate():
             managed.append(f'public partial class {owner} : {parent} {{')
             managed.append(f'    internal {owner}(nint retained) : base(retained) {{ }}')
             if owner in TYPES['constructors']:
-                native.append(f'const void *NA_new_{owner}(void) {{ return CFBridgingRetain([{owner} new]); }}')
+                native.append(f'const void *NA_new_{owner}(void) {{ return CFBridgingRetain([[{owner} alloc] init]); }}')
                 managed.append(f'    [DllImport("__Internal")] private static extern nint NA_new_{owner}();')
                 managed.append(f'    public {owner}() : this(NA_new_{owner}()) {{ }}')
             for row in by_owner[owner]:

@@ -20,6 +20,19 @@ public abstract class UIWindowSceneDelegate
     public virtual void DidDisconnect(UIWindowScene scene) { }
 }
 
+public partial class UIWindowScene
+{
+    /// <summary>Requests a geometry change. The system can adjust or decline the requested size.</summary>
+    public void RequestGeometryUpdate(UIWindowSceneGeometryPreferences preferences)
+    {
+        MainThread.VerifyAccess();
+        ArgumentNullException.ThrowIfNull(preferences);
+        NARequestGeometryUpdate(NativeHandle, preferences.NativeHandle);
+    }
+
+    [DllImport("__Internal")] private static extern void NARequestGeometryUpdate(ObjCHandle scene, ObjCHandle preferences);
+}
+
 public partial class UIWindow
 {
     public UIWindow(UIWindowScene scene) : this(NAWindow(scene.NativeHandle)) { }
