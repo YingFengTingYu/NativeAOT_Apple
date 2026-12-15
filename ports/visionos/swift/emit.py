@@ -480,7 +480,7 @@ class Emitter:
             body = '{ get ' + bodies[0] + (' set ' + bodies[1] if write else '') + ' }'
         else:
             body = '(' + formals + ') ' + bodies[0]
-        self.managed.append('    ' + prefix + body)
+        self.managed.append(f'    /*available:{symbol}*/' + prefix + body)
 
     def async_member(self, member, symbol, imp, ret, throws, code, copies, swift_params,
                      pinvoke_params, formals, call, steps, instance):
@@ -542,7 +542,7 @@ class Emitter:
         catch (Exception ex) {{ source.TrySetException(ex); }}
     }}
 
-    public {'' if instance else 'static '}unsafe {task} {member}({formals})
+    /*available:{symbol}*/public {'' if instance else 'static '}unsafe {task} {member}({formals})
     {{
 {setup}        var source = new {source}(TaskCreationOptions.RunContinuationsAsynchronously);
         var handle = GCHandle.Alloc(source);

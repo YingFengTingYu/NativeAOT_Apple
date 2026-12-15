@@ -26,6 +26,20 @@ def compile_swift(target, module, sources, work, emit_module=False):
     return obj
 
 
+def decorate_managed(emitter, guards):
+    # swiftc can raise the required version beyond what the graph declared.
+    # Use the resolved version of this exact overload for the public API too.
+    attributes = {}
+    for row in emitter.report:
+        if minimum := row.get('requires'):
+            platform = 'visionos' + minimum.removesuffix('.0')
+            for link in row['imports'].values():
+                attributes[link['method']] = f'[global::System.Runtime.Versioning.SupportedOSPlatform("{platform}")]\n    '
+    managed = '\n'.join(emitter.managed) + '\n'
+    managed = re.sub(r'/\*available:(vsb\w+)\*/', lambda m: attributes.get(m[1], ''), managed)
+    return re.sub(r'/\*guard:(vsb\w+)\*/ ?', lambda m: guards.get(m[1], ''), managed)
+
+
 def generate(target, output, module, sources, frameworks, bridge):
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as temp:
@@ -54,8 +68,7 @@ def generate(target, output, module, sources, frameworks, bridge):
             guards = guard_platform(target, bridge, glue, emitter)
         objects.append(compile_swift(target, bridge, [glue], work))
         # Discover real linker symbols instead of implementing Swift's mangling rules.
-        managed = '\n'.join(emitter.managed) + '\n'
-        managed = re.sub(r'/\*guard:(vsb\w+)\*/ ?', lambda m: guards.get(m[1], ''), managed)
+        managed = decorate_managed(emitter, guards)
         names = {}
         symbols = exported(objects[-1])
         for key in set(re.findall(r'@(vsb\w+)@', managed)):
