@@ -2,6 +2,7 @@
 """Produce a local NuGet workload feed from the same staging layout as install.py."""
 import argparse
 import json
+import re
 from pathlib import Path
 import shutil
 import tempfile
@@ -57,8 +58,18 @@ def build(feed, work):
     pack(feed, work, template, version, 'Template', tree(stage / 'templates', 'content/'))
     pack(feed, work, f'{identifier}.Manifest-{band}', version, 'DotnetPlatform', tree(manifest.parent, 'data/'))
     shutil.copytree(stage / 'manifests', feed / 'sdk-manifests')
-    for file in ('bootstrap.py', 'activate.sh', 'README.md'):
+    for file in ('bootstrap.py', 'activate.sh'):
         shutil.copy2(HERE / file, feed)
+    # The portable archive has no source tree. Include exact host requirements and
+    # retain the usage instructions without repository-relative links.
+    stamp = json.loads(next((sdk / 'tools/runtime').glob('*/toolchain.json')).read_text())
+    guide = (HERE / 'README.md').read_text()
+    guide = re.sub(r'\[([^\]]+)\]\(\.\./[^)]+\)', r'\1', guide)
+    title, body = guide.split('\n', 1)
+    requirements = (f"工作负载 {version} 使用 .NET SDK {stamp['dotnet']}、visionOS SDK {stamp['sdk']} "
+                    f"（构建号 {stamp['sdkBuild']}）。首次安装请在本目录执行 `python3 bootstrap.py`，"
+                    "再执行脚本输出的两条命令。源码构建和绑定开发章节需另备 NativeAOT_Apple 源码。")
+    (feed / 'README.md').write_text(title + '\n\n' + requirements + '\n' + body)
     (feed / '.nativeaot-visionos-feed').touch()
     return f'NativeAOT.visionOS-{FRAMEWORK}-{version}-osx-arm64'
 
