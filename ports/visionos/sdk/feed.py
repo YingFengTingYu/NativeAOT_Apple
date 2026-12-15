@@ -12,7 +12,7 @@ from zipfile import ZipFile
 from install import FRAMEWORK, HERE, ROOT, install, run, write_json
 
 
-def pack(feed, work, package, version, kind, files):
+def pack(feed, work, package, version, kind, files, guide_path):
     spec = ET.Element('package')
     metadata = ET.SubElement(spec, 'metadata')
     for key, value in {'id': package, 'version': version, 'authors': 'NativeAOT_Apple',
@@ -25,7 +25,7 @@ def pack(feed, work, package, version, kind, files):
         for framework in sorted(frameworks):
             ET.SubElement(dependencies, 'group', targetFramework=framework)
     items = ET.SubElement(spec, 'files')
-    files['README.md'] = HERE / 'README.md'
+    files['README.md'] = guide_path
     for target, source in sorted(files.items()):
         ET.SubElement(items, 'file', src=str(source), target=target)
     nuspec = work / (package + '.nuspec')
@@ -43,8 +43,15 @@ def tree(folder, prefix=''):
 
 
 def build(feed, work):
-    stage = work / 'stage'
-    sdk = install(stage)
+    return pack_stage(feed, work, install(work / 'stage'))
+
+
+def pack_stage(feed, work, sdk, guide_path=HERE / 'README.md'):
+    # The caller owns this temporary staging directory. Adding template packs
+    # updates its manifest, so never pass a live workload installation.
+    stage = sdk.parents[2]
+    if not stage.is_relative_to(work) or sdk.parents[1].name != 'packs':
+        raise ValueError('Expected an SDK pack in the temporary staging directory')
     manifest, = (stage / 'manifests').glob('*/*/*/WorkloadManifest.json')
     version = sdk.name
     band, identifier = manifest.parents[2].name, manifest.parents[1].name
@@ -54,16 +61,16 @@ def build(feed, work):
     spec['packs'][template] = {'kind': 'template', 'version': version}
     write_json(manifest, spec)
     feed.mkdir()
-    pack(feed, work, sdk.parent.name, version, 'DotnetPlatform', tree(sdk))
-    pack(feed, work, template, version, 'Template', tree(stage / 'templates', 'content/'))
-    pack(feed, work, f'{identifier}.Manifest-{band}', version, 'DotnetPlatform', tree(manifest.parent, 'data/'))
+    pack(feed, work, sdk.parent.name, version, 'DotnetPlatform', tree(sdk), guide_path)
+    pack(feed, work, template, version, 'Template', tree(stage / 'templates', 'content/'), guide_path)
+    pack(feed, work, f'{identifier}.Manifest-{band}', version, 'DotnetPlatform', tree(manifest.parent, 'data/'), guide_path)
     shutil.copytree(stage / 'manifests', feed / 'sdk-manifests')
     for file in ('bootstrap.py', 'activate.sh'):
         shutil.copy2(HERE / file, feed)
     # The portable archive has no source tree. Include exact host requirements and
     # retain the usage instructions without repository-relative links.
     stamp = json.loads(next((sdk / 'tools/runtime').glob('*/toolchain.json')).read_text())
-    guide = (HERE / 'README.md').read_text()
+    guide = guide_path.read_text()
     guide = re.sub(r'\[([^\]]+)\]\(\.\./[^)]+\)', r'\1', guide)
     title, body = guide.split('\n', 1)
     requirements = (f"工作负载 {version} 使用 .NET SDK {stamp['dotnet']}、visionOS SDK {stamp['sdk']} "
