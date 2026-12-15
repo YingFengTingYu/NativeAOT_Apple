@@ -15,6 +15,7 @@ OBJC = BASE / 'visionos-api'
 SWIFT = BASE / 'visionos-swift'
 REPORT = BASE / 'visionos-host'
 BASELINE = HERE / 'host-baseline.json'
+OBJC_BASELINE = HERE / 'bindings/baseline.json'
 MEMBERS = {'method', 'type.method', 'property', 'type.property'}
 
 
@@ -150,6 +151,13 @@ def main():
     print(f'Host inventory: {len(entries)} unique declarations, {missing} pending, {len(incomplete)} unindexed owners')
     if incomplete:
         print('Check declarations for ' + ', '.join(incomplete))
+    objc = read(OBJC / 'bound.json')
+    if OBJC_BASELINE.is_file():
+        lost = [v for k, v in read(OBJC_BASELINE).items() if objc.get(k) != v]
+        if lost:
+            raise ValueError(f'{len(lost)} lost Objective-C imports: ' + ', '.join(sorted(lost)[:10]))
+    elif not args.record:
+        parser.error('Missing Objective-C baseline. Use --record to create it.')
     if BASELINE.is_file():
         check_baseline(read(BASELINE), doc)
     elif not args.record:
@@ -157,6 +165,7 @@ def main():
     if args.record:
         if incomplete:
             raise SystemExit('Cannot record unindexed host types.')
+        OBJC_BASELINE.write_text(json.dumps(objc, sort_keys=True, indent=2) + '\n')
         BASELINE.write_text(json.dumps(snapshot(doc), sort_keys=True, indent=2) + '\n')
     if args.require_complete and (missing or incomplete):
         raise SystemExit('Host bindings remain incomplete.')

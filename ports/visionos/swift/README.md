@@ -10,7 +10,7 @@ python3 ports/visionos/bindings/coverage.py
 python3 ports/visionos/swift/coverage.py
 ```
 
-- Objective-C 报告位于 `artifacts/obj/apple/visionos-api/coverage.json`，统计最低部署版本可用的方法和属性。手工实现不自动计入。
+- Objective-C 报告位于 `artifacts/obj/apple/visionos-api/coverage.json`，区分最低部署版本可用和后续版本引入的方法和属性，两个范围的未生成项均保留在 `notGenerated`。手工实现不自动计入。
 - Swift 报告位于 `artifacts/obj/apple/visionos-swift/<rid>/coverage.json`。按 Swift 精确标识符去重，包含基础模块、跨模块扩展和覆盖模块中的方法、属性、构造器、枚举值、运算符和下标。暂不计入类型声明、别名、宏和编译器合成成员。已弃用和不可用项单独统计。新系统引入的 API 仍计入待办。
 - Swift 平台生成阶段会先对包装函数运行 `swiftc -typecheck`，补充符号图缺失的 visionOS 引入版本。生成的 Swift 函数带有 `@available`，C# 调用前检查运行时版本，版本过低时抛出 `PlatformNotSupportedException`。报告的 `requires` 记录自动包装函数的版本要求。
 - `notGenerated` 逐项给出声明和原因。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
@@ -22,7 +22,7 @@ python3 ports/visionos/swift/coverage.py
 
 按模块和符号标识符合并两个 Swift SDK。Objective-C 按真机头文件声明统计，包含高于最低部署版本的成员。手工接通的代理按 `lifecycle.json` 记录，单独的生命周期报告只统计方法。其他手工接口如果没有可核对的映射，仍留在待办。类型本身存在但没有可统计成员时，在 `typeOnly` 单独列出。新绑定仍需检查接口语义、版本保护和运行结果。
 
-宿主检查默认对照 [host-baseline.json](../host-baseline.json)。它按类型、适用目标和精确标识符保留已接通和待绑定的符号。删除重点类型、丢失未完成的声明、丢失目标或已接通成员退回待绑定都会报错。升级 Xcode 时需要检查被移除、重命名或弃用的声明，保留可复核的基线变更。每批验证通过后执行以下命令。
+宿主检查默认对照 [host-baseline.json](../host-baseline.json)，也会独立核对[完整 Objective-C 导入基线](../bindings/baseline.json)。两份基线通过同一个 `--record` 命令推进。它按类型、适用目标和精确标识符保留已接通和待绑定的符号。删除重点类型、丢失未完成的声明、丢失目标或已接通成员退回待绑定都会报错。升级 Xcode 时需要检查被移除、重命名或弃用的声明，保留可复核的基线变更。每批验证通过后执行以下命令。
 
 ```sh
 python3 ports/visionos/test_host_coverage.py

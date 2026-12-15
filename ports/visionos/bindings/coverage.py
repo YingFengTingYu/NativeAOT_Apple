@@ -26,15 +26,17 @@ def coverage(directory):
             if row['status'] in ('available', 'introduced-later') and bound.get(symbol) == name:
                 counts['generated' if row['status'] == 'available' else 'generated-later'] += 1
                 found[symbol] = name
-            elif row['status'] != 'available':
+            elif row['status'] not in ('available', 'introduced-later'):
                 counts[row['status']] += 1
             else:
                 reason = 'owner-outside-binding-set' if name.partition('.')[0] not in MODULES[module] else 'not-generated'
-                counts[reason] += 1
-                missing[symbol] = {'module': module, 'name': name, 'kind': row['kind'], 'reason': reason}
+                counts[reason if row['status'] == 'available' else 'introduced-later'] += 1
+                missing[symbol] = {'module': module, 'name': name, 'kind': row['kind'], 'reason': reason,
+                                   'status': row['status'], 'introduced': row.get('introduced')}
         total = counts['generated'] + counts['not-generated'] + counts['owner-outside-binding-set']
         summary[module] = {'sdk': inventory['sdk'], 'minimum': inventory['minimum'],
-                           'available': total, 'counts': dict(counts)}
+                           'available': total, 'public': total + counts['introduced-later'] + counts['generated-later'],
+                           'bound': counts['generated'] + counts['generated-later'], 'counts': dict(counts)}
         print(f"{module}: {counts['generated']}/{total} available Objective-C members generated")
     if found != bound:
         raise ValueError('Generated bindings outside the available symbol inventory: ' + str(bound.keys() - found.keys()))
