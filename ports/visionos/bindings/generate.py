@@ -83,8 +83,6 @@ def property_binding(row, native, managed, inherited):
         return False
     attrs, objc = match.groups()
     attrs = attrs or ''
-    if binding_type(objc) in (None, 'void') or 'weak' in attrs:
-        return False
     static = row['kind'] == 'type.property'
     # The property is visible in the symbol graph, but its getter is unavailable on XROS.
     if row['name'] == 'UIScrollView.scrollIndicatorInsets':
@@ -92,6 +90,24 @@ def property_binding(row, native, managed, inherited):
     if row['name'] == 'NSDate.timeIntervalSinceReferenceDate' and static:
         return False
     target = (owner if static else 'obj') + '.' + name
+    if 'weak' in attrs:
+        return False
+    collection = re.fullmatch(r'NS(Array|Set)<(?:__kindof )?(\w+) \*> \*', objc)
+    if collection and 'readonly' in attrs:
+        kind, element = collection.groups()
+        if element not in CLASSES and element != 'NSString':
+            return False
+        symbol = f'NA_{owner}_get_{name}'
+        snapshot = f'[{target} copy]' if kind == 'Array' else target + '.allObjects'
+        native.append(f'const void *{symbol}({"void" if static else owner + " *obj"}) {{ return CFBridgingRetain({snapshot}); }}')
+        managed.append(f'    [DllImport("__Internal")] private static extern nint {symbol}({"" if static else "ObjCHandle obj"});')
+        invoke = f'{symbol}({"" if static else "NativeHandle"})'
+        typ = 'string' if element == 'NSString' else element
+        factory = 'ReadArrayString' if typ == 'string' else f'static (a, i) => new {typ}(NAArrayRetain(a, i))'
+        managed.append(f'    public {"new " if inherited else ""}{"static " if static else ""}{typ}[]? {pascal(name)} => ReadArray<{typ}>({invoke}, {factory});')
+        return True
+    if binding_type(objc) in (None, 'void'):
+        return False
     getter = bridge(owner, 'get_' + name, static, target, objc, [], native, managed)
     setter = ''
     if 'readonly' not in attrs:

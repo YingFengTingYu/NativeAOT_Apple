@@ -79,6 +79,10 @@ sealed class Window(bool verify) : UIWindowSceneDelegate
                     if (scene.EffectiveGeometry == null || !MainThread.IsMainThread || title.Text != "Hello, visionOS" ||
                         title.Frame.Width != 560 || !Platform.IsVisionOS || window?.RootViewController == null)
                         throw new Exception("Invalid window state");
+                    if (UIApplication.SharedApplication?.ConnectedScenes is not { Length: > 0 } ||
+                        scene.Windows?.Any(w => w.RootViewController?.View?.Subviews?.Length > 0) != true ||
+                        NSLocale.PreferredLanguages is not { Length: > 0 })
+                        throw new Exception("Failed to enumerate scenes, windows or languages");
                     int count = 0;
                     using (slider.AddAction(UIControlEvents.ValueChanged, () => count++))
                     {

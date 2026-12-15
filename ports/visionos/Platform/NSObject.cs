@@ -45,6 +45,23 @@ public abstract class NSObject : IDisposable
         finally { NativeMemory.Free((void*)copy); }
     }
 
+    [DllImport("__Internal")] private static extern nuint NAArrayCount(ObjCHandle array);
+    [DllImport("__Internal")] internal static extern nint NAArrayRetain(ObjCHandle array, nuint index);
+    [DllImport("__Internal")] private static extern nint NAArrayCopyString(ObjCHandle array, nuint index);
+
+    internal static string ReadArrayString(ObjCHandle array, nuint index) =>
+        ReadString(NAArrayCopyString(array, index)) ?? throw new InvalidOperationException("Invalid string in array.");
+
+    internal static T[]? ReadArray<T>(nint retained, Func<ObjCHandle, nuint, T> read)
+    {
+        if (retained == 0) return null;
+        using var array = new ObjCHandle(retained);
+        var result = new T[checked((int)NAArrayCount(array))];
+        for (int index = 0; index < result.Length; ++index)
+            result[index] = read(array, (nuint)index);
+        return result;
+    }
+
     public virtual void Dispose()
     {
         handle.Dispose();

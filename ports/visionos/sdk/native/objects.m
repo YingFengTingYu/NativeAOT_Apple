@@ -7,3 +7,11 @@ void NARelease(const void *object)
     else
         dispatch_async(dispatch_get_main_queue(), ^{ CFRelease(object); });
 }
+
+NSUInteger NAArrayCount(NSArray *items) { return items.count; }
+const void *NAArrayRetain(NSArray *items, NSUInteger index) { return CFBridgingRetain(items[index]); }
+char *NAArrayCopyString(NSArray<NSString *> *items, NSUInteger index)
+{
+    const char *value = items[index].UTF8String;
+    return value ? strdup(value) : NULL;
+}
