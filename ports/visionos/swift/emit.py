@@ -6,6 +6,7 @@ import re
 
 import numerics
 import menu_builders
+import placeholder
 import focus
 import triggers
 import environment
@@ -1514,7 +1515,8 @@ class Emitter:
                         equatable.add(row['id'])
                         automatic.add(row['id'])
                         continue
-                    if row['result'] not in (VIEW_RESULTS if parent == 'View' else ('some ' + parent,)):
+                    if (row['result'] not in (VIEW_RESULTS if parent == 'View' else ('some ' + parent,))
+                            and not (name == 'SwiftUI' and placeholder.modifier(row))):
                         continue
                     if set(row['declaration'].split()) & {'async', 'throws', 'rethrows'} and not view_tasks.lower(row).get('view_task'):
                         continue
@@ -1572,7 +1574,7 @@ class Emitter:
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'SceneConfiguration', 'Text'):
                 row = preferences.lower(environment.lower(row))
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'SceneConfiguration'):
-                row = menu_builders.lower(row, types)
+                row = placeholder.lower(menu_builders.lower(row, types))
             if name == 'SwiftUI' and owner == 'SceneConfiguration' and row['name'] in projection:
                 if (row['kind'] != 'method' or row['path'][0] != 'Scene' or row['result'] != 'some Scene'
                         or 'async' in row['declaration'].split() or 'throws' in row['declaration'].split()):
@@ -2052,6 +2054,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if row.get('trigger'):
             formals = ', '.join((triggers.CALLBACKS[t][0] if t in triggers.CALLBACKS else cs_type(t))
                                 + f' arg{i}' for i, t in enumerate(args))
+        if row.get('button_style'):
+            formals = 'Func<ButtonStyleConfiguration, View> arg0'
+        if 'placeholder' in row or row.get('custom_modifier'):
+            i = row.get('placeholder', 0)
+            formals = formals.replace(f'Func<View> arg{i}', f'Func<AnyView, View> arg{i}')
+            formals = formals.replace(f'AnyView arg{i}', f'Func<AnyView, View> arg{i}')
         if builders:
             prefix = 'public unsafe ' + managed_type + ' ' + member
         if row.get('hash_into'):
@@ -2154,6 +2162,27 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     copies.append(f'let factory = vsbBorrow({sw}, VSBPresentationFactory.self).value')
                     sw = '{ factory.build() }'
+                elif row.get('button_style'):
+                    steps.append(f'using var builder = PresentationFactory.RetainFactory({variable}, raw => {{ '
+                                 f'using var config = new ButtonStyleConfiguration(raw); return {variable}(config); }});')
+                    call.append('builder')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    sw = f'VSBButtonStyle(factory: vsbBorrow({sw}, VSBPresentationFactory.self).value)'
+                elif row.get('custom_modifier'):
+                    steps.append(f'using var builder = PresentationFactory.RetainFactory({variable}, '
+                                 f'raw => ContentFactory.Apply({variable}, raw));')
+                    call.append('builder')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    sw = f'VSBContentModifier(factory: vsbBorrow({sw}, VSBPresentationFactory.self).value)'
+                elif i == row.get('placeholder'):
+                    steps.append(f'using var builder{i} = new ContentFactory({variable});')
+                    call.extend([f'builder{i}.Context', '&ContentFactory.Transform'])
+                    pinvoke_params.extend([f'nint context{i}', f'delegate* unmanaged<nint, nint, nint> make{i}'])
+                    swift_params.extend([f'_ context{i}: Int',
+                                         f'_ make{i}: @convention(c) (Int, UnsafeMutableRawPointer) -> UnsafeMutableRawPointer?'])
+                    sw = f'{{ vsbTransformView($0, context{i}, make{i}) }}'
                 elif i in builders:
                     steps.append(f'using var builder{i} = new ContentFactory({variable});')
                     call.extend([f'builder{i}.Context', '&ContentFactory.Make'])

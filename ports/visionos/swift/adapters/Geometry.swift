@@ -52,3 +52,27 @@ private extension VSBViewAction {
         invoke(context, 10, vsbRetain(before), vsbRetain(after))
     }
 }
+
+@MainActor private func vsbTransformView<Input: SwiftUI.View>(
+    _ input: Input, _ context: Int,
+    _ transform: @convention(c) (Int, UnsafeMutableRawPointer) -> UnsafeMutableRawPointer?
+) -> SwiftUI.AnyView {
+    guard let view = transform(context, vsbRetain(AnyView(input))) else { return AnyView(EmptyView()) }
+    return vsbTakeView(view)
+}
+
+private struct VSBContentModifier: SwiftUI.ViewModifier {
+    let factory: VSBPresentationFactory
+
+    func body(content: Content) -> some SwiftUI.View {
+        factory.buildDynamicValue(AnyView(content))
+    }
+}
+
+private struct VSBButtonStyle: SwiftUI.ButtonStyle {
+    let factory: VSBPresentationFactory
+
+    func makeBody(configuration: Configuration) -> some SwiftUI.View {
+        factory.buildDynamicValue(configuration)
+    }
+}

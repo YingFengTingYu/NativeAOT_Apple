@@ -216,6 +216,10 @@ using var host = new UIHostingController(overlay);
 
 `Button.Create` 直接显示字符串。`CreateLocalized` 和 `CreateResource` 分别接收本地化键和资源。按钮由 SwiftUI 持有时，绑定会保持 C# 操作的引用，直到最后一个持有该按钮的视图或场景释放。按钮操作在主线程执行。
 
+`ButtonStyle` 可接收 C# 回调。SwiftUI 会在需要时重新计算标签，回调可以读取配置的 `IsPressed`、`Role` 和 `Label`。配置仅在本次回调中有效。读取的标签与角色各自有独立的 Swift 句柄。
+
+`Modifier(content => ...)` 使用 SwiftUI 的 ViewModifier 实现，系统可多次调用它。带内容构建器的 `Animation`、`Transaction` 和 `AccessibilityLabel` 重载在构造期间同步接收占位视图。回调可以对它继续应用修饰符，也可以原样返回。占位视图只在回调中有效。同步构建失败时会把原异常传回 C#。事务编辑会在内容更新时执行，初次显示不一定触发。
+
 <!-- visionos-guide ToolbarGuide -->
 ```csharp
 using SwiftBindings.SwiftUI;
@@ -225,7 +229,14 @@ using var view = title.AsAnyView();
 using var nav = ToolbarPlacement.NavigationBar;
 using var tabs = ToolbarPlacement.TabBar;
 using var shown = Visibility.Visible;
-using var action = Button.Create("Archive", () => Console.WriteLine("Archive requested"));
+using var button = Button.Create("Archive", () => Console.WriteLine("Archive requested"));
+using var action = button.ButtonStyle(config =>
+{
+    using var label = config.Label;
+    using var content = label.AsAnyView();
+    Console.WriteLine($"Archive pressed={config.IsPressed}");
+    return content.Opacity(config.IsPressed ? 0.55 : 1);
+});
 using var position = ToolbarItemPlacement.PrimaryAction;
 using var item = view.Toolbar(position, action);
 using var bar = item.Toolbar(shown, nav, tabs);

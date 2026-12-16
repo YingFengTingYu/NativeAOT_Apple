@@ -41,7 +41,8 @@ namespace SwiftBindings.SwiftUI
     // synchronous modifier call and is also freed if argument marshalling fails.
     internal sealed class ContentFactory : IDisposable
     {
-        private readonly Func<View> create;
+        private readonly Func<View>? create;
+        private readonly Func<AnyView, View>? transform;
         private GCHandle token;
         private global::System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure;
 
@@ -50,6 +51,39 @@ namespace SwiftBindings.SwiftUI
             ArgumentNullException.ThrowIfNull(create);
             this.create = create;
             token = GCHandle.Alloc(this);
+        }
+
+        internal ContentFactory(Func<AnyView, View> transform)
+        {
+            ArgumentNullException.ThrowIfNull(transform);
+            this.transform = transform;
+            token = GCHandle.Alloc(this);
+        }
+
+        // Swift owns the actual placeholder. Only an erased copy crosses the ABI.
+        // A transform can return its input unchanged, so transfer a separate copy.
+        internal static View Apply(Func<AnyView, View> change, nint data)
+        {
+            using var content = new AnyView(data);
+            var result = change(content);
+            return ReferenceEquals(result, content) ? content.AsAnyView() : result;
+        }
+
+        [UnmanagedCallersOnly]
+        internal static nint Transform(nint context, nint data)
+        {
+            var state = (ContentFactory)GCHandle.FromIntPtr(context).Target!;
+            try
+            {
+                using var root = Apply(state.transform!, data)
+                    ?? throw new InvalidOperationException("The content transform returned null.");
+                return root.Export();
+            }
+            catch (Exception error)
+            {
+                state.failure ??= global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
+                return 0;
+            }
         }
 
         internal nint Context => GCHandle.ToIntPtr(token);
@@ -63,7 +97,7 @@ namespace SwiftBindings.SwiftUI
             try
             {
                 global::UIKit.MainThread.VerifyAccess();
-                using var root = state.create() ?? throw new InvalidOperationException("The content factory returned null.");
+                using var root = state.create!() ?? throw new InvalidOperationException("The content factory returned null.");
                 return root.Export();
             }
             catch (Exception error)
