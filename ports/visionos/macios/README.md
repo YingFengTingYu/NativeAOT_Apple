@@ -45,6 +45,24 @@ python3 ports/visionos/macios/check_guides.py ../macios-visionos --archive
 
 在可独立编译的 C# 代码块上方紧接一行 `<!-- visionos-guide ReadingGuide -->` 就可以添加示例。每段示例使用不同的项目名。
 
+## 组装离线 SDK
+
+在 macios 目录完成上面的 `visionos/check.py` 和 `visionos/workload.py` 后，将 `ARCHIVE` 设为后者输出的工作负载 ZIP 路径。运行以下命令，验证独立安装、两个目标的发布和模拟器行为。全部通过后会生成应用示例源码包。
+
+```sh
+python3 visionos/check_workload.py "$ARCHIVE" --device "$VISION_SIM"
+```
+
+回到 NativeAOT_Apple 根目录，使用同一版本的私有 CLI 完成 `check_guides.py --archive`。随后运行以下命令。
+
+```sh
+python3 ports/visionos/macios/assemble.py ../macios-visionos
+```
+
+默认输出为 macios 目录下的 `visionos/obj/visionOS-<版本>-osx-arm64.zip`，可以用 `--output` 指定其他目录。脚本核对工作负载、平台 DLL、两个目标的运行时文件和示例源码。它还会生成可离线搜索的宿主、Swift 和头文件索引。传入 `--previous <上一版解压目录>/api` 可在同一 SDK 和部署目标下检查导出回退并标记新增映射。
+
+在解压后的版本目录运行 `shasum -a 256 -c SHA256SUMS` 校验文件。按照根目录的 `README.md` 安装并发布示例。整个组装过程只写本地文件。
+
 ## 维护
 
 [source.json](source.json) 由脚本读取 macios 已提交的构建配置生成，记录上游基线、实验源码提交、完整 Git 文件树和补丁校验值。源仓库的增量提交历史仍保存在本地分支。只要已有仓库包含基线对象，即可用独立的临时索引检查还原结果，无需切换分支。
