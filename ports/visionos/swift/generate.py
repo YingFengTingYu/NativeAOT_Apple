@@ -80,6 +80,9 @@ def generate(target, output, module, sources, frameworks, bridge):
                     components = set(types) & spec['commonComponents']
                     events = dict(events, components=event_components(events['components'], components))
                 append_events(emitter, name, rows, events, types)
+                if spec.get('componentSets'):
+                    from reality_components import append_components
+                    append_components(emitter, rows, components)
             if spec.get('entityCollections'):
                 from reality_collections import append_collections
                 append_collections(emitter, rows)

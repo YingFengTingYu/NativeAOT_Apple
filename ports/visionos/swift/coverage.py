@@ -74,6 +74,9 @@ def audit(target, output, spec):
         print(f'{target.rid} {name}: {bound}/{total} Swift members, {available["introduced-later"]} newer unbound')
     regressions(managed, found)
     for key, call in overloads.items():
+        if 'componentCalls' in call:
+            declarations[key].update(call)
+            continue
         field = 'constructorCall' if 'constructor' in call else ('eventCall' if key.startswith('RealityKit:') else 'dialogCall')
         if 'swiftModifier' in call:
             field = 'modifierCall'

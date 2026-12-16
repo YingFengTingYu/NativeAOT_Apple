@@ -6,6 +6,7 @@ from pathlib import Path
 
 from build_platform import BRIDGE
 from generate import exported
+from component_audit import component_calls
 from event_audit import event_calls
 from coding_audit import coding_calls
 from scenes import scene_symbol
@@ -106,6 +107,7 @@ def check_calls(sil, linked, rows):
         verified[key] = dict(entryPoint=entry, constructor=calls[0])
     verified.update(coding_calls(sil, functions, linked, rows))
     verified.update(event_calls(sil, functions, linked, rows))
+    verified.update(component_calls(functions, linked, rows))
     return verified
 
 
@@ -120,6 +122,7 @@ def audit_overloads(target, output, rows):
     searches = sum('searchModifier' in row for row in result.values())
     modifiers = sum('swiftModifier' in row for row in result.values())
     coding = sum('requirement' in row for row in result.values())
-    events = len(result) - constructors - dialogs - searches - modifiers - coding
-    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements and {events} RealityKit event calls in compiler SIL')
+    components = sum('componentCalls' in row for row in result.values())
+    events = len(result) - components - constructors - dialogs - searches - modifiers - coding
+    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements, {components} component members and {events} RealityKit event calls in compiler SIL')
     return result

@@ -54,6 +54,33 @@ class RealityEventTests(unittest.TestCase):
         self.assertEqual(len(imports), 9)
 
 
+class ComponentAuditTests(unittest.TestCase):
+    def test_same_name_does_not_identify_an_overload(self):
+        from reality_components import component_member, ACTOR
+        declaration = ACTOR + 'func set<T>(_ component: T) where T : Component'
+        row = dict(name='Entity.ComponentSet.set(_:)', declaration=declaration, status='available')
+        other = dict(row, declaration=declaration.replace('T : Component', 'T : Other'))
+        self.assertEqual(component_member([row, other], 'set(_:)', declaration), row)
+        for invalid in ([other], [row, row], [dict(row, status='unavailable')]):
+            with self.assertRaises(ValueError):
+                component_member(invalid, 'set(_:)', declaration)
+
+    def test_generic_getter_cannot_claim_dynamic_subscript(self):
+        from component_audit import component_calls
+        from unittest.mock import patch
+        entry = '$sWrapper'
+        row = dict(module='RealityKit', name='Entity.ComponentSet.subscript(_:)', status='swift-wrapper',
+                   id='s:Dynamicip', imports={'get': {'entryPoint': entry}})
+        functions = {entry: ' %0 = function_ref @$sRealityComponentSet : '}
+        names = {'$sDynamicig': 'subscript(dynamic)', '$sRealityComponentSet': 'subscript(dynamic)'}
+        with patch('component_audit.demangle', return_value=names):
+            proof = component_calls(functions, {entry}, [row])
+            self.assertEqual(proof['RealityKit:s:Dynamicip']['componentCalls']['get']['target'], '$sDynamicig')
+            names['$sRealityComponentSet'] = 'subscript(generic)'
+            with self.assertRaisesRegex(ValueError, 'overload mismatch'):
+                component_calls(functions, {entry}, [row])
+
+
 class EventAuditTests(unittest.TestCase):
     def test_module_relocation_preserves_the_full_signature(self):
         from event_audit import signature

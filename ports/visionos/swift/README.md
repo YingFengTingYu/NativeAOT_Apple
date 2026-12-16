@@ -284,6 +284,26 @@ Swift 在设置修饰器时保留文件地址和内容类型，调用结束后�
 
 在本机模拟器上，ARKit 加载不存在的参考对象文件会触发原生断言。桥接层在异步任务中检查文件 URL 和可读性，通过正常的任务异常返回错误。这个检查不能验证文件内容是否有效。真实参考对象加载和物体跟踪仍需硬件验证。
 
+## RealityKit 组件
+
+生成器读取两个 SDK 符号图中遵循 `RealityKit.Component` 的公开具体类型，给共有类型生成 `IComponent<T>` 实现和 `ComponentType` 属性。只在真机 SDK 中出现的声明仍保留在对应目标的报告里。使用组件前请检查当前系统版本。操作实体和组件集合时需在主线程执行。
+
+```csharp
+using var entity = SwiftBindings.RealityKit.Entity.Create();
+using var set = entity.Components;
+using var source = SwiftBindings.RealityKit.OpacityComponent.CreateOpacity(0.5f);
+set.Set(source);
+using var key = SwiftBindings.RealityKit.ComponentType.OpacityComponent;
+using var saved = set[key];
+set.Remove(key);
+if (saved != null) set[key] = saved;
+using var copy = set.Get<SwiftBindings.RealityKit.OpacityComponent>();
+```
+
+`Set` 接受单个组件或多个组件。`ComponentValue` 保存原生组件，即使没有对应的 C# 具体类型，也可以把它传给另一个实体。通过 `As<T>()` 获取具体类型，类型不符时返回 `null`。向不匹配的类型键写入值会抛出 `ArgumentException`，写入 `null` 会移除该组件。读取结构体得到独立的值，修改后需要写回。返回的包装对象都由调用方释放。
+
+集合索引只适用于生成它的集合，改变集合后应重新取得索引和迭代器。`FormIndexAfter` 原地更新索引。遍历可用 `MakeIterator().Next()`，每个元素和迭代器都需要释放。构建审计分别检查下标读写和两个 `set` 重载实际调用的 Swift 符号。
+
 ## RealityKit 事件和视图附件
 
 可用 `RealityView.CreateWithPlaceholderAndAttachments` 同时提供占位视图和多个 `Attachment.Create(id, view)`。视图创建时会复制附件值，ID 以 Swift 字符串的相等规则去重。只在同步的 make 和 update 中使用传入的 `RealityViewContent`、`RealityViewAttachments`。按 ID 调用 `attachments.Entity(id)`，未找到时返回 null。可用 `AsEntity()` 取得独立句柄，并通过 `content.Add(entity)` 挂到场景。读取 `ViewAttachmentEntity.Attachment` 不需要新版系统，写入时检查生成的可用性标注。
