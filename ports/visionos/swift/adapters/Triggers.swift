@@ -8,6 +8,12 @@ private final class VSBTrigger {
         self.invoke = invoke
     }
 
+    func activity(_ activity: NSUserActivity) {
+        _ = invoke(context, 7, Unmanaged.passRetained(activity).toOpaque(), nil)
+    }
+    func element(_ item: String, _ activity: NSUserActivity) {
+        _ = invoke(context, 8, Unmanaged.passRetained(activity).toOpaque(), vsbCopy(item))
+    }
     func perform() { _ = invoke(context, 1, nil, nil) }
     func changed(_ before: String, _ after: String) {
         _ = invoke(context, 2, vsbCopy(before), vsbCopy(after))

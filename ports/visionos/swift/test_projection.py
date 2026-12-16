@@ -48,6 +48,53 @@ class TaskTests(unittest.TestCase):
             self.assertIs(lower(bad), bad)
 
 
+class EnvironmentTests(unittest.TestCase):
+    def test_setting_requires_writable_key_path_and_matching_value(self):
+        from environment import lower
+        for parent in ['View', 'Scene']:
+            params = ['WritableKeyPath<EnvironmentValues, V>', 'V']
+            decl = ('nonisolated func environment<V>(_ keyPath: WritableKeyPath<EnvironmentValues, V>, '
+                    '_ value: V) -> some ' + parent)
+            row = dict(item([parent, 'environment(_:_:)'], 'method', decl, 'some ' + parent, params), generic=True)
+            self.assertEqual(lower(row)['parameters'], ['EnvironmentSetting'])
+            for bad in (dict(row, declaration=decl.replace('WritableKeyPath', 'KeyPath')),
+                        dict(row, parameters=[params[0], 'String']), dict(row, result='Void'),
+                        dict(row, declaration=decl + ' where V : Sendable')):
+                self.assertIs(lower(bad), bad)
+
+    def test_capture_requires_a_verified_writable_property_and_both_accessors(self):
+        import environment
+        def entry(status='swift-wrapper', minimum=None, setter=True):
+            imports = {'get': {'method': 'read'}}
+            if setter:
+                imports['set'] = {'method': 'write'}
+            return dict(module='SwiftUI', name='EnvironmentValues.lineLimit', status=status,
+                        managed='SwiftBindings.SwiftUI.EnvironmentValues.LineLimit', imports=imports, requires=minimum)
+        for row in (entry('compiler-deprecated'), entry(setter=False)):
+            emitter = SimpleNamespace(report=[row], managed=[])
+            self.assertNotIn('writecapture', environment.captures(emitter))
+            self.assertNotIn('CaptureLineLimit', ''.join(emitter.managed))
+        emitter = SimpleNamespace(report=[entry(minimum='26.4.0')], managed=[])
+        swift = environment.captures(emitter)
+        code = ''.join(emitter.managed)
+        self.assertIn(r'VSBEnvironmentSetting(\.lineLimit, raw)', swift)
+        self.assertIn('@available(visionOS 26.4.0, *)', swift)
+        self.assertIn('SupportedOSPlatform("visionos26.4")', code)
+        self.assertIn('Require(26, 4, 0)', code)
+        self.assertIn('CaptureLineLimit()', code)
+
+    def test_activity_overloads_require_the_original_payload(self):
+        from triggers import lower
+        decl = ('nonisolated func userActivity<P>(_ activityType: String, element: P?, '
+                '_ update: @escaping (P, NSUserActivity) -> ()) -> some View')
+        row = dict(item(['View', 'userActivity(_:element:_:)'], 'method', decl, 'some View',
+                        ['String', 'P?', '(P, NSUserActivity) -> ()']), generic=True)
+        self.assertEqual(['String', 'String?', 'TriggerElement'], lower(row)['parameters'])
+        for bad in (dict(row, declaration=decl.replace('P?', 'P')),
+                    dict(row, parameters=['String', 'P?', '(NSUserActivity) -> ()'])):
+            self.assertIs(lower(bad), bad)
+
+
 class TriggerTests(unittest.TestCase):
     def test_change_overloads_keep_arity_and_constraints(self):
         from triggers import lower

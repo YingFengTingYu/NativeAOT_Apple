@@ -2,6 +2,8 @@
 # Only change a generic argument when it occurs in a supported role. In
 # particular a callback receiving two values must not lose its old value.
 CALLBACKS = {
+    'TriggerActivity': ('Action<global::Foundation.NSUserActivity>', 'activity'),
+    'TriggerElement': ('Action<string, global::Foundation.NSUserActivity>', 'element'),
     'TriggerAction': ('Action', 'perform'),
     'TriggerPair': ('Action<string, string>', 'changed'),
     'TriggerPredicate': ('Func<string, string, bool>', 'condition'),
@@ -26,6 +28,17 @@ def lower(row):
             return dict(row, generic=False, parameters=['String', 'Bool', kind], trigger=True)
     if parent != 'View':
         return row
+    activity = '(NSUserActivity) -> ()'
+    if (selector == 'onContinueUserActivity(_:perform:)' and params == ['String', activity] and
+            decl == 'nonisolated func onContinueUserActivity(_ activityType: String, perform action: @escaping ' + activity + ') -> some View'):
+        return dict(row, parameters=['String', 'TriggerActivity'], trigger=True)
+    if (selector == 'userActivity(_:isActive:_:)' and params == ['String', 'Bool', activity] and
+            decl == 'nonisolated func userActivity(_ activityType: String, isActive: Bool = true, _ update: @escaping ' + activity + ') -> some View'):
+        return dict(row, parameters=['String', 'Bool', 'TriggerActivity'], trigger=True)
+    if (selector == 'userActivity(_:element:_:)' and params == ['String', 'P?', '(P, NSUserActivity) -> ()'] and
+            decl == ('nonisolated func userActivity<P>(_ activityType: String, element: P?, '
+                     '_ update: @escaping (P, NSUserActivity) -> ()) -> some View')):
+        return dict(row, parameters=['String', 'String?', 'TriggerElement'], generic=False, trigger=True)
     if (selector == 'animation(_:value:)' and params == ['Animation?', 'V'] and
             decl == 'nonisolated func animation<V>(_ animation: Animation?, value: V) -> some View where V : Equatable'):
         return dict(row, generic=False, parameters=['Animation?', 'String'])
