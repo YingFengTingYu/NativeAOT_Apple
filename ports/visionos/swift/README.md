@@ -546,7 +546,7 @@ using var reader = NamespaceReader.Create(scope =>
 });
 ```
 
-### 从 SwiftUI 拖出文本
+### 在 SwiftUI 视图之间拖放文本
 
 `DraggableText` 把 SwiftUI 的 `Transferable` 参数具体化为字符串。第二个重载接受一个 `AnyView` 作为预览。Swift 在调用返回前复制数据，拖动开始时不再访问 C# 传入的缓冲区。下面的独立程序只构造视图。放入应用时，把需要显示的视图传给 `UIHostingController` 并将控制器挂到窗口。
 
@@ -560,6 +560,15 @@ using var previewLabel = Text.CreateVerbatim("7 号站");
 using var preview = previewLabel.AsAnyView();
 using var basic = view.DraggableText("Station 7");
 using var withPreview = view.DraggableText("Station 7", preview);
+using var target = view.DropTextDestination(
+    (texts, point) => texts.Length > 0 && point.Y >= 0,
+    targeted => Console.WriteLine(targeted));
+
+if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+{
+    using var receiver = view.DropTextDestination(true, (texts, session) =>
+        Console.WriteLine($"{texts.Length} items at {session.Location}"));
+}
 
 if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27))
 {
@@ -569,12 +578,23 @@ if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27))
     using var source = new TextDragSource(() => item);
     using var deferred = view.DraggableTextSource(source, null);
     using var keyedDeferred = view.DraggableTextSourceByText(source, null);
+    using var container = new TextDragContainer(ids =>
+        Array.ConvertAll(ids, id => new TextDragItem(id, "Station " + id)));
+    using var child = view.Draggable("7", null);
+    using var single = child.DragTextContainer(container, null);
+    using var multiple = child.DragTextSelection(container, null);
+    var items = container.ResolveSelection("7", "8");
+    Console.WriteLine(items[1].Text);
 }
 ```
 
-visionOS 27.0 起的四个重载支持可选的 `NamespaceID`。默认用 `TextDragItem.Id` 区分拖动项，`ByText` 变体按文本匹配，适用于文本唯一的集合。跨应用传输的内容是 UTF-8 文本，标识符留在本地。泛型映射目前限于这些文本形式。
+visionOS 27.0 起，拖动项和容器支持可选的 `NamespaceID`。默认用 `TextDragItem.Id` 区分拖动项，`ByText` 变体按文本匹配，适用于文本唯一的集合。跨应用传输的是纯文本，标识符留在本地。优先使用 UTF-8。系统会跳过长度为零的表示，因此同时提供带字节序标记的 UTF-16，保留空字符串。泛型映射目前限于这些文本形式。
 
 `TextDragSource` 的工厂在系统请求时执行。返回 `null` 表示没有项目，返回空字符串表示有项目但文本为空。SwiftUI 持有工厂直到最后一个视图副本释放。可在主线程调用 `await source.LoadTextAsync()` 让系统的 `NSItemProvider` 读取当前快照，检查内容是否能往返。这个检查不触发界面上的拖动手势。
+
+`DragTextContainer` 请求一个标识符，`DragTextSelection` 一次请求选中的一组标识符。回调收到的数组保留顺序与重复项，并返回要传输的 `TextDragItem[]`。按文本匹配时使用 `DragTextContainerByText` 或 `DragTextSelectionByText`，让子视图提供对应的文本键。`ResolveItem` 和 `ResolveSelection` 通过同一原生回调读取结果。
+
+`DropTextDestination` 的落点回调接收字符串数组和 `CGPoint`，返回是否接受。第二个回调报告目标高亮状态。主线程上的 `await source.TryDropAsync(point, receive)` 可通过系统的 `NSItemProvider` 和 `Transferable` 导入文本并调用同一个落点回调，缺少项目时返回 `false`。visionOS 26.0 起，还可以传入启用开关和会话回调。仅在回调内使用 `DropSession`，如需稍后读取位置，请在回调中保存 `session.Location`。会话和高亮事件由系统拖放手势触发。
 
 Spatial 的欧拉角通过公开别名 `EulerAngles.Order` 指定旋转顺序。只有清单中明确选择且对应关系唯一的公开别名才参与解析。C# 的 `EulerAnglesOrder.Xyz` 和 `Zxy` 读取 Swift 的同名常量，每次读取都独立持有值。下面用弧度构造旋转，再按相同顺序分解。
 
