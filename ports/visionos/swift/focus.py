@@ -65,3 +65,45 @@ def append(emitter):
             for key, value in data.items():
                 source = source.replace('@' + key + '@', value)
             output.append(source)
+
+
+# Pseudo-types must not collide with ordinary Swift type names in app modules.
+OBJECTS = {
+    '@FocusObject': ('StringBinding', 'VSBStringState'),
+    '@FocusObject?': ('StringBinding?', 'VSBStringState'),
+    '@FocusModel?': ('FocusedTextModel?', 'VSBFocusedTextModel'),
+}
+VALUE_METHODS = ('focusedObject', 'focusedSceneObject', 'focusedValue', 'focusedSceneValue')
+
+
+def lower_value(row):
+    """Keep keyed values, ObservableObject and Observation overloads distinct."""
+    method = row['path'][-1].partition('(')[0]
+    if (method not in VALUE_METHODS or row['kind'] != 'method' or row['result'] != 'some View'
+            or not row['generic'] or not row['parameters']):
+        return row
+    decl = row['declaration'].strip().removeprefix('@export(implementation) ')
+    args = row['parameters']
+    scope = 'FocusedScene' if 'Scene' in method else 'Focused'
+    if method.endswith('Object'):
+        if args not in (['T'], ['T?']):
+            return row
+        signature = f'{method}<T>(_ object: {args[0]}) -> some View where T : ObservableObject'
+        optional = '?' if args == ['T?'] else ''
+        parameter = '@FocusObject' + optional
+        member = scope + ('OptionalObject' if optional else 'Object')
+    elif args == ['T?']:
+        signature = f'{method}<T>(_ object: T?) -> some View where T : AnyObject, T : Observable'
+        parameter = '@FocusModel?'
+        member = scope + 'Value'
+    else:
+        t = 'T' if method == 'focusedSceneValue' else 'Value'
+        key = f'WritableKeyPath<FocusedValues, {t}?>'
+        if args not in ([key, t], [key, t + '?']):
+            return row
+        signature = f'{method}<{t}>(_ keyPath: {key}, _ value: {args[1]}) -> some View'
+        parameter = 'String?' if args[1].endswith('?') else 'String'
+        member = scope + ('OptionalText' if parameter.endswith('?') else 'Text')
+    if decl != 'nonisolated func ' + signature:
+        return row
+    return dict(row, generic=False, parameters=[parameter], focus_value=member, focus_key=len(args) == 2)

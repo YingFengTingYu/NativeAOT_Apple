@@ -37,7 +37,7 @@ def pascal(value):
 
 
 def labels(row):
-    if 'preview_fields' in row:
+    if 'preview_fields' in row or row.get('focus_value'):
         return ['_'] * len(row['parameters'])
     if row.get('component_pair'):
         return ['_', '_']
@@ -984,6 +984,7 @@ def reason(row, owner, types):
         return 'unsupported-parameter'
     if any(not (row.get('view_action') and (p in VIEW_ACTIONS or p in row.get('payloads', {})))
            and p != row.get('focus_binding')
+           and not (row.get('focus_value') and p in focus.OBJECTS)
            and not (row.get('resolver') and p == 'TextDragContainer')
            and not (row.get('drag_item') and p in ('TextDragItem?', 'TextDragSource'))
            and not (row.get('preference') and p == row['preference'])
@@ -1256,6 +1257,8 @@ def adopt_object(t):
 def cs_type(typ):
     if typ in focus.BINDINGS:
         return focus.BINDINGS[typ]
+    if typ in focus.OBJECTS:
+        return focus.OBJECTS[typ][0]
     if typ in TRACKING_INPUTS:
         return TRACKING_INPUTS[typ][0]
     if typ == ORIENTATION:
@@ -1545,6 +1548,8 @@ class Emitter:
                     lower = lower_file_modifier
                 elif selection is not None and row['path'][-1].partition('(')[0] in ('navigationDocument', 'fileExporter'):
                     lower = lower_text_document
+                elif selection is not None and row['path'][-1].partition('(')[0] in focus.VALUE_METHODS:
+                    lower = focus.lower_value
                 elif selection is not None and any('FocusState<' in p for p in row['parameters']):
                     lower = focus.lower
                 elif 'Binding<C>' in row['parameters'] or row['name'] in ('View.searchCompletion(_:)', 'View.tag(_:includeOptional:)'):
@@ -1663,6 +1668,8 @@ class Emitter:
                 member += 'Rounded'
             if member == 'KeyboardShortcut' and row['parameters'] == ['KeyboardShortcut?']:
                 member += 'Optional'
+            if row.get('focus_value'):
+                member = row['focus_value']
             if row.get('shape_style') and member == 'Tint':
                 member = 'TintStyle'
             if row.get('editable_tokens'):
@@ -2446,7 +2453,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         namespace = 'Foundation'
                     target = typ.removesuffix('?')
                     swift_type = target if target in MESH_BOXES else f'{namespace}.{target}'
-                    if (target in MESH_BOXES or target in focus.BINDINGS) and not nullable:
+                    if row.get('focus_value'):
+                        swift_type = focus.OBJECTS[typ][1]
+                    if (target in MESH_BOXES or target in focus.BINDINGS or typ in focus.OBJECTS) and not nullable:
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     if nullable:
                         call.append(variable + '?.Handle ?? SwiftHandle.Nil')
@@ -2497,6 +2506,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code += ' = ' + value
                 elif row.get('accessibility_traits'):
                     code += '.rawValue'
+                elif row.get('focus_key'):
+                    code += r'(\.vsbText, ' + expr[0] + ')'
                 elif 'preview_fields' in row:
                     code = navigation_document_call(row, callee, expr)
                 elif not prop:

@@ -51,6 +51,48 @@ class FocusTests(unittest.TestCase):
         emitter.module('Example', [item(['AnyView'], 'struct', 'struct AnyView'), wrong])
         self.assertEqual('unsupported-parameter', emitter.report[-1]['status'])
 
+    def test_focus_value_projection_preserves_distinct_keyed_overloads(self):
+        import focus
+        for scope, t in [('focusedValue', 'Value'), ('focusedSceneValue', 'T')]:
+            key = f'WritableKeyPath<FocusedValues, {t}?>'
+            owner = item(['AnyView'], 'struct', 'struct AnyView')
+            rows = []
+            for value in (t, t + '?'):
+                decl = f'nonisolated func {scope}<{t}>(_ keyPath: {key}, _ value: {value}) -> some View'
+                row = dict(item(['View', scope + '(_:_:)'], 'method', decl, 'some View', [key, value]),
+                           generic=True, id='test:' + value)
+                rows.append(row)
+                self.assertTrue(focus.lower_value(row)['focus_key'])
+                for bad in [dict(row, parameters=['KeyPath', value]),
+                            dict(row, declaration=decl + ' where T : Hashable'), dict(row, result='some Scene')]:
+                    self.assertIs(focus.lower_value(bad), bad)
+            emitter = Emitter('Bridge', set())
+            emitter.module('SwiftUI', [owner, *rows], ['AnyView'], modifiers={'View': 'AnyView'})
+            self.assertEqual(2, '\n'.join(emitter.swift).count(r'(\.vsbText, '))
+            prefix = 'FocusedScene' if 'Scene' in scope else 'Focused'
+            methods = {r['managed'].split('.')[-1] for r in emitter.report if r['status'] == 'swift-wrapper'}
+            self.assertEqual({prefix + 'Text', prefix + 'OptionalText'}, methods)
+
+    def test_app_defined_focus_types_are_not_projected_as_platform_objects(self):
+        from emit import cs_type
+        for name in ('FocusObject', 'FocusObject?', 'FocusModel', 'FocusModel?'):
+            self.assertEqual(name, cs_type(name))
+
+    def test_focus_value_projection_does_not_confuse_observation_and_observable_object(self):
+        import focus
+        for scope, param, constraint, projected in [
+            ('focusedObject', 'T', 'ObservableObject', '@FocusObject'),
+            ('focusedSceneObject', 'T?', 'ObservableObject', '@FocusObject?'),
+            ('focusedSceneValue', 'T?', 'AnyObject, T : Observable', '@FocusModel?'),
+            ('focusedValue', 'T?', 'AnyObject, T : Observable', '@FocusModel?')]:
+            decl = f'nonisolated func {scope}<T>(_ object: {param}) -> some View where T : {constraint}'
+            row = dict(item(['View', scope + '(_:)'], 'method', decl, 'some View', [param]), generic=True)
+            lowered = focus.lower_value(row)
+            self.assertEqual(lowered['parameters'], [projected])
+            self.assertFalse(lowered['focus_key'])
+            wrong = dict(row, declaration=decl.replace(constraint, 'AnyObject'))
+            self.assertIs(focus.lower_value(wrong), wrong)
+
     def test_focus_readers_project_the_mounted_dynamic_property(self):
         import focus
         emitter = Emitter('Bridge', set())
