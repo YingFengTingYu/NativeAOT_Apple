@@ -150,6 +150,45 @@ return VisionApplication.Main(range);
 
 尺寸范围包含两个端点。SwiftUI 根据继承的环境值和范围确定实际尺寸。两个端点相同时可固定尺寸，上限小于下限会在进入 Swift 范围构造前抛出异常。工具栏是否显示取决于视图所在的导航或标签容器。需要 visionOS 2 的 `ToolbarVisibility`、`ToolbarBackgroundVisibility` 和 visionOS 27 的三个 `ToolbarMinimization` 方法都带有版本检查。
 
+## 环境变换与偏好值
+
+环境值从外层传给内层。可以用 `EnvironmentTransform.ForLineLimit` 读取继承的行数限制并返回新值。生成器按可读写的环境键提供类型匹配的回调。设置和变换都可用于视图或 `SceneConfiguration`。下面先构造变换，再在外层提供初始值，因此收到的 4 会变为 6。SwiftUI 可能多次求值，回调应当保持同步并避免副作用。
+
+偏好值从子视图传向父视图。当前绑定使用一个 SwiftUI `PreferenceKey`，可以按名称传递字符串和矩形边界。多个子视图的偏好值合并时，同一类数据中的同名项采用后一个值。设置为 `null` 会删除该项，空字符串会保留。
+
+<!-- visionos-guide PreferencesGuide -->
+```csharp
+using SwiftBindings.SwiftUI;
+
+using var settings = EnvironmentValues.Create();
+settings.LineLimit = 4;
+using var limit = settings.CaptureLineLimit();
+using var title = Text.CreateVerbatim("Chapter 1");
+using var view = title.AsAnyView();
+using var adjusted = view.TransformEnvironment(
+    EnvironmentTransform.ForLineLimit(lines => lines + 2));
+using var limited = adjusted.Environment(limit);
+using var values = new ViewPreferences();
+values["page"] = "第一章";
+using var tagged = limited.Preference(values);
+using var marked = tagged.TransformAnchorPreference((items, bounds) =>
+    items.SetBounds("heading", bounds));
+using var edited = marked.TransformPreference(items =>
+    items["page"] = items["page"] + " · 阅读中");
+using var observed = edited.OnPreferenceChange(items =>
+    Console.WriteLine(items["page"]));
+using var preview = observed.OverlayPreferenceValue(items =>
+{
+    var caption = items["page"] ?? "";
+    return Text.CreateVerbatim(caption);
+});
+return VisionApplication.Main(preview);
+```
+
+`AnchorPreference` 提供当前视图的边界和一份新的偏好值，`TransformAnchorPreference` 可以继续编辑已有数据。回调参数只在调用期间有效。需要在父视图的 `GeometryReader` 回调中定位子视图时，先用 `items.Copy()` 保存快照，再调用 `snapshot.ResolveBounds("heading", proxy)`。返回值为该坐标空间内的矩形，未找到时返回 `null`。所有使用快照的回调结束后再释放快照。内容工厂应每次返回新视图。
+
+`OverlayPreferenceValue` 和 `BackgroundPreferenceValue` 各有带对齐参数和不带对齐参数的重载。在支持的系统上还可调用 `SpatialOverlayPreferenceValue`。目前的桥接仅覆盖上述偏好值模型和 `Anchor<CGRect>.Source.bounds`，应用自定义的 Swift 键、归并规则及其他锚点来源尚未投影。
+
 ## SwiftUI 环境和用户活动
 
 在主线程设置 `EnvironmentValues`，再通过 `CaptureLocale()` 等方法取出指定键和当前值。之后修改或释放原环境不会改变已捕获的值。对于引用类型，快照保留对象引用。生成器只为当前目标有读写绑定的键生成捕获方法，并沿用该键的系统版本限制。`Text` 和视图的 `TypesettingLanguage("fr-FR", true)` 可以单独指定排版语言。
