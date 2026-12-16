@@ -1064,6 +1064,25 @@ class DiscoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'modifier overload mismatch'):
             check_calls(body('$sTint', generic) + body('$sTintUnreachable', color), {'$sTint'}, [row])
 
+    def test_async_scalar_and_simd_arrays_are_copied_before_swift_task(self):
+        from emit import cs_type, value_array, write_array
+        self.assertEqual(cs_type('[UInt16]'), 'ushort[]')
+        self.assertEqual(cs_type('[CGFloat]'), 'double[]')
+        for bad in ('[[UInt16]]', '[UInt16?]', '[CGFloat]?', '[Bool]', '[SIMD3<Float>?]'):
+            self.assertIsNone(value_array(bad))
+        self.assertIn('MemoryLayout<UInt16>.stride', write_array('UInt16', 'indices'))
+        row = item(['sample(_:indices:)'], 'func',
+                   'func sample(_ points: [SIMD3<Float>], indices: [UInt16]) async -> [Double]',
+                   '[Double]', ['[SIMD3<Float>]', '[UInt16]'])
+        emitter = Emitter('TestBridge', set())
+        emitter.module('Sample', [row])
+        before, after = ''.join(emitter.swift).rsplit('Task {', 1)
+        self.assertIn('let input0 = (0..<n0).map', before)
+        self.assertIn('let input1 = Array(UnsafeBufferPointer(start: a1, count: n1))', before)
+        self.assertIn('input0, indices: input1', after)
+        self.assertIn('vsbCopyValues(result, MemoryLayout<Double>.stride)', after)
+        self.assertIn('SwiftHandle.ReadValues<double>(data)', ''.join(emitter.managed))
+
     def test_string_keyed_map_shapes_and_ownership(self):
         from emit import map_value, boxed, cs_type
         self.assertEqual(map_value('[String : String]'), 'String')

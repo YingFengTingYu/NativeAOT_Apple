@@ -16,6 +16,7 @@ SCALARS = {'CGFloat': 'double', 'Int': 'nint', 'UInt': 'nuint', 'Double': 'doubl
            'Int8': 'sbyte', 'UInt8': 'byte', 'Int16': 'short', 'UInt16': 'ushort',
            'Int32': 'int', 'UInt32': 'uint', 'Int64': 'long', 'UInt64': 'ulong'}
 SPECIAL = {'Bool': 'bool', 'String': 'string', 'String?': 'string?', 'UUID': 'global::System.Guid', 'Void': 'void', '()': 'void'}
+LINE_ENUMS = {'CoreGraphics.CGLineCap', 'CoreGraphics.CGLineJoin'}
 OPTIONAL_SCALARS = {t + '?' for t in (*SCALARS, 'Bool')}
 METRIC_TYPES = {'UnitLength': 'UnitLength', **{name: 'global::SwiftBindings.Spatial.' + name
                 for name in ('Size3D', 'Rect3D', 'Point3D')}}
@@ -87,7 +88,7 @@ def value_array(t):
     if not t.startswith('[') or not t.endswith(']'):
         return None
     element = t[1:-1]
-    if element == 'UUID' or element in numerics.TYPES:
+    if element == 'UUID' or element in numerics.TYPES or element in SCALARS:
         return element
     return None
 
@@ -95,6 +96,9 @@ def value_array(t):
 def write_array(element, code):
     if element == 'UUID':
         return f'vsbCopyIdentifiers({code})'
+    if element in SCALARS:
+        return (f'vsbCopyValues({code}, MemoryLayout<{element}>.stride) {{ item, p in '
+                f'p.storeBytes(of: item, as: {element}.self) }}')
     scalar = numerics.scalar(element)
     count = numerics.TYPES[element][1]
     size = count * (8 if scalar == 'Double' else 4)
@@ -710,8 +714,10 @@ def reason(row, owner, types):
     if 'async' in row['declaration'].split():
         result = row['result']
         if ('mutating' in row['declaration'].split() or
-                (result not in (*SCALARS, 'Bool', 'String', 'Void', '()') and not boxed(result, types) and result.removesuffix('?') not in OBJC_OBJECTS) or
-                any(p not in (*SCALARS, 'String', 'String?', 'Bool', 'UUID') and not external_value(p) and not boxed(p, types) for p in row['parameters'])):
+                (result not in (*SCALARS, 'Bool', 'String', 'Void', '()') and not value_array(result)
+                 and not boxed(result, types) and result.removesuffix('?') not in OBJC_OBJECTS) or
+                any(p not in (*SCALARS, 'String', 'String?', 'Bool', 'UUID') and not external_value(p)
+                    and not value_array(p) and not boxed(p, types) for p in row['parameters'])):
             return 'unsupported-async-signature'
     if row.get('hash_into') and hash_method(row):
         return None
@@ -740,14 +746,14 @@ def reason(row, owner, types):
            and not ((row.get('scene_modifier') or row.get('shared_settings')) and p in SCENE_TYPES)
            and not (row.get('metric_conversion') and p in METRIC_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
-           and not external_value(p) and not value_array(p) and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
+           and p not in LINE_ENUMS and not external_value(p) and not value_array(p) and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
     if row.get('custom_mirror') or row.get('tuple_fields') or row.get('optional_provider'):
         return None
     if (not row.get('component_type') and not row.get('anchor_type') and not row.get('provider_element')
-            and not row.get('spatial_result') and not external_value(result) and not value_array(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
+            and not row.get('spatial_result') and result not in LINE_ENUMS and not external_value(result) and not value_array(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
             and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
     return None
@@ -901,6 +907,8 @@ MESH_BOXES = frozenset(MESH_VALUES.values())
 def qualify_platform_types(row, module):
     def qualify(t):
         name = t.removesuffix('?')
+        if module == 'SwiftUI' and 'CoreGraphics.' + t in LINE_ENUMS:
+            return 'CoreGraphics.' + t
         if 'CoreGraphics.' + t in numerics.GEOMETRY and not row.get('scene_modifier'):
             return 'CoreGraphics.' + t
         if module == 'RealityKit' and name in MESH_VALUES:
@@ -940,6 +948,8 @@ def cs_type(typ):
         return '(float, float)?'
     if typ in ROTOR_TYPES:
         return ROTOR_TYPES[typ]
+    if typ in LINE_ENUMS:
+        return 'global::' + typ
     if element := value_array(typ):
         return cs_type(element) + '[]'
     if typ.removesuffix('?') in OBJC_OBJECTS:
@@ -972,6 +982,8 @@ def cs_type(typ):
 
 
 def abi_type(typ):
+    if typ in LINE_ENUMS:
+        return 'Int32', 'int'
     if typ == 'Bool':
         return 'UInt8', 'byte'
     if typ in ('Void', '()'):
@@ -1110,6 +1122,10 @@ class Emitter:
                 if owner in ('Entity.ChildCollection', 'RealityViewEntityCollection'):
                     from reality_collections import lower_sequence
                     row = lower_sequence(row, owner)
+                if (row['name'] == 'Entity.anchor' and row['kind'] == 'property'
+                        and row['result'] == '(any HasAnchoring)?'
+                        and row['declaration'].strip() == '@MainActor @preconcurrency var anchor: (any HasAnchoring)? { get }'):
+                    row = dict(row, result='Entity?', optional_anchor=True)
                 if (row['name'] == 'SceneEvents.AnchoredStateChanged.anchor' and row['kind'] == 'property'
                         and row['declaration'] == 'let anchor: any HasAnchoring'):
                     row = dict(row, result='Entity')
@@ -1781,6 +1797,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         pinvoke_params.append(f'[In] byte[] {sw}')
                         steps.append(f'var buffer{i} = SwiftHandle.Identifiers({variable});')
                         value = f'vsbIdentifiers({sw}, n{i})'
+                    elif element in SCALARS:
+                        swift_params.append(f'_ {sw}: UnsafePointer<{element}>?')
+                        pinvoke_params.append(f'[In] {SCALARS[element]}[] {sw}')
+                        value = f'Array(UnsafeBufferPointer(start: {sw}, count: n{i}))'
                     else:
                         if 'import simd' not in self.swift:
                             self.swift.append('import simd')
@@ -1794,8 +1814,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         value = f'(0..<n{i}).map {{ index in {read} }}'
                     swift_params.append(f'_ n{i}: Int')
                     pinvoke_params.append(f'nint n{i}')
-                    call.extend([f'buffer{i}', f'{variable}.Length'])
-                    sw = value
+                    call.extend([variable if element in SCALARS else f'buffer{i}', f'{variable}.Length'])
+                    if asynchronous:
+                        copies.append(f'let input{i} = {value}')
+                        sw = f'input{i}'
+                    else:
+                        sw = value
                 elif element := map_value(typ):
                     accessor = '' if element == 'String' else ', static item => item.Handle'
                     create = f'SwiftHandle.PackMap({variable}{accessor})'
@@ -1904,6 +1928,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'in {cs_type(typ)} {sw}')
                     call.append('in ' + variable)
                     sw = numerics.read(typ, sw)
+                elif typ in LINE_ENUMS:
+                    steps.append(f'if (!global::System.Enum.IsDefined({variable})) throw new ArgumentOutOfRangeException(nameof({variable}));')
+                    swift_params.append(f'_ {sw}: Int32')
+                    pinvoke_params.append(f'int {sw}')
+                    call.append(f'(int){variable}')
+                    sw = f'{typ}(rawValue: {sw})!'
                 elif typ in OPTIONAL_SCALARS:
                     st, ct = abi_type(typ[:-1])
                     swift_params.extend([f'_ has{i}: UInt8', f'_ {sw}: {st}'])
@@ -1997,6 +2027,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'({code}).map {{ vsbPackMap($0) }}' if ret.endswith('?') else f'vsbPackMap({code})'
                 elif array_element(ret):
                     code = f'({code}).map {{ vsbPackArray($0) }}' if ret.endswith('?') else f'vsbPackArray({code})'
+                elif ret in LINE_ENUMS:
+                    code = f'({code}).rawValue'
                 elif ret in OPTIONAL_SCALARS:
                     st, ct = abi_type(ret[:-1])
                     swift_params.append(f'_ output: UnsafeMutablePointer<{st}>')
@@ -2023,6 +2055,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'({code}).map {{ vsbCopy($0) }}'
                 elif ret == 'Bool':
                     code = f'({code}) ? 1 : 0'
+                elif row.get('optional_anchor') and ret == 'Entity?':
+                    # VSBStorage must contain Entity, never the HasAnchoring existential.
+                    code = f'({code}).map {{ vsbRetain($0 as RealityKit.Entity) }}'
                 elif ret.endswith('?'):
                     code = f'({code}).map {{ vsbRetain($0) }}'
                 elif row.get('scene_modifier'):
@@ -2092,6 +2127,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = f'SwiftHandle.Unpack(data, static item => new {managed_name(array_element(ret))}(item))'
                     if ret.endswith('?'):
                         value = 'data == 0 ? null : ' + value
+                elif ret in LINE_ENUMS:
+                    value = f'({cs_type(ret)})data'
                 elif ret in OPTIONAL_SCALARS:
                     value = 'data == 0 ? null : ' + ('scalar != 0' if ret == 'Bool?' else 'scalar')
                 elif ret.removesuffix('?') in OBJC_OBJECTS:
@@ -2140,6 +2177,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         success = expression if void else 'let result = ' + expression
         if ret.removesuffix('?') in OBJC_OBJECTS:
             value = retain_object(ret, 'result')
+        elif element := value_array(ret):
+            value = write_array(element, 'result')
         elif pointer:
             pack = ('vsbCopy' if ret == 'String' else 'vsbPackMap' if map_value(ret)
                     else 'vsbPackArray' if array_element(ret) else 'vsbRetain')
@@ -2165,6 +2204,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             result = adopt_object(ret)
         elif map_value(ret):
             result = ('data == 0 ? null : ' if ret.endswith('?') else '') + read_map(ret)
+        elif element := value_array(ret):
+            result = ('SwiftHandle.ReadIdentifiers(data)' if element == 'UUID'
+                      else f'SwiftHandle.ReadValues<{cs_type(element)}>(data)')
         elif pointer and ret != 'String':
             element = array_element(ret)
             result = (f'SwiftHandle.Unpack(data, static item => new {managed_name(element)}(item))' if element
