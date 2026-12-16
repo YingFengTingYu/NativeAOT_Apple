@@ -7458,14 +7458,73 @@ index 0000000000000000000000000000000000000000..d66e00155a97a067ba1dd215207c14ae
 +}
 diff --git a/visionos/WindowProbe/ARKitValues.cs b/visionos/WindowProbe/ARKitValues.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a6fc84f94a28e08d847a17bf2f37d7bd75c0b64
+index 0000000000000000000000000000000000000000..3e0c22fbc19c002ad6597717bd98f2a3167cea51
 --- /dev/null
 +++ b/visionos/WindowProbe/ARKitValues.cs
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,217 @@
 +using SwiftBindings;
 +using SwiftBindings.ARKit;
 +
 +static class ARKitValues {
++    static async Task CheckProviderUpdates<T> (ProviderUpdates<T> updates) where T : class, IDisposable {
++        using var cancel = new CancellationTokenSource ();
++        await using var reader = updates.GetAsyncEnumerator (cancel.Token);
++        using var early = new CancellationTokenSource ();
++        early.Cancel ();
++        await using var second = updates.GetAsyncEnumerator (early.Token);
++        updates.Dispose ();
++        try {
++            await using var invalid = updates.GetAsyncEnumerator ();
++            throw new Exception ("Disposed provider sequence was reused");
++        } catch (ObjectDisposedException) { }
++        try {
++            await second.MoveNextAsync ();
++            throw new Exception ("Canceled provider read was accepted");
++        } catch (OperationCanceledException) { }
++        try {
++            _ = reader.Current;
++            throw new Exception ("Current existed before reading");
++        } catch (InvalidOperationException) { }
++        var read = reader.MoveNextAsync ().AsTask ();
++        await Task.Delay (40);
++        if (read.IsCompleted) {
++            if (await read) reader.Current.Dispose ();
++        } else {
++            try {
++                _ = reader.MoveNextAsync ();
++                throw new Exception ("Concurrent update reads were accepted");
++            } catch (InvalidOperationException) { }
++            cancel.Cancel ();
++            try {
++                if (await read.WaitAsync (TimeSpan.FromSeconds (4))) reader.Current.Dispose ();
++            } catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
++        }
++        await reader.DisposeAsync ();
++        try {
++            _ = reader.MoveNextAsync ();
++            throw new Exception ("Disposed update iterator was reused");
++        } catch (ObjectDisposedException) { }
++        Console.WriteLine ($"ARKit checked {typeof (T).Name} updates");
++    }
++
++    static async Task CheckSharing () {
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++            using var world = WorldTrackingProvider.Create ();
++            using var sharing = world.WorldAnchorSharingAvailability;
++            await CheckProviderUpdates (sharing);
++            using var provider = SharedCoordinateSpaceProvider.Create ();
++            using var events = provider.EventUpdates;
++            await CheckProviderUpdates (events);
++        }
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) {
++            using var provider = VisualFidelityProvider.CreateFieldOfViewRequestDeviceFitUpdatesPresentCoachingAlerts (
++                null, true, false);
++            using var data = provider.FidelityDataUpdates;
++            await CheckProviderUpdates (data);
++        }
++        Console.WriteLine ("macios ARKit provider streams and release PASS");
++    }
++
 +    public static async Task CheckStreams () {
 +        try {
 +            using var provider = WorldTrackingProvider.Create ();
@@ -7510,6 +7569,7 @@ index 0000000000000000000000000000000000000000..7a6fc84f94a28e08d847a17bf2f37d7b
 +                    throw new Exception ("Pre-canceled region iterator started a read");
 +                } catch (OperationCanceledException) { }
 +            }
++            await CheckSharing ();
 +            Console.WriteLine ("macios ARKit anchor streams and cancellation PASS");
 +        } catch (Exception error) { Console.Error.WriteLine (error); }
 +    }
@@ -12162,7 +12222,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..59e85377eb9df6ffee02149a6d34f34e45486fa9
+index 0000000000000000000000000000000000000000..e7abc99b5295e71c8d0fa8ce31a18b3539b23644
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -12487,7 +12547,7 @@ index 0000000000000000000000000000000000000000..59e85377eb9df6ffee02149a6d34f34e
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI input callback retention and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI input callback retention and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -12736,7 +12796,7 @@ index 0000000000000000000000000000000000000000..59e85377eb9df6ffee02149a6d34f34e
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..01f837b5b88ce98fe085a386ab18882ae8034108
+index 0000000000000000000000000000000000000000..ae5b5d20f5f92909e93fae16fed3fb8dcfbd5d01
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,362 @@
@@ -13067,7 +13127,7 @@ index 0000000000000000000000000000000000000000..01f837b5b88ce98fe085a386ab18882a
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
 +                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
 +                           'presentation layer copy and release', 'ARKit native cases and provider arrays',
-+                           'ARKit anchor streams and cancellation']
++                           'ARKit provider streams and release', 'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
 +            if simulator:
 +                code.write_text(original)
@@ -21566,10 +21626,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..2a96b69057959843990313bf5908be0040aee16f
+index 0000000000000000000000000000000000000000..0695753e7cd144f9aa5e7edd5a771ec7c5563669
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4712 @@
+@@ -0,0 +1,4704 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -21813,15 +21873,13 @@ index 0000000000000000000000000000000000000000..2a96b69057959843990313bf5908be00
 +        "ARKit:s:5ARKit19CameraFrameProviderC0B8PositionO4leftyA2EmF",
 +        "ARKit:s:5ARKit19CameraFrameProviderC0B8PositionO5rightyA2EmF",
 +        "ARKit:s:5ARKit19CameraFrameProviderC0B8PositionO9hashValueSivp",
++        "ARKit:s:5ARKit19CameraFrameProviderC0bC7UpdatesV17makeAsyncIteratorAE0H0VyF",
++        "ARKit:s:5ARKit19CameraFrameProviderC0bC7UpdatesV8IteratorV4nextAA0bC0VSgyYaF",
 +        "ARKit:s:5ARKit19CameraFrameProviderC11descriptionSSvp",
 +        "ARKit:s:5ARKit19CameraFrameProviderC11isSupportedSbvpZ",
 +        "ARKit:s:5ARKit19CameraFrameProviderC22requiredAuthorizationsSayAA0A7SessionC17AuthorizationTypeOGvpZ",
 +        "ARKit:s:5ARKit19CameraFrameProviderC5stateAA04DataD5StateOvp",
 +        "ARKit:s:5ARKit19CameraFrameProviderCACycfc"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit19CameraFrameProviderC0bC7UpdatesV17makeAsyncIteratorAE0H0VyF",
-+        "ARKit:s:5ARKit19CameraFrameProviderC0bC7UpdatesV8IteratorV4nextAA0bC0VSgyYaF"
 +      ]
 +    }
 +  },
@@ -22361,6 +22419,7 @@ index 0000000000000000000000000000000000000000..2a96b69057959843990313bf5908be00
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC0cD4DataV4dataAESg10Foundation0F0V_tcfc",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC11descriptionSSvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC11isSupportedSbvpZ",
++        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC12eventUpdatesQrvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC16isSharingEnabledSbvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC21participantIdentifier10Foundation4UUIDVvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC22requiredAuthorizationsSayAA0A7SessionC17AuthorizationTypeOGvpZ",
@@ -22371,9 +22430,6 @@ index 0000000000000000000000000000000000000000..2a96b69057959843990313bf5908be00
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC5EventO31connectedParticipantIdentifiersyAESay10Foundation4UUIDVG_tcAEmF",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC5stateAA04DataE5StateOvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderCACycfc"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC12eventUpdatesQrvp"
 +      ]
 +    }
 +  },
@@ -22449,11 +22505,9 @@ index 0000000000000000000000000000000000000000..2a96b69057959843990313bf5908be00
 +        "ARKit:s:5ARKit22VisualFidelityProviderC11fieldOfView23requestDeviceFitUpdates21presentCoachingAlertsA2C05FieldfG0VSg_S2btcfc",
 +        "ARKit:s:5ARKit22VisualFidelityProviderC11isSupportedSbvpZ",
 +        "ARKit:s:5ARKit22VisualFidelityProviderC13anchorUpdatesAA20AnchorUpdateSequenceVyAA011FieldOfViewG0VGvp",
++        "ARKit:s:5ARKit22VisualFidelityProviderC19fidelityDataUpdatesQrvp",
 +        "ARKit:s:5ARKit22VisualFidelityProviderC22requiredAuthorizationsSayAA0A7SessionC17AuthorizationTypeOGvpZ",
 +        "ARKit:s:5ARKit22VisualFidelityProviderC5stateAA04DataD5StateOvp"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit22VisualFidelityProviderC19fidelityDataUpdatesQrvp"
 +      ]
 +    }
 +  },
@@ -22490,6 +22544,7 @@ index 0000000000000000000000000000000000000000..2a96b69057959843990313bf5908be00
 +        "ARKit:s:5ARKit21WorldTrackingProviderC16removeAllAnchorsyyYaKF",
 +        "ARKit:s:5ARKit21WorldTrackingProviderC17queryDeviceAnchor11atTimestampAA0fG0VSgSd_tF",
 +        "ARKit:s:5ARKit21WorldTrackingProviderC22requiredAuthorizationsSayAA0A7SessionC17AuthorizationTypeOGvpZ",
++        "ARKit:s:5ARKit21WorldTrackingProviderC30worldAnchorSharingAvailabilityQrvp",
 +        "ARKit:s:5ARKit21WorldTrackingProviderC5ErrorV11descriptionSSvp",
 +        "ARKit:s:5ARKit21WorldTrackingProviderC5ErrorV13failureReasonSSSgvp",
 +        "ARKit:s:5ARKit21WorldTrackingProviderC5ErrorV16errorDescriptionSSSgvp",
@@ -22506,9 +22561,6 @@ index 0000000000000000000000000000000000000000..2a96b69057959843990313bf5908be00
 +        "ARKit:s:5ARKit21WorldTrackingProviderC5stateAA04DataD5StateOvp",
 +        "ARKit:s:5ARKit21WorldTrackingProviderC9addAnchoryyAA0bF0VYaKF",
 +        "ARKit:s:5ARKit21WorldTrackingProviderCACycfc"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit21WorldTrackingProviderC30worldAnchorSharingAvailabilityQrvp"
 +      ]
 +    }
 +  },
@@ -26568,13 +26620,13 @@ index 0000000000000000000000000000000000000000..b362ccac14de9a02781355f6668cbfa5
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..07f3d2b78b7ded3eb5d6fca19f1d5252a952d9cc
+index 0000000000000000000000000000000000000000..201c025a4942b64bd025652a1f55b9df113f7b21
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 37
++  "packRevision": 38
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -29316,10 +29368,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ccb4588d71832fe55255b7468473b7008e2e421a
+index 0000000000000000000000000000000000000000..cfd9d5bb71d95c89f07b0c1ada5c2001e91b989c
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,266 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -29472,6 +29524,30 @@ index 0000000000000000000000000000000000000000..ccb4588d71832fe55255b7468473b700
 +            raise ValueError('Missing or mismatched SwiftUI modifier overload evidence for ' + key)
 +
 +
++def verify_provider_calls(records, declarations, imports):
++    camera = 'CameraFrameProvider.CameraFrameUpdates.'
++    for key, record in records.items():
++        if not key.startswith('ARKit:'):
++            continue
++        declaration = declarations.get(key, {})
++        target = '$s' + key.removeprefix('ARKit:s:')
++        if record['name'] in (camera + 'makeAsyncIterator()', camera + 'Iterator.next()'):
++            entry = imports.get('SwiftBindings.ARKit.CameraFrameProviderCameraFrameUpdates.NewFrameIterator')
++            if not entry or 'vsbcameraiterator' not in entry:
++                raise ValueError('Missing Swift camera frame iterator')
++        elif 'some AsyncSequence<' in declaration.get('declaration', ''):
++            entry = record.get('imports', {}).get('get', {}).get('entryPoint')
++            if not target.endswith('vp'):
++                raise ValueError('Unexpected ARKit stream property ' + key)
++            target = target[:-1] + 'g'
++        else:
++            continue
++        proof = declaration.get('providerStreamCall', {})
++        if (not entry or proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry)
++                or proof.get('providerCall') != target):
++            raise ValueError('Missing or mismatched ARKit stream call for ' + key)
++
++
 +def verify_constructors(records, declarations, metadata, native):
 +    """Join SIL evidence to the actual managed call, including legacy launch aliases."""
 +    aliases = []
@@ -29549,6 +29625,7 @@ index 0000000000000000000000000000000000000000..ccb4588d71832fe55255b7468473b700
 +            verify_coding(records, coverage.get('boundDeclarations', {}))
 +            verify_component_calls(records, coverage.get('boundDeclarations', {}))
 +            verify_event_calls(records, coverage.get('boundDeclarations', {}))
++            verify_provider_calls(records, coverage.get('boundDeclarations', {}), metadata['imports'])
 +            verify_modifiers(records, coverage.get('boundDeclarations', {}))
 +            verify_search(records, coverage.get('boundDeclarations', {}))
 +            verify_dialogs(records, coverage.get('boundDeclarations', {}))
@@ -30196,10 +30273,10 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d0060168756415ee6f1cdbbf5fbcf2d83995284c
+index 0000000000000000000000000000000000000000..ef9b0933b78b1aea3e9d4e4a7f3f3354cdf27853
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,443 @@
+@@ -0,0 +1,463 @@
 +import json
 +import unittest
 +from pathlib import Path
@@ -30525,6 +30602,26 @@ index 0000000000000000000000000000000000000000..d0060168756415ee6f1cdbbf5fbcf2d8
 +        for field in call:
 +            with self.assertRaisesRegex(ValueError, 'search overload evidence'):
 +                verify_search(records, {key: dict(searchCall={**call, field: '$sOther'})})
++
++    def test_stream_calls_require_exact_getter_and_iterator_evidence(self):
++        from swift_audit import verify_provider_calls
++        entry = '$s17vsbcameraiteratorX'
++        imports = {'SwiftBindings.ARKit.CameraFrameProviderCameraFrameUpdates.NewFrameIterator': entry}
++        key = 'ARKit:s:iterator'
++        record = dict(name='CameraFrameProvider.CameraFrameUpdates.Iterator.next()')
++        proof = dict(entryPoint=entry, body=entry + 'inner', providerCall='$siterator')
++        verify_provider_calls({key: record}, {key: dict(providerStreamCall=proof)}, imports)
++        with self.assertRaisesRegex(ValueError, 'Missing Swift camera'):
++            verify_provider_calls({key: record}, {key: dict(providerStreamCall=proof)}, {})
++        key = 'ARKit:s:updatesvp'
++        record = dict(name='Provider.values', imports={'get': {'entryPoint': '$sP'}})
++        declaration = dict(declaration='var values: some AsyncSequence<Element, Never> { get }')
++        proof = dict(entryPoint='$sP', body='$sP', providerCall='$supdatesvg')
++        verify_provider_calls({key: record}, {key: dict(declaration, providerStreamCall=proof)}, imports)
++        for field in proof:
++            bad = {**proof, field: '$sUnrelated'}
++            with self.assertRaisesRegex(ValueError, 'mismatched ARKit'):
++                verify_provider_calls({key: record}, {key: dict(declaration, providerStreamCall=bad)}, imports)
 +
 +    def test_all_other_modifiers_require_their_own_call_and_abi_spelling(self):
 +        from swift_audit import verify_modifiers
