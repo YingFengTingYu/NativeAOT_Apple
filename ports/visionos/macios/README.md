@@ -64,3 +64,13 @@ python3 ports/visionos/macios/catalog.py --swift ../macios-visionos/visionos/obj
 ```
 
 这份索引列出 SwiftUI、RealityKit、ARKit、Spatial 和 UniformTypeIdentifiers 的符号图中可用且未弃用的公开成员，包括未进入宿主清单的类型及成员。精确符号按两个目标的并集去重。只在真机或模拟器出现的成员可以用目标筛选。选择待绑定后，还可以搜索 `generic`、`unselected` 等具体原因。两种索引有重叠，不能把统计结果相加。
+
+## 离线检索 C 和 Objective-C 头文件
+
+在 macios 审计完成后使用 `--headers`。输入目录中的 `inventory.json` 记录 Clang 声明和平台 DLL 的导出证据。
+
+```sh
+python3 ports/visionos/macios/catalog.py --headers ../macios-visionos/visionos/obj ./visionos-headers.html
+```
+
+这个视图按框架与 Clang 符号 ID 合并两个目标。它只把审计确认的 bgen 直接导出标记为已映射。分母包括选定头文件里的类型、方法、属性、枚举常量、函数、宏等公开声明，排除不可用和已弃用的声明。兼容旧签名所需的已弃用类型也不计入。可按声明种类筛选。遇到没有直接导出的成员，请同时查看宿主索引中的专用封装和 Swift 索引中的映射。

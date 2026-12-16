@@ -1,7 +1,8 @@
-"""Build a standalone, offline index from verified macios host or Swift inventories."""
+"""Build a standalone, offline index from verified macios host, Swift or header inventories."""
 import argparse
 import json
 import sys
+from collections import Counter
 from itertools import chain
 from pathlib import Path
 
@@ -63,7 +64,7 @@ def swift_inventory(inventories):
                     target['detail'] += ' · ' + row['diagnostic']
             totals[module]['public'] += 1
             totals[module]['bound' if key in bound else 'missing'] += 1
-            member = members.setdefault(key, dict(module=module, name=name, targets={}))
+            member = members.setdefault(key, dict(module=module, name=name, kind=row.get('kind'), targets={}))
             if member['name'] != name:
                 raise ValueError('Inconsistent Swift names across targets for ' + key)
             member['targets'][rid] = target
@@ -74,7 +75,54 @@ def swift_inventory(inventories):
                 sdk=sdk, minimum=minimum)
 
 
-def load_swift(folder):
+def header_inventory(inventories):
+    """Index only bgen evidence from the public header audit, including type declarations."""
+    settings = {(d['sdk'], d['minimum']) for d in inventories.values()}
+    if len(settings) != 1:
+        raise ValueError('Expected one header SDK and deployment target')
+    sdk, minimum = settings.pop()
+    members = {}
+    for rid, doc in inventories.items():
+        counts = Counter()
+        for row in doc['symbols']:
+            status = row['status']
+            bound = 'exports' in row
+            if status not in ('available', 'introduced-later', 'deprecated', 'unavailable'):
+                raise ValueError('Unknown header availability on ' + rid)
+            counts['exported' if bound else 'missing' if status == 'available' else status] += 1
+            if status in ('deprecated', 'unavailable'):
+                # A deprecated class may still be required in a live signature.
+                # It is a legal reference type but never counts as a current export.
+                if bound and status == 'unavailable':
+                    raise ValueError('Ineligible header export on ' + rid)
+                continue
+            key = row['framework'] + ':' + row['id']
+            member = members.setdefault(key, dict(module=row['framework'], name=row['name'], kind=row['kind'], targets={}))
+            if (member['name'] != row['name'] or member['kind'] != row['kind'] or rid in member['targets']
+                    or not row['id'] or not row['declaration'] or not row['minimum']):
+                raise ValueError('Conflicting or incomplete header declaration ' + key)
+            if bound:
+                detail = row['exports']
+                if not isinstance(detail, list) or not detail or any(not isinstance(v, str) or not v for v in detail):
+                    raise ValueError('Missing managed exports for ' + key)
+            else:
+                detail = row.get('unboundReason', 'missing' if status == 'available' else status)
+            member['targets'][rid] = dict(status='bgen' if bound else 'pending', detail=detail,
+                                          declaration=row['declaration'], introduced='.'.join(map(str, row['minimum'])))
+        if dict(counts) != doc['counts']:
+            raise ValueError('Header summary disagrees with individual symbols on ' + rid)
+    return dict(scope='headers', members=members, total=len(members), pending=sum(map(pending, members.values())),
+                sdk=sdk, minimum=minimum)
+
+
+def load_headers(folder):
+    inventories = json.loads((folder / 'inventory.json').read_bytes())
+    if inventories.keys() != build_targets().keys():
+        raise ValueError('Missing or unexpected header targets')
+    return with_version(header_inventory(inventories), folder)
+
+
+def build_targets():
     # Reuse the build matrix, while allowing an older report to retain its
     # own recorded OS floor when viewed with a later SDK checkout.
     sys.path.insert(0, str(HERE.parents[1]))
@@ -82,22 +130,29 @@ def load_swift(folder):
         from apple.config import MINIMUM, TARGETS
     finally:
         sys.path.pop(0)
+    return {rid: template.replace('xros' + MINIMUM, 'xros{}') for rid, (_, template) in TARGETS.items()}
+
+
+def load_swift(folder):
     inventories = {}
-    for rid, (_, template) in TARGETS.items():
+    for rid, template in build_targets().items():
         inputs = [p for p in (folder / rid / 'swift-inventory.json', folder / (rid + '.swift.json')) if p.is_file()]
         if len(inputs) != 1:
             raise ValueError('Expected one audited Swift inventory for ' + rid)
         data = json.loads(inputs[0].read_bytes())
-        triple = template.replace('xros' + MINIMUM, 'xros' + data['minimum'])
+        triple = template.format(data['minimum'])
         if data['target'] != triple:
             raise ValueError('Wrong Swift target for ' + rid)
         inventories[rid] = data
-    doc = swift_inventory(inventories)
+    return with_version(swift_inventory(inventories), folder)
+
+
+def with_version(doc, folder):
     release = folder / 'release.json'
     if release.is_file():
         receipt = json.loads(release.read_bytes())
         if receipt['xcodeSDK'] != doc['sdk']:
-            raise ValueError('Release receipt does not match the Swift SDK')
+            raise ValueError('Release receipt does not match the inventory SDK')
         doc['workload'] = receipt['workload']
     return doc
 
@@ -137,13 +192,15 @@ def load(path):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('inventory', type=Path, help='Host coverage.json or a Swift report directory with --swift')
+    parser.add_argument('inventory', type=Path, help='Host coverage.json or a report directory with --swift or --headers')
     parser.add_argument('output', type=Path, help='Output HTML file')
-    parser.add_argument('--swift', action='store_true', help='Read both Swift inventories from a macios obj or verified directory')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--headers', action='store_true', help='Read the macios public header audit from a report directory')
+    scope.add_argument('--swift', action='store_true', help='Read both Swift inventories from a macios obj or verified directory')
     parser.add_argument('--previous', type=Path, help='Earlier inventory of the same public symbols')
     args = parser.parse_args()
     if args.output.suffix.lower() != '.html' or args.output.resolve() == (HERE / 'catalog.html').resolve():
         parser.error('Choose a separate .html file for the output')
-    read = load_swift if args.swift else load
+    read = load_headers if args.headers else load_swift if args.swift else load
     old = read(args.previous) if args.previous else None
     args.output.write_text(render(read(args.inventory), old), encoding='utf-8')

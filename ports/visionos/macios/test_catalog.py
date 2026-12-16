@@ -70,6 +70,24 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 catalog.swift_inventory({'device': doc, 'simulator': invalid})
 
+    def test_bgen_index_excludes_deprecated_reference_types_and_keeps_missing_members(self):
+        row = dict(framework='Kit', name='Delegate', kind='class', id='clang', status='available',
+                   declaration='@interface Delegate', minimum=[1, 0, 0], exports=['Kit.Delegate'])
+        legacy = dict(row, status='deprecated', id='old')
+        missing = dict(row, name='Delegate.onEvent', kind='method', id='member', status='introduced-later')
+        del missing['exports']
+        doc = dict(sdk='one', minimum='1.0', counts={'exported': 2, 'introduced-later': 1},
+                   symbols=[row, legacy, missing])
+        result = catalog.header_inventory({'device': doc, 'simulator': doc})
+        self.assertEqual((result['total'], result['pending']), (2, 1))
+        self.assertEqual(set(result['members']), {'Kit:clang', 'Kit:member'})
+        self.assertEqual(decode(catalog.render(result))['scope'], 'headers')
+        for bad in [dict(doc, counts={}), dict(doc, symbols=[row, row, missing]),
+                    dict(doc, symbols=[row, dict(legacy, status='unavailable'), missing]),
+                    dict(doc, symbols=[row, dict(legacy, status='available', exports=[]), missing])]:
+            with self.assertRaises(ValueError):
+                catalog.header_inventory({'device': bad})
+
     def test_unrelated_baselines_and_unknown_states_are_rejected(self):
         for before in (inventory(rid='sim'), dict(inventory(), sdk='other'),
                        dict(inventory(), minimum='other'), inventory('not-generated')):
