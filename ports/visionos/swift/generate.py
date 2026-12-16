@@ -93,6 +93,9 @@ def generate(target, output, module, sources, frameworks, bridge):
                 if spec.get('componentSets'):
                     from reality_components import append_components
                     append_components(emitter, rows, components)
+            if spec.get('textInput'):
+                from text_input import append_content_types
+                append_content_types(emitter, target.inspect('UIKit'))
             if spec.get('entityCollections'):
                 from reality_collections import append_collections
                 append_collections(emitter, rows)

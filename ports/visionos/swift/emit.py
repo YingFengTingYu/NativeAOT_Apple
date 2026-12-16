@@ -229,6 +229,16 @@ VIEW_ACTIONS = {**{key: value[0] for key, value in VIEW_QUERIES.items()},
                 '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'Action<ImmersionChangeContext, ImmersionChangeContext>'}
 
 
+def equatable_modifier(row):
+    # Text has value equality. Erase the result only after applying the
+    # constrained overload to a concrete SwiftUI.Text receiver.
+    return (row.get('required_conformance') == 's:SQ' and row['path'][0] == 'View'
+            and row['declaration'].strip() in {
+                'nonisolated func equatable() -> EquatableView<Self>',
+                'nonisolated func animation(_ animation: Animation?) -> some View',
+            })
+
+
 def lower_content_builders(row):
     # A nullable view parameter can carry an AnyView value directly.
     if (row['generic'] and row['parameters'] == ['V?'] and row['result'] == 'some View'
@@ -1080,6 +1090,7 @@ def reason(row, owner, types):
            and not (row.get('material_list') and p == '[any Material]')
            and p not in row.get('ui_params', ())
            and p not in row.get('spatial_types', ())
+           and not (row.get('keyboard_type') and p == 'UIKit.UIKeyboardType')
            and not (row.get('custom_content') and p == 'AXCustomContent.Importance')
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
            and not ('observed_binding' in row and p in OBSERVED)
@@ -1309,6 +1320,10 @@ def qualify_platform_types(row, module):
             return 'UniformTypeIdentifiers.' + t
         return t
 
+    if module == 'SwiftUI' and row.get('name') == 'View.keyboardType(_:)' and row['parameters'] == ['UIKeyboardType']:
+        row = dict(row, parameters=['UIKit.UIKeyboardType'], keyboard_type=True)
+    if module == 'SwiftUI' and row.get('name') == 'View.textContentType(_:)' and row['parameters'] == ['UITextContentType?']:
+        row = dict(row, parameters=['String?'], text_content_type=True)
     if (module in ('ARKit', 'RealityKit') and row.get('kind') == 'property'
             and not row['parameters'] and row['result'] in METAL_RESULTS
             and row['declaration'].endswith(': ' + row['result'] + ' { get }')):
@@ -1349,7 +1364,7 @@ def cs_type(typ):
         return '(float, float)?'
     if typ in ROTOR_TYPES:
         return ROTOR_TYPES[typ]
-    if typ in LINE_ENUMS or typ == 'Metal.MTLVertexFormat':
+    if typ in LINE_ENUMS or typ in ('Metal.MTLVertexFormat', 'UIKit.UIKeyboardType'):
         return 'global::' + typ
     if element := value_array(typ):
         return cs_type(element) + '[]'
@@ -1476,6 +1491,7 @@ class Emitter:
         style_types = {owners[t]['id']: t for t in types if t in owners
                        and set(owners[t].get('ui_protocols', ())).intersection(view_protocols)}
         factories = {}
+        equatable = set()
         if discover:
             for row in rows:
                 if row['kind'] not in MEMBERS or row['status'] not in ('available', 'introduced-later'):
@@ -1491,6 +1507,10 @@ class Emitter:
                     factories[row['id']] = style_types[row['concrete_self']]
                     automatic.add(row['id'])
                 elif parent in (modifiers or {}) and row['kind'] == 'method':
+                    if name == 'SwiftUI' and 'Text' in types and 'AnyView' in types and equatable_modifier(row):
+                        equatable.add(row['id'])
+                        automatic.add(row['id'])
+                        continue
                     if row['result'] not in (VIEW_RESULTS if parent == 'View' else ('some ' + parent,)):
                         continue
                     if set(row['declaration'].split()) & {'async', 'throws', 'rethrows'} and not view_tasks.lower(row).get('view_task'):
@@ -1515,6 +1535,9 @@ class Emitter:
             if selection is not None and row['name'] not in required and row['id'] not in automatic:
                 continue
             owner = projection.get(row['name'], owner_name(row))
+            if row['id'] in equatable:
+                owner = 'Text'
+                row = dict(row, generic=False, result='AnyView', erase_view=True)
             if row['id'] in factories:
                 owner = factories[row['id']]
                 row = dict(row, generic=False)
@@ -2522,11 +2545,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     sw = numerics.read(payload, sw)
                     if typ in numerics.OPTIONAL:
                         sw = f'(has{i} != 0 ? {sw} : nil)'
-                elif typ in LINE_ENUMS:
+                elif typ in LINE_ENUMS or row.get('keyboard_type'):
                     steps.append(f'if (!global::System.Enum.IsDefined({variable})) throw new ArgumentOutOfRangeException(nameof({variable}));')
-                    swift_params.append(f'_ {sw}: Int32')
-                    pinvoke_params.append(f'int {sw}')
-                    call.append(f'(int){variable}')
+                    st, ct = ('Int', 'nint') if row.get('keyboard_type') else ('Int32', 'int')
+                    swift_params.append(f'_ {sw}: {st}')
+                    pinvoke_params.append(f'{ct} {sw}')
+                    call.append(f'({ct}){variable}')
                     sw = f'{typ}(rawValue: {sw})!'
                 elif typ in OPTIONAL_SCALARS:
                     st, ct = abi_type(typ[:-1])
@@ -2576,6 +2600,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     sw = 'drag0' if i == 0 else '{ drag1 }'
                 if row.get('locale_language') and i == 0:
                     sw = f'Foundation.Locale.Language(identifier: {sw})'
+                if row.get('text_content_type'):
+                    sw = f'({sw}).map {{ UIKit.UITextContentType(rawValue: $0) }}'
                 if error and typ == 'String?':
                     sw = f'({sw}).map({error_type}.init(message:))'
                 if row.get('popover') and i == 1:

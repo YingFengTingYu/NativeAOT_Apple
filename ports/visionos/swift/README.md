@@ -657,6 +657,10 @@ return UIApplication.Main(scene =>
 
 导航和弹窗项目的标识符使用字符串。主线程上创建和修改绑定，并在关联窗口的生命周期内保留它们。内容工厂可能多次执行，每次都应返回新的视图。桥接层在导出视图后释放临时 C# 包装对象。
 
+### 对可比较的文本应用修饰符
+
+`Text.Equatable()` 与 `Text.Animation(Animation?)` 要在转换成 `AnyView` 之前调用。SwiftUI 使用具体的 `Text` 值比较差异。两个方法都返回需要释放的 `AnyView`。给后者传入 `null` 可禁用隐式动画。
+
 ### 让 SwiftUI 管理文本框焦点
 
 单个控件使用 `FocusReader.Create` 和布尔状态。要在多个目标之间选择，用 `CreateSelection` 和可空字符串标识。`Focused` 和 `DefaultFocus` 要使用同一个读取器传入的绑定。下面的代码构造一个视图，挂到 `UIHostingController` 或 SwiftUI 场景后，SwiftUI 才会创建焦点状态。
@@ -665,15 +669,21 @@ return UIApplication.Main(scene =>
 ```csharp
 using SwiftBindings.SwiftUI;
 
-using var text = new StringBinding("Station");
+using var text = new StringBinding("");
 using var reader = FocusReader.CreateSelection(binding =>
 {
-    using var field = TextField.Create("Name", text);
-    using var focused = field.Focused(binding, "name");
+    using var field = TextField.Create("Email", text);
+    using var keyboard = field.KeyboardType(UIKit.UIKeyboardType.EmailAddress);
+    using var email = keyboard.TextContentType(TextContentType.EmailAddress);
+    using var focused = email.Focused(binding, "email");
     using var priority = DefaultFocusEvaluationPriority.Automatic;
-    return focused.DefaultFocus(binding, "name", priority);
+    return focused.DefaultFocus(binding, "email", priority);
 });
 ```
+
+`KeyboardType` 采用 UIKit 的枚举。`TextContentType` 接收字符串，传入 `null` 清除内容提示。示例从 `SwiftBindings.SwiftUI.TextContentType` 读取系统定义的值。在较早系统上使用新常量前，按编译器提示检查系统版本。内容提示会影响系统提供的输入建议，应用仍需验证用户输入。
+
+激活新版 SDK 后，在仓库根目录运行 `python3 ports/visionos/swift/check_inputs.py --device "$VISION_SIM"`，其中 `VISION_SIM` 是已启动的模拟器 UDID。测试会编译两个目标，并在模拟器上将每个可用的键盘枚举和文本提示与直接调用 UIKit 的 Swift 代码逐项比较。它不检查系统实际显示的键盘布局。
 
 读取器借出的绑定在构建回调返回后失效。要在按钮操作中使用它，先在回调内调用 `binding.Copy()`，在视图移除时释放副本。请保留示例中的 `text` 直到读取器不再使用它。在主线程设置副本的 `Value` 会向 SwiftUI 请求焦点，下一次视图更新后再检查结果。字符串状态设为 `null` 可清除焦点。搜索框使用 `SearchFocused`，需要 visionOS 2 或更高版本。
 

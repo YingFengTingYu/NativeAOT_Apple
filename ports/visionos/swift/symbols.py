@@ -48,15 +48,19 @@ def spelling(fragments):
 
 
 def concrete_self(symbol):
-    # Only an extension whose sole constraint binds Self to one concrete
-    # nominal type may be lowered to a static member on that type.
+    return self_constraint(symbol, 'sameType')
+
+
+def self_constraint(symbol, constraint):
+    # The extension and generic signature may repeat the same condition.
+    # Never specialize an extension with additional requirements.
     extension = symbol.get('swiftExtension', {})
     generics = symbol.get('swiftGenerics', {})
     conditions = extension.get('constraints', []) + generics.get('constraints', [])
     if extension.get('typeKind') != 'swift.protocol' or not conditions or generics.get('parameters'):
         return None
     first = conditions[0]
-    if first.get('kind') == 'sameType' and first.get('lhs') == 'Self' and all(c == first for c in conditions):
+    if first.get('kind') == constraint and first.get('lhs') == 'Self' and all(c == first for c in conditions):
         return first.get('rhsPrecise')
     return None
 
@@ -128,6 +132,7 @@ def inventory(graph, minimum):
                          declaration=declaration, parameters=parameters, result=result,
                          overrides=sorted(overrides.get(symbol['identifier']['precise'], ())),
                          concrete_self=concrete_self(symbol),
+                         required_conformance=self_constraint(symbol, 'conformance'),
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
                          status=availability(symbol, minimum)))
     owners = {r['path'][0]: r for r in rows if len(r['path']) == 1}
