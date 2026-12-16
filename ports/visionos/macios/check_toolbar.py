@@ -1,4 +1,4 @@
-"""Publish the C# ToolbarGuide and tap its SwiftUI button through XCUITest."""
+"""Exercise the SwiftUI toolbar or scrolling sample in an installed C# workload with XCUITest."""
 import argparse
 import json
 from pathlib import Path
@@ -14,10 +14,11 @@ HERE = Path(__file__).resolve().parent
 SIMCTL = ['xcrun', 'simctl']
 
 
-def write_test(root, identifier, minimum):
+def write_test(root, identifier, minimum, scroll=False):
     # Only the test runner uses Xcode. The application under test comes from dotnet publish.
-    code = (HERE / 'ToolbarTests.swift.in').read_text()
-    (root / 'ToolbarTests.swift').write_text(code.replace('@IDENTIFIER@', identifier))
+    fixture = 'ScrollTests.swift.in' if scroll else 'ToolbarTests.swift.in'
+    code = (HERE / fixture).read_text()
+    (root / 'GuideTests.swift').write_text(code.replace('@IDENTIFIER@', identifier))
     objects = {}
 
     def add(kind, **fields):
@@ -30,40 +31,40 @@ def write_test(root, identifier, minimum):
         return add('XCConfigurationList', buildConfigurations=builds, defaultConfigurationName='Release',
                    defaultConfigurationIsVisible=0)
 
-    source = add('PBXFileReference', lastKnownFileType='sourcecode.swift', path='ToolbarTests.swift', sourceTree='<group>')
-    product = add('PBXFileReference', explicitFileType='wrapper.cfbundle', path='ToolbarTests.xctest',
+    source = add('PBXFileReference', lastKnownFileType='sourcecode.swift', path='GuideTests.swift', sourceTree='<group>')
+    product = add('PBXFileReference', explicitFileType='wrapper.cfbundle', path='GuideTests.xctest',
                   sourceTree='BUILT_PRODUCTS_DIR')
     products = add('PBXGroup', children=[product], name='Products', sourceTree='<group>')
     group = add('PBXGroup', children=[source, products], sourceTree='<group>')
     sources = add('PBXSourcesBuildPhase', buildActionMask=2147483647, files=[add('PBXBuildFile', fileRef=source)],
                   runOnlyForDeploymentPostprocessing=0)
     build = configs(PRODUCT_BUNDLE_IDENTIFIER=identifier + '.uitests', GENERATE_INFOPLIST_FILE='YES',
-                    PRODUCT_NAME='ToolbarTests', SWIFT_VERSION='5.0')
+                    PRODUCT_NAME='GuideTests', SWIFT_VERSION='5.0')
     target = add('PBXNativeTarget', buildConfigurationList=build, buildPhases=[sources], buildRules=[], dependencies=[],
-                 name='ToolbarTests', productName='ToolbarTests', productReference=product,
+                 name='GuideTests', productName='GuideTests', productReference=product,
                  productType='com.apple.product-type.bundle.ui-testing')
     platform = configs(SDKROOT='xros', SUPPORTED_PLATFORMS='xrsimulator', TARGETED_DEVICE_FAMILY='7',
                        XROS_DEPLOYMENT_TARGET=minimum, CLANG_ENABLE_MODULES='YES')
     project = add('PBXProject', buildConfigurationList=platform, compatibilityVersion='Xcode 14.0',
                   developmentRegion='en', knownRegions=['en', 'Base'], mainGroup=group, productRefGroup=products,
                   projectDirPath='', projectRoot='', targets=[target])
-    folder = root / 'ToolbarTests.xcodeproj'
+    folder = root / 'GuideTests.xcodeproj'
     folder.mkdir()
     (folder / 'project.pbxproj').write_text(json.dumps(dict(archiveVersion='1', classes={}, objectVersion='56',
                                                            objects=objects, rootObject=project)))
 
 
-def check(macios, device, screenshot):
+def check(macios, device, screenshot, scroll=False):
     sys.path.insert(0, str(macios.resolve() / 'visionos'))
     from build import FRAMEWORK, MINIMUM, TARGETS
     from probe import verify_bundle
 
     rid, = [name for name in TARGETS if 'simulator' in name]
-    name = 'ToolbarGuide'
+    name = 'ScrollGuide' if scroll else 'ToolbarGuide'
     identifier = 'org.nativeaot.toolbar.p' + uuid.uuid4().hex
     with tempfile.TemporaryDirectory(prefix='Toolbar test ') as work:
         root = Path(work)
-        write_test(root, identifier, MINIMUM)
+        write_test(root, identifier, MINIMUM, scroll)
         subprocess.run(['dotnet', 'new', 'visionos', '-n', name], cwd=root, check=True)
         project = root / name
         (project / 'Program.cs').write_text(examples(README.read_text())[name])
@@ -73,12 +74,12 @@ def check(macios, device, screenshot):
         app = verify_bundle(project, output, name, FRAMEWORK + '-visionos', rid)
         if plistlib.loads((app / 'Info.plist').read_bytes())['CFBundleIdentifier'] != identifier:
             raise RuntimeError('Expected an isolated application identifier')
-        xcode = ['xcodebuild', '-project', 'ToolbarTests.xcodeproj', '-scheme', 'ToolbarTests', '-destination',
+        xcode = ['xcodebuild', '-project', 'GuideTests.xcodeproj', '-scheme', 'GuideTests', '-destination',
                  'platform=visionOS Simulator,id=' + device, '-derivedDataPath', 'Derived']
         subprocess.run([*xcode, 'build-for-testing'], cwd=root, check=True, timeout=180)
         subprocess.run([*SIMCTL, 'install', device, app], check=True, timeout=60)
         try:
-            test_button(root, device, identifier, xcode, screenshot)
+            test_guide(root, device, identifier, xcode, screenshot, scroll)
         finally:
             for suffix in ('', '.uitests.xctrunner'):
                 subprocess.run([*SIMCTL, 'uninstall', device, identifier + suffix], check=False, timeout=30)
@@ -95,7 +96,15 @@ def verify_press(text):
     return states == ['False', 'True', 'False'] and text.count('Archive requested') == 1
 
 
-def test_button(root, device, identifier, xcode, screenshot):
+def verify_scroll(text):
+    ranges = [line.partition('Visible IDs ')[2].strip().split(' · ')
+              for line in text.splitlines() if 'Visible IDs ' in line]
+    if not ranges or ranges[0][0] != '海松':
+        return False
+    return any('海松' not in ids and ('朱砂' in ids or '金茶' in ids) for ids in ranges[1:])
+
+
+def test_guide(root, device, identifier, xcode, screenshot, scroll):
     console = root / 'app.log'
     with console.open('w') as log, subprocess.Popen(
             [*SIMCTL, 'launch', '--console', device, identifier], stdout=log, stderr=subprocess.STDOUT) as app:
@@ -103,11 +112,16 @@ def test_button(root, device, identifier, xcode, screenshot):
             result = subprocess.run([*xcode, 'test-without-building'], cwd=root, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
             text = console.read_text(errors='replace')
-            if (result.returncode or 'Tapped Archive' not in result.stdout or app.poll() is not None
-                    or 'Exception' in text or not verify_press(text)):
+            marker = 'Swiped spectrum' if scroll else 'Tapped Archive'
+            verify = verify_scroll if scroll else verify_press
+            if (result.returncode or marker not in result.stdout or app.poll() is not None
+                    or 'Exception' in text or not verify(text)):
                 raise RuntimeError(result.stdout + '\n' + text)
             if screenshot:
                 subprocess.run([*SIMCTL, 'io', device, 'screenshot', screenshot], check=True, timeout=30)
+            if scroll:
+                print('SwiftUI scroll XCUITest swipe and visible ID changes PASS')
+                return
             print('SwiftUI toolbar XCUITest tap and single C# callback PASS')
             print('SwiftUI button style released, pressed and released PASS')
         finally:
@@ -124,5 +138,6 @@ if __name__ == '__main__':
     parser.add_argument('macios', type=Path)
     parser.add_argument('--device', required=True, help='UDID of a booted visionOS simulator')
     parser.add_argument('--screenshot', type=Path)
+    parser.add_argument('--scroll', action='store_true', help='Run ScrollGuide and verify visible IDs after a swipe')
     args = parser.parse_args()
-    check(args.macios, args.device, args.screenshot)
+    check(args.macios, args.device, args.screenshot, args.scroll)

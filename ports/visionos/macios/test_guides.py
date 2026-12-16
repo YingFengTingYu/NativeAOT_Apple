@@ -4,7 +4,7 @@ import unittest
 from zipfile import ZipFile
 
 from check_guides import archive_guides, examples
-from check_toolbar import verify_press
+from check_toolbar import verify_press, verify_scroll
 
 
 class GuideTests(unittest.TestCase):
@@ -16,6 +16,13 @@ class GuideTests(unittest.TestCase):
         for invalid in (idle + action + idle, press + action + idle, idle + press + action,
                         idle + press + idle, idle + press + action + action + idle):
             self.assertFalse(verify_press(invalid))
+
+    def test_scroll_requires_an_initial_and_changed_range(self):
+        start = 'Visible IDs 海松 · 青瓷 · 碧波\n'
+        end = 'Visible IDs 朱砂 · 琥珀 · 金茶\n'
+        self.assertTrue(verify_scroll(start + start + end))
+        for invalid in (start, end, end + start, start + start, start + 'Visible IDs 海松 · 朱砂'):
+            self.assertFalse(verify_scroll(invalid))
 
     def test_only_marked_programs_publish(self):
         code = '```csharp\nConsole.WriteLine("示例");\n```\n'

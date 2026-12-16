@@ -49,6 +49,12 @@ python3 ports/visionos/macios/check_guides.py ../macios-visionos --archive
 python3 ports/visionos/macios/check_toolbar.py ../macios-visionos --device "$VISION_SIM" --screenshot ToolbarGuide.png
 ```
 
+如需验证滚动列表，在同一台模拟器上单独运行色谱示例。XCUITest 向上滑动后，脚本检查 C# 收到的可见 ID 范围是否从顶部移向尾部。
+
+```sh
+python3 ports/visionos/macios/check_toolbar.py ../macios-visionos --device "$VISION_SIM" --scroll --screenshot ScrollGuide.png
+```
+
 在可独立编译的 C# 代码块上方紧接一行 `<!-- visionos-guide ReadingGuide -->` 就可以添加示例。每段示例使用不同的项目名。
 
 ## 组装离线 SDK
