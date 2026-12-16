@@ -590,6 +590,56 @@ using var reader = NamespaceReader.Create(scope =>
 });
 ```
 
+### 按内容打开页面和弹窗
+
+`TextNavigationPath` 将字符串数组作为 SwiftUI 的导航路径。给 `Value` 赋新数组会更新页面，空数组回到根页。读取值或收到回调时得到一份独立副本。下面的单窗口应用用一张卡片打开观测站详情，在详情页点按卡片显示说明。使用系统的返回按钮可回到列表。
+
+<!-- visionos-guide ItemNavigationGuide -->
+```csharp
+using SwiftBindings.SwiftUI;
+using UIKit;
+
+UIWindow? window = null;
+using var path = new TextNavigationPath([], values => Console.WriteLine($"路径深度 {values.Length}"));
+using var note = new OptionalStringBinding(null, value => Console.WriteLine(value ?? "说明已关闭"));
+
+AnyView Card(string title, Action open)
+{
+    using var text = Text.CreateVerbatim(title);
+    using var label = text.AsAnyView();
+    using var font = Font.Title2;
+    using var styled = label.Font(font);
+    using var inset = styled.Padding(24);
+    using var display = GlassBackgroundDisplayMode.Always;
+    using var panel = inset.GlassBackgroundEffect(display);
+    using var hover = HoverEffect.Highlight;
+    using var highlighted = panel.HoverEffect(hover);
+    return highlighted.OnTapGesture(1, open);
+}
+
+return UIApplication.Main(scene =>
+{
+    using var card = Card("月海观测站  →", () => path.Value = ["月海观测站"]);
+    using var title = card.NavigationTitle("观测站");
+    using var routes = title.NavigationDestination(station =>
+    {
+        using var details = Card("显示观测说明", () => note.Value = station);
+        using var page = details.NavigationTitle(station);
+        return page.Sheet(note, null, name =>
+            Card($"{name} · 今晚可观测月面环形山，点按收起", () => note.Value = null));
+    });
+    using var stack = NavigationStack.CreateTextPath(path, routes);
+    var host = new UIHostingController(stack);
+    window = new UIWindow(scene) { RootViewController = host };
+    window.MakeKeyAndVisible();
+    Console.WriteLine("Navigation window ready");
+});
+```
+
+`Sheet`、`FullScreenCover`、`Popover` 和 `NavigationDestination` 也可直接接收 `OptionalStringBinding`。前三个把字符串作为项目标识，导航使用字符串的哈希和相等性。空字符串是有效内容，`null` 表示关闭。系统关闭弹窗时会把状态写回绑定。弹出位置可以传 `UnitPoint` 和可选的 `Edge`，传入两个 `null` 会以整个来源视图为锚点，让系统决定箭头方向。
+
+这些重载将泛型参数具体化为字符串。主线程上创建和修改绑定，并在关联窗口的生命周期内保留它们。内容工厂可能多次执行，每次都应返回新的视图。桥接层在导出视图后释放临时 C# 包装对象。
+
 ### 让 SwiftUI 管理文本框焦点
 
 单个控件使用 `FocusReader.Create` 和布尔状态。要在多个目标之间选择，用 `CreateSelection` 和可空字符串标识。`Focused` 和 `DefaultFocus` 要使用同一个读取器传入的绑定。下面的代码构造一个视图，挂到 `UIHostingController` 或 SwiftUI 场景后，SwiftUI 才会创建焦点状态。
