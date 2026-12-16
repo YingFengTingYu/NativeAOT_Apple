@@ -79,6 +79,67 @@ class TextDragTests(unittest.TestCase):
                 name = ('DraggableTextItem' if auto else 'DraggableTextSource') + ('ByText' if keyed else '')
                 self.assertIn(name + '(', chr(10).join(emitter.managed))
 
+    def test_container_uses_exact_item_key_and_callback_arity(self):
+        from emit import lower_text_transfer
+        for keyed in (False, True):
+            for multiple in (False, True):
+                name = 'dragContainer(for:itemID:in:_:)' if keyed else 'dragContainer(for:in:_:)'
+                item_id = 'ItemID' if keyed else 'Item.ID'
+                arg = f'Array<{item_id}>' if multiple else item_id
+                closure = f'({arg}) -> Data'
+                generic = '<ItemID, Item, Data>' if keyed else '<Item, Data>'
+                inputs = 'for itemType: Item.Type = Item.self, '
+                params = ['Item.Type']
+                if keyed:
+                    inputs += 'itemID: KeyPath<Item, ItemID>, '
+                    params.append('KeyPath<Item, ItemID>')
+                params.extend(['Namespace.ID?', closure])
+                constraints = ('ItemID : Hashable, ItemID : Sendable, Item : Transferable, Item == Data.Element, Data : Collection'
+                               if keyed else 'Item : Transferable, Item : Identifiable, Item == Data.Element, Data : Collection, Item.ID : Sendable')
+                decl = (f'nonisolated func dragContainer{generic}({inputs}in namespace: Namespace.ID? = nil, '
+                        f'_ payload: @escaping {closure}) -> some View where {constraints}')
+                row = dict(item(['View', name], 'method', decl, 'some View', params, minimum='27.0.0'), generic=True)
+                for bad in (dict(row, parameters=params[:-1]), dict(row, declaration=decl.replace('Sendable', 'Codable')),
+                            dict(row, declaration=decl.replace('@escaping ', '')), dict(row, name='View.dragContainer(for:_:)')):
+                    self.assertIs(lower_text_transfer(bad), bad)
+                emitter = Emitter('Bridge', set())
+                rows = [item(['AnyView'], 'struct', 'struct AnyView'), item(['Namespace'], 'struct', 'struct Namespace'),
+                        item(['Namespace', 'ID'], 'struct', 'struct ID'), row]
+                emitter.module('SwiftUI', rows, ['AnyView', 'Namespace', 'Namespace.ID'], modifiers={'View': 'AnyView'})
+                call, = [s for s in emitter.swift if 'for: VSBTextDragItem.self' in s]
+                self.assertEqual(r'itemID: \.text' in call, keyed)
+                self.assertIn('.value.dragSelection' if multiple else '.value.dragSingle', call)
+                self.assertIn('in: a1.map', call)
+                member = ('DragTextSelection' if multiple else 'DragTextContainer') + ('ByText' if keyed else '')
+                self.assertIn(member + '(TextDragContainer arg0, NamespaceID? arg1)', '\n'.join(emitter.managed))
+
+    def test_drop_point_decision_and_scoped_session_stay_distinct(self):
+        from emit import lower_text_transfer
+        for session in (False, True):
+            if session:
+                name = 'dropDestination(for:isEnabled:action:)'
+                params = ['T.Type', 'Bool', '([T], DropSession) -> Void']
+                inputs = 'for type: T.Type = T.self, isEnabled: Bool = true, action: @escaping ([T], DropSession) -> Void'
+            else:
+                name = 'dropDestination(for:action:isTargeted:)'
+                params = ['T.Type', '([T], CGPoint) -> Bool', '(Bool) -> Void']
+                inputs = ('for payloadType: T.Type = T.self, action: @escaping ([T], CGPoint) -> Bool, '
+                          'isTargeted: @escaping (Bool) -> Void = { _ in }')
+            decl = f'nonisolated func dropDestination<T>({inputs}) -> some View where T : Transferable'
+            row = dict(item(['View', name], 'method', decl, 'some View', params, minimum='26.0.0' if session else None),
+                       generic=True)
+            for bad in (dict(row, parameters=params[:-1]), dict(row, declaration=decl.replace('Transferable', 'Sendable')),
+                        dict(row, declaration=decl.replace('[T]', 'T')), dict(row, name='View.dropDestination(for:_:)')):
+                self.assertIs(lower_text_transfer(bad), bad)
+            emitter = Emitter('Bridge', set())
+            emitter.module('SwiftUI', [item(['AnyView'], 'struct', 'struct AnyView'), row],
+                           ['AnyView'], modifiers={'View': 'AnyView'})
+            call, = [s for s in emitter.swift if 'for: VSBTextDrop.self' in s]
+            self.assertEqual('.value.dropTargeted' in call, not session)
+            self.assertIn('.value.dropInSession' if session else '.value.dropAtPoint', call)
+            self.assertIn('bool arg0, Action<string[], DropSession>' if session else
+                          'Func<string[], global::CoreGraphics.CGPoint, bool> arg0, Action<bool>', '\n'.join(emitter.managed))
+
 
 class TrackingTests(unittest.TestCase):
     def test_only_discovered_input_signatures_are_specialized(self):

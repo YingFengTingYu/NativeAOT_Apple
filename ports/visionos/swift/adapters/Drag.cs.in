@@ -51,5 +51,79 @@ namespace SwiftBindings.SwiftUI
             catch { handle.Free(); throw; }
             return result.Task;
         }
+
+        [DllImport("__Internal", EntryPoint = "@vsbtrytextdrop@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe void TryDrop(SwiftHandle source, SwiftHandle destination,
+            double x, double y, nint token, delegate* unmanaged<nint, byte, nint, void> done);
+
+        [UnmanagedCallersOnly]
+        private static void Dropped(nint token, byte accepted, nint error)
+        {
+            var handle = GCHandle.FromIntPtr(token);
+            var result = (TaskCompletionSource<bool>)handle.Target!;
+            handle.Free();
+            try
+            {
+                if (error != 0) result.TrySetException(new InvalidOperationException(SwiftHandle.Read(error)));
+                else result.TrySetResult(accepted != 0);
+            }
+            catch (Exception ex) { result.TrySetException(ex); }
+        }
+
+        /// <summary>Transfer a snapshot through the system item provider without starting a drag gesture.</summary>
+        public unsafe Task<bool> TryDropAsync(global::CoreGraphics.CGPoint location,
+            Func<string[], global::CoreGraphics.CGPoint, bool> receive)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            using var destination = ViewTrigger.Retain(receive);
+            var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handle = GCHandle.Alloc(result);
+            try { TryDrop(Handle, destination, location.X, location.Y, GCHandle.ToIntPtr(handle), &Dropped); }
+            catch { handle.Free(); throw; }
+            return result.Task;
+        }
+    }
+
+    /// <summary>Resolves one or more identifiers to an ordered collection of local text drag items.</summary>
+    public sealed class TextDragContainer : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        public TextDragContainer(Func<string[], TextDragItem[]> resolve) => Handle = ViewTrigger.Retain(resolve);
+        public void Dispose() => Handle.Dispose();
+
+        [DllImport("__Internal", EntryPoint = "@vsbtextdragappend@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Append(SwiftHandle list, SwiftHandle item);
+
+        [DllImport("__Internal", EntryPoint = "@vsbtextdragresolve@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Resolve(SwiftHandle source, SwiftHandle labels, byte single);
+
+        internal static nint Supply(Func<string[], TextDragItem[]> resolve, nint input, nint output)
+        {
+            using var items = new SwiftHandle(output);
+            foreach (var item in resolve(StringLabels.Read(input)))
+            {
+                ArgumentNullException.ThrowIfNull(item);
+                using var value = new SwiftHandle(item.Export());
+                Append(items, value);
+            }
+            return 1;
+        }
+
+        public TextDragItem[] ResolveItem(string id) => Read([id], 1);
+        public TextDragItem[] ResolveSelection(params string[] ids) => Read(ids, 0);
+
+        private TextDragItem[] Read(string[] ids, byte single)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            using var labels = StringLabels.Pack(ids);
+            string[] fields = StringLabels.Read(Resolve(Handle, labels, single));
+            var result = new TextDragItem[fields.Length / 2];
+            for (int i = 0; i < result.Length; ++i)
+                result[i] = new TextDragItem(fields[i * 2], fields[i * 2 + 1]);
+            return result;
+        }
     }
 }

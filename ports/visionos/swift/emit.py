@@ -36,7 +36,7 @@ def pascal(value):
 
 
 def labels(row):
-    if row.get('drag_item'):
+    if row.get('drag_item') or row.get('transfer'):
         return ['_', '_']
     if row.get('preference'):
         return ['_'] * len(row['parameters'])
@@ -288,6 +288,57 @@ ROTOR_TYPES = {
     'RotorEntries': 'AccessibilityRotorEntry[]',
     'RotorRanges': 'AccessibilityTextRanges',
 }
+
+
+def lower_text_transfer(row):
+    if row['kind'] != 'method' or row['path'][0] != 'View' or row['result'] != 'some View':
+        return row
+    name, params, decl = row['name'], row['parameters'], row['declaration'].strip()
+    if name.startswith('View.dragContainer('):
+        keyed = 'itemID:' in name
+        if name != ('View.dragContainer(for:itemID:in:_:)' if keyed else 'View.dragContainer(for:in:_:)'):
+            return row
+        identifier = 'ItemID' if keyed else 'Item.ID'
+        multiple = params and params[-1] == f'(Array<{identifier}>) -> Data'
+        callback = f'(Array<{identifier}>) -> Data' if multiple else f'({identifier}) -> Data'
+        arguments = ['Item.Type'] + (['KeyPath<Item, ItemID>'] if keyed else []) + ['Namespace.ID?', callback]
+        prefix = 'ItemID, ' if keyed else ''
+        key = 'itemID: KeyPath<Item, ItemID>, ' if keyed else ''
+        constraints = ('ItemID : Hashable, ItemID : Sendable, Item : Transferable, Item == Data.Element, Data : Collection'
+                       if keyed else 'Item : Transferable, Item : Identifiable, Item == Data.Element, Data : Collection, Item.ID : Sendable')
+        expected = (f'nonisolated func dragContainer<{prefix}Item, Data>(for itemType: Item.Type = Item.self, '
+                    f'{key}in namespace: Namespace.ID? = nil, _ payload: @escaping {callback}) -> some View where {constraints}')
+        if decl != expected or params != arguments:
+            return row
+        member = ('DragTextSelection' if multiple else 'DragTextContainer') + ('ByText' if keyed else '')
+        return dict(row, parameters=['TextDragContainer', 'Namespace.ID?'], generic=False, transfer=member,
+                    resolver='dragSelection' if multiple else 'dragSingle', drag_keyed=keyed)
+    if not name.startswith('View.dropDestination('):
+        return row
+    session = name == 'View.dropDestination(for:isEnabled:action:)'
+    if not session and name != 'View.dropDestination(for:action:isTargeted:)':
+        return row
+    expected_args = (['T.Type', 'Bool', '([T], DropSession) -> Void'] if session else
+                     ['T.Type', '([T], CGPoint) -> Bool', '(Bool) -> Void'])
+    payload = ('for type: T.Type = T.self, isEnabled: Bool = true, action: @escaping ([T], DropSession) -> Void'
+               if session else 'for payloadType: T.Type = T.self, action: @escaping ([T], CGPoint) -> Bool, '
+               'isTargeted: @escaping (Bool) -> Void = { _ in }')
+    expected = f'nonisolated func dropDestination<T>({payload}) -> some View where T : Transferable'
+    if decl != expected or params != expected_args:
+        return row
+    return dict(row, generic=False, transfer='DropTextDestination', trigger=True, drop_session=session,
+                parameters=['Bool', 'TriggerDropSession'] if session else ['TriggerDropPoint', 'TriggerDropTargeted'])
+
+
+def text_transfer_call(row, callee, expr):
+    if row.get('resolver'):
+        key = r'itemID: \.text, ' if row['drag_keyed'] else ''
+        args = f'for: VSBTextDragItem.self, {key}in: {expr[1]}, {expr[0]}.{row["resolver"]}'
+    elif row['drop_session']:
+        args = f'for: VSBTextDrop.self, isEnabled: {expr[0]}, action: {expr[1]}'
+    else:
+        args = f'for: VSBTextDrop.self, action: {expr[0]}, isTargeted: {expr[1]}'
+    return f'vsbRetain(SwiftUI.AnyView({callee}({args})))'
 
 
 def lower_drag_item(row):
@@ -830,6 +881,7 @@ def reason(row, owner, types):
     if any(p in FILE_ACTIONS for p in row['parameters']) and not row.get('file_modifier'):
         return 'unsupported-parameter'
     if any(not (row.get('view_action') and (p in VIEW_ACTIONS or p in row.get('payloads', {})))
+           and not (row.get('resolver') and p == 'TextDragContainer')
            and not (row.get('drag_item') and p in ('TextDragItem?', 'TextDragSource'))
            and not (row.get('preference') and p == row['preference'])
            and not (row.get('environment_setting') and p == 'EnvironmentSetting')
@@ -1320,6 +1372,7 @@ class Emitter:
                 if owner == 'AnyView':
                     row = lower_geometry_change(row)
                     row = lower_drag_item(lower_drag_text(lower_namespace(row)))
+                    row = lower_text_transfer(row)
                     row = lower_rotor(row)
                 row = ui.lower(lower_styles(row), view_protocols)
                 row = lower_toolbar(lower_size_range(row), toolbar_arity)
@@ -1468,6 +1521,8 @@ class Emitter:
                 member = row['rotor']
             if row.get('drag_item'):
                 member = row['drag_item']
+            if row.get('transfer'):
+                member = row['transfer']
             if row.get('drag_text'):
                 member = 'DraggableText'
             if row.get('tracking') == 'image':
@@ -1879,7 +1934,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     sw = f'{{ [handler = vsbBorrow({sw}, VSBViewTask.self).value] in await handler.run() }}'
-                elif row.get('drag_item') and i == 0:
+                elif (row.get('drag_item') or row.get('resolver')) and i == 0:
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     if typ == 'TextDragItem?':
                         steps.append(f'using var item = {variable} == null ? null : new SwiftHandle({variable}.Export());')
@@ -1890,7 +1945,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                         call.append(variable + '.Handle')
                         swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
-                        sw = f'vsbBorrow({sw}, VSBTrigger.self).value.dragItem'
+                        sw = f'vsbBorrow({sw}, VSBTrigger.self).value'
+                        if not row.get('resolver'):
+                            sw += '.dragItem'
                 elif row.get('trigger') and typ in triggers.CALLBACKS:
                     steps.append(f'using var trigger{i} = ViewTrigger.Retain({variable});')
                     call.append(f'trigger{i}')
@@ -2346,6 +2403,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'({code}).map {{ vsbRetain($0) }}'
                 elif row.get('drag_item'):
                     code = drag_item_call(row, callee, expr)
+                elif row.get('transfer'):
+                    code = text_transfer_call(row, callee, expr)
                 elif row.get('preference'):
                     code = preferences.apply(callee, expr, row['preference'])
                 elif row.get('environment_setting'):

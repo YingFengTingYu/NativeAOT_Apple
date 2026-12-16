@@ -2,6 +2,9 @@
 # Only change a generic argument when it occurs in a supported role. In
 # particular a callback receiving two values must not lose its old value.
 CALLBACKS = {
+    'TriggerDropPoint': ('Func<string[], global::CoreGraphics.CGPoint, bool>', 'dropAtPoint'),
+    'TriggerDropTargeted': ('Action<bool>', 'dropTargeted'),
+    'TriggerDropSession': ('Action<string[], DropSession>', 'dropInSession'),
     'TriggerActivity': ('Action<global::Foundation.NSUserActivity>', 'activity'),
     'TriggerElement': ('Action<string, global::Foundation.NSUserActivity>', 'element'),
     'TriggerAction': ('Action', 'perform'),
