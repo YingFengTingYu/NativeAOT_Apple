@@ -3,6 +3,27 @@ using SwiftBindings.Simd;
 using SwiftBindings.VisionDemo;
 using SwiftBindings.SwiftUI;
 
+if (!Functions.OrderedIndices([0, 4, ushort.MaxValue]).SequenceEqual(new ushort[] { ushort.MaxValue, 4, 0 }) ||
+    Functions.OrderedIndices([]).Length != 0)
+    throw new Exception("UInt16 array lost a lane");
+Vector3[] original = [Vector3.UnitY, new(2, -7, 21), new(-4, 3, 0.25f)];
+var positions = original.ToArray();
+ushort[] indices = [2, 0, 1];
+var chosen = Functions.SelectedPointsAsync(positions, indices);
+Array.Clear(positions);
+Array.Clear(indices);
+GC.Collect();
+if (!(await chosen).SequenceEqual(new Vector3[] { original[2], original[0], original[1] }) ||
+    (await Functions.SelectedPointsAsync([], [])).Length != 0)
+    throw new Exception("Swift task did not preserve its SIMD and index arguments");
+double[] scalarSamples = [-0.125, double.MaxValue, 98.25];
+var delayed = Functions.DelayedSamplesAsync(scalarSamples);
+Array.Clear(scalarSamples);
+if (!(await delayed).SequenceEqual(new[] {-0.125, double.MaxValue, 98.25}) ||
+    (await Functions.DelayedSamplesAsync([])).Length != 0)
+    throw new Exception("Async scalar copy failed");
+Console.WriteLine("Swift asynchronous array snapshots PASS");
+
 var labels = new Dictionary<string, string> { [""] = "empty", ["key\0suffix"] = "héllo\0\U0001FA90", ["茶"] = "" };
 var restoredLabels = Functions.Translations(labels);
 if (restoredLabels.Count != labels.Count || labels.Any(pair => restoredLabels[pair.Key] != pair.Value))

@@ -34,6 +34,8 @@ def check(folder, device):
                     'orderedIDs(_:)': 'swift-wrapper', 'rotatedPoints(_:)': 'swift-wrapper',
                     'transformRows(_:)': 'swift-wrapper', 'swapColumns(_:)': 'swift-wrapper',
                     'TupleValues.next()': 'swift-wrapper', 'TupleValues.limits': 'swift-wrapper',
+                    'orderedIndices(_:)': 'swift-wrapper', 'delayedSamples(_:)': 'swift-async',
+                    'selectedPoints(_:indices:)': 'swift-async',
                     'translations(_:)': 'swift-wrapper', 'delayedMap(_:)': 'swift-async',
                     'Meter.readings(_:)': 'swift-async'}
         if any(statuses.get(name) != value for name, value in expected.items()):
@@ -58,7 +60,8 @@ def check(folder, device):
                                     stderr=subprocess.STDOUT, stdout=subprocess.PIPE, timeout=60, text=True)
             if result.returncode or any(marker not in result.stdout for marker in
                                         ('Swift bindings PASS', 'Swift tuple evaluation and ownership PASS',
-                                         'Swift dictionary key equality and ownership PASS')):
+                                         'Swift dictionary key equality and ownership PASS',
+                                         'Swift asynchronous array snapshots PASS')):
                 raise RuntimeError(result.stdout)
             print(result.stdout)
     # A no-op build must reuse the generated sources, including after switching RIDs.
