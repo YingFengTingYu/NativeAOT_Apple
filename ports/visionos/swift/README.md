@@ -960,6 +960,7 @@ Swift 构造器和底层结构体可能具有相同的名称和参数，却产�
 
 <!-- visionos-guide SpatialStorageGuide -->
 ```csharp
+using SwiftBindings.Simd;
 using SwiftBindings.Spatial;
 
 using var origin = Point3D.CreateXYZ(5, -7, -1);
@@ -973,9 +974,14 @@ Console.WriteLine($"归一化长度 {unit.Length}，原始坐标 {original.X}, {
 using var identity = AffineTransform3D.Create();
 using var zero = AffineTransform3D.CreateZeroed();
 Console.WriteLine($"默认值是恒等变换 {identity.IsIdentity}，零值是恒等变换 {zero.IsIdentity}");
+
+using var rotation = Rotation3D.CreateQuaternion(new QuaternionD(2, -3, 5, -7));
+Console.WriteLine($"存储的四元数 {rotation.Quaternion}");
 ```
 
 `Angle2D`、`Rect3D`、`Pose3D`、`ScaledPose3D` 和 `Ray3D` 提供 `CreateStored`。要填充一块全零的变换或旋转存储，可在 `AffineTransform3D`、`ProjectiveTransform3D` 和 `Rotation3D` 上调用 `CreateZeroed`。零四元数不能表示有效旋转，通常应使用 `Rotation3D.Create()`。单精度版本的类名带 `Float` 后缀。请依照生成程序集中的平台可用性标注调用这些方法。
+
+`Rotation3D.CreateQuaternion` 原样保存四个双精度分量，包括负零和 NaN 的位模式。它对应公开的结构体初始化器。同名的 Swift 扩展已弃用，编译器会优先选择该扩展。构建时通过独立的 Clang 辅助函数写入字段，并核对公开符号和存储过程。报告把这个单独的入口标为 `storage-binding`。示例采用非单位值测试存储，实际用于空间旋转时应传入单位四元数。
 
 ### 核对 Swift 调用与 Clang 存储
 
