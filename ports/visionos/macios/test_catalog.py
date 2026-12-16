@@ -123,6 +123,23 @@ class CatalogTests(unittest.TestCase):
         del imports['setNormals']
         self.assertFalse(catalog.valid_imports('RealityKit', name, value, imports))
 
+    def test_component_accessor_requires_its_own_target(self):
+        key = 'RealityKit:s:Typedip'
+        proof = dict(entryPoint='$sBridge', body='$sBridge', callee='$sOptimized', target='$sTypedig',
+                     signature='RealityKit.Entity.ComponentSet.subscript.getter : <A>(optimized: A.Type) -> A?')
+        row = dict(name='Entity.ComponentSet.subscript(_:)', declaration='subscript<T>(type: T.Type) -> T?',
+                   introduced=None, componentCalls=dict(get=proof))
+        doc = dict(sdk='one', minimum='1.0', frameworks={'RealityKit': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=row['name'], status='swift-wrapper', managed='EntityComponentSet.GetOptimized',
+                                    imports={'get': dict(method='wrapper', entryPoint='$sBridge')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        catalog.swift_inventory({'device': doc})
+        for change in (dict(entryPoint='$sOther'), dict(target='$sTypedis'), dict(callee=''),
+                       dict(signature=proof['signature'].replace('getter', 'setter'))):
+            row['componentCalls'] = dict(get=dict(proof, **change))
+            with self.assertRaisesRegex(ValueError, 'RealityKit component evidence'):
+                catalog.swift_inventory({'device': doc})
+
     def test_mesh_constructor_requires_correct_overload_and_entry(self):
         key = 'RealityKit:s:extrude'
         proof = dict(entryPoint='$sBridge', body='$sBridge', call='$sAsync',

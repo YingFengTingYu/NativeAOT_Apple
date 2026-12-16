@@ -132,6 +132,23 @@ def swift_inventory(inventories):
                             or proof.get('pixelGetter') != '$s' + symbol[2:-1] + 'g'):
                         raise ValueError('Inconsistent Core Video getter evidence for ' + key)
                     target['pixelBufferCall'] = proof
+                if 'componentCalls' in row:
+                    calls = row['componentCalls']
+                    if (module != 'RealityKit' or not name.startswith('Entity.ComponentSet.')
+                            or not symbol.startswith('s:') or not calls or calls.keys() != imports.keys()):
+                        raise ValueError('Incomplete RealityKit component evidence for ' + key)
+                    for role, proof in calls.items():
+                        entry = imports[role]['entryPoint']
+                        expected = '$s' + symbol[2:]
+                        method = 'RealityKit.' + name.partition('(')[0]
+                        if '.subscript(' in name:
+                            method += '.setter' if role == 'set' else '.getter'
+                            expected = expected[:-1] + ('s' if role == 'set' else 'g')
+                        if (proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry)
+                                or proof.get('target') != expected or not proof.get('callee', '').startswith('$s')
+                                or not proof.get('signature', '').startswith(method)):
+                            raise ValueError('Inconsistent RealityKit component evidence for ' + key)
+                    target['componentCalls'] = calls
                 if 'meshCalls' in row:
                     calls = row['meshCalls']
                     if module != 'RealityKit' or not calls or calls.keys() != imports.keys():
