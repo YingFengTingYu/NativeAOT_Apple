@@ -260,7 +260,8 @@ using var controller = view.CreateHostingController();
 - 输出在各 RID 的 `obj/.../visionos-swift/` 目录中。`SwiftBindings.g.cs` 给出实际的 C# 方法名。`swift-bound.json` 记录已提取符号的处理结果和跳过原因。私有或平台不可用的声明可能已被 Swift 工具过滤。
 - 简单数值函数会核对真实导出符号并直接使用 `CallConvSwift`。字符串按长度传递 UTF-8，支持内嵌零字节。框架内部可能对字符串另有限制，例如实测 RealityKit 的实体名会在零字节处截断。
 - 类和结构体由 Swift 保存。用 `using` 管理 C# 包装对象，按需读取和设置属性。支持可空字符串和同模块可空对象。同步 `@MainActor` 调用和视图托管须在主线程执行，可用 `UIKit.MainThread.InvokeAsync`。创建托管控制器时会传入视图的当前值。
-- 常规 `throws` 转为 `InvalidOperationException`。生成器将支持的 `async`、`async throws` 映射为 `Task` 或 `Task<T>`。参数支持非空标量、字符串、UUID，以及同模块的对象和对象数组。返回值支持标量、字符串、对象、对象数组或无返回值。对象和对象数组可为空。异步属性通过 `Get…Async()` 读取，例如 `await world.GetAllAnchorsAsync()`。通用异步方法仍不支持取消和类型化错误。
+- 字符串键的 Swift 字典对应 `IReadOnlyDictionary<string, T>`。值可以是字符串或生成器支持的同模块具体对象。输入按调用时的内容复制，空字典与 `null` 分开传递。Swift 认为等价的两个键会触发 `ArgumentException`。读取结果时，每个非字符串值的包装对象都需要单独释放。
+- 常规 `throws` 转为 `InvalidOperationException`。生成器将支持的 `async`、`async throws` 映射为 `Task` 或 `Task<T>`。参数支持非空标量、字符串、UUID，同模块的对象、对象数组和上述字典。返回值支持标量、字符串、对象、对象数组、字典或无返回值。对象、对象数组和字典可为空。异步属性通过 `Get…Async()` 读取，例如 `await world.GetAllAnchorsAsync()`。通用异步方法仍不支持取消和类型化错误。
 - 泛型、任意协议存在类型、闭包、集合和不透明返回值仍有限制。可在 Swift 内部实现复杂逻辑，公开一个支持的签名。识别到具体的 `SwiftUI.View` 后，生成器会在 Swift 侧实例化 `UIHostingController`，视图的 `body` 保留在 Swift 中。当前已接入基础 SwiftUI 应用和沉浸式宿主，复杂场景组合仍有限制。
 
 ### 验证与扩展

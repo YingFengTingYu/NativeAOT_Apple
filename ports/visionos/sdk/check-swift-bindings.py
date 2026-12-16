@@ -18,7 +18,9 @@ def check(folder, device):
     shutil.copytree(HERE.parent / 'SwiftBindings', project, ignore=shutil.ignore_patterns('bin', 'obj'))
     for rid in TARGETS:
         output = folder / rid
-        run('dotnet', 'publish', project, '-c', 'Release', '-r', rid, '-o', output, cwd=folder)
+        # A build server owned by another temporary CLI session may exit
+        # while this probe is publishing. Keep test processes independent.
+        run('dotnet', 'publish', project, '--disable-build-servers', '-c', 'Release', '-r', rid, '-o', output, cwd=folder)
         bundle = output / 'SwiftSample.app'
         binary = bundle / 'SwiftSample'
         verify(binary, rid.split('-')[0])
@@ -61,15 +63,15 @@ def check(folder, device):
             print(result.stdout)
     # A no-op build must reuse the generated sources, including after switching RIDs.
     stamp = report.stat().st_mtime_ns
-    run('dotnet', 'build', project, '-c', 'Release', '-r', rid, cwd=folder)
+    run('dotnet', 'build', project, '--disable-build-servers', '-c', 'Release', '-r', rid, cwd=folder)
     if report.stat().st_mtime_ns != stamp:
         raise RuntimeError('Swift generator ran on an unchanged project')
     (project / 'Added.swift').write_text('public func added() -> Int32 { 42 }\n')
-    run('dotnet', 'build', project, '-c', 'Release', '-r', rid, cwd=folder)
+    run('dotnet', 'build', project, '--disable-build-servers', '-c', 'Release', '-r', rid, cwd=folder)
     if 'added()' not in report.read_text():
         raise RuntimeError('New Swift input was ignored')
     (project / 'Added.swift').unlink()
-    run('dotnet', 'build', project, '-c', 'Release', '-r', rid, cwd=folder)
+    run('dotnet', 'build', project, '--disable-build-servers', '-c', 'Release', '-r', rid, cwd=folder)
     if 'added()' in report.read_text():
         raise RuntimeError('Removed Swift input remains in the generated API')
     print('PASS Swift API filtering, incremental build, device and simulator bundles')

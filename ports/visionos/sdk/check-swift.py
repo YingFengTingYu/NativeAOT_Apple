@@ -29,7 +29,9 @@ def check(folder, device):
                 '-o', dest / (module + '.o'))
         run('xcrun', 'libtool', '-static', '-o', dest / 'libProbes.a', *sorted(dest.glob('*.o')))
         output = folder / rid
-        run('dotnet', 'publish', project, '-c', 'Release', '-r', rid, '-o', output, cwd=folder)
+        # A build server owned by another temporary CLI session may exit
+        # while this probe is publishing. Keep test processes independent.
+        run('dotnet', 'publish', project, '--disable-build-servers', '-c', 'Release', '-r', rid, '-o', output, cwd=folder)
         bundle = output / 'SwiftInterop.app'
         binary = bundle / 'SwiftInterop'
         verify(binary, rid.split('-')[0])
