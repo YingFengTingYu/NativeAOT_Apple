@@ -257,6 +257,51 @@ class ConstructorAuditTests(unittest.TestCase):
             check_calls(wrong, linked, [row])
 
 
+    def test_observed_generic_modifiers_validate_full_signature(self):
+        view = item(['AnyView'], 'struct', 'struct AnyView')
+        decl = ('nonisolated func present<S, V>(text: Binding<String>, active: Binding<Bool>, prompt: S, '
+                '@ContentBuilder make: () -> V) -> some View where S : StringProtocol, V : View')
+        args = ['Binding<String>', 'Binding<Bool>', 'S', '() -> V']
+        method = item(['View', 'present(text:active:prompt:make:)'], 'method', decl, 'some View', args)
+
+        def emit(declaration, params=args):
+            emitter = Emitter('Bridge', set())
+            emitter.module('SwiftUI', [view, dict(method, generic=True, declaration=declaration, parameters=params)],
+                           ['AnyView'], modifiers={'View': 'AnyView'})
+            return emitter
+
+        output = emit(decl)
+        code = '\n'.join(output.swift)
+        self.assertIn('StringBinding arg0, BoolBinding arg1, string arg2, Func<View> arg3', '\n'.join(output.managed))
+        self.assertEqual(code.count('VSBBoundContent('), 2)
+        self.assertIn('text: binding, active: binding1', code)
+        simple = emit(decl.replace('S, V>', 'S>').replace(', @ContentBuilder make: () -> V', '')
+                      .replace(', V : View', '').replace('prompt: S)', 'prompt: S, make: Bool)'),
+                      args[:3] + ['Bool'])
+        self.assertIn('string arg2, bool arg3', '\n'.join(simple.managed))
+        for invalid in (decl.replace('StringProtocol', 'Collection'), decl.replace('@ContentBuilder ', ''),
+                        decl.replace('() ->', '@escaping () ->'), decl + ', S : Hashable'):
+            self.assertNotIn(' Present(', '\n'.join(emit(invalid).managed))
+
+    def test_nested_search_call_must_be_reachable_and_unique(self):
+        from constructor_audit import check_calls
+        row = dict(module='SwiftUI', name='View.searchable(text:)', status='swift-wrapper',
+                   id='s:Expected', imports={'call': {'entryPoint': '$sWrapper'}})
+
+        def body(entry, *targets):
+            return (f'sil [ossa] @{entry} : $@convention(thin) () -> () {{\n'
+                    + ''.join(f'  %1 = function_ref @{t} : $@convention(method) () -> ()\n' for t in targets)
+                    + f"}} // end sil function '{entry}'\n")
+
+        linked = {'$sWrapper'}
+        nested = body('$sWrapper', '$sWrapperA') + body('$sWrapperA', '$sWrapperB')
+        result = check_calls(nested + body('$sWrapperB', '$sExpected'), linked, [row])
+        self.assertEqual(result['SwiftUI:s:Expected']['body'], '$sWrapperB')
+        for wrong in (body('$sWrapperB', '$sOther') + body('$sWrapperC', '$sExpected'),
+                      body('$sWrapperB', '$sExpected', '$sExpected')):
+            with self.assertRaisesRegex(ValueError, 'search overload mismatch'):
+                check_calls(nested + wrong, linked, [row])
+
     def test_dialog_requires_a_direct_reference_in_its_own_body(self):
         from constructor_audit import check_calls
         row = dict(module='SwiftUI', name='View.alert(error:actions:)', status='swift-wrapper',

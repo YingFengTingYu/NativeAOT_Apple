@@ -2173,10 +2173,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..480648d4d8d7839ed1913b79820b27ce669ead5e
+index 0000000000000000000000000000000000000000..97a017af3c9f0725fddd3799b4e50d9ba28410ca
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,276 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -2315,6 +2315,10 @@ index 0000000000000000000000000000000000000000..480648d4d8d7839ed1913b79820b27ce
 +## 核对 Swift 泛型声明
 +
 +运行 `python3 visionos/swift_audit.py` 和 `python3 visionos/host.py` 后，`visionos/obj/host/coverage.json` 会在每个 Swift 映射上保存原始声明、引入版本和符号图中的泛型标记。可用 `visionos/obj/host/swift-generics.md` 按精确符号 ID 查阅带泛型参数或扩展约束的重载。成员映射表示已有可用的入口，具体支持的特化类型要以 C# 参数和对应示例为准。未支持的构造器和不同的内容构造器仍按 ID 单列在 `pending.md`。
++
++[SearchProbe](SearchProbe/Program.cs) 使用 C# 构建导航栈、文本框和搜索栏。测试辅助代码 [Input.swift](SearchProbe/Input.swift) 仅操作实际窗口中的 UIKit 控件。它检查 C# 写入后界面是否更新，发送编辑事件验证反向写入，并检查临时视图释放后回调能否回收。应用使用这些绑定无需添加 Swift 文件。
++
++用 `StringBinding` 绑定必填文本，`OptionalStringBinding` 的空值用于退出项目呈现。创建、读取、写入都在主线程执行。搜索重载的 `searchCall` 记录实际调用的方法和入口可达的闭包，检查器按公开符号 ID 核对 Swift 最终选择的重载。
 +
 +弹窗重载的 `dialogCall` 记录静态库入口、SwiftUI 计算内容时运行的闭包和被调用的具体方法。检查器从入口沿闭包查找 Swift 编译器选择的公开符号，并将结果与 C# 导入配对。
 +
@@ -5367,6 +5371,151 @@ index 0000000000000000000000000000000000000000..6a1db6e1b0dd0b0cae6ad2d1af1f2697
 +    public override void RequestGeolocationPermission (WKWebView web, WKSecurityOrigin origin,
 +        WKFrameInfo frame, WKUIDelegateRequestGeolocationPermissionCallback complete) => complete (WKPermissionDecision.Deny);
 +}
+diff --git a/visionos/SearchProbe/Input.swift b/visionos/SearchProbe/Input.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..1623ee0915dc0682f4a902a6fb57959e8dfbf1d0
+--- /dev/null
++++ b/visionos/SearchProbe/Input.swift
+@@ -0,0 +1,25 @@
++import UIKit
++
++// Exercise only the public UIKit controls installed by the running SwiftUI scene.
++@MainActor private func field(_ search: Bool) -> UITextField? {
++    var views: [UIView] = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
++        .flatMap { $0.windows }.filter { !$0.isHidden }
++    while let next = views.popLast() {
++        if let input = next as? UITextField, (input is UISearchTextField) == search {
++            return input
++        }
++        views.append(contentsOf: next.subviews)
++    }
++    return nil
++}
++
++@MainActor public func nativeText(_ search: Bool) -> String? {
++    field(search)?.text
++}
++
++@MainActor public func edit(_ search: Bool, _ text: String) -> Bool {
++    guard let input = field(search) else { return false }
++    input.text = text
++    input.sendActions(for: .editingChanged)
++    return true
++}
+diff --git a/visionos/SearchProbe/Program.cs b/visionos/SearchProbe/Program.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..8be5ada73d131b0252d5506a8c79de17d9e60017
+--- /dev/null
++++ b/visionos/SearchProbe/Program.cs
+@@ -0,0 +1,88 @@
++using System.Runtime.CompilerServices;
++using SwiftBindings.SwiftUI;
++using UIKit;
++using Native = SwiftBindings.SearchTest.Functions;
++
++var test = new SearchProbe ();
++using var content = test.Build ();
++return VisionApplication.Main (content);
++
++sealed class SearchProbe {
++    readonly List<string> edits = [], searches = [];
++    readonly StringBinding text, query;
++    WeakReference? observer;
++
++    public SearchProbe () {
++        text = new ("Edit", edits.Add);
++        query = new ("Find", searches.Add);
++    }
++
++    public AnyView Build () {
++        observer = Transient ();
++        using var field = TextField.Create ("Edit", text);
++        using var title = new StringBinding ("Library");
++        using var heading = field.NavigationTitle (title);
++        using var display = SearchFieldPlacementNavigationBarDrawerDisplayMode.Always;
++        using var placement = SearchFieldPlacement.NavigationBarDrawerDisplayMode (display);
++        using var active = new BoolBinding ();
++        using var search = heading.Searchable (query, active, placement, "Filter");
++        var stack = NavigationStack.Create (search);
++        _ = Task.Run (Check);
++        return stack;
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static WeakReference Transient () {
++        var target = new List<string> ();
++        using var value = new StringBinding ("", target.Add);
++        value.Value = "风\0🔎";
++        value.Value = value.Value;
++        if (value.Value != "风\0🔎" || !target.SequenceEqual (["风\0🔎"]))
++            throw new Exception ("UTF-8 or duplicate change");
++        using var field = TextField.Create ("Edit", value);
++        using var placement = SearchFieldPlacement.Automatic;
++        using var search = field.Searchable (value, placement, "Search");
++        using var stack = NavigationStack.Create (search);
++        return new WeakReference (target);
++    }
++
++    static async Task Until (Func<bool> check, string reason) {
++        for (int i = 0; i < 80; i++) {
++            await Task.Delay (100);
++            bool done = false;
++            await MainThread.InvokeAsync (() => done = check ());
++            if (done) return;
++        }
++        await MainThread.InvokeAsync (() => Console.WriteLine ($"Native fields edit={Native.NativeText (false)}, search={Native.NativeText (true)}"));
++        throw new Exception (reason);
++    }
++
++    async Task Check () {
++        try {
++            try { _ = query.Value; throw new Exception ("Background read succeeded"); }
++            catch (InvalidOperationException) { }
++            await Until (() => Native.NativeText (false) == "Edit" && Native.NativeText (true) == "Find", "Initial text missing");
++            await MainThread.InvokeAsync (() => {
++                text.Value = "修改";
++                query.Value = "検索🔎";
++            });
++            await Until (() => Native.NativeText (false) == "修改" && Native.NativeText (true) == "検索🔎", "Missing redraw");
++            await MainThread.InvokeAsync (() => {
++                if (!Native.Edit (false, "Edited 🌍") || !Native.Edit (true, "Filter 🌐"))
++                    throw new Exception ("UIKit controls missing");
++            });
++            await Until (() => text.Value == "Edited 🌍" && query.Value == "Filter 🌐", "Editing event not delivered");
++            await Until (() => {
++                GC.Collect ();
++                GC.WaitForPendingFinalizers ();
++                GC.Collect ();
++                return !observer!.IsAlive;
++            }, "Released binding retained callback");
++            await MainThread.InvokeAsync (() => {
++                if (!edits.SequenceEqual (["修改", "Edited 🌍"]) || !searches.SequenceEqual (["検索🔎", "Filter 🌐"]))
++                    throw new Exception ("Wrong callbacks");
++                Console.WriteLine ("macios SwiftUI native search writeback PASS");
++            });
++        } catch (Exception error) { Console.Error.WriteLine (error); }
++    }
++}
+diff --git a/visionos/SearchProbe/SearchProbe.csproj b/visionos/SearchProbe/SearchProbe.csproj
+new file mode 100644
+index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f41267bc7b
+--- /dev/null
++++ b/visionos/SearchProbe/SearchProbe.csproj
+@@ -0,0 +1,14 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <TargetFramework>$(NativeAOTVisionOSTargetFramework)</TargetFramework>
++    <OutputType>Exe</OutputType>
++    <VisionOSSwiftModule>SearchTest</VisionOSSwiftModule>
++    <VisionOSAppHost>SwiftUI</VisionOSAppHost>
++    <ImplicitUsings>enable</ImplicitUsings>
++    <Nullable>enable</Nullable>
++    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
++  </PropertyGroup>
++  <ItemGroup>
++    <VisionOSSwiftSource Include="*.swift" />
++  </ItemGroup>
++</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..24dca7a97374b8596d39842dd62670d9533621f5
@@ -10261,10 +10410,10 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e7d6ff62ec8aaddf90f5abb50c81c8a4d01d28ac
+index 0000000000000000000000000000000000000000..28b2aea779532f67aab63d1bc66a206701af890d
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,551 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -10627,6 +10776,14 @@ index 0000000000000000000000000000000000000000..e7d6ff62ec8aaddf90f5abb50c81c8a4
 +                                          'RealityKit event delivery, filters, publisher and release'], 'events')
 +
 +
++def search_probe(env, device):
++    identifier = 'org.nativeaot.macios.p' + uuid.uuid4().hex
++    for rid in TARGETS:
++        app = publish(rid, env, identifier, 'SearchProbe')
++        if rid == 'visionossimulator-arm64':
++            run(app, identifier, device, ['SwiftUI native search writeback'], 'search')
++
++
 +def scene_probe(env, device):
 +    identifier = 'org.nativeaot.macios.p' + uuid.uuid4().hex
 +    # Use a unique URL scheme so no other installed application receives the probe.
@@ -10797,6 +10954,7 @@ index 0000000000000000000000000000000000000000..e7d6ff62ec8aaddf90f5abb50c81c8a4
 +    env = overlay()
 +    window_probe(env, args.device)
 +    event_probe(env, args.device)
++    search_probe(env, args.device)
 +    scene_probe(env, args.device)
 +    registrar_probe(env, args.device)
 +    check_registration()
@@ -24320,7 +24478,7 @@ index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a
 +}
 diff --git a/visionos/host.py b/visionos/host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..65b4123d9dc84d542d62d3c30643541905e5fbd3
+index 0000000000000000000000000000000000000000..e06d51a958d7d280e1c3c32cecc8e47e61b49a27
 --- /dev/null
 +++ b/visionos/host.py
 @@ -0,0 +1,278 @@
@@ -24491,7 +24649,7 @@ index 0000000000000000000000000000000000000000..65b4123d9dc84d542d62d3c306435419
 +            info = dict(status=row['status'], detail=row['managed'], requires=row.get('requires'),
 +                        introduced=source.get('introduced'), declaration=source['declaration'].strip(),
 +                        generic=source['generic'])
-+            for proof in ('constructorCall', 'dialogCall', 'eventCall'):
++            for proof in ('constructorCall', 'dialogCall', 'searchCall', 'eventCall'):
 +                if proof in source:
 +                    info[proof] = source[proof]
 +            add(module, ident, row['name'], rid, info)
@@ -24604,13 +24762,13 @@ index 0000000000000000000000000000000000000000..65b4123d9dc84d542d62d3c306435419
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..c9f1ff4bc2dc18ad69d8d89ae24fa8e0d07b0bd9
+index 0000000000000000000000000000000000000000..84e286318cbceef0d10133ddef0b9b8beb49802a
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 21
++  "packRevision": 22
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -27352,10 +27510,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..5a12145e86ac2d528c60c9c44adec93070605f7e
+index 0000000000000000000000000000000000000000..7407738597a8005016a1ff4ae33eac4849bc6b5d
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,170 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -27444,12 +27602,24 @@ index 0000000000000000000000000000000000000000..5a12145e86ac2d528c60c9c44adec930
 +            raise ValueError('Missing or mismatched SwiftUI dialog overload evidence for ' + key)
 +
 +
++def verify_search(records, declarations):
++    for key, record in records.items():
++        if not key.startswith('SwiftUI:') or not record['name'].startswith((
++                'View.searchable(', 'View.searchScopes(', 'View.searchCompletion(', 'View.navigationTitle(')):
++            continue
++        proof = declarations.get(key, {}).get('searchCall', {})
++        entry = record.get('imports', {}).get('call', {}).get('entryPoint')
++        if (not entry or proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry) or
++                proof.get('searchModifier') != '$s' + key.removeprefix('SwiftUI:s:')):
++            raise ValueError('Missing or mismatched SwiftUI search overload evidence for ' + key)
++
++
 +def verify_constructors(records, declarations, metadata, native):
 +    """Join SIL evidence to the actual managed call, including legacy launch aliases."""
 +    aliases = []
 +    for key, record in records.items():
 +        if not key.startswith('SwiftUI:') or not record['name'].startswith(
-+                ('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(')):
++                ('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(', 'TextField.init(', 'NavigationStack.init(')):
 +            continue
 +        proof = declarations.get(key, {}).get('constructorCall', {})
 +        entry = proof.get('entryPoint')
@@ -27503,6 +27673,7 @@ index 0000000000000000000000000000000000000000..5a12145e86ac2d528c60c9c44adec930
 +            if coverage['bound'] != current or coverage['minimum'] != MINIMUM:
 +                raise ValueError('Inconsistent Swift symbol graph and macios projection')
 +            verify_event_calls(records, coverage.get('boundDeclarations', {}))
++            verify_search(records, coverage.get('boundDeclarations', {}))
 +            verify_dialogs(records, coverage.get('boundDeclarations', {}))
 +            verify_constructors(records, coverage.get('boundDeclarations', {}), metadata, native)
 +            coverage['bound'] = records
@@ -27978,10 +28149,10 @@ index 0000000000000000000000000000000000000000..80bf02bd41ce2c431f2733fdaad84f97
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..2b7e588a14b59c47231226ae588f66fd382d241e
+index 0000000000000000000000000000000000000000..5f86e9df0dde316b5d37e7b7e616d338812cbb1b
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,359 @@
 +import json
 +import unittest
 +from pathlib import Path
@@ -28266,6 +28437,16 @@ index 0000000000000000000000000000000000000000..2b7e588a14b59c47231226ae588f66fd
 +        for field in call:
 +            with self.assertRaisesRegex(ValueError, 'dialog overload evidence'):
 +                verify_dialogs(records, {key: dict(dialogCall={**call, field: '$sOther'})})
++
++    def test_search_proof_requires_the_matching_overload_and_body(self):
++        from swift_audit import verify_search
++        key = 'SwiftUI:s:Expected'
++        records = {key: dict(name='View.searchable(text:placement:prompt:)', imports={'call': {'entryPoint': '$sSearch'}})}
++        call = dict(entryPoint='$sSearch', body='$sSearchBody', searchModifier='$sExpected')
++        verify_search(records, {key: dict(searchCall=call)})
++        for field in call:
++            with self.assertRaisesRegex(ValueError, 'search overload evidence'):
++                verify_search(records, {key: dict(searchCall={**call, field: '$sOther'})})
 +
 +    def test_scene_constructor_proof_requires_the_managed_factory(self):
 +        from swift_audit import verify_constructors

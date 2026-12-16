@@ -29,7 +29,7 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
     if scene_settings:
         if name != 'SwiftUI':
             raise ValueError('Only SwiftUI has supported scene factories')
-        for adapter in ('Scenes', 'LayerFrames'):
+        for adapter in ('Scenes', 'LayerFrames', 'TextState'):
             source += '\n' + (HERE / (adapter + '.swift')).read_text()
             managed += '\n' + (HERE / (adapter + '.cs.in')).read_text()
     for selector, method in mapping.items():
@@ -44,8 +44,12 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
         token = r'public\s+' + re.escape(member) + r'\s*\(' if method.endswith('..ctor') else r'\b' + re.escape(member) + r'\b'
         if not re.search(token, managed):
             raise ValueError(f'Missing managed adapter for {selector}')
-        emitter.report.append(dict(module=name, name=selector, id=row['id'], status='adapter',
-                                   managed=f'SwiftBindings.{name}.{method}'))
+        entry = dict(module=name, name=selector, id=row['id'], status='adapter',
+                     managed=f'SwiftBindings.{name}.{method}')
+        if name == 'SwiftUI' and method in ('NavigationStack.Create', 'TextField.Create'):
+            symbol = 'vsbnavstack' if method == 'NavigationStack.Create' else 'vsbtextfield'
+            entry.update(status='swift-wrapper', imports={'call': dict(method=symbol, entryPoint='@' + symbol + '@')})
+        emitter.report.append(entry)
 
     def version(match):
         row, = by_name[match[1]]

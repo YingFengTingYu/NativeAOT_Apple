@@ -18,6 +18,20 @@ def check_calls(sil, linked, rows):
     def references(symbol):
         return re.findall(r' = function_ref @(\$s\S+) : ', functions[symbol])
 
+    def matching_bodies(entry, target):
+        # Nested observed states produce nested closures. Only follow bodies
+        # owned by this wrapper and reachable from its linked entry point.
+        pending, visited, matches = [entry], set(), []
+        while pending:
+            current = pending.pop()
+            if current in visited:
+                continue
+            visited.add(current)
+            calls = references(current)
+            matches.extend([current] * calls.count(target))
+            pending.extend(c for c in calls if c.startswith(entry) and c in functions)
+        return matches
+
     verified = {}
     for row in rows:
         if row['module'] != 'SwiftUI' or row['status'] not in ('swift-wrapper', 'adapter'):
@@ -36,7 +50,19 @@ def check_calls(sil, linked, rows):
                 raise ValueError('SwiftUI dialog overload mismatch for ' + key + ' in ' + entry)
             verified[key] = dict(entryPoint=entry, body=bodies[0], modifier=expected)
             continue
-        if not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(')):
+        if row['name'].startswith(('View.searchable(', 'View.searchScopes(', 'View.searchCompletion(',
+                                    'View.navigationTitle(')):
+            entry = row['imports']['call']['entryPoint']
+            expected = '$s' + row['id'][2:]
+            if not row['id'].startswith('s:') or entry not in linked or entry not in functions:
+                raise ValueError('Missing compiled SwiftUI search wrapper for ' + key)
+            bodies = matching_bodies(entry, expected)
+            if len(bodies) != 1:
+                raise ValueError('SwiftUI search overload mismatch for ' + key + ' in ' + entry)
+            verified[key] = dict(entryPoint=entry, body=bodies[0], searchModifier=expected)
+            continue
+        if not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
+                                       'TextField.init(', 'NavigationStack.init(')):
             continue
         if not row['id'].startswith('s:') or not row['id'].endswith('fc'):
             raise ValueError('Unexpected constructor ID ' + key)
@@ -55,8 +81,7 @@ def check_calls(sil, linked, rows):
             entry = row['imports']['call']['entryPoint']
         if entry not in linked or entry not in functions:
             raise ValueError('Missing compiled SwiftUI wrapper for ' + key)
-        calls = references(entry)
-        if calls.count(constructor) != 1:
+        if len(matching_bodies(entry, constructor)) != 1:
             raise ValueError('SwiftUI initializer overload mismatch for ' + key + ' in ' + entry)
         verified[key] = dict(entryPoint=entry, constructor=constructor)
     verified.update(event_calls(sil, functions, linked, rows))
@@ -71,6 +96,7 @@ def audit_overloads(target, output, rows):
         result = check_calls(path.read_text(), exported(output / 'libSwiftBindings.a'), rows)
     constructors = sum('constructor' in row for row in result.values())
     dialogs = sum('modifier' in row for row in result.values())
-    events = len(result) - constructors - dialogs
-    print(f'{target.rid} checked {constructors} SwiftUI constructors, {dialogs} dialogs and {events} RealityKit event calls in compiler SIL')
+    searches = sum('searchModifier' in row for row in result.values())
+    events = len(result) - constructors - dialogs - searches
+    print(f'{target.rid} checked {constructors} SwiftUI constructors, {dialogs} dialogs, {searches} search modifiers and {events} RealityKit event calls in compiler SIL')
     return result

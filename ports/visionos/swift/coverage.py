@@ -75,6 +75,8 @@ def audit(target, output, spec):
     regressions(managed, found)
     for key, call in overloads.items():
         field = 'eventCall' if key.startswith('RealityKit:') else ('constructorCall' if 'constructor' in call else 'dialogCall')
+        if 'searchModifier' in call:
+            field = 'searchCall'
         declarations[key][field] = call
     document = dict(target=target.triple, sdk=target.sdk_version, minimum=target.minimum,
                     frameworks=summary, bound=found, boundDeclarations=declarations, requires=requires, notGenerated=missing)
