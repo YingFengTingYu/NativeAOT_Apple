@@ -123,6 +123,23 @@ class CatalogTests(unittest.TestCase):
         del imports['setNormals']
         self.assertFalse(catalog.valid_imports('RealityKit', name, value, imports))
 
+    def test_mesh_constructor_requires_correct_overload_and_entry(self):
+        key = 'RealityKit:s:extrude'
+        proof = dict(entryPoint='$sBridge', body='$sBridge', call='$sAsync',
+                     signature='RealityKit.MeshResource.init(extruding: Foundation.AttributedString) async throws')
+        row = dict(name='MeshResource.init(extruding:)', declaration='init(extruding: AttributedString) async throws',
+                   introduced=None, meshCalls=dict(call=proof))
+        doc = dict(sdk='one', minimum='1.0', frameworks={'RealityKit': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=row['name'], status='swift-async', managed='MeshResource.CreateExtrudingAsync',
+                                    imports={'call': dict(method='wrapper', entryPoint='$sBridge')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        catalog.swift_inventory({'device': doc})
+        for change in (dict(entryPoint='$sOther'), dict(signature=proof['signature'].replace(' async', '')),
+                       dict(signature='RealityKit.MeshResource.generate() async throws')):
+            row['meshCalls'] = dict(call=dict(proof, **change))
+            with self.assertRaisesRegex(ValueError, 'RealityKit mesh evidence'):
+                catalog.swift_inventory({'device': doc})
+
     def test_scene_proof_is_scoped_to_the_same_method_and_entry(self):
         key = 'RealityKit:s:iterator'
         proof = dict(entryPoint='$sBridge', body='$sBridge', call='$sNext',
