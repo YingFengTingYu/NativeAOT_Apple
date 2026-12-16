@@ -6,6 +6,7 @@ import re
 
 import numerics
 import triggers
+import environment
 import view_tasks
 import tuple_result
 import view_protocols as ui
@@ -34,7 +35,7 @@ def pascal(value):
 
 
 def labels(row):
-    if row.get('size_change') or row.get('scroll_geometry'):
+    if row.get('size_change') or row.get('scroll_geometry') or row.get('environment_setting'):
         return ['_']
     if row.get('rotor'):
         return ['_', 'textRanges' if row['parameters'][1] == 'RotorRanges' else 'entries']
@@ -731,6 +732,7 @@ def reason(row, owner, types):
     if any(p in FILE_ACTIONS for p in row['parameters']) and not row.get('file_modifier'):
         return 'unsupported-parameter'
     if any(not (row.get('view_action') and (p in VIEW_ACTIONS or p in row.get('payloads', {})))
+           and not (row.get('environment_setting') and p == 'EnvironmentSetting')
            and not (row.get('view_task') and p in view_tasks.PARAMETERS)
            and not (row.get('trigger') and p in triggers.CALLBACKS)
            and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'))
@@ -889,6 +891,10 @@ def concrete_aliases(rows, types):
 # spelling. Only SDK declarations pass through this qualification step.
 OBJC_OBJECTS = {
     'UIKit.UIColor': ('global::UIKit.UIColor', 'UIKit.UIColor', 'AdoptColor'),
+    'Foundation.Locale': ('global::Foundation.NSLocale', 'Foundation.NSLocale', 'AdoptLocale'),
+    'Foundation.TimeZone': ('global::Foundation.NSTimeZone', 'Foundation.NSTimeZone', 'AdoptTimeZone'),
+    'Foundation.Calendar': ('global::Foundation.NSCalendar', 'Foundation.NSCalendar', 'AdoptCalendar'),
+    'Foundation.UndoManager': ('global::Foundation.NSUndoManager', 'Foundation.UndoManager', 'AdoptUndoManager'),
     'Foundation.URL': ('SwiftFoundationUrl', 'Foundation.NSURL', 'AdoptUrl'),
     'Foundation.Bundle': ('global::Foundation.NSBundle', 'Foundation.Bundle', 'AdoptBundle'),
     'Foundation.Data': ('global::Foundation.NSData', 'Foundation.NSData', 'AdoptData'),
@@ -1134,6 +1140,8 @@ class Emitter:
                     row = dict(row, component_type=True)
             if name == 'SwiftUI' and owner in ('AnyView', 'SceneConfiguration') and row['name'] in projection:
                 row = view_tasks.lower(triggers.lower(row))
+            if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'SceneConfiguration', 'Text'):
+                row = environment.lower(row)
             if name == 'SwiftUI' and owner == 'SceneConfiguration' and row['name'] in projection:
                 if (row['kind'] != 'method' or row['path'][0] != 'Scene' or row['result'] != 'some Scene'
                         or 'async' in row['declaration'].split() or 'throws' in row['declaration'].split()):
@@ -1620,6 +1628,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_params.extend([f'_ context{i}: Int',
                                          f'_ make{i}: @convention(c) (Int) -> UnsafeMutableRawPointer?'])
                     sw = f'{{ vsbBuildView(context{i}, make{i}) }}'
+                elif row.get('environment_setting'):
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    call.append(variable + '.Handle')
                 elif row.get('view_task') and typ == 'ViewTaskPriority':
                     call.append(f'{variable}.RawValue')
                     pinvoke_params.append(f'byte {sw}')
@@ -1968,6 +1981,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if asynchronous:
                         copies.append(f'let input{i} = {sw}')
                         sw = f'input{i}'
+                if row.get('locale_language') and i == 0:
+                    sw = f'Foundation.Locale.Language(identifier: {sw})'
                 if error and typ == 'String?':
                     sw = f'({sw}).map({error_type}.init(message:))'
                 if binding_index is not None and i in builders:
@@ -2060,6 +2075,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'({code}).map {{ vsbRetain($0 as RealityKit.Entity) }}'
                 elif ret.endswith('?'):
                     code = f'({code}).map {{ vsbRetain($0) }}'
+                elif row.get('environment_setting'):
+                    code = environment.apply(callee, row.get('scene_modifier'))
                 elif row.get('scene_modifier'):
                     config = 'vsbBorrow(me, VSBSceneConfiguration.self).value'
                     code = '; '.join([*copies, f'return vsbRetain({config}.appending {{ scene in {code} }})'])

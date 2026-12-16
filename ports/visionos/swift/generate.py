@@ -90,12 +90,18 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('viewAttachments'):
                 from reality_views import append_views
                 append_views(emitter, rows)
+        if 'SwiftUI' in frameworks:
+            import environment
+            emitter.swift.append(environment.SUPPORT)
         glue = work / 'Bindings.swift'
         glue.write_text('\n'.join(emitter.swift) + '\n')
         guards = {}
         if frameworks:
             from availability import guard_platform
             guards = guard_platform(target, bridge, glue, emitter)
+            if 'SwiftUI' in frameworks:
+                with glue.open('a') as stream:
+                    stream.write(environment.captures(emitter))
         objects.append(compile_swift(target, bridge, [glue], work))
         # Discover real linker symbols instead of implementing Swift's mangling rules.
         managed = decorate_managed(emitter, guards)

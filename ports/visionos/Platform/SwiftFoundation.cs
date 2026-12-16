@@ -7,6 +7,11 @@ namespace Foundation;
 internal static class SwiftFoundation
 {
     internal static ObjCHandle Borrow(NSObject? value) => NSObject.HandleOf(value);
+    internal static NSLocale AdoptLocale(nint retained) => new(retained);
+    internal static NSCalendar AdoptCalendar(nint retained) => new(retained);
+    internal static NSTimeZone AdoptTimeZone(nint retained) => new(retained);
+    internal static NSUndoManager AdoptUndoManager(nint retained) => new(retained);
+    internal static NSUserActivity AdoptUserActivity(nint retained) => new(retained);
     internal static NSURL AdoptUrl(nint retained) => new(retained);
     internal static NSBundle AdoptBundle(nint retained) => new(retained);
     internal static NSError AdoptError(nint retained) => new(retained);
