@@ -11435,6 +11435,141 @@ index 0000000000000000000000000000000000000000..688a5eb620e8fd129a5a2b24416d3aa9
 +        }
 +    }
 +}
+diff --git a/visionos/WindowProbe/MeshBufferProbe.cs b/visionos/WindowProbe/MeshBufferProbe.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..36b6dc3ee0d908351f6e019fc7b2a5ca7685c4d2
+--- /dev/null
++++ b/visionos/WindowProbe/MeshBufferProbe.cs
+@@ -0,0 +1,129 @@
++using System.Numerics;
++using SwiftBindings.RealityKit;
++
++static class MeshBufferProbe {
++    static void Expect<T> (Action invoke) where T : Exception {
++        try { invoke (); }
++        catch (T) { return; }
++        throw new Exception ($"Expected {typeof (T).Name} from mesh access");
++    }
++
++    static void TestWeights (MeshResourcePart part) {
++        using var one = MeshJointInfluence.CreateJointIndexWeight (1, .75f);
++        using var two = MeshJointInfluence.CreateJointIndexWeight (2, .25f);
++        using var weights = MeshBuffersJointInfluences.Create ([one, two]);
++        Expect<ArgumentOutOfRangeException> (() => MeshResourceJointInfluences.CreateInfluencesInfluencesPerVertex (weights, 0));
++        Expect<ArgumentOutOfRangeException> (() => MeshResourceJointInfluences.CreateInfluencesInfluencesPerVertex (weights, 3));
++        using var joints = MeshResourceJointInfluences.CreateInfluencesInfluencesPerVertex (weights, 2);
++        part.JointInfluences = joints;
++        using var stored = part.JointInfluences ?? throw new Exception ("Lost joint influences");
++        using var values = stored.Influences;
++        var elements = values.Elements;
++        try {
++            if (elements.Length != 2 || elements[0].JointIndex != 1 || elements[1].Weight != .25f)
++                throw new Exception ("Wrong joint weights");
++        } finally {
++            foreach (var item in elements) item.Dispose ();
++        }
++        part.JointInfluences = null;
++        if (part.JointInfluences != null) throw new Exception ("Joint weights were not cleared");
++        using var key = MeshBuffers.JointInfluences;
++        using var descriptor = MeshDescriptor.CreateName ("weights");
++        descriptor[key] = weights;
++        using var storedWeights = descriptor[key];
++        if (storedWeights?.Count != 2) throw new Exception ("Missing joint buffer");
++    }
++
++    static void TestAttributes (MeshDescriptor mesh) {
++        using var normal = MeshBuffers.Normals;
++        using var normals = MeshBuffersNormals.Create ([Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ]);
++        using var face = MeshBuffersRate.Face;
++        using var changed = normals.UsingRate (face);
++        using var rate = changed.Rate;
++        using var initial = normals.Rate;
++        if (!MeshBuffersRate.AreEqual (rate, face) || MeshBuffersRate.AreEqual (initial, face))
++            throw new Exception ("Changing a rate also mutated the original buffer");
++        mesh[normal] = normals;
++        using var tangent = MeshBuffers.Tangents;
++        using var bitangent = MeshBuffers.Bitangents;
++        using var axes = MeshBuffersTangents.Create ([Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ]);
++        mesh[tangent] = axes;
++        mesh[bitangent] = axes;
++        using var copy = mesh[bitangent];
++        using var n = mesh[normal];
++        using var uv = MeshBuffers.TextureCoordinates;
++        using var coords = MeshBuffersTextureCoordinates.Create ([Vector2.Zero, Vector2.UnitX, Vector2.UnitY]);
++        mesh[uv] = coords;
++        using var tex = mesh[uv];
++        if (copy?.Elements[1] != Vector3.UnitY || n?.Elements[0] != Vector3.UnitZ || tex?.Elements[2] != Vector2.UnitY)
++            throw new Exception ("Mesh vector attributes did not round-trip");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            using var key = MeshBuffers.BlendShapeOffsets ("smile");
++            using var offsets = MeshBuffersBlendShapeOffsets.Create ([Vector3.Zero, Vector3.UnitY, Vector3.Zero]);
++            mesh[key] = offsets;
++            using var result = mesh[key];
++            if (result?.Elements[1] != Vector3.UnitY) throw new Exception ("Lost blend shape offsets");
++        }
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) {
++            using var key = MeshBuffers.Uv7;
++            using var offsets = MeshBuffersUVs.Create ([Vector4.One, Vector4.UnitW, Vector4.Zero]);
++            mesh[key] = offsets;
++            using var result = mesh[key];
++            using var extra = MeshBuffers.TextureCoordinates1;
++            mesh[extra] = coords;
++            using var second = mesh[extra];
++            if (result?.Elements[1] != Vector4.UnitW || second?.Count != 3)
++                throw new Exception ("Lost additional UV sets");
++        }
++    }
++
++    public static void Check () {
++        using var part = MeshResourcePart.CreateIdMaterialIndex ("triangle", 0);
++        using var position = MeshBuffers.Positions;
++        using var points = MeshBuffersPositions.Create ([Vector3.Zero, Vector3.UnitX, Vector3.UnitY]);
++        using var triangles = MeshBuffersTriangleIndices.Create ([0u, 1u, 2u]);
++        using var indices = MeshBuffers.TriangleIndices;
++        if (part[position] != null || part.TriangleIndices != null) throw new Exception ("New part already has buffers");
++        part[position] = points;
++        part.TriangleIndices = triangles;
++        using var index = part[indices];
++        if (index == null || !index.Elements.SequenceEqual (triangles.Elements))
++            throw new Exception ("Typed index lookup failed");
++        part[indices] = null;
++        if (part.TriangleIndices != null) throw new Exception ("Stale triangle indices");
++        using var mesh = MeshDescriptor.CreateName ("triangle");
++        mesh[position] = points;
++        points.Dispose ();
++        using var snapshot = part.Buffers;
++        using var saved = mesh.Buffers;
++        using var id = MeshBuffersIdentifier.Positions;
++        using var missing = MeshBuffersIdentifier.Normals;
++        using var view = mesh[position];
++        TestAttributes (mesh);
++        TestWeights (part);
++        part[position] = null;
++        mesh.Dispose ();
++        part.Dispose ();
++        var keys = snapshot.Keys;
++        try {
++            if (keys.Length != 1 || !MeshBuffersIdentifier.AreEqual (keys[0], id))
++                throw new Exception ("Wrong snapshot keys");
++        } finally {
++            foreach (var key in keys) key.Dispose ();
++        }
++        using var value = snapshot[id] ?? throw new Exception ("Lost snapshot");
++        using var original = saved[id];
++        using var actual = value.ElementType;
++        using var expected = MeshBuffersElementType.Simd3Float;
++        using var valueId = value.Id;
++        if (!MeshBuffersIdentifier.AreEqual (valueId, id) || !MeshBuffersElementType.AreEqual (actual, expected) ||
++            original?.Count != 3 || saved[missing] != null || view?.Elements[2] != Vector3.UnitY)
++            throw new Exception ("Unexpected buffer metadata or a snapshot followed later writes");
++        snapshot.Dispose ();
++        if (value.Count != 3) throw new Exception ("Borrowed value from a disposed map");
++        Expect<ObjectDisposedException> (() => _ = snapshot.Keys);
++        Expect<ObjectDisposedException> (() => _ = points.Count);
++        Expect<ObjectDisposedException> (() => _ = part[position]);
++        Console.WriteLine ("macios RealityKit mesh buffers and ownership PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/PixelProbe.cs b/visionos/WindowProbe/PixelProbe.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874624aa268
@@ -11494,10 +11629,10 @@ index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874
 +}
 diff --git a/visionos/WindowProbe/Presentations.cs b/visionos/WindowProbe/Presentations.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4963a0e5c86a9885324dbbd2310b25b5ba465650
+index 0000000000000000000000000000000000000000..97ec4f56c331b022d7ff1697da9542052a0e84bf
 --- /dev/null
 +++ b/visionos/WindowProbe/Presentations.cs
-@@ -0,0 +1,797 @@
+@@ -0,0 +1,798 @@
 +using System.Runtime.CompilerServices;
 +using CoreGraphics;
 +using SwiftBindings.SwiftUI;
@@ -12270,6 +12405,7 @@ index 0000000000000000000000000000000000000000..4963a0e5c86a9885324dbbd2310b25b5
 +            await MainThread.InvokeAsync (() => selection = CheckSelections ());
 +            await WaitFor (() => { Collect (); return !selection.IsAlive; }, "Selection callbacks still retained");
 +            Console.WriteLine ("macios SwiftUI detents, scroll IDs and selection release PASS");
++            await MainThread.InvokeAsync (MeshBufferProbe.Check);
 +            await EffectProbe.Check (parent);
 +            await CheckTransforms (parent);
 +            await CheckToolbar (parent, false);
@@ -14691,7 +14827,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..6543f099d9421f108fcb171a25076c29aa795045
+index 0000000000000000000000000000000000000000..a1c648911ab97422d8626ae2c9decf15a06f4263
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,583 @@
@@ -15027,7 +15163,7 @@ index 0000000000000000000000000000000000000000..6543f099d9421f108fcb171a25076c29
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit mesh buffers and ownership', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -15280,10 +15416,10 @@ index 0000000000000000000000000000000000000000..6543f099d9421f108fcb171a25076c29
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..9e2ad73b8e7e60726e075f8ba1cff987ac95850a
+index 0000000000000000000000000000000000000000..98f0bdd15a5b7117e54268d085c4562e7c21ce55
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,365 @@
+@@ -0,0 +1,366 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -15432,7 +15568,8 @@ index 0000000000000000000000000000000000000000..9e2ad73b8e7e60726e075f8ba1cff987
 +    Console.WriteLine ("macios installed UIKit template PASS");"""))
 +            elif simulator and name == 'Hosted':
 +                probes = [HERE / 'WindowProbe/Hosting.cs', HERE / 'WindowProbe/ChangeProbe.cs', HERE / 'WindowProbe/GeometryReaders.cs', HERE / 'WindowProbe/FocusProbe.cs', HERE / 'WindowProbe/FocusedTextProbe.cs', HERE / 'WindowProbe/EnvironmentTextProbe.cs', HERE / 'WindowProbe/Builders.cs',
-+                          HERE / 'WindowProbe/Presentations.cs', HERE / 'WindowProbe/EffectProbe.cs', HERE / 'WindowProbe/ViewActions.cs']
++                          HERE / 'WindowProbe/Presentations.cs', HERE / 'WindowProbe/EffectProbe.cs',
++                          HERE / 'WindowProbe/MeshBufferProbe.cs', HERE / 'WindowProbe/ViewActions.cs']
 +                code.write_text(original.replace('    window.MakeKeyAndVisible ();', """
 +    window.MakeKeyAndVisible ();
 +    var identity = host.Handle;
@@ -15606,7 +15743,7 @@ index 0000000000000000000000000000000000000000..9e2ad73b8e7e60726e075f8ba1cff987
 +                           'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release',
 +                           'SwiftUI secure decoder and factory release', 'SwiftUI synchronous content and factory release',
 +                           'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release',
-+                           'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++                           'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit mesh buffers and ownership', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +                           'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +                           'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release']
 +                run(app, identifier, device, markers, 'workload-hosted')
@@ -24340,7 +24477,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..5f8d1ea7d0e3f2debc73f3cc82e4a304029832e4
+index 0000000000000000000000000000000000000000..6458e788592d5ac42770e1a495d5e1f7b33c6681
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4668 @@
@@ -26042,6 +26179,8 @@ index 0000000000000000000000000000000000000000..5f8d1ea7d0e3f2debc73f3cc82e4a304
 +        "RealityKit:s:17RealityFoundation12MeshResourceC13generatePlane5width6height12cornerRadiusACSf_S2ftFZ",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC13meshPartIndex7modelID04partI0SiSgSS_SStF",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC14generateSphere6radiusACSf_tFZ",
++        "RealityKit:s:17RealityFoundation12MeshResourceC15JointInfluencesV10influences0G9PerVertexAeA0C6BufferVyAA0cE9InfluenceVG_Sitcfc",
++        "RealityKit:s:17RealityFoundation12MeshResourceC15JointInfluencesV10influencesAA0C6BufferVyAA0cE9InfluenceVGvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC16generateCylinder6height6radiusACSf_SftFZ",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC19GenerateTextOptionsV14containerFrameSo6CGRectVSgvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC19GenerateTextOptionsVAEycfc",
@@ -26069,8 +26208,11 @@ index 0000000000000000000000000000000000000000..5f8d1ea7d0e3f2debc73f3cc82e4a304
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV10skeletonIDSSSgvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV13materialIndexSivp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV15jointInfluencesAC05JointG0VSgvp",
++        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV15triangleIndicesAA0C6BufferVys6UInt32VGSgvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV2id13materialIndexAESS_Sitcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV2idSSvp",
++        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV7buffersSDyAA0C7BuffersO10IdentifierVAA03AnyC6BufferVGvp",
++        "RealityKit:s:17RealityFoundation12MeshResourceC4PartVyAA0C6BufferVy7ElementQzGSgxcAA0cF8SemanticRzluip",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4fromA2C8ContentsV_tYaKcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4fromACSayAA0C10DescriptorVG_tYaKcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4fromAcA08LowLevelC0C_tKcfc",
@@ -26107,11 +26249,6 @@ index 0000000000000000000000000000000000000000..5f8d1ea7d0e3f2debc73f3cc82e4a304
 +      ],
 +      "pending": [
 +        "RealityKit:s:17RealityFoundation12MeshResourceC0A3KitE12generateText_14extrusionDepth4font14containerFrame9alignment13lineBreakModeACSS_SfSo6UIFontCSo6CGRectVSo15CTTextAlignmentVSo06CTLineoP0VtFZ",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC15JointInfluencesV10influences0G9PerVertexAeA0C6BufferVyAA0cE9InfluenceVG_Sitcfc",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC15JointInfluencesV10influencesAA0C6BufferVyAA0cE9InfluenceVGvp",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV15triangleIndicesAA0C6BufferVys6UInt32VGSgvp",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV7buffersSDyAA0C7BuffersO10IdentifierVAA03AnyC6BufferVGvp",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC4PartVyAA0C6BufferVy7ElementQzGSgxcAA0cF8SemanticRzluip",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8SkeletonV2id10jointNames23inverseBindPoseMatrices04restK10Transforms13parentIndicesAESgSS_SaySSGSaySo13simd_float4x4aGSayAA9TransformVGSgSaySiSgGSgtcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC9extruding11textOptions09extrusionG0AC0B016AttributedStringV_AC012GenerateTextG0VAC014ShapeExtrusionG0VtKcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC9extruding11textOptions09extrusionG0AC0B016AttributedStringV_AC012GenerateTextG0VAC014ShapeExtrusionG0VtYaKcfc"
@@ -29312,13 +29449,13 @@ index 0000000000000000000000000000000000000000..daf7c30d859115041dfc7d8eea4b5919
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e713875b7291619d6bc6b289ff90012a10ac631
+index 0000000000000000000000000000000000000000..645d23db93d670ae97f5c0e690d0e8379f577e53
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 65
++  "packRevision": 66
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -32177,10 +32314,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..df3fc433703f7b2e2d2631ef767568cea8147cde
+index 0000000000000000000000000000000000000000..f39ec5ef49725b22d1c6f9d0efb6845a62e3aa3f
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,383 @@
+@@ -0,0 +1,396 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -32220,13 +32357,22 @@ index 0000000000000000000000000000000000000000..df3fc433703f7b2e2d2631ef767568ce
 +        if key in projected or name not in members:
 +            raise ValueError(f'Duplicate Swift ID or missing public member: {key} -> {name}')
 +        links = row.get('imports', {})
-+        if status == 'adapter':
++        mesh_item = (row['module'] == 'RealityKit' and
++                     row.get('name') in ('MeshResource.Part.subscript(_:)', 'MeshDescriptor.subscript(_:)'))
++        if mesh_item:
++            from reality_buffers import ALIASES
++            expected = {role + alias for role in ('get', 'set') for alias in ALIASES}
++            if status != 'swift-wrapper' or name.rpartition('.')[2] != 'Item' or set(links) != expected:
++                raise ValueError(f'Incomplete mesh buffer indexer imports for {key}')
++        elif status == 'adapter':
 +            if links:
 +                raise ValueError(f'Adapter cannot claim generated imports: {key}')
 +        elif set(links) not in ({'call'}, {'get'}, {'get', 'set'}):
 +            raise ValueError(f'Invalid or missing Swift imports for {key}. Refresh the NativeAOT_Apple SDK.')
 +        owner, _, member = name.rpartition('.')
 +        for role, link in links.items():
++            if mesh_item:
++                role = role[:3]
 +            caller = name if role == 'call' or status == 'swift-async' else f'{owner}.{role}_{member}'
 +            method = owner + '.' + link['method']
 +            if method in used or imports.get(method) != link['entryPoint']:
@@ -32532,6 +32678,10 @@ index 0000000000000000000000000000000000000000..df3fc433703f7b2e2d2631ef767568ce
 +        runtime = (Path(sdk) / 'usr/lib/swift/libswiftCore.tbd').read_text()
 +        native.update(re.findall(r'\b_(swift_errorRelease)\b', runtime))
 +        records = match_swift(report['symbols'], metadata, native)
++        # Closed generic helpers are real callable imports, but do not
++        # represent additional public symbol graph declarations.
++        if 'specializations' in report:
++            match_swift(report['specializations'], metadata, native)
 +        current = {k: r['managed'] for k, r in records.items()}
 +        if not baseline or any(current.get(k) != v for k, v in baseline.items()):
 +            raise ValueError(f'{rid} lost an existing Swift public mapping')
@@ -33199,10 +33349,10 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..00f9c8a2dd50f8c54496933244deacfbb6797651
+index 0000000000000000000000000000000000000000..efe4b0cb490aca93eb179b4c468e202218b452af
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,587 @@
+@@ -0,0 +1,610 @@
 +import json
 +import unittest
 +from pathlib import Path
@@ -33467,6 +33617,29 @@ index 0000000000000000000000000000000000000000..00f9c8a2dd50f8c54496933244deacfb
 +    def resolve(self):
 +        from swift_audit import match_swift
 +        return match_swift([self.row], self.metadata, self.native)
++
++    def test_mesh_indexers_require_every_typed_getter_and_setter(self):
++        from swift_audit import match_swift
++        from reality_buffers import ALIASES
++        owner = 'SwiftBindings.RealityKit.MeshResourcePart.'
++        name = owner + 'Item'
++        row = dict(module='RealityKit', id='s:mesh', name='MeshResource.Part.subscript(_:)',
++                   managed=name, status='swift-wrapper', imports={})
++        metadata = dict(members=[name], callers=[], imports={})
++        for role in ('get', 'set'):
++            for alias in ALIASES:
++                key = role + alias
++                row['imports'][key] = dict(method=key, entryPoint='$s' + key)
++                metadata['imports'][owner + key] = '$s' + key
++                metadata['callers'].append(dict(member=owner + role + '_Item', calls=[owner + key]))
++        native = set(metadata['imports'].values())
++        self.assertEqual(len(match_swift([row], metadata, native)), 1)
++        metadata['callers'][0]['member'] = owner + 'set_Item'
++        with self.assertRaisesRegex(ValueError, 'No unique direct call'):
++            match_swift([row], metadata, native)
++        row['imports'].pop('setPositions')
++        with self.assertRaisesRegex(ValueError, 'Incomplete mesh buffer'):
++            match_swift([row], metadata, native)
 +
 +    def test_component_getter_and_setter_require_their_own_dispatch_evidence(self):
 +        from swift_audit import verify_component_calls
