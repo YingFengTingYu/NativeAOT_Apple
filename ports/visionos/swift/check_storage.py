@@ -54,6 +54,15 @@ do {{
     print("Spatial {number} storage PASS", raw.direction, ray.direction)
 }}
 """
+    if not suffix:
+        swift += """
+for v: SIMD4<Double> in [SIMD4(2,-3,5,-7), SIMD4(-0.0,0,1,-0.0),
+                         SIMD4(.infinity,Double(bitPattern:0x7ff80000000003ef),-.infinity,0)] {
+    let raw = storedRotation(simd_quatd(vector: v)).quaternion.vector
+    for i in 0..<4 { precondition(raw[i].bitPattern == v[i].bitPattern) }
+}
+print("Spatial quaternion storage bits PASS")
+"""
     return header, swift
 
 

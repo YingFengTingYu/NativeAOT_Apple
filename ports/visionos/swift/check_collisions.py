@@ -92,14 +92,28 @@ def storage_evidence(body, owner, count):
     return 'unresolved'
 
 
+def quaternion_store(body):
+    """The imported union writes through an address cast. Follow the input to the result."""
+    lines = [l.partition('//')[0].strip() for l in body.splitlines()]
+    executable = '\n'.join(l for l in lines if l and not l.startswith(('[global:', 'debug_value ')))
+    return bool(re.fullmatch(
+        r'bb0\((?P<input>%\d+) : \$simd_quatd\):\n'
+        r'(?P<root>%\d+) = alloc_stack \[var_decl\] \$Rotation3D\n'
+        r'(?P<ptr>%\d+) = unchecked_addr_cast (?P=root) to \$\*simd_quatd\n'
+        r'store (?P=input) to (?P=ptr)\n(?P<value>%\d+) = load (?P=root)\n'
+        r'dealloc_stack (?P=root)\nreturn (?P=value)', executable))
+
+
 def inspect_storage(target, report, inventory):
     # Only a temporary SIL probe. No object, Swift module or SDK replacement
     # is built. Load public Clang declarations without the Swift extensions
     # which shadow the compiler-synthesized initializers.
+    from spatial_storage import QUATERNION
+    quaternion = 'Spatial:' + QUATERNION
     declarations = {'Spatial:' + r['id']: r for r in inventory if r['kind'] == 'init'}
     probes = {}
     for key, result in report.items():
-        if 'peer' not in result:
+        if 'peer' not in result and key != quaternion:
             continue
         source = storage_probe(declarations[key], len(probes))
         if source:
@@ -108,16 +122,19 @@ def inspect_storage(target, report, inventory):
         return
     with tempfile.TemporaryDirectory() as temp:
         swift = Path(temp) / 'Storage.swift'
-        swift.write_text(''.join(f'@available(visionOS {target.sdk_version}, *)\n{source}\n'
+        swift.write_text('import simd\n' + ''.join(f'@available(visionOS {target.sdk_version}, *)\n{source}\n'
                                  for source, _ in probes.values()))
-        sil = subprocess.check_output(['xcrun', 'swiftc', '-module-name', 'Spatial', '-import-underlying-module',
-                                       *target.flags, '-parse-as-library', '-emit-silgen', swift], text=True)
+        command = ['xcrun', 'swiftc', '-module-name', 'Spatial', '-import-underlying-module',
+                   *target.flags, '-parse-as-library']
+        sil = subprocess.check_output([*command, '-emit-silgen', swift], text=True)
+        if quaternion in probes:
+            optimized = subprocess.check_output([*command, '-O', '-emit-sil', swift], text=True)
     functions = dict(re.findall(r'^sil [^\n]*?@(\$s\S+) : [^\n]*\{\n(.*?)^\} // end sil function ',
                                 sil, re.S | re.M))
     for index, (key, (_, result)) in enumerate(probes.items()):
         wrapper = 'storageProbe' + str(index)
         entries = [v for k, v in functions.items() if k.startswith('$s7Spatial' + str(len(wrapper)) + wrapper)]
-        candidates = {constructor(declarations[k]['id']): k for k in (key, result['peer'])}
+        candidates = {constructor(declarations[k]['id']): k for k in (key, result.get('peer')) if k}
         calls = [call for body in entries for call in re.findall(r' = function_ref @(\$s\S+) : ', body)
                  if call in functions and call in candidates]
         if len(entries) != 1 or len(calls) != 1:
@@ -127,6 +144,12 @@ def inspect_storage(target, report, inventory):
         row = declarations[candidates[call]]
         owner = row['name'].partition('.')[0]
         outcome = storage_evidence(functions[call], owner, len(row['parameters']))
+        if key == quaternion:
+            # The unoptimized call must select the exact constructor above.
+            # The optimized wrapper must store the untouched input in the result.
+            bodies = re.findall(r'^sil [^\n]*?@\$s7Spatial' + str(len(wrapper)) + wrapper +
+                                r'y\S+ : [^\n]*\{\n(.*?)^\} // end sil function ', optimized, re.S | re.M)
+            outcome = 'quaternion-store' if len(bodies) == 1 and quaternion_store(bodies[0]) else 'unresolved'
         result['storageProbe'] = dict(outcome=outcome, symbol=candidates[call], call=call)
 
 
@@ -152,7 +175,9 @@ def audit(target, folder):
         from spatial_storage import verify_pairs
         proofs = verify_pairs(target, data['symbols'], inventory, source, functions, exported(folder / 'libSwiftBindings.a'))
         for key, proof in proofs.items():
-            if proof['origin'] == 'storage':
+            if 'peer' not in proof:
+                report[key] = dict(outcome='storage-binding', storageProbe=proof['storage'], stored=proof)
+            elif proof['origin'] == 'storage':
                 report[key] = dict(outcome='separate-bindings', storageProbe=proof['storage'],
                                    stored=proof, other=proofs[proof['peer']])
     return report

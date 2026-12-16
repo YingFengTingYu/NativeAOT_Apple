@@ -2,6 +2,24 @@
 from copy import copy
 
 
+# The Clang memberwise constructor is still public. The Swift extension
+# with the same labels is deprecated and has a different precise identifier.
+QUATERNION = 's:So12SPRotation3Da10quaternionABSo10simd_quatda_tcfc'
+
+
+def verify_quaternion(key, name, managed, proof, entry):
+    """Accept only the imported union initializer and its one verified helper."""
+    storage = proof.get('storage', {})
+    if (key != 'Spatial:' + QUATERNION or name != 'Rotation3D.init(quaternion:)' or
+            managed != 'SwiftBindings.Spatial.Rotation3D.CreateQuaternion' or
+            not entry or proof.get('entryPoint') != entry or 'peer' in proof or
+            proof.get('origin') != 'storage' or proof.get('function') != 'storedRotation' or
+            proof.get('target') != '$sSo14storedRotationySo12SPRotation3DaSo10simd_quatdaFTo' or
+            storage.get('symbol') != key or storage.get('outcome') != 'quaternion-store' or
+            storage.get('call') != '$s' + QUATERNION[2:-1] + 'C'):
+        raise ValueError('Invalid Spatial quaternion storage proof for ' + key)
+
+
 def reference_header(suffix, number):
     precision = number.lower()
     header = f"""
@@ -30,6 +48,12 @@ static inline SPRay3D{suffix} storedRay{suffix}(SPPoint3D{suffix} p, SPVector3D{
     return (SPRay3D{suffix}){{.origin = p, .direction = v}};
 }}
 """
+    if not suffix:
+        header += """
+static inline SPRotation3D storedRotation(simd_quatd q) {
+    return (SPRotation3D){.quaternion = q};
+}
+"""
     return header
 
 
@@ -38,6 +62,9 @@ def projection(row):
     if row['kind'] != 'init' or row.get('generic') or len(row['path']) != 2:
         return None
     owner, selector = row['path']
+    if (row['id'] == QUATERNION and owner == 'Rotation3D' and selector == 'init(quaternion:)'
+            and row['parameters'] == ['simd_quatd']):
+        return dict(origin='storage', function='storedRotation', member='CreateQuaternion')
     suffix = 'Float' if owner.endswith('Float') else ''
     scalar = suffix or 'Double'
     base = owner.removesuffix('Float')
@@ -126,6 +153,18 @@ def verify_pairs(target, rows, inventory, sil, functions, linked):
     proofs = {}
     clang = dict(re.findall(r'^sil [^\n]*?\[clang (\w+)\] @(\$s\S+) : \$@convention\(c\)', sil, re.M))
     for name, group in groups.items():
+        if len(group) == 1 and group[0]['id'] == QUATERNION:
+            row, = group
+            key = 'Spatial:' + QUATERNION
+            entry = row['imports']['call']['entryPoint']
+            helper = row['spatialInit']['function']
+            expected = clang.get(helper)
+            calls = re.findall(r' = function_ref @(\$s\S+) : ', functions.get(entry, ''))
+            if not expected or entry not in linked or calls.count(expected) != 1:
+                raise ValueError('Missing Spatial quaternion storage call for ' + key)
+            probes[key] = {}
+            proofs[key] = dict(entryPoint=entry, origin='storage', function=helper, target=expected)
+            continue
         if len(group) != 2 or sum(r['spatialInit']['origin'] == 'storage' for r in group) != 1:
             raise ValueError('Missing Spatial initializer pair: ' + name)
         storage, peer = sorted(group, key=lambda r: r['spatialInit']['origin'] != 'storage')
@@ -151,6 +190,8 @@ def verify_pairs(target, rows, inventory, sil, functions, linked):
     for key, probe in probes.items():
         evidence = probe.get('storageProbe', {})
         wanted = 'zero-initialized' if not sources[key.partition(':')[2]]['parameters'] else 'memberwise'
+        if key == 'Spatial:' + QUATERNION:
+            wanted = 'quaternion-store'
         if evidence.get('symbol') != key or evidence.get('outcome') != wanted:
             raise ValueError('Missing synthesized storage evidence for ' + key)
         proofs[key]['storage'] = evidence

@@ -98,3 +98,24 @@ class SpatialStorageTests(unittest.TestCase):
             invalid = dict(row, spatialInit=dict(row['spatialInit'], **change))
             with self.assertRaisesRegex(ValueError, 'Unexpected Spatial'):
                 verify_pairs(None, [invalid], [native], '', {}, set())
+
+    def test_quaternion_requires_the_union_initializer_and_unchanged_input(self):
+        from check_collisions import quaternion_store
+        from spatial_storage import QUATERNION, projection
+        row = dict(id=QUATERNION, kind='init', path=['Rotation3D', 'init(quaternion:)'],
+                   parameters=['simd_quatd'])
+        self.assertEqual(projection(row), dict(member='CreateQuaternion', origin='storage', function='storedRotation'))
+        for bad in [dict(row, id=QUATERNION.replace('a10quaternion', 'a7SpatialE10quaternion')),
+                    dict(row, parameters=['simd_quatf']), dict(row, path=['Rotation3D', 'init(_:)'])]:
+            self.assertIsNone(projection(bad))
+        body = """bb0(%0 : $simd_quatd):
+%2 = alloc_stack [var_decl] $Rotation3D
+%3 = unchecked_addr_cast %2 to $*simd_quatd
+store %0 to %3
+%5 = load %2
+dealloc_stack %2
+return %5"""
+        self.assertTrue(quaternion_store(body))
+        for src, dst in [('store %0', 'store %4'), ('to %3', 'to %8'), ('load %2', 'load %7'),
+                         ('return %5', 'return %0'), ('quatd', 'quatf'), ('Rotation3D', 'Other')]:
+            self.assertFalse(quaternion_store(body.replace(src, dst)))
