@@ -42,8 +42,10 @@ sealed class Wave : IDisposable
 
         using var label = labels.Entity("control") ?? throw new InvalidOperationException("Missing control");
         using var control = label.AsEntity();
-        control.Position = new Vector3(0, -0.19f, 0.105f);
+        control.Position = new Vector3(0, -0.25f, 0.105f);
         root.AddChild(control, false);
+        using var ease = AnimationTimingFunction.EaseOut;
+        using var entrance = control.Move(Matrix4x4.CreateTranslation(0, -0.19f, 0.105f), root, 0.35, ease);
 
         using var rail = MeshResource.GenerateBox(new Vector3(0.94f, 0.028f, 0.16f), 0.012f);
         using var slate = UIColor.FromRGBA(0.09f, 0.13f, 0.2f, 1);
@@ -103,8 +105,27 @@ sealed class Wave : IDisposable
                 Vector3.Distance(actual.Translation, expected.Translation) > 0.0001f ||
                 Vector3.Distance(actual.Scale, expected.Scale) > 0.0001f)
                 throw new InvalidOperationException("Component writeback failed");
+            VerifyModels(entity);
             Console.WriteLine("Component wave verified after 30 updates");
         }
+    }
+
+    void VerifyModels(Entity member)
+    {
+        using var scene = member.Scene ?? throw new InvalidOperationException("Missing scene");
+        using var model = ComponentType.ModelComponent;
+        using var filter = EntityQueryPredicate.Has(model);
+        using var query = EntityQuery.CreateWhere(filter);
+        using var result = scene.PerformQuery(query);
+        using var iterator = result.MakeIterator();
+        var missing = bars.Select(bar => bar.Entity.Id).ToHashSet();
+        while (missing.Count > 0)
+        {
+            using var entity = iterator.Next();
+            if (entity == null) throw new InvalidOperationException($"Missing {missing.Count} models");
+            missing.Remove(entity.Id);
+        }
+        Console.WriteLine($"Scene query matched all {Count} bars");
     }
 
     public void Dispose()
