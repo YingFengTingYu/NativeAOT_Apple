@@ -42,7 +42,7 @@ def coding_calls(sil, functions, linked, rows):
     names = demangle(symbols)
     for key, item in verified.items():
         # SwiftUI may emit a protocol conformance in an extension on the same type.
-        signature = names[item['callee']].removeprefix('(extension in SwiftUI):')
+        signature = names[item['callee']].replace('(extension in SwiftUI):SwiftUI.', 'SwiftUI.')
         if signature != names[item['requirement']]:
             raise ValueError('Wrong Swift coding requirement for ' + key)
         item['signature'] = signature

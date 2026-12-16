@@ -283,6 +283,35 @@ class ConstructorAuditTests(unittest.TestCase):
                         decl.replace('() ->', '@escaping () ->'), decl + ', S : Hashable'):
             self.assertNotIn(' Present(', '\n'.join(emit(invalid).managed))
 
+    def test_discovery_stays_on_public_concrete_dependencies(self):
+        from emit import discover_types
+        def typ(name, **fields):
+            return dict(item(name.split('.'), 'struct', 'struct ' + name), **fields)
+        rows = [typ('Root'), typ('Outer'), typ('Outer.Input'), typ('Later', status='introduced-later'),
+                typ('Nested'), typ('Unknown', generic=True), typ('Unknown.Child'), typ('Manual'), typ('CustomView', view=True),
+                typ('Old', status='deprecated'), typ('Result'), typ('Modifier'), typ('Legacy')]
+        rows += [item(['Root', 'first'], 'method', '', 'Result?', ['[Outer.Input]?', 'Later', 'Unknown.Child', 'CustomView']),
+                 item(['Result', 'follow'], 'property', '', 'Nested'),
+                 item(['Root', 'other'], 'method', '', 'Manual', ['Old', 'Legacy']),
+                 item(['View', 'decorate'], 'method', '', 'some View', ['Modifier'])]
+        spec = dict(types=['Root'], typeDiscovery='referenced', modifiers={'View': 'Root'},
+                    adapters={'Manual.init()': 'Operation.Create'}, scenes={'enums': {'Legacy': {}}})
+        projected = discover_types(rows, spec)
+        self.assertEqual(projected, ['Later', 'Modifier', 'Outer', 'Outer.Input', 'Result', 'Root'])
+        self.assertEqual(spec['types'], ['Root'])
+        self.assertEqual(discover_types(rows[::-1], spec), projected)
+        self.assertEqual(discover_types(rows, dict(spec, typeDiscovery='all')), sorted(projected + ['Nested']))
+        self.assertEqual(discover_types(rows, dict(types=['Root'])), ['Root'])
+
+    def test_primitive_aliases_are_exact_and_scoped_to_selected_owners(self):
+        from emit import scalar_aliases
+        alias = item(['Audio', 'Decibel'], 'typealias', 'typealias Decibel = Double')
+        self.assertEqual(scalar_aliases([alias], {'Audio'}), {'Audio.Decibel': 'Double'})
+        self.assertFalse(scalar_aliases([alias], {'Other'}))
+        for invalid in (dict(alias, status='introduced-later'), dict(alias, declaration='typealias Gain = Double'),
+                        dict(alias, declaration='typealias Decibel = Double?')):
+            self.assertFalse(scalar_aliases([invalid], {'Audio'}))
+
     def test_only_public_coding_requirements_are_lowered(self):
         from emit import lower_coding
         source = item(['Value', 'init(from:)'], 'init', 'init(from decoder: any Decoder) throws',

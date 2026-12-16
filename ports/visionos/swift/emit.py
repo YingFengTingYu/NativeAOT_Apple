@@ -457,6 +457,51 @@ def owner_name(row):
     return '.'.join(row['path'][:-1]) or 'Functions'
 
 
+def discover_types(rows, spec):
+    """Expand the platform seed types using concrete types from this target's own SDK."""
+    seeds = spec['types']
+    mode = spec.get('typeDiscovery')
+    if not mode:
+        return seeds
+    if not isinstance(seeds, list) or mode not in ('referenced', 'all'):
+        raise ValueError('Type discovery requires a type list and a supported discovery mode')
+    # Adapters can encode a type as a C# enum or as part of a different class.
+    # A second managed definition for that type would produce conflicting imports.
+    reserved = {s.split('|')[0].rpartition('.')[0] for s in spec.get('adapters', {})}
+    reserved.update(spec.get('scenes', {}).get('enums', {}))
+    candidates = {r['name'] for r in rows if r['kind'] in ('struct', 'enum', 'class')
+                  and not r['generic'] and not r['view'] and r['status'] in ('available', 'introduced-later')}
+    selected = set(seeds)
+    if mode == 'referenced':
+        # One edge per seed signature keeps third-party framework types and
+        # dependencies of dependencies out of the selected application surface.
+        owners = selected.union(spec.get('modifiers', {}))
+        requested = {t.strip('[]?') for r in rows if owner_name(r) in owners and not r['generic']
+                     and r['status'] in ('available', 'introduced-later')
+                     for t in (*r['parameters'], r['result'])}
+    else:
+        requested = candidates
+    for name in requested & candidates:
+        path = []
+        while name and name not in selected and name in candidates and name not in reserved:
+            path.append(name)
+            name = name.rpartition('.')[0]
+        if not name or name in selected:
+            selected.update(path)
+    return sorted(selected)
+
+
+def scalar_aliases(rows, types):
+    aliases = {}
+    for row in rows:
+        if row['kind'] != 'typealias' or row['status'] != 'available' or owner_name(row) not in types:
+            continue
+        match = re.fullmatch(r'typealias (\w+) = (\w+)', row['declaration'].strip())
+        if match and match[1] == row['path'][-1] and match[2] in SCALARS:
+            aliases[row['name']] = match[2]
+    return aliases
+
+
 def cs_type(typ):
     if typ == '[String]':
         return 'string[]'
@@ -558,6 +603,7 @@ class Emitter:
                    and owner_name(r) in prefer_methods}
         properties = {(projection.get(r['name'], owner_name(r)), pascal(r['path'][-1]))
                       for r in rows if r['kind'].endswith('property') and (selection is None or r['name'] in required or r['id'] in automatic)}
+        primitives = scalar_aliases(rows, types) if selection is not None else {}
         by_owner = defaultdict(list)
         seen = set()
         for row in rows:
@@ -571,10 +617,6 @@ class Emitter:
                 if owner in ('Entity.ChildCollection', 'RealityViewEntityCollection'):
                     from reality_collections import lower_sequence
                     row = lower_sequence(row, owner)
-                if (row['name'] == 'Scene.findEntity(id:)' and row['parameters'] == ['Entity.ID']
-                        and any(alias['name'] == 'Entity.ID' and alias['status'] == 'available'
-                                and alias['declaration'] == 'typealias ID = UInt64' for alias in rows)):
-                    row = dict(row, parameters=['UInt64'])
                 if (row['name'] == 'SceneEvents.AnchoredStateChanged.anchor' and row['kind'] == 'property'
                         and row['declaration'] == 'let anchor: any HasAnchoring'):
                     row = dict(row, result='Entity')
@@ -612,6 +654,9 @@ class Emitter:
                 row = lower_operator(row)
             if row['kind'] == 'enum.case' and owner in types:
                 row = lower_case(row, owner)
+            if row['result'] in primitives or any(p in primitives for p in row['parameters']):
+                row = dict(row, parameters=[primitives.get(p, p) for p in row['parameters']],
+                           result=primitives.get(row['result'], row['result']))
             if 'TimeInterval' in row['parameters'] or row['result'] == 'TimeInterval':
                 row = dict(row, parameters=['Double' if t == 'TimeInterval' else t for t in row['parameters']],
                            result='Double' if row['result'] == 'TimeInterval' else row['result'])

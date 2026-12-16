@@ -8,7 +8,7 @@ import re
 import subprocess
 import tempfile
 
-from emit import Emitter, HERE
+from emit import Emitter, HERE, discover_types
 from symbols import identifier, Target, MINIMUM, TARGETS
 
 
@@ -61,14 +61,15 @@ def generate(target, output, module, sources, frameworks, bridge):
             rows = target.inspect(spec.get('module', name))
             for extra in spec.get('index', []):
                 rows.extend(target.inspect(extra, extensions=True))
-            emitter.module(name, rows, spec['types'], spec.get('protocols'), adapters=spec.get('adapters'),
+            types = discover_types(rows, spec)
+            emitter.module(name, rows, types, spec.get('protocols'), adapters=spec.get('adapters'),
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []))
             if spec.get('adapters'):
                 from adapters import append
-                append(emitter, name, rows, spec['adapters'], spec['types'], spec.get('scenes'))
+                append(emitter, name, rows, spec['adapters'], types, spec.get('scenes'))
             if spec.get('events'):
                 from reality_events import append_events
-                append_events(emitter, name, rows, spec['events'], spec['types'])
+                append_events(emitter, name, rows, spec['events'], types)
             if spec.get('entityCollections'):
                 from reality_collections import append_collections
                 append_collections(emitter, rows)

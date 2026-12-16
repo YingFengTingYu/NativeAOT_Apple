@@ -2173,10 +2173,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..1883c832d5a036aa8a7073446f0c2e7b88bf2bb4
+index 0000000000000000000000000000000000000000..d8f8225c6865b323930ac669bfa309736b01742b
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,282 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -2321,6 +2321,8 @@ index 0000000000000000000000000000000000000000..1883c832d5a036aa8a7073446f0c2e7b
 +用 `StringBinding` 绑定必填文本，`OptionalStringBinding` 的空值用于退出项目呈现。创建、读取、写入都在主线程执行。搜索重载的 `searchCall` 记录实际调用的方法和入口可达的闭包，检查器按公开符号 ID 核对 Swift 最终选择的重载。
 +
 +[搜索笔记](template/README.md#搜索笔记) 是使用搜索词和标签筛选笔记的纯 C# 示例。公开泛型重载使用可观察的字符串、带 GUID 的 `SearchToken` 集合和返回任意视图的工厂。测试用 UIKit 的 `UISearchTextField` 移除标签并核对集合回写，还会在重排后通过保存的编辑器修改标签。对 `SearchScopes` 和 `Tag`，作用域标识符使用字符串。
++
++[依赖类型验证](WindowProbe/DiscoveredTypes.cs) 覆盖向 RealityKit 实体挂载和移除空间音频组件、验证组件副本的独立性，按指定路径插值旋转，在单精度和双精度间转换，以及测量带 SwiftUI 列表修饰器的内容。离线 workload 还会在新建的 UIKit 项目里运行这组测试和编解码测试。
 +
 +[Swift 编解码验证](WindowProbe/Coding.cs) 在 Spatial、RealityKit 和 SwiftUI 上逐类型测试 `EncodeJson()` 和静态 `DecodeJson(string)`，同时检查无效输入和非有限坐标的错误传播。两个方法使用 Foundation 的 JSON 编解码器，以 Swift 定义的格式表示数据。C# 侧收到的是 JSON 文本，不能传入自定义的 Swift Encoder 或 Decoder。每个 `codingCall` 记录本地代理的协议实现、实际调用目标和 SDK 公开符号。解码失败时会释放 Swift 错误并抛出 `InvalidOperationException`。
 +
@@ -7227,10 +7229,10 @@ index 0000000000000000000000000000000000000000..31da23663a4772c8b252acc389e42279
 +}
 diff --git a/visionos/WindowProbe/Coding.cs b/visionos/WindowProbe/Coding.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..73fe31f5af168c4e79099b522a9c7c6341b7f22b
+index 0000000000000000000000000000000000000000..99fcd3fc1d77a872ec4532c3a9ffa14d6ed239fc
 --- /dev/null
 +++ b/visionos/WindowProbe/Coding.cs
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,106 @@
 +using System.Numerics;
 +using System.Runtime.Versioning;
 +using SwiftBindings.Spatial;
@@ -7281,6 +7283,13 @@ index 0000000000000000000000000000000000000000..73fe31f5af168c4e79099b522a9c7c63
 +        RoundTrip (UnitPoint3D.CreateXYZ (0.25, 0.5, 1), v => v.EncodeJson (), UnitPoint3D.DecodeJson);
 +        RoundTrip (ColorResolved.CreateColorSpaceRedGreenBlueOpacity (srgb, 1, 0, 0.5f, 1),
 +                   v => v.EncodeJson (), ColorResolved.DecodeJson);
++        using var beam = AudioDirectivity.Beam (0.25);
++        RoundTrip (AudioDirectivity.Beam (0.5), v => v.EncodeJson (), AudioDirectivity.DecodeJson);
++        RoundTrip (AmbientAudioComponent.CreateGain (-2), v => v.EncodeJson (), AmbientAudioComponent.DecodeJson);
++        RoundTrip (ChannelAudioComponent.CreateGain (-4), v => v.EncodeJson (), ChannelAudioComponent.DecodeJson);
++        RoundTrip (SpatialAudioComponent.CreateGainDirectLevelReverbLevelDirectivity (-6, -3, -2, beam),
++                   v => v.EncodeJson (), SpatialAudioComponent.DecodeJson);
++        RoundTrip (TextDateStyle.Date, v => v.EncodeJson (), TextDateStyle.DecodeJson);
 +        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) CheckPose ();
 +        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) CheckNewerValues ();
 +        Console.WriteLine ($"macios Swift JSON coding PASS pairs={pairs}");
@@ -7288,12 +7297,41 @@ index 0000000000000000000000000000000000000000..73fe31f5af168c4e79099b522a9c7c63
 +
 +    [SupportedOSPlatform ("visionos2.0")]
 +    static void CheckPose () {
++        using var beam = AudioDirectivity.Beam (0.25);
++        using var rolloff = AudioDistanceAttenuation.Rolloff (1);
++        using var audio = SpatialAudioComponent.CreateGainDirectLevelReverbLevelDirectivityDistanceAttenuation (
++            -3, -6, -8, beam, rolloff);
++        audio.Gain = -9;
++        using var restoredAudio = SpatialAudioComponent.DecodeJson (audio.EncodeJson ());
++        if (restoredAudio.Gain != -9) throw new Exception ("Audio.Decibel alias lost gain");
++        RoundTrip (AudioDistanceAttenuation.Default, v => v.EncodeJson (), AudioDistanceAttenuation.DecodeJson);
++        RoundTrip (AnimationHandoffType.Compose, v => v.EncodeJson (), AnimationHandoffType.DecodeJson);
++        RoundTrip (SphericalCoordinates3D.CreateXYZ (1, 2, 3), v => v.EncodeJson (), SphericalCoordinates3D.DecodeJson);
 +        RoundTrip (ScaledPose3D.Identity, v => v.EncodeJson (), ScaledPose3D.DecodeJson);
 +        RoundTrip (Transform.Identity, v => v.EncodeJson (), Transform.DecodeJson);
 +    }
 +
 +    [SupportedOSPlatform ("visionos26.0")]
 +    static void CheckNewerValues () {
++        using var srgb = ColorRGBColorSpace.SRGB;
++        using var red = ColorResolved.CreateColorSpaceRedGreenBlueOpacity (srgb, 1, 0, 0, 1);
++        RoundTrip (ColorResolvedHDR.CreateHeadroom (red, 2), v => v.EncodeJson (), ColorResolvedHDR.DecodeJson);
++        using var point = Point3DFloat.CreateXYZ (1.25f, -2, 4);
++        using var size = Size3DFloat.CreateWidthHeightDepth (8, 5, 3);
++        using var direction = Vector3DFloat.Forward;
++        RoundTrip (Rect3DFloat.CreateOriginSize (point, size), v => v.EncodeJson (), Rect3DFloat.DecodeJson);
++        RoundTrip (Ray3DFloat.CreateOriginDirection (point, direction), v => v.EncodeJson (), Ray3DFloat.DecodeJson);
++        RoundTrip (Angle2DFloat.CreateDegrees (30), v => v.EncodeJson (), Angle2DFloat.DecodeJson);
++        RoundTrip (SphericalCoordinates3DFloat.Create (point), v => v.EncodeJson (), SphericalCoordinates3DFloat.DecodeJson);
++        RoundTrip (Point3DFloat.CreateXYZ (4, 2, 0.5f), v => v.EncodeJson (), Point3DFloat.DecodeJson);
++        RoundTrip (Size3DFloat.CreateWidthHeightDepth (1, 2, 3), v => v.EncodeJson (), Size3DFloat.DecodeJson);
++        RoundTrip (Vector3DFloat.Forward, v => v.EncodeJson (), Vector3DFloat.DecodeJson);
++        RoundTrip (AffineTransform3DFloat.Identity, v => v.EncodeJson (), AffineTransform3DFloat.DecodeJson);
++        RoundTrip (ProjectiveTransform3DFloat.Identity, v => v.EncodeJson (), ProjectiveTransform3DFloat.DecodeJson);
++        RoundTrip (Pose3DFloat.Identity, v => v.EncodeJson (), Pose3DFloat.DecodeJson);
++        RoundTrip (Rotation3DFloat.Identity, v => v.EncodeJson (), Rotation3DFloat.DecodeJson);
++        RoundTrip (RotationAxis3DFloat.X, v => v.EncodeJson (), RotationAxis3DFloat.DecodeJson);
++        RoundTrip (ScaledPose3DFloat.Identity, v => v.EncodeJson (), ScaledPose3DFloat.DecodeJson);
 +        RoundTrip (BoundingBox.CreateMinMax (-Vector3.One, Vector3.One), v => v.EncodeJson (), BoundingBox.DecodeJson);
 +        RoundTrip (Angle.CreateDegrees (30), v => v.EncodeJson (), Angle.DecodeJson);
 +        RoundTrip (FontTextStyle.Headline, v => v.EncodeJson (), FontTextStyle.DecodeJson);
@@ -7471,6 +7509,56 @@ index 0000000000000000000000000000000000000000..aef6003ee3146f54650a3e6a15cd70fd
 +                throw new Exception ("Controller content configuration mismatch");
 +            controller.UpdateContentUnavailableConfiguration (controller.ContentUnavailableConfigurationState);
 +        } finally { controller.ContentUnavailableConfiguration = null; }
++    }
++}
+diff --git a/visionos/WindowProbe/DiscoveredTypes.cs b/visionos/WindowProbe/DiscoveredTypes.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..088dd3058a897258f9a89d64ef2334d43e9b9b65
+--- /dev/null
++++ b/visionos/WindowProbe/DiscoveredTypes.cs
+@@ -0,0 +1,44 @@
++using SwiftBindings.RealityKit;
++using SwiftBindings.Spatial;
++using SwiftBindings.SwiftUI;
++
++static class DiscoveredTypes {
++    public static void Check () {
++        using var primary = Entity.Create ();
++        using var direction = AudioDirectivity.Beam (0.2);
++        using var audio = SpatialAudioComponent.CreateGainDirectLevelReverbLevelDirectivity (-3, -8, -6, direction);
++        primary.SpatialAudio = audio;
++        audio.Gain = -12;
++        using var attached = primary.SpatialAudio;
++        if (attached == null || attached.Gain != -3) throw new Exception ("Audio component did not copy its value");
++        primary.SpatialAudio = null;
++        if (primary.SpatialAudio != null || attached.Gain != -3 || primary.AvailableAnimations.Length != 0)
++            throw new Exception ("Entity changed a retained component or animation list");
++
++        using var first = Rotation3D.Identity;
++        using var degrees = Angle2D.CreateDegrees (90);
++        using var axis = RotationAxis3D.UnitY;
++        using var last = Rotation3D.CreateAngleAxis (degrees, axis);
++        using var path = Rotation3DSlerpPath.Shortest;
++        using var middle = Rotation3D.Slerp (first, last, 0.5, path);
++        using var angle = middle.Angle;
++        if (Math.Abs (angle.Degrees - 45) > 1e-7) throw new Exception ("Incorrect interpolation path");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++            using var single = Rotation3DFloat.Create (middle);
++            using var restored = Rotation3D.Create (single);
++            using var restoredAngle = restored.Angle;
++            if (Math.Abs (restoredAngle.Degrees - 45) > 0.001) throw new Exception ("Float conversion changed angle");
++        }
++
++        using var text = Text.CreateVerbatim ("Notes");
++        using var source = text.AsAnyView ();
++        using var tint = ListItemTint.Monochrome;
++        using var tinted = source.ListItemTint (tint);
++        using var compact = ListSectionSpacing.Compact;
++        using var spaced = tinted.ListSectionSpacing (compact);
++        using var host = new UIHostingController (spaced);
++        var size = host.SizeThatFits (new CoreGraphics.CGSize (240, 100));
++        if (size.Width <= 0 || size.Height <= 0) throw new Exception ("Empty SwiftUI content");
++        Console.WriteLine ("macios discovered audio, rotation and layout types PASS");
 +    }
 +}
 diff --git a/visionos/WindowProbe/Graphics.cs b/visionos/WindowProbe/Graphics.cs
@@ -8625,10 +8713,10 @@ index 0000000000000000000000000000000000000000..991c5674f62f13537e68ad04973d224a
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f7f04dd90209eb9d436c06825e291a495e6f47fe
+index 0000000000000000000000000000000000000000..48bd0cc64ae0dc22232df4b07819163034b410ab
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1621 @@
+@@ -0,0 +1,1622 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -8743,6 +8831,7 @@ index 0000000000000000000000000000000000000000..f7f04dd90209eb9d436c06825e291a49
 +    Builders.Check ();
 +    LocalizedContent.Check ();
 +    Coding.Check ();
++    DiscoveredTypes.Check ();
 +    CheckSwiftValues ();
 +    CheckSwiftHasher ();
 +    CheckSwiftEnvironment ();
@@ -10556,7 +10645,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..58c60dac50dc5b21239c9e2c0ff63c6484b9452c
+index 0000000000000000000000000000000000000000..c93bb85fdbb1fee5f51ca64e4384c67bb33f9428
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,555 @@
@@ -10873,7 +10962,7 @@ index 0000000000000000000000000000000000000000..58c60dac50dc5b21239c9e2c0ff63c64
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -11117,10 +11206,10 @@ index 0000000000000000000000000000000000000000..58c60dac50dc5b21239c9e2c0ff63c64
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..47c941ce6647c4b88ee14083e3f7903f5345c2c7
+index 0000000000000000000000000000000000000000..78381304e94b2afa2e8f6ad1e199f9e199bc6ef3
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,303 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -11249,11 +11338,14 @@ index 0000000000000000000000000000000000000000..47c941ce6647c4b88ee14083e3f7903f
 +            original = code.read_text()
 +            if simulator and name == 'HelloVision':
 +                probes = [HERE / 'WindowProbe/ControlLifetime.cs', HERE / 'WindowProbe/ARKitValues.cs',
++                          HERE / 'WindowProbe/Coding.cs', HERE / 'WindowProbe/DiscoveredTypes.cs',
 +                          HERE / 'RegistrarProbe/LayerCopy.cs']
 +                instrumented = original.replace('    int count = 0;', '    ControlLifetime.Check (button);\n    int count = 0;')
 +                code.write_text(instrumented.replace('    window.MakeKeyAndVisible ();', """
 +    window.MakeKeyAndVisible ();
 +    _ = CopyLayer.Check (root.Layer);
++    Coding.Check ();
++    DiscoveredTypes.Check ();
 +    ARKitValues.Check ();
 +    _ = ARKitValues.CheckStreams ();
 +    button.SendActionForControlEvents (UIControlEvent.PrimaryActionTriggered);
@@ -11388,6 +11480,7 @@ index 0000000000000000000000000000000000000000..47c941ce6647c4b88ee14083e3f7903f
 +                run(app, identifier, device, markers, 'workload-hosted')
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
++                           'Swift JSON coding', 'discovered audio, rotation and layout types',
 +                           'presentation layer copy and release', 'ARKit native cases and provider arrays',
 +                           'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
@@ -19884,10 +19977,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c478560197
+index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466e7941c58
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4746 @@
+@@ -0,0 +1,4744 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -19950,6 +20043,8 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "ARKit:s:5ARKit9AccessoryV2eeoiySbAC_ACtFZ",
 +        "ARKit:s:5ARKit9AccessoryV2id10Foundation4UUIDVvp",
 +        "ARKit:s:5ARKit9AccessoryV4nameSSvp",
++        "ARKit:s:5ARKit9AccessoryV6SourceO11descriptionSSvp",
++        "ARKit:s:5ARKit9AccessoryV6sourceAC6SourceOvp",
 +        "ARKit:s:5ARKit9AccessoryV9ChiralityO11descriptionSSvp",
 +        "ARKit:s:5ARKit9AccessoryV9ChiralityO11unspecifiedyA2EmF",
 +        "ARKit:s:5ARKit9AccessoryV9ChiralityO2eeoiySbAE_AEtFZ",
@@ -19960,10 +20055,8 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "ARKit:s:5ARKit9AccessoryV9locationsSayAC12LocationNameVGvp"
 +      ],
 +      "pending": [
-+        "ARKit:s:5ARKit9AccessoryV6SourceO11descriptionSSvp",
 +        "ARKit:s:5ARKit9AccessoryV6SourceO6deviceyAESo8GCDevice_pcAEmF",
 +        "ARKit:s:5ARKit9AccessoryV6deviceACSo8GCDevice_p_tYaKcfc",
-+        "ARKit:s:5ARKit9AccessoryV6sourceAC6SourceOvp",
 +        "ARKit:s:5ARKit9AccessoryV8usdzFile10Foundation3URLVSgvp"
 +      ]
 +    }
@@ -20016,10 +20109,8 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "ARKit:s:5ARKit25AccessoryTrackingProviderC5ErrorV4CodeO4hash4intoys6HasherVz_tF",
 +        "ARKit:s:5ARKit25AccessoryTrackingProviderC5ErrorV4CodeO9hashValueSivp",
 +        "ARKit:s:5ARKit25AccessoryTrackingProviderC5ErrorV4codeAE4CodeOvp",
++        "ARKit:s:5ARKit25AccessoryTrackingProviderC5ErrorV6sourceAA0B0V6SourceOSgvp",
 +        "ARKit:s:5ARKit25AccessoryTrackingProviderC5stateAA04DataD5StateOvp"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit25AccessoryTrackingProviderC5ErrorV6sourceAA0B0V6SourceOSgvp"
 +      ]
 +    }
 +  },
@@ -20117,6 +20208,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +  "ARKit.CameraFrameProvider": {
 +    "visionos-arm64,visionossimulator-arm64": {
 +      "bound": [
++        "ARKit:s:5ARKit19CameraFrameProviderC06cameraC7Updates3forAC0bcF0VSgAA0B11VideoFormatV_tF",
 +        "ARKit:s:5ARKit19CameraFrameProviderC0B13RectificationO11descriptionSSvp",
 +        "ARKit:s:5ARKit19CameraFrameProviderC0B13RectificationO15stereoCorrectedyA2EmF",
 +        "ARKit:s:5ARKit19CameraFrameProviderC0B13RectificationO2eeoiySbAE_AEtFZ",
@@ -20141,7 +20233,6 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "ARKit:s:5ARKit19CameraFrameProviderCACycfc"
 +      ],
 +      "pending": [
-+        "ARKit:s:5ARKit19CameraFrameProviderC06cameraC7Updates3forAC0bcF0VSgAA0B11VideoFormatV_tF",
 +        "ARKit:s:5ARKit19CameraFrameProviderC0bC7UpdatesV17makeAsyncIteratorAE0H0VyF",
 +        "ARKit:s:5ARKit19CameraFrameProviderC0bC7UpdatesV8IteratorV4nextAA0bC0VSgyYaF"
 +      ]
@@ -20691,21 +20782,21 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +  "ARKit.SharedCoordinateSpaceProvider": {
 +    "visionos-arm64,visionossimulator-arm64": {
 +      "bound": [
++        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC04nextcD4DataAC0cdG0VSgvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC11descriptionSSvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC11isSupportedSbvpZ",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC16isSharingEnabledSbvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC21participantIdentifier10Foundation4UUIDVvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC22requiredAuthorizationsSayAA0A7SessionC17AuthorizationTypeOGvpZ",
++        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC4push4datayAC0cD4DataV_tF",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC5stateAA04DataE5StateOvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderCACycfc"
 +      ],
 +      "pending": [
-+        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC04nextcD4DataAC0cdG0VSgvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC0cD4DataV20recipientIdentifiersSay10Foundation4UUIDVGvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC0cD4DataV4data10Foundation0F0Vvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC0cD4DataV4dataAESg10Foundation0F0V_tcfc",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC12eventUpdatesQrvp",
-+        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC4push4datayAC0cD4DataV_tF",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC5EventO11descriptionSSvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC5EventO14sharingEnabledyA2EmF",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC5EventO15sharingDisabledyA2EmF",
@@ -21320,15 +21411,15 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +    },
 +    "visionos-arm64,visionossimulator-arm64": {
 +      "bound": [
++        "RealityKit:s:17RealityFoundation12AnchorEntityC5plane14classification13minimumBoundsAcA18AnchoringComponentV6TargetO9AlignmentV_AJ14ClassificationVs5SIMD2VySfGtcfc",
 +        "RealityKit:s:17RealityFoundation12AnchorEntityC5worldACSo13simd_float4x4a_tcfc",
 +        "RealityKit:s:17RealityFoundation12AnchorEntityC5worldACs5SIMD3VySfG_tcfc",
-+        "RealityKit:s:17RealityFoundation12AnchorEntityCACycfc"
-+      ],
-+      "pending": [
-+        "RealityKit:s:17RealityFoundation12AnchorEntityC5plane14classification13minimumBoundsAcA18AnchoringComponentV6TargetO9AlignmentV_AJ14ClassificationVs5SIMD2VySfGtcfc",
-+        "RealityKit:s:17RealityFoundation12AnchorEntityC_12trackingMode17physicsSimulationAcA18AnchoringComponentV6TargetO_AG08TrackingF0VAG07PhysicsH0Otcfc",
++        "RealityKit:s:17RealityFoundation12AnchorEntityCACycfc",
 +        "RealityKit:s:17RealityFoundation12AnchorEntityC_12trackingModeAcA18AnchoringComponentV6TargetO_AF08TrackingF0Vtcfc",
 +        "RealityKit:s:17RealityFoundation12AnchorEntityCyAcA18AnchoringComponentV6TargetOcfc"
++      ],
++      "pending": [
++        "RealityKit:s:17RealityFoundation12AnchorEntityC_12trackingMode17physicsSimulationAcA18AnchoringComponentV6TargetO_AG08TrackingF0VAG07PhysicsH0Otcfc"
 +      ]
 +    }
 +  },
@@ -21376,6 +21467,9 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +      "bound": [
 +        "RealityKit:s:17RealityFoundation6EntityC01_A11Kit_SwiftUIE7animate_4body10completiony0eF09AnimationV_yyXEyycSgtFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC04findC05namedACSgSS_tF",
++        "RealityKit:s:17RealityFoundation6EntityC0A3KitE25accessibilityCustomRotorsSayAA22AccessibilityComponentVADE9RotorTypeOGvp",
++        "RealityKit:s:17RealityFoundation6EntityC0A3KitE26accessibilityCustomContentSayAA22AccessibilityComponentV0fG0VGvp",
++        "RealityKit:s:17RealityFoundation6EntityC0A3KitE26accessibilitySystemActionsAA22AccessibilityComponentV09SupportedG0Vvp",
 +        "RealityKit:s:17RealityFoundation6EntityC10ObservableV10componentsAE10ComponentsVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC10ObservableV11orientationSo10simd_quatfavp",
 +        "RealityKit:s:17RealityFoundation6EntityC10ObservableV4nameSSvp",
@@ -21413,7 +21507,13 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "RealityKit:s:17RealityFoundation6EntityC12WriteOptionsV2eeoiySbAE_AEtFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC12WriteOptionsV4hash4intoys6HasherVz_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC12WriteOptionsV9hashValueSivp",
++        "RealityKit:s:17RealityFoundation6EntityC12ambientAudioAA07AmbientE9ComponentVSgvp",
++        "RealityKit:s:17RealityFoundation6EntityC12channelAudioAA07ChannelE9ComponentVSgvp",
++        "RealityKit:s:17RealityFoundation6EntityC12prepareAudioyAA0E18PlaybackControllerCAA0E8ResourceCF",
++        "RealityKit:s:17RealityFoundation6EntityC12spatialAudioAA07SpatialE9ComponentVSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12stopAllAudioyyF",
++        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration12startsPausedAA0E18PlaybackControllerCAA0E8ResourceC_SdSbtF",
++        "RealityKit:s:17RealityFoundation6EntityC14bindableValuesAA08BindableE9ReferenceVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC15ChildCollectionV10replaceAll_25preservingWorldTransformsySayACG_SbtF",
 +        "RealityKit:s:17RealityFoundation6EntityC15ChildCollectionV10replaceAll_25preservingWorldTransformsyx_SbtSTRzAC7ElementRczlF",
 +        "RealityKit:s:17RealityFoundation6EntityC15ChildCollectionV10replaceAllyyxSTRzAC7ElementRczlF",
@@ -21445,6 +21545,8 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "RealityKit:s:17RealityFoundation6EntityC16debugDescriptionSSvp",
 +        "RealityKit:s:17RealityFoundation6EntityC17stopAllAnimations9recursiveySb_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC17teleportCharacter2to10relativeToys5SIMD3VySfG_ACSgtF",
++        "RealityKit:s:17RealityFoundation6EntityC19availableAnimationsSayAA17AnimationResourceCGvp",
++        "RealityKit:s:17RealityFoundation6EntityC19characterControllerAA09CharacterE9ComponentVSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D0V2idAGSS_tcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D0V2idSSvp",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D11CombinationV6entityACvp",
@@ -21464,26 +21566,27 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "RealityKit:s:17RealityFoundation6EntityC24CoordinateSpaceReferenceO4hash4intoys6HasherVz_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC24CoordinateSpaceReferenceO5sceneyA2EmF",
 +        "RealityKit:s:17RealityFoundation6EntityC24CoordinateSpaceReferenceO9hashValueSivp",
++        "RealityKit:s:17RealityFoundation6EntityC24characterControllerStateAA09CharactereF9ComponentVSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC2eeoiySbAC_ACtFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC2ids6UInt64Vvp",
 +        "RealityKit:s:17RealityFoundation6EntityC4hash4intoys6HasherVz_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC4nameSSvp",
++        "RealityKit:s:17RealityFoundation6EntityC4pinsAA0C13GeometricPinsVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC5clone9recursiveACXDSb_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC5sceneAA5SceneCSgvp",
++        "RealityKit:s:17RealityFoundation6EntityC6attach_2toyAA12GeometricPinVSg_AGtF",
 +        "RealityKit:s:17RealityFoundation6EntityC8didClone4fromyAC_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC8isActiveSbvp",
 +        "RealityKit:s:17RealityFoundation6EntityC9hashValueSivp",
 +        "RealityKit:s:17RealityFoundation6EntityC9isEnabledSbvp",
++        "RealityKit:s:17RealityFoundation6EntityC9playAudioyAA0E18PlaybackControllerCAA0E8ResourceCF",
 +        "RealityKit:s:17RealityFoundation6EntityCACycfc"
 +      ],
 +      "pending": [
 +        "RealityKit:s:17RealityFoundation6EntityC0A3KitE18accessibilityValue0B023LocalizedStringResourceVSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC0A3KitE19accessibilityTraitsSo015UIAccessibilityF0avp",
 +        "RealityKit:s:17RealityFoundation6EntityC0A3KitE21accessibilityLabelKey0B023LocalizedStringResourceVSgvp",
-+        "RealityKit:s:17RealityFoundation6EntityC0A3KitE25accessibilityCustomRotorsSayAA22AccessibilityComponentVADE9RotorTypeOGvp",
 +        "RealityKit:s:17RealityFoundation6EntityC0A3KitE26accessibilityCustomActionsSay0B023LocalizedStringResourceVGvp",
-+        "RealityKit:s:17RealityFoundation6EntityC0A3KitE26accessibilityCustomContentSayAA22AccessibilityComponentV0fG0VGvp",
-+        "RealityKit:s:17RealityFoundation6EntityC0A3KitE26accessibilitySystemActionsAA22AccessibilityComponentV09SupportedG0Vvp",
 +        "RealityKit:s:17RealityFoundation6EntityC10ObservableV10ComponentsVyxSgxmcAA37_ImplicitlyAnimatableBuiltinComponentRzluip",
 +        "RealityKit:s:17RealityFoundation6EntityC10ObservableV10ComponentsVyxSgxmcAA9ComponentRzluip",
 +        "RealityKit:s:17RealityFoundation6EntityC10componentsACSayAA9Component_pG_tcfc",
@@ -21518,20 +21621,12 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetVyxSgxmcAA0D0Rzluip",
 +        "RealityKit:s:17RealityFoundation6EntityC12ParameterSetVyAA13BindableValueVyxGSgSS_xmtcAA0F4DataRzluip",
 +        "RealityKit:s:17RealityFoundation6EntityC12WriteOptionsV12arrayLiteralA2Ed_tcfc",
-+        "RealityKit:s:17RealityFoundation6EntityC12ambientAudioAA07AmbientE9ComponentVSgvp",
-+        "RealityKit:s:17RealityFoundation6EntityC12channelAudioAA07ChannelE9ComponentVSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12prepareAudio13configuration_AA0E19GeneratorControllerCAA0eG13ConfigurationV_s5Int32VSpy10ObjectiveC8ObjCBoolVG_SPySo0E9TimeStampVGs6UInt32VSpySo0E10BufferListVGtctKF",
-+        "RealityKit:s:17RealityFoundation6EntityC12prepareAudioyAA0E18PlaybackControllerCAA0E8ResourceCF",
-+        "RealityKit:s:17RealityFoundation6EntityC12spatialAudioAA07SpatialE9ComponentVSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC13ancestorSpaceAA5SceneCSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC13moveCharacter2by9deltaTime10relativeTo16collisionHandlerAA0E19ControllerComponentV14CollisionFlagsVs5SIMD3VySfG_SfACSgyAJ0O0VcSgtF",
-+        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration12startsPausedAA0E18PlaybackControllerCAA0E8ResourceC_SdSbtF",
 +        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clock11handoffTypeAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgAA0e7HandoffR0VtF",
 +        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clockAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgtF",
-+        "RealityKit:s:17RealityFoundation6EntityC14bindableValuesAA08BindableE9ReferenceVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC15transformMatrix10relativeToSo13simd_float4x4aSgAC24CoordinateSpaceReferenceO_tF",
-+        "RealityKit:s:17RealityFoundation6EntityC19availableAnimationsSayAA17AnimationResourceCGvp",
-+        "RealityKit:s:17RealityFoundation6EntityC19characterControllerAA09CharacterE9ComponentVSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0A3KitE4fromAE0B03URLV_tYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D11CombinationV27configurationSpecificationsSDyS2SGvp",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D11CombinationV6entity27configurationSpecificationsAgC_SDyS2SGtcfc",
@@ -21542,24 +21637,20 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV5write2to7optionsy0B03URLV_AC12WriteOptionsVtYaKF",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV5write2toy0B03URLV_tYaKF",
 +        "RealityKit:s:17RealityFoundation6EntityC21defaultAnimationClockyXlvp",
-+        "RealityKit:s:17RealityFoundation6EntityC24characterControllerStateAA09CharactereF9ComponentVSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC31ancestorFromSpaceTransformFloatSo28SPProjectiveTransform3DFloatayKF",
 +        "RealityKit:s:17RealityFoundation6EntityC4from14configurationsA2C20ConfigurationCatalogV_SDyS2SGSgtYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC4from5named11contentTypeAC0B04DataV_SSSg07UniformG11Identifiers6UTTypeVtYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC4load10contentsOf8withNameAC0B03URLV_SSSgtKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC4load5named2inACSS_So8NSBundleCSgtKFZ",
-+        "RealityKit:s:17RealityFoundation6EntityC4pinsAA0C13GeometricPinsVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC5named2inACSS_So8NSBundleCSgtYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC5write2to7optionsy0B03URLV_AC12WriteOptionsVtYaKF",
 +        "RealityKit:s:17RealityFoundation6EntityC5write2toy0B03URLV_tYaKF",
 +        "RealityKit:s:17RealityFoundation6EntityC5write_2to7optionsySayACG_0B03URLVAC12WriteOptionsVtYaKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC6anchorAA12HasAnchoring_pSgvp",
-+        "RealityKit:s:17RealityFoundation6EntityC6attach_2toyAA12GeometricPinVSg_AGtF",
 +        "RealityKit:s:17RealityFoundation6EntityC9loadModel10contentsOf8withNameAA0eC0C0B03URLV_SSSgtKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC9loadModel5named2inAA0eC0CSS_So8NSBundleCSgtKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC9playAudio13configuration_AA0E19GeneratorControllerCAA0eG13ConfigurationV_s5Int32VSpy10ObjectiveC8ObjCBoolVG_SPySo0E9TimeStampVGs6UInt32VSpySo0E10BufferListVGtctKF",
 +        "RealityKit:s:17RealityFoundation6EntityC9playAudio_2atAA0E18PlaybackControllerCAA0E8ResourceC_So11AVAudioTimeCtKF",
-+        "RealityKit:s:17RealityFoundation6EntityC9playAudioyAA0E18PlaybackControllerCAA0E8ResourceCF",
 +        "RealityKit:s:17RealityFoundation6EntityC9transform4fromSo23SPProjectiveTransform3DaAC_tKF",
 +        "RealityKit:s:17RealityFoundation6EntityCyACSgAA10BindTargetO0C4PathVcip"
 +      ]
@@ -21616,6 +21707,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +  "RealityKit.MeshResource": {
 +    "visionos-arm64,visionossimulator-arm64": {
 +      "bound": [
++        "RealityKit:s:17RealityFoundation12MeshResourceC08lowLevelC0AA03LowfC0CSgvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC11generateBox4size12cornerRadiusACSf_SftFZ",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC11generateBox4size12cornerRadiusACs5SIMD3VySfG_SftFZ",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC11generateBox4size17majorCornerRadius05minoriJ0ACs5SIMD3VySfG_S2ftFZ",
@@ -21651,13 +21743,21 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV2id13materialIndexAESS_Sitcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV2idSSvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4fromA2C8ContentsV_tYaKcfc",
++        "RealityKit:s:17RealityFoundation12MeshResourceC4fromACSayAA0C10DescriptorVG_tYaKcfc",
++        "RealityKit:s:17RealityFoundation12MeshResourceC4fromAcA08LowLevelC0C_tKcfc",
++        "RealityKit:s:17RealityFoundation12MeshResourceC4fromAcA08LowLevelC0C_tYaKcfc",
++        "RealityKit:s:17RealityFoundation12MeshResourceC5ModelV2id11descriptorsAESS_SayAA0C10DescriptorVGtKcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC5ModelV2id5partsAESS_SayAC4PartVGtcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC5ModelV2idSSvp",
++        "RealityKit:s:17RealityFoundation12MeshResourceC5ModelV5partsAA0C14PartCollectionVvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC5shapeAcA05ShapeD0C_tYacfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC5shapeAcA05ShapeD0C_tcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC6boundsAA11BoundingBoxVvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC7replace4withyAC8ContentsV_tKF",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC7replace4withyAC8ContentsV_tYaKF",
++        "RealityKit:s:17RealityFoundation12MeshResourceC8ContentsV6modelsAA0C15ModelCollectionVvp",
++        "RealityKit:s:17RealityFoundation12MeshResourceC8ContentsV9instancesAA0C18InstanceCollectionVvp",
++        "RealityKit:s:17RealityFoundation12MeshResourceC8ContentsV9skeletonsAA0C18SkeletonCollectionVvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8ContentsVAEycfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8InstanceV2idSSvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8InstanceV5modelSSvp",
@@ -21672,12 +21772,12 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8SkeletonV5JointV4nameSSvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8SkeletonV6jointsSayAE5JointVGvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8contentsAC8ContentsVvp",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC8generate4fromA2C8ContentsV_tKFZ"
++        "RealityKit:s:17RealityFoundation12MeshResourceC8generate4fromA2C8ContentsV_tKFZ",
++        "RealityKit:s:17RealityFoundation12MeshResourceC8generate4fromACSayAA0C10DescriptorVG_tKFZ"
 +      ],
 +      "pending": [
 +        "RealityKit:s:17RealityFoundation12MeshResourceC01_A11Kit_SwiftUIE9extruding16extrusionOptionsAC0fG04PathV_AC014ShapeExtrusionJ0VtKcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC01_A11Kit_SwiftUIE9extruding16extrusionOptionsAC0fG04PathV_AC014ShapeExtrusionJ0VtYaKcfc",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC08lowLevelC0AA03LowfC0CSgvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC0A3KitE12generateText_14extrusionDepth4font14containerFrame9alignment13lineBreakModeACSS_SfSo6UIFontCSo6CGRectVSo15CTTextAlignmentVSo06CTLineoP0VtFZ",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC0A3KitE4fromAC5ARKit0C6AnchorV_tYaKcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC0A3KitE4fromAC5ARKit11PlaneAnchorV_tYaKcfc",
@@ -21690,17 +21790,8 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV15triangleIndicesAA0C6BufferVys6UInt32VGSgvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4PartV7buffersSDyAA0C7BuffersO10IdentifierVAA03AnyC6BufferVGvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC4PartVyAA0C6BufferVy7ElementQzGSgxcAA0cF8SemanticRzluip",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC4fromACSayAA0C10DescriptorVG_tYaKcfc",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC4fromAcA08LowLevelC0C_tKcfc",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC4fromAcA08LowLevelC0C_tYaKcfc",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC5ModelV2id11descriptorsAESS_SayAA0C10DescriptorVGtKcfc",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC5ModelV5partsAA0C14PartCollectionVvp",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC8ContentsV6modelsAA0C15ModelCollectionVvp",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC8ContentsV9instancesAA0C18InstanceCollectionVvp",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC8ContentsV9skeletonsAA0C18SkeletonCollectionVvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8InstanceV2id5model2atAESS_SSSo13simd_float4x4aSgtcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8SkeletonV2id10jointNames23inverseBindPoseMatrices04restK10Transforms13parentIndicesAESgSS_SaySSGSaySo13simd_float4x4aGSayAA9TransformVGSgSaySiSgGSgtcfc",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC8generate4fromACSayAA0C10DescriptorVG_tKFZ",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC9extruding11textOptions09extrusionG0AC0B016AttributedStringV_AC012GenerateTextG0VAC014ShapeExtrusionG0VtKcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC9extruding11textOptions09extrusionG0AC0B016AttributedStringV_AC012GenerateTextG0VAC014ShapeExtrusionG0VtYaKcfc"
 +      ]
@@ -21865,14 +21956,14 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "RealityKit:s:17RealityFoundation14SimpleMaterialV0A3KitE5color9roughness10isMetallicACSo7UIColorC_AA0D15ScalarParameterOSbtcfc",
 +        "RealityKit:s:17RealityFoundation14SimpleMaterialV10readsDepthSbvp",
 +        "RealityKit:s:17RealityFoundation14SimpleMaterialV11writesDepthSbvp",
++        "RealityKit:s:17RealityFoundation14SimpleMaterialV8metallicAA0D15ScalarParameterOvp",
++        "RealityKit:s:17RealityFoundation14SimpleMaterialV9roughnessAA0D15ScalarParameterOvp",
 +        "RealityKit:s:17RealityFoundation14SimpleMaterialVACycfc"
 +      ],
 +      "pending": [
 +        "RealityKit:s:17RealityFoundation14SimpleMaterialV11faceCullingAA0D14ParameterTypesV04FaceF0Ovp",
 +        "RealityKit:s:17RealityFoundation14SimpleMaterialV16triangleFillModeAA0D14ParameterTypesV08TrianglefG0Ovp",
-+        "RealityKit:s:17RealityFoundation14SimpleMaterialV5colorAA015PhysicallyBasedD0V9BaseColorVvp",
-+        "RealityKit:s:17RealityFoundation14SimpleMaterialV8metallicAA0D15ScalarParameterOvp",
-+        "RealityKit:s:17RealityFoundation14SimpleMaterialV9roughnessAA0D15ScalarParameterOvp"
++        "RealityKit:s:17RealityFoundation14SimpleMaterialV5colorAA015PhysicallyBasedD0V9BaseColorVvp"
 +      ]
 +    }
 +  },
@@ -21913,6 +22004,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7ProgramC10DescriptorV23applyPostProcessToneMapSbvp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7ProgramC10DescriptorV2eeoiySbAG_AGtFZ",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7ProgramC10DescriptorV4hash4intoys6HasherVz_tF",
++        "RealityKit:s:17RealityFoundation13UnlitMaterialV7ProgramC10DescriptorV9blendModeAA0D14ParameterTypesV05BlendH0OSgvp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7ProgramC10DescriptorV9hashValueSivp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7ProgramC10DescriptorVAGycfc",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7ProgramC10descriptorA2E10DescriptorV_tYacfc",
@@ -21922,6 +22014,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7ProgramC9hashValueSivp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7programA2C7ProgramC_tcfc",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7programAC7ProgramCvp",
++        "RealityKit:s:17RealityFoundation13UnlitMaterialV7textureAcA15TextureResourceC_tcfc",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialVACycfc"
 +      ],
 +      "pending": [
@@ -21931,8 +22024,6 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV26textureCoordinateTransformAA0D14ParameterTypesV07TexturefG0Vvp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV35secondaryTextureCoordinateTransformAA0D14ParameterTypesV0fgH0Vvp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV5colorAA015PhysicallyBasedD0V9BaseColorVvp",
-+        "RealityKit:s:17RealityFoundation13UnlitMaterialV7ProgramC10DescriptorV9blendModeAA0D14ParameterTypesV05BlendH0OSgvp",
-+        "RealityKit:s:17RealityFoundation13UnlitMaterialV7textureAcA15TextureResourceC_tcfc",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV8blendingAA015PhysicallyBasedD0V8BlendingOvp"
 +      ]
 +    }
@@ -21987,12 +22078,12 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE9hashValueSivp",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE9isUniform14overDimensionsSbAC14Dimension3DSetV_tF",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialEABycfc",
++        "Spatial:s:So19SPAffineTransform3Da7SpatialEyABSo0aB6DFloatacfc",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialEyABSo13simd_float4x3acfc"
 +      ],
 +      "pending": [
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE12customMirrors0E0Vvp",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE7columnsSo10SPVector3Da_A3Ftvp",
-+        "Spatial:s:So19SPAffineTransform3Da7SpatialEyABSo0aB6DFloatacfc",
 +        "Spatial:s:So19SPAffineTransform3DaABycfc"
 +      ]
 +    }
@@ -22028,13 +22119,13 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So7SPAnglea7SpatialE7degreesyABSdFZ",
 +        "Spatial:s:So7SPAnglea7SpatialE7radiansyABSdFZ",
 +        "Spatial:s:So7SPAnglea7SpatialE9hashValueSivp",
++        "Spatial:s:So7SPAnglea7SpatialEyABSo0A5Floatacfc",
 +        "Spatial:s:So7SPAngleaABycfc"
 +      ],
 +      "pending": [
 +        "Spatial:s:So7SPAnglea7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So7SPAnglea7SpatialE7degreesABx_tcSBRzlufc",
 +        "Spatial:s:So7SPAnglea7SpatialE7radiansABx_tcSBRzlufc",
-+        "Spatial:s:So7SPAnglea7SpatialEyABSo0A5Floatacfc",
 +        "Spatial:s:So7SPAnglea7radiansABSd_tcfc"
 +      ]
 +    }
@@ -22130,7 +22221,9 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So9SPPoint3Da7SpatialE8applyingyABSo14SPScaledPose3DaF",
 +        "Spatial:s:So9SPPoint3Da7SpatialE8applyingyABSo8SPPose3DaF",
 +        "Spatial:s:So9SPPoint3Da7SpatialE9hashValueSivp",
++        "Spatial:s:So9SPPoint3Da7SpatialEyABSo0A6DFloatacfc",
 +        "Spatial:s:So9SPPoint3Da7SpatialEyABSo10SPVector3Dacfc",
++        "Spatial:s:So9SPPoint3Da7SpatialEyABSo24SPSphericalCoordinates3Dacfc",
 +        "Spatial:s:So9SPPoint3Da7SpatialEyABSo8SPSize3Dacfc",
 +        "Spatial:s:So9SPPoint3Da7SpatialEyABs5SIMD3VySdGcfc",
 +        "Spatial:s:So9SPPoint3Da7SpatialEyABs5SIMD3VySfGcfc",
@@ -22139,9 +22232,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +      ],
 +      "pending": [
 +        "Spatial:s:So9SPPoint3Da7SpatialE12customMirrors0D0Vvp",
-+        "Spatial:s:So9SPPoint3Da7SpatialE1x1y1zABx_xxtcSBRzlufc",
-+        "Spatial:s:So9SPPoint3Da7SpatialEyABSo0A6DFloatacfc",
-+        "Spatial:s:So9SPPoint3Da7SpatialEyABSo24SPSphericalCoordinates3Dacfc"
++        "Spatial:s:So9SPPoint3Da7SpatialE1x1y1zABx_xxtcSBRzlufc"
 +      ]
 +    }
 +  },
@@ -22180,11 +22271,11 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So8SPPose3Da7SpatialE9transformABSgSo23SPProjectiveTransform3Da_tcfc",
 +        "Spatial:s:So8SPPose3Da7SpatialEyABSgSo13simd_float4x4acfc",
 +        "Spatial:s:So8SPPose3Da7SpatialEyABSgSo14simd_double4x4acfc",
++        "Spatial:s:So8SPPose3Da7SpatialEyABSo0A6DFloatacfc",
 +        "Spatial:s:So8SPPose3DaABycfc"
 +      ],
 +      "pending": [
 +        "Spatial:s:So8SPPose3Da7SpatialE12customMirrors0D0Vvp",
-+        "Spatial:s:So8SPPose3Da7SpatialEyABSo0A6DFloatacfc",
 +        "Spatial:s:So8SPPose3Da8position8rotationABSo9SPPoint3Da_So12SPRotation3Datcfc"
 +      ]
 +    }
@@ -22239,11 +22330,11 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So23SPProjectiveTransform3Da7SpatialE9hashValueSivp",
 +        "Spatial:s:So23SPProjectiveTransform3Da7SpatialE9isUniform14overDimensionsSbAC14Dimension3DSetV_tF",
 +        "Spatial:s:So23SPProjectiveTransform3Da7SpatialEABycfc",
++        "Spatial:s:So23SPProjectiveTransform3Da7SpatialEyABSo0aB6DFloatacfc",
 +        "Spatial:s:So23SPProjectiveTransform3Da7SpatialEyABSo13simd_float4x4acfc"
 +      ],
 +      "pending": [
 +        "Spatial:s:So23SPProjectiveTransform3Da7SpatialE12customMirrors0E0Vvp",
-+        "Spatial:s:So23SPProjectiveTransform3Da7SpatialEyABSo0aB6DFloatacfc",
 +        "Spatial:s:So23SPProjectiveTransform3DaABycfc"
 +      ]
 +    }
@@ -22284,12 +22375,12 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So7SPRay3Da7SpatialE8applyingyABSo8SPPose3DaF",
 +        "Spatial:s:So7SPRay3Da7SpatialE8isFiniteSbvp",
 +        "Spatial:s:So7SPRay3Da7SpatialE9hashValueSivp",
++        "Spatial:s:So7SPRay3Da7SpatialEyABSo0A6DFloatacfc",
 +        "Spatial:s:So7SPRay3DaABycfc"
 +      ],
 +      "pending": [
 +        "Spatial:s:So7SPRay3Da7SpatialE12customMirrors0D0Vvp",
-+        "Spatial:s:So7SPRay3Da7SpatialE6origin9directionABSo9SPPoint3Da_So10SPVector3Datcfc",
-+        "Spatial:s:So7SPRay3Da7SpatialEyABSo0A6DFloatacfc"
++        "Spatial:s:So7SPRay3Da7SpatialE6origin9directionABSo9SPPoint3Da_So10SPVector3Datcfc"
 +      ]
 +    }
 +  },
@@ -22353,12 +22444,12 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So8SPRect3Da7SpatialE8scaledBy1x1y1zABSd_S2dtF",
 +        "Spatial:s:So8SPRect3Da7SpatialE9formInset2byySo8SPSize3Da_tF",
 +        "Spatial:s:So8SPRect3Da7SpatialE9hashValueSivp",
++        "Spatial:s:So8SPRect3Da7SpatialEyABSo0A6DFloatacfc",
 +        "Spatial:s:So8SPRect3DaABycfc"
 +      ],
 +      "pending": [
 +        "Spatial:s:So8SPRect3Da6origin4sizeABSo9SPPoint3Da_So8SPSize3Datcfc",
-+        "Spatial:s:So8SPRect3Da7SpatialE12customMirrors0D0Vvp",
-+        "Spatial:s:So8SPRect3Da7SpatialEyABSo0A6DFloatacfc"
++        "Spatial:s:So8SPRect3Da7SpatialE12customMirrors0D0Vvp"
 +      ]
 +    }
 +  },
@@ -22369,6 +22460,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:c:@F@SPRotation3DIsIdentity#$@UA@SPRotation3D#",
 +        "Spatial:c:@F@SPRotation3DMake#$@SA@SPAngle#$@UA@SPRotationAxis3D#",
 +        "Spatial:c:@F@SPRotation3DMakeLookAt#$@UA@SPVector3D#S0_#",
++        "Spatial:c:@F@SPRotation3DMakeWithEulerAngles#$@SA@SPEulerAngles#",
 +        "Spatial:c:@F@SPRotation3DSwing#$@UA@SPRotation3D#$@UA@SPRotationAxis3D#",
 +        "Spatial:c:@F@SPRotation3DTwist#$@UA@SPRotation3D#$@UA@SPRotationAxis3D#",
 +        "Spatial:c:@SPRotation3DIdentity",
@@ -22385,6 +22477,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So12SPRotation3Da7SpatialE4fromABs7Decoder_p_tKcfc",
 +        "Spatial:s:So12SPRotation3Da7SpatialE4hash4intoys6HasherVz_tF",
 +        "Spatial:s:So12SPRotation3Da7SpatialE5angleSo7SPAngleavp",
++        "Spatial:s:So12SPRotation3Da7SpatialE5slerp4from2to1t5alongA2B_ABSdAbCE9SlerpPathOtFZ",
 +        "Spatial:s:So12SPRotation3Da7SpatialE6encode2toys7Encoder_p_tKF",
 +        "Spatial:s:So12SPRotation3Da7SpatialE6spline12leftEndpoint4from2to05rightE01tA2B_A3BSdtFZ",
 +        "Spatial:s:So12SPRotation3Da7SpatialE7forwardABSo10SPVector3Da_tcfc",
@@ -22392,26 +22485,24 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So12SPRotation3Da7SpatialE7rotated2byABSo10simd_quatda_tF",
 +        "Spatial:s:So12SPRotation3Da7SpatialE8applyingyABSo23SPProjectiveTransform3DaF",
 +        "Spatial:s:So12SPRotation3Da7SpatialE8position6target2upABSo9SPPoint3Da_AHSo10SPVector3Datcfc",
-+        "Spatial:s:So12SPRotation3Da7SpatialE9hashValueSivp",
-+        "Spatial:s:So12SPRotation3Da7SpatialEABycfc",
-+        "Spatial:s:So12SPRotation3Da7SpatialEyABSo10simd_quatdacfc",
-+        "Spatial:s:So12SPRotation3Da7SpatialEyABSo10simd_quatfacfc",
-+        "Spatial:s:So12SPRotation3Da7SpatialEyABs5SIMD4VySdGcfc"
-+      ],
-+      "pending": [
-+        "Spatial:c:@F@SPRotation3DGetEulerAngles#$@UA@SPRotation3D#$@EA@SPEulerAngleOrder#",
-+        "Spatial:c:@F@SPRotation3DMakeWithEulerAngles#$@SA@SPEulerAngles#",
-+        "Spatial:s:So12SPRotation3Da10quaternionABSo10simd_quatda_tcfc",
-+        "Spatial:s:So12SPRotation3Da7SpatialE10swingTwist9twistAxisAB0C0_AB0E0tSo16SPRotationAxis3Da_tF",
-+        "Spatial:s:So12SPRotation3Da7SpatialE12customMirrors0D0Vvp",
-+        "Spatial:s:So12SPRotation3Da7SpatialE5slerp4from2to1t5alongA2B_ABSdAbCE9SlerpPathOtFZ",
 +        "Spatial:s:So12SPRotation3Da7SpatialE9SlerpPathO2eeoiySbAE_AEtFZ",
 +        "Spatial:s:So12SPRotation3Da7SpatialE9SlerpPathO4hash4intoys6HasherVz_tF",
 +        "Spatial:s:So12SPRotation3Da7SpatialE9SlerpPathO7longestyA2EmF",
 +        "Spatial:s:So12SPRotation3Da7SpatialE9SlerpPathO8shortestyA2EmF",
 +        "Spatial:s:So12SPRotation3Da7SpatialE9SlerpPathO9automaticyA2EmF",
 +        "Spatial:s:So12SPRotation3Da7SpatialE9SlerpPathO9hashValueSivp",
++        "Spatial:s:So12SPRotation3Da7SpatialE9hashValueSivp",
++        "Spatial:s:So12SPRotation3Da7SpatialEABycfc",
 +        "Spatial:s:So12SPRotation3Da7SpatialEyABSo0A6DFloatacfc",
++        "Spatial:s:So12SPRotation3Da7SpatialEyABSo10simd_quatdacfc",
++        "Spatial:s:So12SPRotation3Da7SpatialEyABSo10simd_quatfacfc",
++        "Spatial:s:So12SPRotation3Da7SpatialEyABs5SIMD4VySdGcfc"
++      ],
++      "pending": [
++        "Spatial:c:@F@SPRotation3DGetEulerAngles#$@UA@SPRotation3D#$@EA@SPEulerAngleOrder#",
++        "Spatial:s:So12SPRotation3Da10quaternionABSo10simd_quatda_tcfc",
++        "Spatial:s:So12SPRotation3Da7SpatialE10swingTwist9twistAxisAB0C0_AB0E0tSo16SPRotationAxis3Da_tF",
++        "Spatial:s:So12SPRotation3Da7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So12SPRotation3DaABycfc"
 +      ]
 +    }
@@ -22440,6 +22531,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialE4hash4intoys6HasherVz_tF",
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialE6encode2toys7Encoder_p_tKF",
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialE9hashValueSivp",
++        "Spatial:s:So16SPRotationAxis3Da7SpatialEyABSo0aB6DFloatacfc",
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialEyABSo10SPVector3Dacfc",
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialEyABs5SIMD3VySdGcfc",
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialEyABs5SIMD3VySfGcfc",
@@ -22448,8 +22540,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +      ],
 +      "pending": [
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialE12customMirrors0E0Vvp",
-+        "Spatial:s:So16SPRotationAxis3Da7SpatialE1x1y1zABx_xxtcSBRzlufc",
-+        "Spatial:s:So16SPRotationAxis3Da7SpatialEyABSo0aB6DFloatacfc"
++        "Spatial:s:So16SPRotationAxis3Da7SpatialE1x1y1zABx_xxtcSBRzlufc"
 +      ]
 +    }
 +  },
@@ -22490,11 +22581,11 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So14SPScaledPose3Da7SpatialE9transformABSgSo23SPProjectiveTransform3Da_tcfc",
 +        "Spatial:s:So14SPScaledPose3Da7SpatialEyABSgSo13simd_float4x4acfc",
 +        "Spatial:s:So14SPScaledPose3Da7SpatialEyABSgSo14simd_double4x4acfc",
++        "Spatial:s:So14SPScaledPose3Da7SpatialEyABSo0aB6DFloatacfc",
 +        "Spatial:s:So14SPScaledPose3DaABycfc"
 +      ],
 +      "pending": [
 +        "Spatial:s:So14SPScaledPose3Da7SpatialE12customMirrors0E0Vvp",
-+        "Spatial:s:So14SPScaledPose3Da7SpatialEyABSo0aB6DFloatacfc",
 +        "Spatial:s:So14SPScaledPose3Da8position8rotation5scaleABSo9SPPoint3Da_So12SPRotation3DaSdtcfc"
 +      ]
 +    }
@@ -22555,6 +22646,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So8SPSize3Da7SpatialE8contains5anyOfSbSaySo9SPPoint3DaG_tF",
 +        "Spatial:s:So8SPSize3Da7SpatialE8scaledBy1x1y1zABSd_S2dtF",
 +        "Spatial:s:So8SPSize3Da7SpatialE9hashValueSivp",
++        "Spatial:s:So8SPSize3Da7SpatialEyABSo0A6DFloatacfc",
 +        "Spatial:s:So8SPSize3Da7SpatialEyABSo10SPVector3Dacfc",
 +        "Spatial:s:So8SPSize3Da7SpatialEyABSo9SPPoint3Dacfc",
 +        "Spatial:s:So8SPSize3Da7SpatialEyABs5SIMD3VySdGcfc",
@@ -22564,8 +22656,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +      ],
 +      "pending": [
 +        "Spatial:s:So8SPSize3Da7SpatialE12customMirrors0D0Vvp",
-+        "Spatial:s:So8SPSize3Da7SpatialE5width6height5depthABx_xxtcSBRzlufc",
-+        "Spatial:s:So8SPSize3Da7SpatialEyABSo0A6DFloatacfc"
++        "Spatial:s:So8SPSize3Da7SpatialE5width6height5depthABx_xxtcSBRzlufc"
 +      ]
 +    }
 +  },
@@ -22638,7 +22729,9 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "Spatial:s:So10SPVector3Da7SpatialE9normalizeyyF",
 +        "Spatial:s:So10SPVector3Da7SpatialE9projectedyA2BF",
 +        "Spatial:s:So10SPVector3Da7SpatialE9reflectedyA2BF",
++        "Spatial:s:So10SPVector3Da7SpatialEyABSo0A6DFloatacfc",
 +        "Spatial:s:So10SPVector3Da7SpatialEyABSo16SPRotationAxis3Dacfc",
++        "Spatial:s:So10SPVector3Da7SpatialEyABSo24SPSphericalCoordinates3Dacfc",
 +        "Spatial:s:So10SPVector3Da7SpatialEyABSo8SPSize3Dacfc",
 +        "Spatial:s:So10SPVector3Da7SpatialEyABSo9SPPoint3Dacfc",
 +        "Spatial:s:So10SPVector3Da7SpatialEyABs5SIMD3VySdGcfc",
@@ -22648,9 +22741,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +      ],
 +      "pending": [
 +        "Spatial:s:So10SPVector3Da7SpatialE12customMirrors0D0Vvp",
-+        "Spatial:s:So10SPVector3Da7SpatialE1x1y1zABx_xxtcSBRzlufc",
-+        "Spatial:s:So10SPVector3Da7SpatialEyABSo0A6DFloatacfc",
-+        "Spatial:s:So10SPVector3Da7SpatialEyABSo24SPSphericalCoordinates3Dacfc"
++        "Spatial:s:So10SPVector3Da7SpatialE1x1y1zABx_xxtcSBRzlufc"
 +      ]
 +    }
 +  },
@@ -23053,6 +23144,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12drawingGroup6opaque9colorModeQrSb_AA014ColorRenderingH0OtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12findDisabledyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12labelsHiddenQryF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE12listItemTintyQrAA04ListeF0VSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12listItemTintyQrAA5ColorVSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12moveDisabledyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12onTapGesture5count7performQrSi_yyctF",
@@ -23195,6 +23287,7 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18listRowHoverEffectyQrAA0fG0VSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18listSectionMarginsyQrAA4EdgeO3SetV_14CoreFoundation7CGFloatVSgtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18listSectionSpacingyQr14CoreFoundation7CGFloatVF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18listSectionSpacingyQrAA04ListeF0VF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18minimumScaleFactoryQr14CoreFoundation7CGFloatVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18scrollClipDisabledyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18scrollTargetLayout9isEnabledQrSb_tF",
@@ -23530,7 +23623,6 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12focusedValueyQrs15WritableKeyPathCyAA13FocusedValuesVqd__SgG_qd__tlF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12itemProvideryQrSo06NSItemE0CSgycSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12keyboardTypeyQrSo010UIKeyboardE0VF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE12listItemTintyQrAA04ListeF0VSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12onTapGesture5count15coordinateSpace10inputKinds7performQrSi_qd__AA0f5InputK0VySo7CGPointVctAA010CoordinateI8ProtocolRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12onTapGesture5count15coordinateSpace7performQrSi_qd__ySo7CGPointVctAA010CoordinateI8ProtocolRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12renameActionyQrAA10FocusStateV7BindingVySb_GF",
@@ -23642,7 +23734,6 @@ index 0000000000000000000000000000000000000000..052c843a5f360039ac8c5d802e4d69c4
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18defaultHoverEffectyQrqd__AA06CustomeF0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18focusedSceneObjectyQrqd__7Combine010ObservableF0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18focusedSceneObjectyQrqd__Sg7Combine010ObservableF0Rd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18listSectionSpacingyQrAA04ListeF0VF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVyqd_0_qd_1_Gt16CoreTransferable0J0Rd__AiJRd_0_AiJRd_1_r1_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVyqd_0_s5NeverOGt16CoreTransferable0K0Rd__AkLRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVys5NeverOAIGt16CoreTransferable0K0Rd__lF",
@@ -24920,13 +25011,13 @@ index 0000000000000000000000000000000000000000..b362ccac14de9a02781355f6668cbfa5
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..b892fe226b201dbb64e981d18faa902e5c882742
+index 0000000000000000000000000000000000000000..7d962fda4b91513c422978beca6ef1c159609d24
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 23
++  "packRevision": 24
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -27668,10 +27759,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b1ef06e9379a57babb60c70c7a08e633b2ddd351
+index 0000000000000000000000000000000000000000..d30a42cc9f1723654bcf30a8b8041498298f5167
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,188 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -27738,16 +27829,17 @@ index 0000000000000000000000000000000000000000..b1ef06e9379a57babb60c70c7a08e633
 +
 +def verify_coding(records, declarations):
 +    for key, record in records.items():
-+        kind = record.get('coding')
++        # match_swift keeps the public name and precise key, not generator-only flags.
++        kind = record['managed'].rsplit('.', 1)[-1]
 +        if kind not in ('EncodeJson', 'DecodeJson'):
 +            continue
 +        proof = declarations.get(key, {}).get('codingCall', {})
 +        entry = record['imports']['call']['entryPoint']
-+        expected = '$s' + record['id'].removeprefix('s:')
++        expected = '$s' + key.partition(':')[2].removeprefix('s:')
 +        if kind == 'DecodeJson':
 +            expected = expected[:-1] + 'C'
 +        if (proof.get('entryPoint') != entry or proof.get('requirement') != expected or
-+                not record['managed'].endswith('.' + kind) or not proof.get('signature') or not proof.get('callee') or
++                not proof.get('signature') or not proof.get('callee') or
 +                not proof.get('witness', '').startswith(entry) or not proof.get('body', '').startswith(entry)):
 +            raise ValueError('Missing Swift coding requirement evidence for ' + key)
 +
@@ -28364,10 +28456,10 @@ index 0000000000000000000000000000000000000000..6b576323c6b22826420625617447f5f8
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b3509510e55fc0ef67957b10531b6cbd34ba7a6e
+index 0000000000000000000000000000000000000000..979332c0665b55a9b093303618f153acde4ac38c
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,372 @@
+@@ -0,0 +1,377 @@
 +import json
 +import unittest
 +from pathlib import Path
@@ -28644,11 +28736,16 @@ index 0000000000000000000000000000000000000000..b3509510e55fc0ef67957b10531b6cbd
 +                verify_event_calls(records, {key: dict(eventCall={**proof, field: None})})
 +
 +    def test_coding_requires_a_matching_public_symbol_and_local_witness(self):
-+        from swift_audit import verify_coding
++        from swift_audit import verify_coding, match_swift
 +        key = 'Spatial:s:Examplefc'
-+        records = {key: dict(name='Value.init(from:)', id='s:Examplefc', coding='DecodeJson',
-+                             managed='SwiftBindings.Spatial.Value.DecodeJson',
-+                             imports={'call': {'entryPoint': '$sDecode'}})}
++        owner = 'SwiftBindings.Spatial.Value'
++        member, method = owner + '.DecodeJson', owner + '.decode'
++        row = dict(module='Spatial', name='Value.init(from:)', id='s:Examplefc', status='swift-wrapper',
++                   coding='DecodeJson', managed=member, imports={'call': dict(method='decode', entryPoint='$sDecode')})
++        metadata = dict(members=[member], imports={method: '$sDecode'}, callers=[dict(member=member, calls=[method])])
++        records = match_swift([row], metadata, {'$sDecode'})
++        with self.assertRaisesRegex(ValueError, 'coding requirement evidence'):
++            verify_coding(records, {})
 +        call = dict(entryPoint='$sDecode', body='$sDecodeBody', witness='$sDecodeWitness', requirement='$sExamplefC',
 +                    callee='$sExamplefC', signature='Value.init(from: Swift.Decoder)')
 +        verify_coding(records, {key: dict(codingCall=call)})

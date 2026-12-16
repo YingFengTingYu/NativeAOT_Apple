@@ -13,6 +13,9 @@ python3 ports/visionos/swift/coverage.py
 - Objective-C 报告位于 `artifacts/obj/apple/visionos-api/coverage.json`，区分最低部署版本可用和后续版本引入的方法和属性，两个范围的未生成项均保留在 `notGenerated`。手工实现不自动计入。
 - Swift 报告位于 `artifacts/obj/apple/visionos-swift/<rid>/coverage.json`。按 Swift 精确标识符去重，包含基础模块、跨模块扩展和覆盖模块中的方法、属性、构造器、枚举值、运算符和下标。暂不计入类型声明、别名、宏和编译器合成成员。已弃用和不可用项单独统计。新系统引入的 API 仍计入待办。
 - [平台配置](platform.json) 的 `types` 按类型选择范围。生成器自动检查其中所有可用的公开成员和重载，`modifiers` 会把满足结果类型约束的 SwiftUI View 和 Scene 方法分别投影到 AnyView 与 SceneConfiguration。新增普通方法不再需要登记成员名。协议的具体实现、特殊生命周期及跨模块适配仍需配置。若 Swift 静态属性和工厂同名，`preferMethodNames` 指定优先保留工厂名的类型，此时属性增加 Default 前缀。
+- `typeDiscovery` 控制依赖类型的发现范围。`referenced` 从已选类型与修饰器的非泛型签名中查找参数和返回类型，包含数组、可选值和必要的外层类型。只展开一层。`all` 对 Spatial 的全部公开具体值类型执行同样的生成和检查。两种模式都跳过未选的视图、开放泛型、不可用或弃用的类型，以及已有专门封装的类型。新增类型本身不增加已绑定成员数。
+- 标量别名必须由本目标的公开符号图确认，例如 `Audio.Decibel` 和 `Entity.ID`。别名和它所在的类型一起解析，防止把不同类型的同名嵌套声明混用。
+- 对符合 Swift 编解码协议签名的值类型，`EncodeJson()` 和 `DecodeJson(string)` 使用 Foundation 的 JSON 编解码器。覆盖报告中的 `codingCall` 沿编译器生成的协议实现追踪到实际调用目标，核对解码构造器及编码方法。此封装仅支持 JSON。
 - 对符号图未显式标记但 swiftc 在重载解析后诊断为弃用的候选，自动去掉它的 Swift 和 C# 入口，在 `notGenerated` 中以 `compiler-deprecated` 保留原始诊断。对已发布的入口，覆盖率基线仍会阻止丢失或改名。遇到不支持的依赖类型、泛型约束和回调形状时，优先补充通用的签名转换和对应测试。
 - 每个目标的 `swift-bound.json` 为自动生成的桥接方法、属性读取和写入分别记录 `imports.call`、`imports.get` 和 `imports.set`。每项包含托管 P/Invoke 方法名和该目标静态库中实际的 Swift 链接符号。手写适配器可能合并多个公开 API，单独记录为 `adapter`，不伪造自动生成的入口。
 - Swift 平台生成阶段会先对包装函数运行 `swiftc -typecheck`，补充符号图缺失的 visionOS 引入版本。生成的 Swift 函数带有 `@available`，C# 使用同一版本生成 SupportedOSPlatform 并在调用前检查运行时版本。属性的读写方法分别检查引入版本，版本过低时抛出 `PlatformNotSupportedException`。报告中的 `requires` 给出完整属性的要求，若某个访问器可提前使用，则在对应的 `imports` 项单独记录其要求。值为 `null` 时可从最低部署版本使用。
