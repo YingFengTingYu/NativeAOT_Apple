@@ -10,5 +10,6 @@ internal static class SwiftFoundation
     internal static NSURL AdoptUrl(nint retained) => new(retained);
     internal static NSBundle AdoptBundle(nint retained) => new(retained);
     internal static NSError AdoptError(nint retained) => new(retained);
+    internal static global::UIKit.UIColor AdoptColor(nint retained) => new(retained);
     internal static NSData AdoptData(nint retained) => new(retained);
 }

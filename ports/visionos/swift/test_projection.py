@@ -303,6 +303,53 @@ class ConstructorAuditTests(unittest.TestCase):
         self.assertEqual(discover_types(rows, dict(spec, typeDiscovery='all')), sorted(projected + ['Nested']))
         self.assertEqual(discover_types(rows, dict(types=['Root'])), ['Root'])
 
+    def test_concrete_aliases_terminate_only_at_selected_types(self):
+        from emit import concrete_aliases
+        a = item(['A', 'Color'], 'typealias', 'typealias Color = B.Tint')
+        b = item(['B', 'Tint'], 'typealias', 'typealias Tint = Material.Tint', minimum='2.0')
+        types = {'Material.Tint'}
+        self.assertEqual(concrete_aliases([a, b], types)['A.Color?'], 'Material.Tint?')
+        self.assertFalse(concrete_aliases([a, b], {'Tint'}))
+        for invalid in (dict(b, declaration='typealias Tint = A.Color'),
+                        dict(b, declaration='typealias Other = Material.Tint'),
+                        dict(b, declaration='typealias Tint = Material.Tint?'),
+                        dict(b, generic=True), dict(b, status='unavailable')):
+            self.assertFalse(concrete_aliases([a, invalid], types))
+        ambiguous = dict(b, declaration='typealias Tint = Other.Tint')
+        self.assertFalse(concrete_aliases([a, b, ambiguous], types | {'Other.Tint'}))
+
+    def test_nested_case_payload_and_platform_object_ownership(self):
+        emitter = Emitter('Bridge', set())
+        rows = [item(['Blend'], 'enum', 'enum Blend'), item(['Material'], 'struct', 'struct Material'),
+                item(['Material', 'Opacity'], 'struct', 'struct Opacity'),
+                item(['Blend', 'transparent(opacity:)'], 'enum.case', 'case transparent(opacity: Material.Opacity)'),
+                item(['Material', 'tint'], 'property', 'var tint: UIColor { get set }', 'UIColor')]
+        emitter.module('RealityKit', rows, ['Blend', 'Material', 'Material.Opacity'])
+        swift = '\n'.join(emitter.swift)
+        self.assertIn('Unmanaged<UIKit.UIColor>.fromOpaque(a0).takeUnretainedValue()', swift)
+        self.assertIn('as UIKit.UIColor).toOpaque()', swift)
+        managed = '\n'.join(emitter.managed)
+        self.assertIn('Transparent(MaterialOpacity arg0)', managed)
+        self.assertIn('SwiftFoundation.AdoptColor(data)', managed)
+        self.assertIn('SwiftFoundation.Borrow(value)', managed)
+        app = Emitter('App', set())
+        app.module('App', rows + [item(['UIColor'], 'struct', 'struct UIColor')])
+        self.assertIn('public UIColor Tint', '\n'.join(app.managed))
+        self.assertNotIn('AdoptColor', '\n'.join(app.managed))
+
+    def test_arrays_of_material_existentials_are_scoped_to_model_construction(self):
+        rows = [item(['ModelEntity'], 'class', 'class ModelEntity'), item(['Mesh'], 'struct', 'struct Mesh'),
+                item(['ModelEntity', 'init(mesh:materials:)'], 'init', 'init(mesh: Mesh, materials: [any Material])',
+                     args=['Mesh', '[any Material]'])]
+        for name in ['RealityKit', 'Example']:
+            emitter = Emitter('Bridge', set())
+            emitter.module(name, rows, ['ModelEntity', 'Mesh'])
+            swift = '\n'.join(emitter.swift)
+            managed = '\n'.join(emitter.managed)
+            self.assertEqual('vsbBorrow(a1, [any RealityKit.Material].self).value' in swift, name == 'RealityKit')
+            self.assertEqual('using var materials1 = ModelEntity.PackMaterials(arg1)' in managed, name == 'RealityKit')
+            self.assertEqual('IMaterial[] arg1' in managed, name == 'RealityKit')
+
     def test_primitive_aliases_are_exact_and_scoped_to_selected_owners(self):
         from emit import scalar_aliases
         alias = item(['Audio', 'Decibel'], 'typealias', 'typealias Decibel = Double')

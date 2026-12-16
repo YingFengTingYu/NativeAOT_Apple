@@ -262,6 +262,8 @@ SwiftUI 同步事件可以把一到三个具体 Swift 值传给 C# 委托。例�
 
 `OnScrollGeometryChange` 将 Swift 的泛型投影固定为完整的 `ScrollGeometry`，比较前后两次的几何数据。若只关心一个字段，在 C# 回调中比较该字段，例如 `if (before.ContentOffset.Y == after.ContentOffset.Y) return;`。这和 Swift 端仅在单一字段改变时跨语言调用的频率不同。示例见 [SwiftScenes](../SwiftScenes/Checks.cs.in)。
 
+RealityKit 中指向同一类型的材质别名共享 C# 包装类型。例如 `SimpleMaterial.Color` 和 `UnlitMaterial.Color` 都使用 `PhysicallyBasedMaterialBaseColor`。读取返回独立的 Swift 值，修改后要写回材质属性。其 `Tint` 使用 macios 的 `UIKit.UIColor`，同一个原生颜色可能返回已有的托管对象。模拟器上将 sRGB 颜色写入材质再读回时，RGB 分量会转换为线性 sRGB，透明度保持不变。创建模型时，`IMaterial[]` 可以传入简单材质、无光照材质和基于物理的材质。调用返回后可释放输入包装对象。
+
 Swift 同步方法和属性的固定元组可直接解构。桥接按声明顺序逐项传递，源表达式只求值一次。命名成员保留首字母大写的 C# 名称。例如读取 `HandTrackingProvider.LatestAnchors` 时，`LeftHand` 和 `RightHand` 分别可空，每个非空对象都要独立释放。标量元组额外支持整体可空，空值与全部为零的值可以区分。嵌套元组、含闭包的元组和异步元组仍列为缺口。参见[应用端例子](../SwiftBindings/Program.cs)。
 
 `IDataProvider<TSelf>` 继承 `IDataProvider`。在 `where T : IDataProvider<T>` 的约束下，可在创建实例前读取 `T.IsSupported` 和 `T.RequiredAuthorizations`。用实例的 `State` 获取当前状态。

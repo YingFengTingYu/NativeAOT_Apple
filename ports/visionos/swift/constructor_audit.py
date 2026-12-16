@@ -1,4 +1,4 @@
-"""Verify SwiftUI and Spatial overloads using Swift compiler output for the selected SDK."""
+"""Verify SwiftUI, Spatial and RealityKit overloads using Swift compiler output for the selected SDK."""
 import re
 import subprocess
 import tempfile
@@ -10,6 +10,7 @@ from event_audit import event_calls
 from coding_audit import coding_calls
 from scenes import scene_symbol
 import modifier_audit
+import reality_materials
 
 
 def check_calls(sil, linked, rows):
@@ -37,7 +38,9 @@ def check_calls(sil, linked, rows):
     verified = {}
     for row in rows:
         spatial = row['module'] == 'Spatial' and '.init(' in row['name'] and 'binaryFloat' in row
-        if row['module'] != 'SwiftUI' and not spatial:
+        material = (row['module'] == 'RealityKit' and row['status'] == 'swift-wrapper'
+                    and row['name'] in reality_materials.CONSTRUCTORS)
+        if row['module'] != 'SwiftUI' and not spatial and not material:
             continue
         if row['status'] not in ('swift-wrapper', 'adapter'):
             continue
@@ -76,7 +79,7 @@ def check_calls(sil, linked, rows):
             target, body = matches[0]
             verified[key] = dict(entryPoint=entry, body=body, swiftModifier=target)
             continue
-        if not spatial and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
+        if not (spatial or material) and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
                                        'TextField.init(', 'NavigationStack.init(', 'GeometryReader.init(', 'GeometryReader3D.init(')):
             continue
         if not row['id'].startswith('s:') or not row['id'].endswith('fc'):
@@ -96,9 +99,11 @@ def check_calls(sil, linked, rows):
             entry = row['imports']['call']['entryPoint']
         if entry not in linked or entry not in functions:
             raise ValueError('Missing compiled initializer wrapper for ' + key)
-        if len(matching_bodies(entry, constructor)) != 1:
+        targets = reality_materials.targets(row['name'], row['id']) if material else {constructor}
+        calls = [target for target in targets for _ in matching_bodies(entry, target)]
+        if len(calls) != 1:
             raise ValueError('Initializer overload mismatch for ' + key + ' in ' + entry)
-        verified[key] = dict(entryPoint=entry, constructor=constructor)
+        verified[key] = dict(entryPoint=entry, constructor=calls[0])
     verified.update(coding_calls(sil, functions, linked, rows))
     verified.update(event_calls(sil, functions, linked, rows))
     return verified
@@ -116,5 +121,5 @@ def audit_overloads(target, output, rows):
     modifiers = sum('swiftModifier' in row for row in result.values())
     coding = sum('requirement' in row for row in result.values())
     events = len(result) - constructors - dialogs - searches - modifiers - coding
-    print(f'{target.rid} checked {constructors} SwiftUI and Spatial constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements and {events} RealityKit event calls in compiler SIL')
+    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements and {events} RealityKit event calls in compiler SIL')
     return result
