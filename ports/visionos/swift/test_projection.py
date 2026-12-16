@@ -209,6 +209,23 @@ class NestedTypeTests(unittest.TestCase):
         self.assertIn('vsbRetain(Example.Mode.`mirror` as Example.Mode)', code)
         self.assertIn('vsbRetain(Example.Mode.`mirror`(in: a0) as Example.Mode)', code)
 
+    def test_namespace_specializations_preserve_id_and_scope_constraints(self):
+        from emit import lower_namespace
+        method = dict(item(['View', 'accessibilityLinkedGroup(id:in:)'], 'method',
+                           'nonisolated func accessibilityLinkedGroup<ID>(id: ID, in namespace: Namespace.ID) -> some View where ID : Hashable',
+                           'some View', ['ID', 'Namespace.ID']), generic=True)
+        self.assertEqual(['String', 'Namespace.ID'], lower_namespace(method)['parameters'])
+        self.assertFalse(lower_namespace(method)['generic'])
+        for invalid in (dict(method, result='Void'), dict(method, name='View.other(id:in:)'),
+                        dict(method, parameters=['ID', 'Namespace.ID?']),
+                        dict(method, declaration=method['declaration'] + ', ID : Codable')):
+            self.assertIs(lower_namespace(invalid), invalid)
+        drag = dict(item(['View', 'draggable(containerItemID:containerNamespace:)'], 'method',
+                         'nonisolated func draggable<ItemID>(containerItemID: ItemID, containerNamespace: Namespace.ID? = nil) -> some View where ItemID : Hashable, ItemID : Sendable',
+                         'some View', ['ItemID', 'Namespace.ID?']), generic=True)
+        self.assertEqual(['String', 'Namespace.ID?'], lower_namespace(drag)['parameters'])
+        self.assertTrue(lower_namespace(dict(drag, declaration=drag['declaration'].replace('Sendable', 'Transferable')))['generic'])
+
     def test_refined_alias_requires_public_unambiguous_selection(self):
         parent = item(['Angles'], 'struct', 'struct Angles')
         alias = item(['Angles', 'Order'], 'typealias', 'typealias Order = __Order')

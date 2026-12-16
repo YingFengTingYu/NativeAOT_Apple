@@ -15,6 +15,19 @@ private extension VSBPresentationFactory {
     return vsbRetain(AnyView(GeometryReader3D { proxy in factory.buildGeometry(proxy) }))
 }
 
+// Read the DynamicProperty inside body. IDs obtained outside the installed
+// view hierarchy would be different on successive accesses.
+private struct VSBNamespaceReader: SwiftUI.View {
+    @SwiftUI.Namespace var scope
+    let factory: VSBPresentationFactory
+    var body: some SwiftUI.View { factory.buildGeometry(scope) }
+}
+
+@MainActor public func vsbnamespacereader(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    let factory = vsbBorrow(raw, VSBPresentationFactory.self).value
+    return vsbRetain(AnyView(VSBNamespaceReader(factory: factory)))
+}
+
 private extension VSBViewAction {
     // The managed callback copies two CGFloat components synchronously.
     // Never expose a pointer into a retained Swift value as a SwiftHandle.

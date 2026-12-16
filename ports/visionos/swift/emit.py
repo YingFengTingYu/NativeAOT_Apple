@@ -276,6 +276,28 @@ ROTOR_TYPES = {
 }
 
 
+def lower_namespace(row):
+    """Use a string as the Hashable ID in SwiftUI namespace modifiers."""
+    if row['kind'] != 'method' or row['path'][0] != 'View' or row['result'] != 'some View':
+        return row
+    decl = row['declaration'].strip().removeprefix('@export(implementation) ')
+    params = row['parameters']
+    if not any(t in ('Namespace.ID', 'Namespace.ID?') for t in params):
+        return row
+    if (decl.endswith(' -> some View where ID : Hashable') and params.count('ID') == 1
+            and params.count('Namespace.ID') == 1 and '<ID>(' in decl
+            and row['name'] in ('View.accessibilityLabeledPair(role:id:in:)', 'View.accessibilityLinkedGroup(id:in:)',
+                                'View.accessibilityRotorEntry(id:in:)', 'View.matchedGeometryEffect(id:in:properties:anchor:isSource:)')):
+        return dict(row, generic=False, parameters=['String' if t == 'ID' else t for t in params])
+    if (row['name'] == 'View.matchedTransitionSource(id:in:)' and params == ['some Hashable', 'Namespace.ID']
+            and decl == 'nonisolated func matchedTransitionSource(id: some Hashable, in namespace: Namespace.ID) -> some View'):
+        return dict(row, generic=False, parameters=['String', 'Namespace.ID'])
+    if (row['name'] == 'View.draggable(containerItemID:containerNamespace:)' and params == ['ItemID', 'Namespace.ID?']
+            and decl == 'nonisolated func draggable<ItemID>(containerItemID: ItemID, containerNamespace: Namespace.ID? = nil) -> some View where ItemID : Hashable, ItemID : Sendable'):
+        return dict(row, generic=False, parameters=['String', 'Namespace.ID?'])
+    return row
+
+
 def lower_rotor(row):
     # Only specialize the public item model and range overloads. Keep each
     # original Swift label type to prevent accidentally using a localized key.
@@ -1098,6 +1120,7 @@ class Emitter:
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'AnyShapeStyle'):
                 if owner == 'AnyView':
                     row = lower_geometry_change(row)
+                    row = lower_namespace(row)
                     row = lower_rotor(row)
                 row = ui.lower(lower_styles(row), view_protocols)
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'Text'):

@@ -287,6 +287,21 @@ using var ranges = new AccessibilityTextRanges(sample, 0..1, 1..3, 3..^1);
 using var rotor = view.AccessibilityRotor("字符", ranges);
 ```
 
+在 SwiftUI 视图层级中用 `NamespaceReader.Create` 读取 `@Namespace`。构建回调接收的 `NamespaceID` 仅在回调中有效。每次返回新建的视图，桥接层会接管它的所有权。用同一个作用域内的字符串标识匹配几何、转场和无障碍元素。需要可选命名空间的拖放接口也支持传入 `null`。
+
+```csharp
+using SwiftBindings.SwiftUI;
+
+using var reader = NamespaceReader.Create(scope =>
+{
+    using var label = Text.CreateVerbatim("Station");
+    using var view = label.AsAnyView();
+    using var frame = MatchedGeometryProperties.Frame;
+    using var center = UnitPoint.Center;
+    return view.MatchedGeometryEffect("station", scope, frame, center, true);
+});
+```
+
 Spatial 的欧拉角通过公开别名 `EulerAngles.Order` 指定旋转顺序。只有清单中明确选择且对应关系唯一的公开别名才参与解析。C# 的 `EulerAnglesOrder.Xyz` 和 `Zxy` 读取 Swift 的同名常量，每次读取都独立持有值。下面用弧度构造旋转，再按相同顺序分解。
 
 ```csharp
