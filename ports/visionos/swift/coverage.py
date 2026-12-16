@@ -70,7 +70,8 @@ def audit(target, output, spec):
         print(f'{target.rid} {name}: {bound}/{total} Swift members, {available["introduced-later"]} newer unbound')
     regressions(managed, found)
     for key, call in overloads.items():
-        declarations[key]['constructorCall' if 'constructor' in call else 'dialogCall'] = call
+        field = 'eventCall' if key.startswith('RealityKit:') else ('constructorCall' if 'constructor' in call else 'dialogCall')
+        declarations[key][field] = call
     document = dict(target=target.triple, sdk=target.sdk_version, minimum=target.minimum,
                     frameworks=summary, bound=found, boundDeclarations=declarations, requires=requires, notGenerated=missing)
     (output / 'coverage.json').write_text(json.dumps(document, indent=2, sort_keys=True) + '\n')

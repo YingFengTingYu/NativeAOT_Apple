@@ -39,7 +39,7 @@ def inventory(selected):
         target = dict(status=state, detail=why)
         if state == 'pending' or 'declaration' in source:
             target.update(declaration=source['declaration'].strip(), introduced=source.get('introduced'))
-            for proof in ('constructorCall', 'dialogCall'):
+            for proof in ('constructorCall', 'dialogCall', 'eventCall'):
                 if proof in source:
                     target[proof] = source[proof]
             if 'generic' in source:

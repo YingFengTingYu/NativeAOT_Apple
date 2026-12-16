@@ -37,3 +37,31 @@ class RealityEventTests(unittest.TestCase):
         imports = [row['imports']['call']['method'] for row in emitter.report]
         self.assertEqual(len(imports), len(set(imports)))
         self.assertEqual(len(imports), 9)
+
+
+class EventAuditTests(unittest.TestCase):
+    def test_module_relocation_preserves_the_full_signature(self):
+        from event_audit import signature
+        scene = 'RealityFoundation.Scene.publisher(for: RealityFoundation.Event.Type)'
+        relocated = '(extension in RealityFoundation):RealityKit.Scene.publisher(for: RealityKit.Event.Type)'
+        self.assertEqual(signature(scene), signature(relocated))
+        self.assertNotEqual(signature(scene), signature(relocated.replace('for:', 'to:')))
+        self.assertNotEqual(signature(scene), signature(relocated.replace('RealityKit.', 'OtherKit.')))
+
+    def test_matching_overload_in_an_unrelated_helper_is_rejected(self):
+        from event_audit import event_calls
+        from unittest.mock import patch
+        entry = '$sWrapper'
+        row = dict(module='RealityKit', name='Scene.publisher(for:on:)', status='swift-wrapper',
+                   id='s:Expected', imports={'call': {'entryPoint': entry}})
+        functions = {entry: ' %0 = function_ref @$sWrapperHelper : ',
+                     '$sWrapperHelper': ' %1 = function_ref @$s10RealityKitTarget : ',
+                     '$sUnrelated': ' %1 = function_ref @$s10RealityKitOther : '}
+        with patch('event_audit.demangle', return_value={'$sExpected': 'publisher(for:on:)',
+                                                        '$s10RealityKitTarget': 'publisher(for:on:)',
+                                                        '$s10RealityKitOther': 'publisher(for:on:componentType:)'}):
+            calls = event_calls('', functions, {entry}, [row])
+            self.assertEqual(calls['RealityKit:s:Expected']['callee'], '$s10RealityKitTarget')
+            functions['$sUnrelated'], functions['$sWrapperHelper'] = functions['$sWrapperHelper'], functions['$sUnrelated']
+            with self.assertRaisesRegex(ValueError, 'overload mismatch'):
+                event_calls('', functions, {entry}, [row])
