@@ -4513,10 +4513,10 @@ index 0000000000000000000000000000000000000000..681b09d43677ae71aaf1bd3b19ad8fef
 +}
 diff --git a/visionos/Runtime.cs b/visionos/Runtime.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..851c121ccdea4e1bde81b51cd0b7bd1b4624cec8
+index 0000000000000000000000000000000000000000..b4def17d1b10c3a92c4b80f3c63ab0600163287a
 --- /dev/null
 +++ b/visionos/Runtime.cs
-@@ -0,0 +1,434 @@
+@@ -0,0 +1,439 @@
 +// Minimal visionOS integration for macios-generated direct wrappers and UIControl's event proxy.
 +#nullable enable
 +using System.Collections.Generic;
@@ -4541,6 +4541,7 @@ index 0000000000000000000000000000000000000000..851c121ccdea4e1bde81b51cd0b7bd1b
 +
 +    partial class Constants {
 +        internal const string SecurityLibrary = "__Internal";
++        internal const string CoreVideoLibrary = "__Internal";
 +        internal const string CoreGraphicsLibrary = "__Internal";
 +        internal const string CoreFoundationLibrary = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 +    }
@@ -4642,7 +4643,7 @@ index 0000000000000000000000000000000000000000..851c121ccdea4e1bde81b51cd0b7bd1b
 +            throw new InvalidCastException ("No compatible native class for " + requested);
 +        }
 +
-+        static bool Conforms (nint value, string name) {
++        internal static bool Conforms (nint value, string name) {
 +            var protocol = objc_getProtocol (name);
 +            if (protocol == 0) return false;
 +            for (nint cls = Class.object_getClass (value); cls != 0; cls = Class.class_getSuperclass (cls))
@@ -4682,6 +4683,10 @@ index 0000000000000000000000000000000000000000..851c121ccdea4e1bde81b51cd0b7bd1b
 +            if (typeof (T) == typeof (Security.SecTrust)) {
 +                CheckCoreFoundationType<T> (ptr, owns, (nuint) Security.SecTrust.GetTypeID ());
 +                return (T) (INativeObject) new Security.SecTrust (ptr, owns);
++            }
++            if (typeof (T) == typeof (CoreVideo.CVPixelBuffer)) {
++                CheckCoreFoundationType<T> (ptr, owns, (nuint) CoreVideo.CVPixelBuffer.GetTypeID ());
++                return (T) (INativeObject) new CoreVideo.CVPixelBuffer (ptr, owns);
 +            }
 +            if (typeof (T) == typeof (CoreGraphics.CGImage)) {
 +                CheckCoreFoundationType<T> (ptr, owns, CGImageGetTypeID ());
@@ -6131,10 +6136,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c354a67259c33ebb78bb474fcaed2fe0e8648da7
+index 0000000000000000000000000000000000000000..064df485ef90e7e863eea0cc793545200779c9ee
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1036 @@
+@@ -0,0 +1,1082 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -6616,6 +6621,11 @@ index 0000000000000000000000000000000000000000..c354a67259c33ebb78bb474fcaed2fe0
 +            api.WriteLine (projection.NormalizeWhitespace ().ToFullString ());
 +            continue;
 +        }
++        if (framework == "GameController" && decl.BaseList?.Types.Any (b => b.Type.ToString () == "GCDevice") == true) {
++            projection = projection.WithBaseList (BaseList (SingletonSeparatedList<BaseTypeSyntax> (SimpleBaseType (IdentifierName ("GCDevice")))));
++            if (!Attributes (projection).Any (a => a.Name.ToString () == "DisableDefaultCtor"))
++                projection = projection.AddAttributeLists (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("DisableDefaultCtor")))));
++        }
 +        var baseAttribute = Attributes (projection).Single (a => a.Name.ToString () == "BaseType");
 +        var argsList = baseAttribute.ArgumentList!;
 +        var directArgs = argsList.Arguments.Where (a => a.NameEquals?.Name.ToString () is not ("Delegates" or "Events"));
@@ -6667,7 +6677,7 @@ index 0000000000000000000000000000000000000000..c354a67259c33ebb78bb474fcaed2fe0
 +            .WithMembers (SeparatedList (members));
 +        if (versions.TryGetValue ($"{module}.{type}", out var enumMinimum))
 +            projected = projected.AddAttributeLists (SupportedSince (enumMinimum));
-+        if (module == "Metal" && projected.Members.Count != cases.Count)
++        if (module is "Metal" or "ImageIO" && projected.Members.Count != cases.Count)
 +            throw new InvalidOperationException ($"Missing managed {type} names: " +
 +                string.Join (", ", cases.Keys.Except (projected.Members.Select (m => m.Identifier.Text))));
 +        if (!projected.Members.Any ())
@@ -6850,6 +6860,47 @@ index 0000000000000000000000000000000000000000..c354a67259c33ebb78bb474fcaed2fe0
 +foreach (var method in layerContents)
 +    support.WriteLine (ActiveSyntax (method).NormalizeWhitespace ().ToFullString ());
 +support.WriteLine ("} }");
++
++// Preserve Core Video's native ownership chain. Select the upstream
++// constructor, dimensions and CPU mapping operations without copying pixels.
++support.WriteLine ("namespace CoreVideo { using CoreFoundation;");
++var cvEnums = Read ("CoreVideo/CVEnums").DescendantNodes ().OfType<EnumDeclarationSyntax> ();
++foreach (var type in cvEnums.Where (v => v.Identifier.Text is "CVPixelBufferLock" or "CVReturn")) {
++    var values = type.Members.Select (v => v.WithAttributeLists (default).WithoutTrivia ());
++    support.WriteLine (ActiveSyntax (type.WithAttributeLists (SelectAttributes (type, "Flags"))
++        .WithMembers (SeparatedList (values))).NormalizeWhitespace ().ToFullString ());
++}
++var format = Read ("CoreVideo/CVPixelFormatType").DescendantNodes ().OfType<EnumDeclarationSyntax> ()
++    .Single (t => t.Identifier.Text == "CVPixelFormatType");
++var formats = format.Members.Where (m => m.Identifier.Text is "CV32BGRA" or "CV32ARGB"
++    or "CV420YpCbCr8BiPlanarVideoRange" or "CV420YpCbCr8BiPlanarFullRange");
++support.WriteLine (ActiveSyntax (format.WithAttributeLists (default).WithMembers (SeparatedList (
++    formats.Select (m => m.WithAttributeLists (default).WithoutTrivia ())))).NormalizeWhitespace ().ToFullString ());
++foreach (var name in new [] { "CVBuffer", "CVImageBuffer", "CVPixelBuffer" }) {
++    var type = Read ("CoreVideo/" + name).DescendantNodes ().OfType<ClassDeclarationSyntax> ()
++        .Single (c => c.Identifier.Text == name);
++    var members = type.Members.Where (m => m switch {
++        ConstructorDeclarationSyntax ctor => ctor.ParameterList.Parameters.FirstOrDefault ()?.Type?.ToString () == "NativeHandle"
++            || name == "CVPixelBuffer" && (ctor.ParameterList.Parameters.Count == 3 ||
++                ctor.ParameterList.Parameters.LastOrDefault ()?.Type?.ToString () == "NSDictionary?"),
++        MethodDeclarationSyntax method => method.Identifier.Text switch {
++            "Create" => method.ParameterList.Parameters.Last ().Type!.ToString () == "NSDictionary?",
++            "Retain" or "Release" or "CVBufferRetain" or "CVBufferRelease" or "GetTypeID" or "CVPixelBufferCreate"
++            or "CVPixelBufferGetWidth" or "CVPixelBufferGetHeight" or "CVPixelBufferGetBaseAddress"
++            or "CVPixelBufferGetBytesPerRow" or "CVPixelBufferGetDataSize" or "CVPixelBufferGetPixelFormatType"
++            or "CVPixelBufferGetPlaneCount" or "CVPixelBufferIsPlanar" or "CVPixelBufferGetWidthOfPlane"
++            or "CVPixelBufferGetHeightOfPlane" or "CVPixelBufferGetBytesPerRowOfPlane" or "CVPixelBufferGetBaseAddressOfPlane"
++            or "GetBaseAddress" or "GetBytesPerRowOfPlane" or "GetWidthOfPlane" or "GetHeightOfPlane"
++            or "CVPixelBufferLockBaseAddress" or "CVPixelBufferUnlockBaseAddress" or "Lock" or "Unlock" => true,
++            _ => false,
++        },
++        PropertyDeclarationSyntax prop => name == "CVPixelBuffer" && prop.Identifier.Text is
++            "BaseAddress" or "BytesPerRow" or "DataSize" or "Height" or "Width" or "PlaneCount" or "IsPlanar" or "PixelFormatType",
++        _ => false,
++    }).Select (m => ActiveSyntax (m.WithAttributeLists (SelectAttributes (m, "DllImport"))));
++    support.WriteLine (ActiveSyntax (type.WithAttributeLists (default).WithMembers (List (members))).NormalizeWhitespace ().ToFullString ());
++}
++support.WriteLine ("}");
 +
 +// CGImage is a Core Foundation object. Preserve the native retain and
 +// release overrides instead of entering it in the Objective-C peer table.
@@ -7173,10 +7224,10 @@ index 0000000000000000000000000000000000000000..c354a67259c33ebb78bb474fcaed2fe0
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d79ea0e9612b28306bf0a8816287d6af533c5de3
+index 0000000000000000000000000000000000000000..16fdf576ff0f14336ceaa10c665a94422b178a8a
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,127 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
@@ -7187,6 +7238,14 @@ index 0000000000000000000000000000000000000000..d79ea0e9612b28306bf0a8816287d6af
 +namespace Foundation {
 +    internal static class SwiftFoundation {
 +        internal static ObjCHandle Borrow (NSObject? value) => value is null ? ObjCHandle.Nil : new ObjCHandle (value);
++        internal static ObjCHandle BorrowImage (global::CoreGraphics.CGImage value) => new (value);
++        internal static ObjCHandle BorrowPixels (global::CoreVideo.CVPixelBuffer value) => new (value);
++        internal static ObjCHandle BorrowDevice (global::GameController.IGCDevice value) {
++            var result = new ObjCHandle (value);
++            if (!Runtime.Conforms (result.DangerousGetHandle (), "GCDevice"))
++                throw new ArgumentException ("Expected a native GCDevice.", nameof (value));
++            return result;
++        }
 +        internal static NSLocale AdoptLocale (nint retained) => Runtime.GetNSObject<NSLocale> (retained, owns: true)!;
 +        internal static NSCalendar AdoptCalendar (nint retained) => Runtime.GetNSObject<NSCalendar> (retained, owns: true)!;
 +        internal static NSTimeZone AdoptTimeZone (nint retained) => Runtime.GetNSObject<NSTimeZone> (retained, owns: true)!;
@@ -7217,11 +7276,11 @@ index 0000000000000000000000000000000000000000..d79ea0e9612b28306bf0a8816287d6af
 +    // SafeHandle and its owner. Swift retains values captured by a scene.
 +    internal sealed class ObjCHandle : SafeHandle {
 +        internal static readonly ObjCHandle Nil = new ();
-+        readonly NSObject? owner;
++        readonly INativeObject? owner;
 +
 +        ObjCHandle () : base (0, ownsHandle: false) { }
 +
-+        internal ObjCHandle (NSObject value) : base (0, ownsHandle: false) {
++        internal ObjCHandle (INativeObject value) : base (0, ownsHandle: false) {
 +            owner = value;
 +            SetHandle (value.GetNonNullHandle (nameof (value)));
 +        }
@@ -7577,10 +7636,10 @@ index 0000000000000000000000000000000000000000..d66e00155a97a067ba1dd215207c14ae
 +}
 diff --git a/visionos/WindowProbe/ARKitValues.cs b/visionos/WindowProbe/ARKitValues.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7127d543317b98ca34fe9e9b4d8ffda81305e794
+index 0000000000000000000000000000000000000000..819af3e8b82c105f02ae0febe8fc154bcc23b816
 --- /dev/null
 +++ b/visionos/WindowProbe/ARKitValues.cs
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,219 @@
 +using SwiftBindings;
 +using SwiftBindings.ARKit;
 +
@@ -7731,6 +7790,7 @@ index 0000000000000000000000000000000000000000..7127d543317b98ca34fe9e9b4d8ffda8
 +
 +    public static void Check () {
 +        PixelProbe.Check ();
++        TrackingInputs.Check ();
 +        CheckHands ();
 +        using var horizontal = PlaneAnchorAlignment.Horizontal;
 +        using var vertical = PlaneAnchorAlignment.Vertical;
@@ -12730,6 +12790,135 @@ index 0000000000000000000000000000000000000000..f93977977d7a84db7db6a3fc914a9b0a
 +++ b/visionos/WindowProbe/SceneTitles.strings
 @@ -0,0 +1 @@
 +"WindowTitle" = "Localized title 2026";
+diff --git a/visionos/WindowProbe/TrackingInputs.cs b/visionos/WindowProbe/TrackingInputs.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..28944f8f125c0db4d7b7fd632f8edbfdca1038e8
+--- /dev/null
++++ b/visionos/WindowProbe/TrackingInputs.cs
+@@ -0,0 +1,123 @@
++using CoreGraphics;
++using CoreVideo;
++using GameController;
++using ImageIO;
++using ObjCRuntime;
++using SwiftBindings.ARKit;
++using System.Runtime.InteropServices;
++
++static class TrackingInputs {
++    static CVPixelBuffer CreatePixels () {
++        var buffer = new CVPixelBuffer (64, 48, CVPixelFormatType.CV32BGRA);
++        try {
++            if (buffer.Lock (CVPixelBufferLock.None) != CVReturn.Success)
++                throw new Exception ("Cannot lock the CPU pixel buffer");
++            try {
++                if (buffer.Width != 64 || buffer.Height != 48 || buffer.BytesPerRow < 256 ||
++                    buffer.PixelFormatType != CVPixelFormatType.CV32BGRA || buffer.BaseAddress == 0 ||
++                    buffer.IsPlanar || buffer.PlaneCount != 0)
++                    throw new Exception ("Unexpected pixel buffer layout");
++                for (int y = 0; y < 48; y++)
++                    for (int x = 0; x < 64; x++)
++                        Marshal.WriteInt32 (buffer.BaseAddress + y * buffer.BytesPerRow, x * 4,
++                            unchecked((int)0xff000000) | (y * 5 << 16) | (x * 4 << 8) | (x ^ y));
++            } finally {
++                if (buffer.Unlock (CVPixelBufferLock.None) != CVReturn.Success)
++                    throw new Exception ("Cannot unlock the CPU pixel buffer");
++            }
++            return buffer;
++        } catch {
++            buffer.Dispose ();
++            throw;
++        }
++    }
++
++    static void CheckImage (ReferenceImage image, string name) {
++        image.Name = name;
++        var size = image.PhysicalSize;
++        if (image.Name != name || Math.Abs ((double) size.Width - 0.32) > 1e-5 ||
++            Math.Abs ((double) size.Height - 0.24) > 1e-5)
++            throw new Exception ($"Lost {name} reference image: {size}");
++    }
++
++    static void CheckImages () {
++        var size = new CGSize (0.32, 0.24);
++        using var pixels = CreatePixels ();
++        try {
++            using var invalid = ReferenceImage.Create (pixels, size, (CGImagePropertyOrientation) 9);
++            throw new Exception ("Accepted invalid orientation");
++        } catch (ArgumentOutOfRangeException) { }
++        using var first = ReferenceImage.Create (pixels, size);
++        pixels.Dispose ();
++        CheckImage (first, "CVPixelBuffer");
++        try {
++            using var released = ReferenceImage.Create (pixels, size);
++            throw new Exception ("Accepted disposed pixel buffer");
++        } catch (ObjectDisposedException) { }
++        using var space = CGColorSpace.CreateDeviceRGB ();
++        using var bitmap = new CGBitmapContext (0, 64, 48, 8, 64 * 4, space, CGImageAlphaInfo.PremultipliedLast);
++        using var cg = bitmap.ToImage () ?? throw new Exception ("Missing CGImage");
++        using var second = ReferenceImage.Create (cg, size, CGImagePropertyOrientation.DownMirrored);
++        cg.Dispose ();
++        CheckImage (second, "CGImage");
++        try {
++            using var released = ReferenceImage.Create (cg, size);
++            throw new Exception ("Accepted disposed image");
++        } catch (ObjectDisposedException) { }
++        Console.WriteLine ("macios ARKit reference image constructors and release PASS");
++    }
++
++    [System.Runtime.Versioning.SupportedOSPlatform ("visionos26.0")]
++    static async Task CheckAccessory () {
++        using var controller = GCController.GetExtendedGamepadController ();
++        try {
++            using var invalid = AccessorySource.Device (null!);
++            throw new Exception ("Accepted null controller");
++        } catch (ArgumentNullException) { }
++        using var source = AccessorySource.Device (controller);
++        var pending = Accessory.CreateDeviceAsync (controller);
++        controller.Dispose ();
++        if (string.IsNullOrEmpty (source.Description))
++            throw new Exception ("Lost accessory source after releasing controller");
++        try {
++            using var released = AccessorySource.Device (controller);
++            throw new Exception ("Accepted disposed controller");
++        } catch (ObjectDisposedException) { }
++        try {
++            using var result = await pending.WaitAsync (TimeSpan.FromSeconds (5));
++            Console.WriteLine ($"macios ARKit accessory source and async completion PASS name={result.Name}");
++        } catch (InvalidOperationException ex) when (!AccessoryTrackingProvider.IsSupported &&
++            ex.Message.StartsWith ("AccessoryTracking.Error(", StringComparison.Ordinal)) {
++            Console.WriteLine ("macios ARKit accessory source and async completion PASS tracking unsupported");
++        }
++    }
++
++    public static void Check () {
++        CheckImages ();
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26))
++            _ = CheckAccessory ();
++        using var pixels = CreatePixels ();
++        using var retained = Runtime.GetINativeObject<CVPixelBuffer> (pixels.Handle, false)
++            ?? throw new Exception ("Missing Core Video reference");
++        pixels.Dispose ();
++        if (retained.Width != 64 || retained.Lock (CVPixelBufferLock.ReadOnly) != CVReturn.Success)
++            throw new Exception ("Lost Core Video buffer after releasing its original wrapper");
++        try {
++            if (Marshal.ReadByte (retained.BaseAddress + 3 * retained.BytesPerRow, 4 * 7) != (3 ^ 7))
++                throw new Exception ("Pixel data did not survive a lock cycle");
++        } finally {
++            retained.Unlock (CVPixelBufferLock.ReadOnly);
++        }
++        try {
++            using var wrong = Runtime.GetINativeObject<CGImage> (retained.Handle, false);
++            throw new Exception ("Accepted a CVPixelBuffer as a CGImage");
++        } catch (InvalidCastException) { }
++        if ((int)CGImagePropertyOrientation.Left != 8 || (int)CGImagePropertyOrientation.Up != 1)
++            throw new Exception ("Image orientation constants disagree");
++        using var controller = GCController.GetExtendedGamepadController ();
++        IGCDevice device = controller;
++        if (string.IsNullOrEmpty (device.ProductCategory))
++            throw new Exception ("Missing controller category");
++        Console.WriteLine ($"macios Core Video and controller inputs PASS category={device.ProductCategory} connected={GCController.Controllers.Length}");
++    }
++}
 diff --git a/visionos/WindowProbe/ViewActions.cs b/visionos/WindowProbe/ViewActions.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..e71842fa46bdea1e910f4379c1699c47eb5ba3c8
@@ -13124,7 +13313,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..cd74ae3bac2ba8a39ecdc68ccdafbb5700a4d9af
+index 0000000000000000000000000000000000000000..bfe8ac932b69ed1112a19752d8c05cb7a847ea00
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -13449,7 +13638,7 @@ index 0000000000000000000000000000000000000000..cd74ae3bac2ba8a39ecdc68ccdafbb57
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -13698,7 +13887,7 @@ index 0000000000000000000000000000000000000000..cd74ae3bac2ba8a39ecdc68ccdafbb57
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..6ae1e3fc5c7794c44e53f65c233d64ca0e86e57a
+index 0000000000000000000000000000000000000000..f2ac46e6139b2715c4d9f1e2843495571d939765
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,362 @@
@@ -13832,7 +14021,7 @@ index 0000000000000000000000000000000000000000..6ae1e3fc5c7794c44e53f65c233d64ca
 +            code = path / 'Program.cs'
 +            original = code.read_text()
 +            if simulator and name == 'HelloVision':
-+                probes = [HERE / 'WindowProbe/ControlLifetime.cs', HERE / 'WindowProbe/ARKitValues.cs', HERE / 'WindowProbe/PixelProbe.cs',
++                probes = [HERE / 'WindowProbe/ControlLifetime.cs', HERE / 'WindowProbe/ARKitValues.cs', HERE / 'WindowProbe/PixelProbe.cs', HERE / 'WindowProbe/TrackingInputs.cs',
 +                          HERE / 'WindowProbe/Coding.cs', HERE / 'WindowProbe/DiscoveredTypes.cs',
 +                          HERE / 'RegistrarProbe/LayerCopy.cs']
 +                instrumented = original.replace('    int count = 0;', '    ControlLifetime.Check (button);\n    int count = 0;')
@@ -14028,7 +14217,7 @@ index 0000000000000000000000000000000000000000..6ae1e3fc5c7794c44e53f65c233d64ca
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
 +                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
-+                           'presentation layer copy and release', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays',
++                           'presentation layer copy and release', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays',
 +                           'ARKit provider streams and release', 'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
 +            if simulator:
@@ -14670,10 +14859,10 @@ index 0000000000000000000000000000000000000000..1f1a3fd545738be0788ef6c6995b41a9
 +    audit_compositor(parser.parse_args().record)
 diff --git a/visionos/enums.json b/visionos/enums.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..55c236e5d253ddc7eb3d699522e5d398bb6b1628
+index 0000000000000000000000000000000000000000..e10fbdbc1b213c874d1b4790c26bdd491965ca62
 --- /dev/null
 +++ b/visionos/enums.json
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,189 @@
 +{
 +  "UIKit": {
 +    "sources": [
@@ -14827,6 +15016,11 @@ index 0000000000000000000000000000000000000000..55c236e5d253ddc7eb3d699522e5d398
 +      "WKDataDetectorTypes": "WKDataDetectorType",
 +      "WKAudiovisualMediaTypes": "WKAudiovisualMediaType"
 +    }
++  },
++  "ImageIO": {
++    "sources": ["ImageIO/Enums"],
++    "types": { "CGImagePropertyOrientation": "CGImagePropertyOrientation" },
++    "prefixes": { "CGImagePropertyOrientation": "kCGImagePropertyOrientation" }
 +  },
 +  "Metal": {
 +    "sources": [
@@ -22387,10 +22581,10 @@ index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145
 +    return '\n'.join(lines)
 diff --git a/visionos/generate.py b/visionos/generate.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ed0b229f5507e3b5ae046904184bd4d3698928c7
+index 0000000000000000000000000000000000000000..32fb77e2e79c910b5f4b6e06327c4234f0a1cc65
 --- /dev/null
 +++ b/visionos/generate.py
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,88 @@
 +"""Extract verified macios definitions, then run the visionOS profile of bgen."""
 +import json
 +import re
@@ -22423,11 +22617,13 @@ index 0000000000000000000000000000000000000000..ed0b229f5507e3b5ae046904184bd4d3
 +    # only in the compiler's reference metadata. The actual DLL compiles without it.
 +    cache = (SRC / 'bgen/Caches/TypeCache.cs').read_text()
 +    names = set(re.findall(r'\bLookup \(platformAssembly, "(\w+)", "(\w+)"', cache))
-+    names.update(re.findall(r'ConditionalLookup \(platformAssembly, "(UIKit)", "(\w+)"', cache))
++    enabled = set(ENV['XROS_BINDING_NAMESPACES'].split(';'))
++    names.update((ns, name) for ns, name in re.findall(
++        r'ConditionalLookup \(platformAssembly, "(\w+)", "(\w+)"', cache) if ns in enabled)
 +    metadata = OBJ / 'Catalog.cs'
 +    metadata.write_text('\n'.join('namespace ' + ns + ' { public class ' + name + ' { } }'
 +                        for ns, name in sorted(names)
-+                        if name not in {'INativeObject', 'NSObject', 'NSString', 'Selector', 'Class', 'Constants', 'NSRange', 'CGVector', 'CGImage', 'CGColor', 'CGColorSpace', 'CGPath', 'CGContext', 'SecTrust', 'CGAffineTransform', 'UIEdgeInsets', 'NSDirectionalEdgeInsets', 'CGRect', 'CGPoint', 'CGSize'}))
++                        if name not in {'INativeObject', 'NSObject', 'NSString', 'Selector', 'Class', 'Constants', 'NSRange', 'CGVector', 'CGImage', 'CGColor', 'CGColorSpace', 'CGPath', 'CGContext', 'SecTrust', 'CGAffineTransform', 'CATransform3D', 'UIEdgeInsets', 'NSDirectionalEdgeInsets', 'CGRect', 'CGPoint', 'CGSize'}))
 +    base = OBJ / 'core-visionos.dll'
 +    compile_cs(base, [HERE / 'Global.cs', HERE / 'Metadata.cs', SRC / 'Foundation/NSRange.cs', OBJ / 'OSVersion.cs', OBJ / 'Transform.cs', OBJ / 'Affine.cs', OBJ / 'Insets.cs', metadata, *BASICS,
 +                      *(SRC / (name + '.cs') for name in (
@@ -22745,10 +22941,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..4745c021b9c5e205ef825b45ad527489edade849
+index 0000000000000000000000000000000000000000..5251bf36ffe88c3e7052bc057efae8bfad7c2551
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4692 @@
+@@ -0,0 +1,4688 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -22812,6 +23008,8 @@ index 0000000000000000000000000000000000000000..4745c021b9c5e205ef825b45ad527489
 +        "ARKit:s:5ARKit9AccessoryV2id10Foundation4UUIDVvp",
 +        "ARKit:s:5ARKit9AccessoryV4nameSSvp",
 +        "ARKit:s:5ARKit9AccessoryV6SourceO11descriptionSSvp",
++        "ARKit:s:5ARKit9AccessoryV6SourceO6deviceyAESo8GCDevice_pcAEmF",
++        "ARKit:s:5ARKit9AccessoryV6deviceACSo8GCDevice_p_tYaKcfc",
 +        "ARKit:s:5ARKit9AccessoryV6sourceAC6SourceOvp",
 +        "ARKit:s:5ARKit9AccessoryV8usdzFile10Foundation3URLVSgvp",
 +        "ARKit:s:5ARKit9AccessoryV9ChiralityO11descriptionSSvp",
@@ -22822,10 +23020,6 @@ index 0000000000000000000000000000000000000000..4745c021b9c5e205ef825b45ad527489
 +        "ARKit:s:5ARKit9AccessoryV9ChiralityO5rightyA2EmF",
 +        "ARKit:s:5ARKit9AccessoryV9ChiralityO9hashValueSivp",
 +        "ARKit:s:5ARKit9AccessoryV9locationsSayAC12LocationNameVGvp"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit9AccessoryV6SourceO6deviceyAESo8GCDevice_pcAEmF",
-+        "ARKit:s:5ARKit9AccessoryV6deviceACSo8GCDevice_p_tYaKcfc"
 +      ]
 +    }
 +  },
@@ -23438,13 +23632,11 @@ index 0000000000000000000000000000000000000000..4745c021b9c5e205ef825b45ad527489
 +      "bound": [
 +        "ARKit:s:5ARKit14ReferenceImageV04loadB6Images12inGroupNamed6bundleSayACGSS_So8NSBundleCSgtFZ",
 +        "ARKit:s:5ARKit14ReferenceImageV11descriptionSSvp",
++        "ARKit:s:5ARKit14ReferenceImageV11pixelBuffer12physicalSize11orientationACSo11CVBufferRefa_So6CGSizeVSo26CGImagePropertyOrientationVtcfc",
 +        "ARKit:s:5ARKit14ReferenceImageV12physicalSizeSo6CGSizeVvp",
 +        "ARKit:s:5ARKit14ReferenceImageV17resourceGroupNameSSSgvp",
 +        "ARKit:s:5ARKit14ReferenceImageV2eeoiySbAC_ACtFZ",
-+        "ARKit:s:5ARKit14ReferenceImageV4nameSSSgvp"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit14ReferenceImageV11pixelBuffer12physicalSize11orientationACSo11CVBufferRefa_So6CGSizeVSo26CGImagePropertyOrientationVtcfc",
++        "ARKit:s:5ARKit14ReferenceImageV4nameSSSgvp",
 +        "ARKit:s:5ARKit14ReferenceImageV7cgimage12physicalSize11orientationACSo10CGImageRefa_So6CGSizeVSo0H19PropertyOrientationVtcfc"
 +      ]
 +    }
@@ -27443,7 +27635,7 @@ index 0000000000000000000000000000000000000000..4745c021b9c5e205ef825b45ad527489
 +}
 diff --git a/visionos/host.py b/visionos/host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ee7406a418b9cd0f6734114b7f0e627465646896
+index 0000000000000000000000000000000000000000..41ec9296367fe681f08c0c2d97a7f4bc340de570
 --- /dev/null
 +++ b/visionos/host.py
 @@ -0,0 +1,284 @@
@@ -27615,7 +27807,7 @@ index 0000000000000000000000000000000000000000..ee7406a418b9cd0f6734114b7f0e6274
 +                        introduced=source.get('introduced'), declaration=source['declaration'].strip(),
 +                        generic=source['generic'])
 +            for proof in ('constructorCall', 'dialogCall', 'searchCall', 'eventCall', 'codingCall',
-+                          'modifierCall', 'providerStreamCall', 'pixelBufferCall', 'componentCalls', 'meshCalls', 'metalCalls'):
++                          'modifierCall', 'providerStreamCall', 'pixelBufferCall', 'trackingCall', 'componentCalls', 'meshCalls', 'metalCalls'):
 +                if proof in source:
 +                    info[proof] = source[proof]
 +            add(module, ident, row['name'], rid, info)
@@ -27733,20 +27925,20 @@ index 0000000000000000000000000000000000000000..ee7406a418b9cd0f6734114b7f0e6274
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..1695be0cf1e220b8b607fdd47107661ea5bab5e6
+index 0000000000000000000000000000000000000000..f74df4fc2b87c870a343f893cd499251ab801a08
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 47
++  "packRevision": 48
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e699ee2e61a030063e09887a9b493e01bea755ec
+index 0000000000000000000000000000000000000000..66a4066c8fe6b32ce131250ff8c9b163e719d2d7
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,2265 @@
+@@ -0,0 +1,2282 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -30010,7 +30202,24 @@ index 0000000000000000000000000000000000000000..e699ee2e61a030063e09887a9b493e01
 +      "inputLatency"
 +    ]
 +  },
-+  "Metal": {}
++  "Metal": {},
++  "CoreVideo": {},
++  "ImageIO": {},
++  "GameController": {
++    "GCController": [
++      "controllers",
++      "current",
++      "controllerWithMicroGamepad",
++      "controllerWithExtendedGamepad"
++    ],
++    "GCKeyboard": [
++      "coalescedKeyboard"
++    ],
++    "GCMouse": [
++      "current",
++      "mice"
++    ]
++  }
 +}
 diff --git a/visionos/namespaces.json b/visionos/namespaces.json
 new file mode 100644
@@ -30024,10 +30233,10 @@ index 0000000000000000000000000000000000000000..d948058b893ff1dd84c04c02e4fef910
 +}
 diff --git a/visionos/native-protocols.json b/visionos/native-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..b9c40126ea9a5ebaf4c608454908f71f6b4d471f
+index 0000000000000000000000000000000000000000..e876fbaa6714192bf947f2ccf35cd583dcb92545
 --- /dev/null
 +++ b/visionos/native-protocols.json
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,194 @@
 +{
 +  "UIKit": {
 +    "UILayoutGuideAspectFitting": [
@@ -30161,6 +30370,12 @@ index 0000000000000000000000000000000000000000..b9c40126ea9a5ebaf4c608454908f71f
 +    "CAMetalDrawable": [
 +      "layer",
 +      "texture"
++    ]
++  },
++  "GameController": {
++    "GCDevice": [
++      "vendorName",
++      "productCategory"
 +    ]
 +  },
 +  "Metal": {
@@ -30575,10 +30790,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8d064cbd57c4da56307450ed7d59c8dec0966fdd
+index 0000000000000000000000000000000000000000..7d37f6fb9bfe38ac7559fd20f93c80db2a783d4c
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,315 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -30755,6 +30970,27 @@ index 0000000000000000000000000000000000000000..8d064cbd57c4da56307450ed7d59c8de
 +            raise ValueError('Missing or mismatched SwiftUI modifier overload evidence for ' + key)
 +
 +
++def verify_tracking(records, declarations):
++    source = 'Accessory.Source.device(_:)'
++    names = {source, 'Accessory.init(device:)', 'ReferenceImage.init(cgimage:physicalSize:orientation:)',
++             'ReferenceImage.init(pixelBuffer:physicalSize:orientation:)'}
++    for key, record in records.items():
++        if not key.startswith('ARKit:') or record['name'] not in names:
++            continue
++        proof = declarations.get(key, {}).get('trackingCall', {})
++        entry = record.get('imports', {}).get('call', {}).get('entryPoint')
++        symbol = key.partition(':')[2]
++        if record['name'] == source:
++            target = '#Accessory.Source.device!enumelt'
++        elif symbol.endswith('cfc'):
++            target = '$s' + symbol[2:-1] + 'C'
++        else:
++            raise ValueError('Unexpected ARKit tracking initializer ' + key)
++        if (not symbol.startswith('s:') or not entry or proof.get('entryPoint') != entry
++                or not proof.get('body', '').startswith(entry) or proof.get('trackingTarget') != target):
++            raise ValueError('Missing or mismatched ARKit tracking call for ' + key)
++
++
 +def verify_provider_calls(records, declarations, imports):
 +    camera = 'CameraFrameProvider.CameraFrameUpdates.'
 +    for key, record in records.items():
@@ -30859,6 +31095,7 @@ index 0000000000000000000000000000000000000000..8d064cbd57c4da56307450ed7d59c8de
 +            verify_component_calls(records, coverage.get('boundDeclarations', {}))
 +            verify_event_calls(records, coverage.get('boundDeclarations', {}))
 +            verify_provider_calls(records, coverage.get('boundDeclarations', {}), metadata['imports'])
++            verify_tracking(records, coverage.get('boundDeclarations', {}))
 +            verify_metal(records, coverage.get('boundDeclarations', {}))
 +            verify_modifiers(records, coverage.get('boundDeclarations', {}))
 +            verify_search(records, coverage.get('boundDeclarations', {}))
@@ -31507,10 +31744,10 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0c1e4ddf89788152a1b3ab0f2241cabe66361d73
+index 0000000000000000000000000000000000000000..fe39f45c2d067626afd4d011d2d403d8636797c7
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,493 @@
+@@ -0,0 +1,507 @@
 +import json
 +import unittest
 +from pathlib import Path
@@ -31836,6 +32073,20 @@ index 0000000000000000000000000000000000000000..0c1e4ddf89788152a1b3ab0f2241cabe
 +        for field in call:
 +            with self.assertRaisesRegex(ValueError, 'search overload evidence'):
 +                verify_search(records, {key: dict(searchCall={**call, field: '$sOther'})})
++
++    def test_tracking_calls_require_the_exact_import_and_target(self):
++        from swift_audit import verify_tracking
++        for name, target in [('Accessory.Source.device(_:)', '#Accessory.Source.device!enumelt'),
++                             ('Accessory.init(device:)', '$sDevicecfC'),
++                             ('ReferenceImage.init(pixelBuffer:physicalSize:orientation:)', '$sDevicecfC')]:
++            key = 'ARKit:s:Devicecfc'
++            record = dict(name=name, imports={'call': {'entryPoint': '$sWrapper'}})
++            proof = dict(entryPoint='$sWrapper', body='$sWrapperClosure', trackingTarget=target)
++            verify_tracking({key: record}, {key: dict(trackingCall=proof)})
++            for bad in ({}, dict(proof, body='$sOther'), dict(proof, trackingTarget='$sOthercfC'),
++                        dict(proof, entryPoint='$sUnlinked')):
++                with self.assertRaisesRegex(ValueError, 'tracking call'):
++                    verify_tracking({key: record}, {key: dict(trackingCall=bad)})
 +
 +    def test_stream_calls_require_exact_getter_and_iterator_evidence(self):
 +        from swift_audit import verify_provider_calls
