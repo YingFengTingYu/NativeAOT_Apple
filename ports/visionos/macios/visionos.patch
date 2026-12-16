@@ -2036,6 +2036,207 @@ index 0000000000000000000000000000000000000000..4e5e11ea8cf185a7b5b7f9571696c4b6
 +        File.WriteAllText (output, JsonSerializer.Serialize (exports));
 +    }
 +}
+diff --git a/visionos/FileProbe/FileProbe.csproj b/visionos/FileProbe/FileProbe.csproj
+new file mode 100644
+index 0000000000000000000000000000000000000000..b8ef3ef71a591c8e47e7ca9c0ecd8954db3265d9
+--- /dev/null
++++ b/visionos/FileProbe/FileProbe.csproj
+@@ -0,0 +1,14 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <TargetFramework>$(NativeAOTVisionOSTargetFramework)</TargetFramework>
++    <OutputType>Exe</OutputType>
++    <VisionOSSwiftModule>PickerTest</VisionOSSwiftModule>
++    <VisionOSAppHost>SwiftUI</VisionOSAppHost>
++    <ImplicitUsings>enable</ImplicitUsings>
++    <Nullable>enable</Nullable>
++    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
++  </PropertyGroup>
++  <ItemGroup>
++    <VisionOSSwiftSource Include="*.swift" />
++  </ItemGroup>
++</Project>
+diff --git a/visionos/FileProbe/Picker.swift b/visionos/FileProbe/Picker.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..adbac2abc7a47355e5076a35b18e821989caae3e
+--- /dev/null
++++ b/visionos/FileProbe/Picker.swift
+@@ -0,0 +1,38 @@
++import UIKit
++
++// Exercise the presented system picker via its public delegate. No files
++// outside the probe's temporary container are selected or moved.
++@MainActor private func picker() -> UIDocumentPickerViewController? {
++    var pending = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
++        .flatMap { $0.windows }.filter { !$0.isHidden }.compactMap { $0.rootViewController }
++    while let next = pending.popLast() {
++        if let picker = next as? UIDocumentPickerViewController { return picker }
++        if let presented = next.presentedViewController { pending.append(presented) }
++        pending.append(contentsOf: next.children)
++    }
++    return nil
++}
++
++@MainActor public func isPresented() -> Bool { picker() != nil }
++
++@MainActor public func ready() -> Bool {
++    guard let picker = picker() else { return false }
++    return picker.delegate != nil && picker.viewIfLoaded?.window != nil
++        && !picker.isBeingPresented && !picker.isBeingDismissed
++}
++
++@MainActor public func complete(_ path: String, _ count: Int) -> Bool {
++    guard let picker = picker(), let delegate = picker.delegate else { return false }
++    // A delegate callback alone leaves UIKit's presentation on screen.
++    // Drive UIKit dismissal too. Only SwiftUI is allowed to change the binding.
++    picker.dismiss(animated: true) {
++        if count == 0 {
++            delegate.documentPickerWasCancelled?(picker)
++        } else {
++            let base = URL(fileURLWithPath: path, isDirectory: true)
++            let urls = (1...count).map { base.appendingPathComponent("笔记 \($0).txt") }
++            delegate.documentPicker?(picker, didPickDocumentsAt: urls)
++        }
++    }
++    return true
++}
+diff --git a/visionos/FileProbe/Program.cs b/visionos/FileProbe/Program.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..09435a28d3ab6c17000d371d433ecc51acb172e1
+--- /dev/null
++++ b/visionos/FileProbe/Program.cs
+@@ -0,0 +1,131 @@
++using System.Runtime.CompilerServices;
++using Foundation;
++using SwiftBindings.SwiftUI;
++using SwiftBindings.UniformTypeIdentifiers;
++using UIKit;
++using Picker = SwiftBindings.PickerTest.Functions;
++
++var test = new FileProbe ();
++using var content = test.Build ();
++return VisionApplication.Main (content);
++
++sealed class FileProbe {
++    readonly string directory = Path.Combine (Path.GetTempPath (), "导入 " + Guid.NewGuid ().ToString ("N"));
++    readonly BoolBinding many = new (), single = new (), move = new ();
++    readonly List<string> received = [];
++    WeakReference? released;
++    NSUrl? opened;
++    bool running, accepted;
++    int cancelled;
++
++    string Note (int index) => Path.Combine (directory, $"笔记 {index}.txt");
++
++    public AnyView Build () {
++        Directory.CreateDirectory (directory);
++        for (var i = 1; i <= 2; i++) File.WriteAllText (Note (i), $"Note {i}");
++        using var title = Text.CreateVerbatim ("Import notes");
++        using var start = title.AsAnyView ();
++        released = Transient (start);
++        using var text = UTType.PlainText;
++        using var first = NSUrl.FromFilePath (Note (1));
++        using var second = NSUrl.FromFilePath (Note (2));
++        using var importer = start.FileImporter (many, [text], true, Receive, () => cancelled++);
++        using var one = importer.FileImporter (single, [text], (url, error) => Receive (url is null ? null : [url], error));
++        using var mover = one.FileMover (move, [first, second], Receive, () => cancelled++);
++        using var links = mover.OnOpenURL (url => opened = url);
++        return links.OnAppear (() => {
++            if (running) return;
++            running = true;
++            _ = Task.Run (Check);
++        });
++    }
++
++    void Receive (NSUrl[]? urls, NSError? error) {
++        MainThread.VerifyAccess ();
++        using (error) {
++            if (error != null || urls == null) throw new Exception ("Unexpected file error " + error);
++        }
++        foreach (var url in urls)
++            using (url) received.Add (File.ReadAllText (url.Path!));
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static WeakReference Transient (AnyView page) {
++        var target = new List<string> ();
++        using var state = new BoolBinding ();
++        using var type = UTType.Data;
++        using var link = page.OnOpenURL (url => target.Add (url.Path!));
++        using var importer = link.FileImporter (state, [type], true, (urls, error) => target.Clear ());
++        using var one = importer.FileMover (state, (NSUrl?) null, (url, error) => target.Clear ());
++        using var cancel = one.FileMover (state, (NSUrl?) null, (url, error) => target.Clear (), target.Clear);
++        using var files = cancel.FileMover (state, Array.Empty<NSUrl> (), (urls, error) => target.Clear ());
++        try { using var invalid = page.FileMover (state, new NSUrl[] { null! }, (urls, error) => { }); throw new Exception ("Null URL accepted"); }
++        catch (ArgumentNullException) { }
++        try { using var invalid = page.FileImporter (state, [null!], (url, error) => { }); throw new Exception ("Null type accepted"); }
++        catch (ArgumentNullException) { }
++        return new WeakReference (target);
++    }
++
++    static async Task Until (Func<bool> check, string message) {
++        for (var i = 0; i < 60; i++) {
++            await Task.Delay (100);
++            bool done = false;
++            await MainThread.InvokeAsync (() => done = check ());
++            if (done) return;
++        }
++        throw new Exception (message);
++    }
++
++    async Task Exercise (BoolBinding state, int count) {
++        // SwiftUI completes its presentation transaction after UIKit dismissal.
++        await Task.Delay (650);
++        int expectedFiles = 0, expectedCancellations = 0;
++        await MainThread.InvokeAsync (() => {
++            expectedFiles = received.Count + count;
++            expectedCancellations = cancelled + (count == 0 ? 1 : 0);
++            state.Value = true;
++        });
++        await Until (Picker.Ready, $"No native picker for selection {count} after {expectedFiles - count} files");
++        await MainThread.InvokeAsync (() => {
++            if (!Picker.Complete (directory, count)) throw new Exception ("Picker disappeared");
++        });
++        await Until (() => !state.Value && !Picker.IsPresented () && received.Count == expectedFiles &&
++            cancelled == expectedCancellations, $"Picker failed to reset or deliver {count} files");
++        Console.WriteLine ($"Picker delivered {expectedFiles} files, {expectedCancellations} cancellations");
++    }
++
++    async Task Check () {
++        try {
++            await Until (() => UIApplication.SharedApplication.ApplicationState == UIApplicationState.Active, "Inactive application");
++            await MainThread.InvokeAsync (() => {
++                using var link = NSUrl.FromString ($"{NSBundle.MainBundle.BundleIdentifier}://files/hello?source=swiftui")!;
++                using var options = new NSDictionary ();
++                UIApplication.SharedApplication.OpenUrl (link, options, ok => accepted = ok);
++            });
++            await Until (() => accepted && opened != null, "SwiftUI did not receive the URL");
++            await MainThread.InvokeAsync (() => {
++                using (opened) {
++                    if (opened!.Scheme != NSBundle.MainBundle.BundleIdentifier || opened.Host != "files" || opened.Path != "/hello")
++                        throw new Exception ("URL identity lost");
++                }
++                Console.WriteLine ("macios SwiftUI open URL PASS");
++            });
++            await Exercise (many, 2);
++            await Exercise (single, 1);
++            await Exercise (many, 0);
++            await Exercise (move, 0);
++            await Until (() => {
++                GC.Collect ();
++                GC.WaitForPendingFinalizers ();
++                GC.Collect ();
++                return !released!.IsAlive;
++            }, "File callbacks survived disposal");
++            await MainThread.InvokeAsync (() => {
++                if (cancelled != 2 || !received.SequenceEqual (["Note 1", "Note 2", "Note 1"]))
++                    throw new Exception ("Wrong file callbacks " + string.Join (", ", received));
++                Console.WriteLine ("macios SwiftUI file callbacks and release PASS");
++            });
++        } catch (Exception error) { Console.Error.WriteLine (error); }
++        finally { Directory.Delete (directory, true); }
++    }
++}
 diff --git a/visionos/Foundation.visionos.cs.in b/visionos/Foundation.visionos.cs.in
 new file mode 100644
 index 0000000000000000000000000000000000000000..9b1f392eda90c94b077e8677e21730534add57d8
@@ -2334,10 +2535,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..4b7b7d4b32831177e23cfd72108f5c87f5e6e624
+index 0000000000000000000000000000000000000000..3f526b9961739964ff23465be6dd65b1047d58ae
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,288 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -2476,6 +2677,8 @@ index 0000000000000000000000000000000000000000..4b7b7d4b32831177e23cfd72108f5c87
 +## 核对 Swift 泛型声明
 +
 +运行 `python3 visionos/swift_audit.py` 和 `python3 visionos/host.py` 后，`visionos/obj/host/coverage.json` 会在每个 Swift 映射上保存原始声明、引入版本和符号图中的泛型标记。可用 `visionos/obj/host/swift-generics.md` 按精确符号 ID 查阅带泛型参数或扩展约束的重载。成员映射表示已有可用的入口，具体支持的特化类型要以 C# 参数和对应示例为准。未支持的构造器和不同的内容构造器仍按 ID 单列在 `pending.md`。
++
++[FileProbe](FileProbe/Program.cs) 为每次运行注册独立 URL scheme。应用通过 UIApplication 打开链接，检查 SwiftUI 的 `OnOpenURL` 收到的 scheme、主机和路径。测试用 [Picker.swift](FileProbe/Picker.swift) 只负责找到已呈现的系统文件选择器、关闭它并调用公开的 UIKit 委托。单选和多选使用应用临时目录里的中文文件名，C# 回调检查内容和顺序。测试还检查导入和移动取消、呈现状态回写以及未挂载视图的回调释放。此流程不验证第三方文件提供者、实际移动结果或安全作用域授权。
 +
 +[AssetProbe](AssetProbe/Program.cs) 用中文路径分别写入默认和具名场景，核对同步、异步和内存读取后的实体位置。调用返回后立即释放输入包装对象，验证 Swift 异步任务已持有所需值。测试覆盖 UTType 的查找与编解码、SwiftUI 文件 URL、Bundle 资源缺失、已释放的 URL 和无效场景名。在模拟器中加载不存在的 ARKit 参考对象时，桥接层在调用框架前检查文件并返回任务错误。有效参考对象和跟踪行为仍需真机测试。
 +
@@ -6765,10 +6968,10 @@ index 0000000000000000000000000000000000000000..24dca7a97374b8596d39842dd62670d9
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3f7042b944748405df9750461b39ac6627f8b4c7
+index 0000000000000000000000000000000000000000..70248cb3cddad7529e2e097be745f8cc84b4722c
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,107 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
@@ -6781,6 +6984,7 @@ index 0000000000000000000000000000000000000000..3f7042b944748405df9750461b39ac66
 +        internal static ObjCHandle Borrow (NSObject? value) => value is null ? ObjCHandle.Nil : new ObjCHandle (value);
 +        internal static NSUrl AdoptUrl (nint retained) => Runtime.GetNSObject<NSUrl> (retained, owns: true)!;
 +        internal static NSBundle AdoptBundle (nint retained) => Runtime.GetNSObject<NSBundle> (retained, owns: true)!;
++        internal static NSError AdoptError (nint retained) => Runtime.GetNSObject<NSError> (retained, owns: true)!;
 +        internal static NSData AdoptData (nint retained) => Runtime.GetNSObject<NSData> (retained, owns: true)!;
 +    }
 +
@@ -10821,10 +11025,10 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..39c107a4d75f7fc2fb2d8f6fd2488dd499f5fede
+index 0000000000000000000000000000000000000000..a04f3a7fa6d07a1f13c22190225295f734b5f9bd
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,568 @@
+@@ -0,0 +1,582 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -11211,12 +11415,25 @@ index 0000000000000000000000000000000000000000..39c107a4d75f7fc2fb2d8f6fd2488dd4
 +                                          'RealityKit file and bytes'], 'asset')
 +
 +
-+def scene_probe(env, device):
-+    identifier = 'org.nativeaot.macios.p' + uuid.uuid4().hex
++def url_probe_info(name):
 +    # Use a unique URL scheme so no other installed application receives the probe.
-+    info = OBJ / 'scene-url.plist'
++    identifier = 'org.nativeaot.macios.p' + uuid.uuid4().hex
++    info = OBJ / (name + '.plist')
 +    info.write_bytes(plistlib.dumps({'CFBundleURLTypes': [
 +        {'CFBundleURLName': identifier, 'CFBundleURLSchemes': [identifier]}]}))
++    return identifier, info
++
++
++def file_probe(env, device, targets=TARGETS):
++    identifier, info = url_probe_info('open-url')
++    for rid in targets:
++        app = publish(rid, env, identifier, 'FileProbe', info_plist=info)
++        if rid == 'visionossimulator-arm64':
++            run(app, identifier, device, ['SwiftUI open URL', 'SwiftUI file callbacks and release'], 'picker')
++
++
++def scene_probe(env, device):
++    identifier, info = url_probe_info('scene-url')
 +    for rid in TARGETS:
 +        app = publish(rid, env, identifier, 'SceneProbe', info_plist=info)
 +        manifest = plistlib.loads((app / 'Info.plist').read_bytes())['UIApplicationSceneManifest']
@@ -11383,6 +11600,7 @@ index 0000000000000000000000000000000000000000..39c107a4d75f7fc2fb2d8f6fd2488dd4
 +    event_probe(env, args.device)
 +    search_probe(env, args.device)
 +    asset_probe(env, args.device)
++    file_probe(env, args.device)
 +    scene_probe(env, args.device)
 +    registrar_probe(env, args.device)
 +    check_registration()
@@ -11395,10 +11613,10 @@ index 0000000000000000000000000000000000000000..39c107a4d75f7fc2fb2d8f6fd2488dd4
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..df0ce22bf1e328a86a95352829762444c9105d28
+index 0000000000000000000000000000000000000000..9ac99273645ce501023acef8678045a51f6272c0
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,313 @@
+@@ -0,0 +1,356 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -11426,11 +11644,13 @@ index 0000000000000000000000000000000000000000..df0ce22bf1e328a86a95352829762444
 +    orbit, = [snippet for snippet in samples if 'RealityView.CreateWithAttachments' in snippet]
 +    file_scene, = [snippet for snippet in samples if 'Entity.CreateContentsOfWithNameAsync' in snippet]
 +    hosted, = [snippet for snippet in samples if 'new UIHostingController' in snippet]
-+    details, = [snippet for snippet in samples if 'new BoolBinding' in snippet]
++    details, = [snippet for snippet in samples if 'Show details' in snippet]
 +    documents, = [snippet for snippet in samples if 'WindowGroup.ForValueWithId' in snippet]
 +    ocean, = [snippet for snippet in samples if 'ImmersiveSpace.CreateLayerWithId' in snippet]
 +    library, = [snippet for snippet in samples if 'new SearchTokensBinding' in snippet]
-+    review, = [snippet for snippet in samples if 'new OptionalStringBinding' in snippet]
++    review, = [snippet for snippet in samples if 'Review notes' in snippet]
++
++    preview, = [snippet for snippet in samples if '.FileImporter(' in snippet]
 +
 +    def with_handler(handler):
 +        variant, replacements = re.subn(r'^    button\.PrimaryActionTriggered \+= .*?^    };\n',
@@ -11444,7 +11664,7 @@ index 0000000000000000000000000000000000000000..df0ce22bf1e328a86a95352829762444
 +    return {'Volume': (volume, properties), 'Orbit': (orbit, properties),
 +            'SceneFile': (file_scene, properties), 'Hosted': (hosted, ''), 'Details': with_handler(details),
 +            'Review': with_handler(review), 'Library': (library, ordinary),
-+            'Documents': (documents, ordinary), 'Ocean': (ocean, ordinary)}
++            'Preview': (preview, ordinary), 'Documents': (documents, ordinary), 'Ocean': (ocean, ordinary)}
 +
 +
 +def check(archive, folder, device):
@@ -11526,6 +11746,7 @@ index 0000000000000000000000000000000000000000..df0ce22bf1e328a86a95352829762444
 +            probes = []
 +            code = path / 'Program.cs'
 +            original = code.read_text()
++            settings = project.read_text()
 +            if simulator and name == 'HelloVision':
 +                probes = [HERE / 'WindowProbe/ControlLifetime.cs', HERE / 'WindowProbe/ARKitValues.cs',
 +                          HERE / 'WindowProbe/Coding.cs', HERE / 'WindowProbe/DiscoveredTypes.cs',
@@ -11583,6 +11804,43 @@ index 0000000000000000000000000000000000000000..df0ce22bf1e328a86a95352829762444
 +            Console.Error.WriteLine (error);
 +        }
 +    }""".replace("@state@", state).replace("@sample@", name.lower())))
++            elif simulator and name == 'Preview':
++                # Drive the real UIDocumentPicker in the disposable app and
++                # require a preview built from the selected file's contents.
++                probes = [HERE / 'FileProbe/Picker.swift']
++                project.write_text(settings.replace('</Project>', '''
++  <PropertyGroup><VisionOSSwiftModule>PickerTest</VisionOSSwiftModule></PropertyGroup>
++  <ItemGroup><VisionOSSwiftSource Include="Picker.swift" /></ItemGroup>
++</Project>'''))
++                code.write_text(original.replace('static text => Text.CreateVerbatim(text)', '''
++    static text => {
++        if (text == "Field notes · 预览")
++            Console.WriteLine ("macios installed file preview PASS");
++        return Text.CreateVerbatim(text);
++    }''').replace('return VisionApplication.Main(page);', '''
++bool testing = false;
++VisionApplication.ScenePhaseChanged += phase => {
++    if (phase != ScenePhase.Active || testing) return;
++    testing = true;
++    picking.Value = true;
++    _ = Task.Run(async () => {
++        try {
++            string folder = Path.GetTempPath();
++            File.WriteAllText(Path.Combine(folder, "笔记 1.txt"), "Field notes · 预览");
++            for (int i = 0; i < 100; i++) {
++                await Task.Delay(100);
++                bool sent = false;
++                await MainThread.InvokeAsync(() => {
++                    if (SwiftBindings.PickerTest.Functions.Ready())
++                        sent = SwiftBindings.PickerTest.Functions.Complete(folder, 1);
++                });
++                if (sent) return;
++            }
++            throw new Exception("File picker did not appear");
++        } catch (Exception error) { Console.Error.WriteLine(error); }
++    });
++};
++return VisionApplication.Main(page);'''))
 +            elif simulator and name == 'Documents':
 +                # Invoke the same action as the gesture once the primary scene is active.
 +                # Require the destination to appear with the expected routed value.
@@ -11659,6 +11917,8 @@ index 0000000000000000000000000000000000000000..df0ce22bf1e328a86a95352829762444
 +            if simulator and name == 'Volume':
 +                # Wait for the system's volume opening animation to finish.
 +                run(app, identifier, device, ['installed SwiftUI volume'], 'workload-volume', screenshot_delay=4.5)
++            elif simulator and name == 'Preview':
++                run(app, identifier, device, ['installed file preview'], 'workload-preview')
 +            elif simulator and name == 'Library':
 +                run(app, identifier, device, ['installed SwiftUI search'], 'workload-search')
 +            elif simulator and name == 'SceneFile':
@@ -11685,6 +11945,7 @@ index 0000000000000000000000000000000000000000..df0ce22bf1e328a86a95352829762444
 +                run(app, identifier, device, markers, 'workload-template')
 +            if simulator:
 +                code.write_text(original)
++                project.write_text(settings)
 +                for source in probes:
 +                    (path / source.name).unlink()
 +            print(f'macios installed {name} {rid} PASS', flush=True)
@@ -20176,7 +20437,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..742389e30d3d7d876b553640759f6b0196880fb9
+index 0000000000000000000000000000000000000000..69154aaace4838d637bbd62a305c25186ac94054
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4738 @@
@@ -23335,6 +23596,9 @@ index 0000000000000000000000000000000000000000..742389e30d3d7d876b553640759f6b01
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11toolbarRoleyQrAA07ToolbarE0VF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12buttonSizingyQrAA06ButtonE0VF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12drawingGroup6opaque9colorModeQrSb_AA014ColorRenderingH0OtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE12fileImporter11isPresented19allowedContentTypes12onCompletionQrAA7BindingVySbG_Say22UniformTypeIdentifiers6UTTypeVGys6ResultOy10Foundation3URLVs5Error_pGctF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE12fileImporter11isPresented19allowedContentTypes23allowsMultipleSelection12onCompletion0N12CancellationQrAA7BindingVySbG_Say22UniformTypeIdentifiers6UTTypeVGSbys6ResultOySay10Foundation3URLVGs5Error_pGcyyctF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE12fileImporter11isPresented19allowedContentTypes23allowsMultipleSelection12onCompletionQrAA7BindingVySbG_Say22UniformTypeIdentifiers6UTTypeVGSbys6ResultOySay10Foundation3URLVGs5Error_pGctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12findDisabledyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12labelsHiddenQryF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12listItemTintyQrAA04ListeF0VSgF",
@@ -23735,6 +23999,10 @@ index 0000000000000000000000000000000000000000..742389e30d3d7d876b553640759f6b01
 +        "SwiftUI:s:7SwiftUI4ViewPAAE8textCaseyQrAA4TextV0E0OSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE8trackingyQr14CoreFoundation7CGFloatVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9blendModeyQrAA05BlendE0OF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE9fileMover11isPresented0D012onCompletion0H12CancellationQrAA7BindingVySbG_10Foundation3URLVSgys6ResultOyANs5Error_pGcyyctF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE9fileMover11isPresented0D012onCompletionQrAA7BindingVySbG_10Foundation3URLVSgys6ResultOyAMs5Error_pGctF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE9fileMover11isPresented5files12onCompletion0I12CancellationQrAA7BindingVySbG_qd__ys6ResultOySay10Foundation3URLVGs5Error_pGcyyctSlRd__AP7ElementRtd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE9fileMover11isPresented5files12onCompletionQrAA7BindingVySbG_qd__ys6ResultOySay10Foundation3URLVGs5Error_pGctSlRd__AO7ElementRtd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9fixedSize10horizontal8verticalQrSb_SbtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9fixedSizeQryF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9focusable_12interactionsQrSb_AA17FocusInteractionsVtF",
@@ -23748,6 +24016,7 @@ index 0000000000000000000000000000000000000000..742389e30d3d7d876b553640759f6b01
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9lineLimityQrs19PartialRangeThroughVySiGF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9menuOrderyQrAA04MenuE0VF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9onOpenURL12prefersInAppQrSb_tF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE9onOpenURL7performQry10Foundation0F0Vc_tF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9padding3DyQr14CoreFoundation7CGFloatVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9padding3DyQrAA12EdgeInsets3DVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9padding3DyQrAA6Edge3DO3SetV_14CoreFoundation7CGFloatVSgtF",
@@ -23810,9 +24079,6 @@ index 0000000000000000000000000000000000000000..742389e30d3d7d876b553640759f6b01
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12fileExporter11isPresented5items12contentTypes12onCompletion0K12CancellationQrAA7BindingVySbG_qd__Say22UniformTypeIdentifiers6UTTypeVGys6ResultOySay10Foundation3URLVGs5Error_pGcyyctSlRd__16CoreTransferable0X0Rd_0_7ElementQyd__Rsd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12fileExporter11isPresented8document11contentType15defaultFilename12onCompletion0M12CancellationQrAA7BindingVySbG_qd__Sg07UniformJ11Identifiers6UTTypeVSgSSSgys6ResultOy10Foundation3URLVs5Error_pGcyycSgtAA16WritableDocumentRd__AX6Writer_11DestinationRTd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12fileExporter11isPresented9documents12contentTypes12onCompletion0K12CancellationQrAA7BindingVySbG_qd__Say22UniformTypeIdentifiers6UTTypeVGys6ResultOySay10Foundation3URLVGs5Error_pGcyycSgtSlRd__AA16WritableDocument7ElementRpd__AUA__6Writer11DestinationRTd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE12fileImporter11isPresented19allowedContentTypes12onCompletionQrAA7BindingVySbG_Say22UniformTypeIdentifiers6UTTypeVGys6ResultOy10Foundation3URLVs5Error_pGctF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE12fileImporter11isPresented19allowedContentTypes23allowsMultipleSelection12onCompletion0N12CancellationQrAA7BindingVySbG_Say22UniformTypeIdentifiers6UTTypeVGSbys6ResultOySay10Foundation3URLVGs5Error_pGcyyctF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE12fileImporter11isPresented19allowedContentTypes23allowsMultipleSelection12onCompletionQrAA7BindingVySbG_Say22UniformTypeIdentifiers6UTTypeVGSbys6ResultOySay10Foundation3URLVGs5Error_pGctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12focusedValueyQrqd__SgRld__C11Observation10ObservableRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12focusedValueyQrs15WritableKeyPathCyAA13FocusedValuesVqd__SgG_AItlF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12focusedValueyQrs15WritableKeyPathCyAA13FocusedValuesVqd__SgG_qd__tlF",
@@ -24062,14 +24328,9 @@ index 0000000000000000000000000000000000000000..742389e30d3d7d876b553640759f6b01
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9draggable_4item18containerNamespaceQrqd__m_qd__SgyXAAA0G0V2IDVSgt16CoreTransferable0J0Rd__s12IdentifiableRd__s8SendableAJsAOPRpd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9draggable_7previewQrqd_0_yXA_qd__yXEtAaBRd__16CoreTransferable0G0Rd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9draggableyQrqd__yXA16CoreTransferable0F0Rd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE9fileMover11isPresented0D012onCompletion0H12CancellationQrAA7BindingVySbG_10Foundation3URLVSgys6ResultOyANs5Error_pGcyyctF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE9fileMover11isPresented0D012onCompletionQrAA7BindingVySbG_10Foundation3URLVSgys6ResultOyAMs5Error_pGctF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE9fileMover11isPresented5files12onCompletion0I12CancellationQrAA7BindingVySbG_qd__ys6ResultOySay10Foundation3URLVGs5Error_pGcyyctSlRd__AP7ElementRtd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE9fileMover11isPresented5files12onCompletionQrAA7BindingVySbG_qd__ys6ResultOySay10Foundation3URLVGs5Error_pGctSlRd__AO7ElementRtd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9formStyleyQrqd__AA04FormE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9listStyleyQrqd__AA04ListE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9menuStyleyQrqd__AA04MenuE0Rd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE9onOpenURL7performQry10Foundation0F0Vc_tF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9onReceive_7performQrqd___y6OutputQyd__ct7Combine9PublisherRd__s5NeverO7FailureRtd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAASQRzrlE9animationyQrAA9AnimationVSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAASQRzrlE9equatableAA09EquatableC0VyxGyF"
@@ -25204,13 +25465,13 @@ index 0000000000000000000000000000000000000000..b362ccac14de9a02781355f6668cbfa5
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..38c8b952c15773becd0d3cbf2a529f9dce8fbac9
+index 0000000000000000000000000000000000000000..fce0e316972a6c6a6a54964f024d0256da5a7785
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 25
++  "packRevision": 26
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -28191,10 +28452,10 @@ index 0000000000000000000000000000000000000000..ee0c7636ae7ba41f8cd0ebcce5028a7c
 +});
 diff --git a/visionos/template/README.md b/visionos/template/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..0d6679a2df51d2b55bd133d182703c1601e75349
+index 0000000000000000000000000000000000000000..3382e004ef9eea272b9880b819973ac4a7cb76ee
 --- /dev/null
 +++ b/visionos/template/README.md
-@@ -0,0 +1,517 @@
+@@ -0,0 +1,582 @@
 +# visionOS 的 .NET 实验工作负载
 +
 +使用 Apple Silicon Mac。解压后在当前目录创建一个独立的 CLI，按脚本打印的命令在当前 shell 激活和安装。已有的 CLI 不会被覆盖。
@@ -28518,6 +28779,71 @@ index 0000000000000000000000000000000000000000..0d6679a2df51d2b55bd133d182703c16
 +```
 +
 +`OptionalStringBinding` 读写 SwiftUI 的 `Binding<String?>`，用 `null` 表示关闭，空字符串仍可用于展示。动作和消息工厂可能在后续布局时多次执行。使用静态回调可避免强引用持有视图的控制器。窗口关闭时先解除订阅，再释放绑定。还可用 `AlertLocalizedError` 将错误描述交给 SwiftUI，或在支持普通 Swift Error 的系统上使用 `AlertError`。目前传递的值限于字符串。
++
++## 选择并预览文本
++
++用 `dotnet new visionos -n Preview` 创建项目，在 `PropertyGroup` 里加上 `<VisionOSAppHost>SwiftUI</VisionOSAppHost>`。将以下内容写入 `Program.cs`。轻点窗口里的文字选择一个纯文本文件。示例只读取开头的一段，在后台完成文件读取，再回到主线程显示预览。取消选择不会触发预览。
++
++```csharp
++using System;
++using System.IO;
++using System.Threading.Tasks;
++using Foundation;
++using SwiftBindings.SwiftUI;
++using SwiftBindings.UniformTypeIdentifiers;
++using UIKit;
++
++using var picking = new BoolBinding();
++using var preview = new OptionalStringBinding();
++using var label = Text.CreateVerbatim("Open a text file");
++using var content = label.AsAnyView();
++using var panel = content.Padding(32);
++using var button = AccessibilityTraits.IsButton;
++using var accessible = panel.AccessibilityAddTraits(button);
++using var tap = accessible.OnTapGesture(1, () => picking.Value = true);
++using var type = UTType.PlainText;
++using var picker = tap.FileImporter(picking, [type], Show);
++using var page = picker.Alert("Preview", preview,
++    static _ => Text.CreateVerbatim("OK"),
++    static text => Text.CreateVerbatim(text));
++return VisionApplication.Main(page);
++
++async void Show(NSUrl? url, NSError? error)
++{
++    using (url)
++    using (error)
++    {
++        string message;
++        try
++        {
++            message = url == null ? error?.LocalizedDescription ?? "No file"
++                : await Task.Run(() => Read(url));
++        }
++        catch (Exception ex) { message = ex.Message; }
++        await MainThread.InvokeAsync(() => preview.Value = message);
++    }
++}
++
++static string Read(NSUrl url)
++{
++    bool scoped = url.StartAccessingSecurityScopedResource();
++    try
++    {
++        using var reader = File.OpenText(url.Path ?? throw new IOException("Missing file path"));
++        var buffer = new char[320];
++        int count = reader.ReadBlock(buffer, 0, buffer.Length);
++        if (count == 0) return "Empty file";
++        if (char.IsHighSurrogate(buffer[count - 1])) count--;
++        return new string(buffer, 0, count);
++    }
++    finally
++    {
++        if (scoped) url.StopAccessingSecurityScopedResource();
++    }
++}
++```
++
++多选时可用 `FileImporter(picking, [type], true, onCompletion, onCancellation)`。成功时回调接收 URL 数组，失败时接收 `NSError`。读取完成后要释放每个 URL。文件移动使用 `FileMover`，传入单个 URL 或 URL 数组，完成和取消分别处理。要响应应用的自定义链接，可以在 Info.plist 注册 scheme 后使用 `OnOpenURL`，回调接收 `NSUrl`。
 +
 +## 搜索笔记
 +
