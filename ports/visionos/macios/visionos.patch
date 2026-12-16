@@ -2551,10 +2551,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..d6b236d67b6910dc2f95554b03a0cae9430027fc
+index 0000000000000000000000000000000000000000..1ec2253b34896a62fb5073f07bb3bff759092803
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,298 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -2627,6 +2627,8 @@ index 0000000000000000000000000000000000000000..d6b236d67b6910dc2f95554b03a0cae9
 +`check.py` 还会用实验 SDK 运行 NativeAOT_Apple 的 `check-scenes.py`。测试为立体窗口和普通窗口分别发布真机和模拟器应用，并检查 Info.plist 的启动角色。在模拟器中，独立的 Swift 测量视图用 GeometryReader3D 读取立体窗口尺寸，普通窗口通过 UIKit 读取布局结果。立体窗口分别用布局点、米和厘米配置。物理尺寸测试在 visionOS 2 及以上的场景回调中读取 PhysicalMetrics，和原生测量视图核对实际布局，并验证 Spatial 三维点、尺寸、矩形的双向单位换算。沉浸式空间测试从渐进式切到完全沉浸，再回到混合模式，检查启动值、跨过渐进式上限和回到零的通知。该测试还检查场景环境、独立窗口、空间开关、RealityView 内容的增删与更新、异步网格重建及碰撞查询。Swift 符号单独追踪，不计入下方的 Clang 导出基线。
 +
 +[WindowProbe](WindowProbe/Program.cs) 给可见的 SwiftUI 文本设置标签、输入别名、提示、标题和特征，检查集合修改和无效标题级别。[ViewActions](WindowProbe/ViewActions.cs) 把第二个 SwiftUI 子视图挂到窗口再移除。临时 AnyView 先释放，然后检查 C# onAppear 和 onDisappear 的主线程回调、顺序以及最后一个 Swift 引用解除后委托对象可回收。该测试不模拟 VoiceOver、悬停手势或用户重新居中。
++
++[布局测试](WindowProbe/GeometryReaders.cs) 在运行中的 SwiftUI 控制器中嵌套两种 GeometryReader，将视图从 300 点缩到 216 点。测试核对尺寸变化回调中的新旧宽度和 54 点深度，检查布局代理与三维回调参数的失效时机，再替换根视图并验证回调对象回收。[镜像测试](WindowProbe/DiscoveredTypes.cs) 验证原始值释放后仍可读取镜像、镜像释放后仍可读取独立字段，以及无效下标、嵌套镜像和已释放句柄的处理。
 +
 +[空间变换测试](WindowProbe/DiscoveredTypes.cs) 将同一组 Spatial 结构体传入 SwiftUI 和 RealityKit，校验三维旋转、包围盒、投影矩阵、父子坐标和手势属性的写回。UIHostingController 从 UIKit 得到二维尺寸，测量三维布局时需要给视图明确的深度。测试对照三元组与 RotationAxis3D 两个重载的尺寸。[场景测试](EventProbe/Program.cs) 还会检查运行中场景的坐标变换。ARKit 测试读取中立骨架关节的坐标空间，不涉及实时追踪。
 +
@@ -7917,10 +7919,10 @@ index 0000000000000000000000000000000000000000..aef6003ee3146f54650a3e6a15cd70fd
 +}
 diff --git a/visionos/WindowProbe/DiscoveredTypes.cs b/visionos/WindowProbe/DiscoveredTypes.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2b5d399b5be6ef23dbd14094b4710ca263cbf797
+index 0000000000000000000000000000000000000000..e18ae4bacfc45a884f3c0f09bf87e46af07da942
 --- /dev/null
 +++ b/visionos/WindowProbe/DiscoveredTypes.cs
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,385 @@
 +using System.Numerics;
 +using CoreGraphics;
 +using SwiftBindings.ARKit;
@@ -7929,6 +7931,51 @@ index 0000000000000000000000000000000000000000..2b5d399b5be6ef23dbd14094b4710ca2
 +using SwiftBindings.SwiftUI;
 +
 +static class DiscoveredTypes {
++    static void CheckMirrors () {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) return;
++        using var point = Point3D.CreateXYZ (1.25, -2.5, 3.75);
++        using var mirror = point.CustomMirror;
++        point.Dispose ();
++        using var parent = mirror.SuperclassMirror;
++        if (mirror.ChildCount != 3 || mirror.DisplayStyle != "struct" || parent != null ||
++            !mirror.SubjectTypeName.Contains ("Point3D")) throw new Exception ("Missing Swift point metadata");
++        foreach (int invalid in new[] { -1, 3, int.MaxValue }) {
++            try {
++                using var unused = mirror.GetChild (invalid);
++                throw new Exception ($"Invalid child index {invalid} accepted");
++            } catch (ArgumentOutOfRangeException) { }
++        }
++        using var x = mirror.GetChild (0);
++        using var y = mirror.GetChild (1);
++        using var z = mirror.GetChild (2);
++        mirror.Dispose ();
++        GC.Collect ();
++        if (x.Label != "x" || y.Label != "y" || z.Label != "z" ||
++            x.FloatingPointValue != 1.25 || y.FloatingPointValue != -2.5 || z.FloatingPointValue != 3.75 ||
++            x.Description != "1.25" || !x.ValueTypeName.EndsWith ("Double", StringComparison.Ordinal))
++            throw new Exception ("Missing reflected Spatial values");
++        using var nested = x.Reflect ();
++        x.Dispose ();
++        if (nested.ChildCount != 0 || !nested.SubjectTypeName.EndsWith ("Double", StringComparison.Ordinal))
++            throw new Exception ("Incorrect nested Swift mirror");
++        try { _ = x.Label; throw new Exception ("Released child was readable"); }
++        catch (ObjectDisposedException) { }
++        try { _ = mirror.ChildCount; throw new Exception ("Released mirror was readable"); }
++        catch (ObjectDisposedException) { }
++        using var rotation = Rotation3D.Identity;
++        using var components = rotation.CustomMirror;
++        using var quaternion = components.GetChild (0);
++        if (quaternion.FloatingPointValue != null || quaternion.Label != "quaternion")
++            throw new Exception ("Unexpected quaternion reflection");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++            using var single = Point3DFloat.CreateXYZ (0.5f, -2, 6);
++            using var children = single.CustomMirror;
++            using var first = children.GetChild (0);
++            if (first.FloatingPointValue != 0.5) throw new Exception ("Missing reflected Float");
++        }
++        Console.WriteLine ("macios Swift Mirror metadata and ownership PASS");
++    }
++
 +    static void CheckValueArrays () {
 +        using var hull = ShapeResource.GenerateConvex ([Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ]);
 +        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
@@ -8245,6 +8292,7 @@ index 0000000000000000000000000000000000000000..2b5d399b5be6ef23dbd14094b4710ca2
 +
 +        using var text = Text.CreateVerbatim ("Notes");
 +        using var source = text.AsAnyView ();
++        CheckMirrors ();
 +        CheckValueArrays ();
 +        CheckGeometry (source);
 +        CheckSpatialReferences (source);
@@ -8258,6 +8306,160 @@ index 0000000000000000000000000000000000000000..2b5d399b5be6ef23dbd14094b4710ca2
 +        var size = host.SizeThatFits (new CoreGraphics.CGSize (240, 100));
 +        if (size.Width <= 0 || size.Height <= 0) throw new Exception ("Empty SwiftUI content");
 +        Console.WriteLine ("macios discovered audio, rotation and layout types PASS");
++    }
++}
+diff --git a/visionos/WindowProbe/GeometryReaders.cs b/visionos/WindowProbe/GeometryReaders.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ebb7a73f3896ff5300db7bdee12c75e8cd54f5e
+--- /dev/null
++++ b/visionos/WindowProbe/GeometryReaders.cs
+@@ -0,0 +1,148 @@
++using CoreGraphics;
++using SwiftBindings.Spatial;
++using SwiftBindings.SwiftUI;
++using System.Runtime.CompilerServices;
++using UIKit;
++
++static class GeometryReaders {
++    const int First = 300, Second = 216;
++    const int Depth = 54;
++
++    sealed class Observations {
++        public GeometryProxy? Plane;
++        public GeometryProxy3D? Volume;
++        public Size3D? BorrowedSize;
++        public double Width, BoxWidth, NewWidth, NewBoxWidth;
++        public bool Changed, BoxChanged;
++        public Exception? Failure;
++    }
++
++    sealed class Client (Observations result) {
++        public View Read (GeometryProxy proxy) {
++            result.Plane = proxy;
++            try {
++                MainThread.VerifyAccess ();
++                using var edges = proxy.SafeAreaInsets;
++                var size = proxy.Size;
++                result.Width = size.Width;
++                if (!double.IsFinite (edges.Leading) || !(size.Height > 0))
++                    throw new Exception ("Invalid 2D geometry");
++                if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27, 1)) {
++                    using var kind = ReservedRegionKind.Occlusion;
++                    using var options = ReservedRegionQueryOptions.IncludeInactive;
++                    using var direction = LayoutDirectionBehavior.Mirrors;
++                    var regions = proxy.ReservedRegions (kind, options, direction);
++                    try {
++                        foreach (var region in regions) {
++                            using var actual = region.Kind;
++                            using var id = region.Id;
++                            if (!ReservedRegionKind.AreEqual (actual, kind)) throw new Exception ("Incorrect reserved region filter");
++                        }
++                    } finally {
++                        foreach (var region in regions) region.Dispose ();
++                    }
++                    if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27, 2)) {
++                        using var reflected = kind.CustomMirror;
++                        if (reflected.SubjectTypeName.Length == 0) throw new Exception ("Missing reserved region mirror");
++                    }
++                }
++                using var box = GeometryReader3D.Create (ReadVolume);
++                using var depth = DepthAlignment.Center;
++                if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) return box.Frame (Depth, depth);
++                using var initial = box.OnSizeChange3D (size => {
++                    result.BorrowedSize = size;
++                    result.NewBoxWidth = size.Width;
++                });
++                using var changed = initial.OnSizeChange3D ((before, after) => {
++                    if (before.Width == First && after.Width == Second && before.Depth == Depth && after.Depth == Depth)
++                        result.BoxChanged = true;
++                });
++                return changed.Frame (Depth, depth);
++            } catch (Exception ex) {
++                result.Failure = ex;
++                throw;
++            }
++        }
++
++        View ReadVolume (GeometryProxy3D proxy) {
++            result.Volume = proxy;
++            try {
++                MainThread.VerifyAccess ();
++                using var size = proxy.Size;
++                using var edges = proxy.SafeAreaInsets;
++                if (size.Depth != Depth || !double.IsFinite (edges.Back))
++                    throw new Exception ($"Invalid 3D proxy depth {size.Depth}");
++                result.BoxWidth = size.Width;
++                return Text.CreateVerbatim ($"Width {size.Width}");
++            } catch (Exception ex) {
++                result.Failure = ex;
++                throw;
++            }
++        }
++
++        public void Initial (CGSize size) => result.NewWidth = size.Width;
++        public void Change (CGSize before, CGSize after) {
++            if (before.Width == First && after.Width == Second) result.Changed = true;
++        }
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static WeakReference Install (UIHostingController host, Observations observed) {
++        var client = new Client (observed);
++        using var reader = GeometryReader.Create (client.Read);
++        using var first = reader.OnSizeChange (client.Initial);
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            using var changed = first.OnSizeChange (client.Change);
++            host.RootView = changed;
++        } else host.RootView = first;
++        return new WeakReference (client);
++    }
++
++    public static async Task Check (UIHostingController host) {
++        var observed = new Observations ();
++        WeakReference? client = null;
++        await MainThread.InvokeAsync (() => client = Install (host, observed));
++        async Task Expect (int width) {
++            for (var i = 0; i < 80; ++i) {
++                await Task.Delay (50);
++                var ready = false;
++                await MainThread.InvokeAsync (() => {
++                    if (observed.Failure != null) throw observed.Failure;
++                    ready = observed.Width == width && observed.BoxWidth == width && observed.NewWidth == width &&
++                        (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2) ||
++                        (observed.NewBoxWidth == width && (width == First || (observed.Changed && observed.BoxChanged))));
++                });
++                if (ready) return;
++            }
++            throw new Exception ($"Expected {width}, proxies {observed.Width}/{observed.BoxWidth}, callbacks " +
++                $"{observed.NewWidth}/{observed.NewBoxWidth}, transitions {observed.Changed}/{observed.BoxChanged}");
++        }
++        await Expect (First);
++        await MainThread.InvokeAsync (() => {
++            GC.Collect ();
++            if (!client!.IsAlive) throw new Exception ("Geometry client released early");
++            host.View!.Frame = new CGRect (80, 220, Second, 72);
++        });
++        await Expect (Second);
++        await MainThread.InvokeAsync (() => {
++            try { _ = observed.Plane!.Size; throw new Exception ("Escaped 2D geometry proxy"); }
++            catch (ObjectDisposedException) { }
++            try { using var size = observed.Volume!.Size; throw new Exception ("Escaped 3D geometry proxy"); }
++            catch (ObjectDisposedException) { }
++            if (observed.BorrowedSize != null) {
++                try { _ = observed.BorrowedSize.Width; throw new Exception ("Escaped volume callback payload"); }
++                catch (ObjectDisposedException) { }
++            }
++            using var replacement = Text.CreateVerbatim ("Done");
++            using var root = replacement.AsAnyView ();
++            host.RootView = root;
++        });
++        for (var i = 0; i < 80 && client!.IsAlive; i++) {
++            GC.Collect ();
++            GC.WaitForPendingFinalizers ();
++            await Task.Delay (50);
++        }
++        if (client!.IsAlive) throw new Exception ("Replaced geometry view retained its callbacks");
++        Console.WriteLine ("macios SwiftUI geometry readers, transitions and release PASS");
 +    }
 +}
 diff --git a/visionos/WindowProbe/Graphics.cs b/visionos/WindowProbe/Graphics.cs
@@ -8390,10 +8592,10 @@ index 0000000000000000000000000000000000000000..4580c39830b99b256e9114e474e69c69
 +}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..bef33143480ebfe364da288521ff2cfc6c9645ed
+index 0000000000000000000000000000000000000000..db56ece4ca31e2a309a39b2e88b7e62ad5e479c4
 --- /dev/null
 +++ b/visionos/WindowProbe/Hosting.cs
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,197 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -8570,6 +8772,7 @@ index 0000000000000000000000000000000000000000..bef33143480ebfe364da288521ff2cfc
 +                await hidden.Task.WaitAsync (TimeSpan.FromSeconds (5));
 +                await Collected (() => observer.IsAlive, "Replaced root retained its callback");
 +                if (!native.IsAlive) throw new Exception ("Replacing the root released the controller");
++                await GeometryReaders.Check (host);
 +            } finally {
 +                await MainThread.InvokeAsync (() => {
 +                    host.WillMoveToParentViewController (null);
@@ -11349,7 +11552,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7581e753ebc765aabadb623ab423fd55a604ca1f
+index 0000000000000000000000000000000000000000..caa9c0fea9086d1e082992dc367dec95674637d5
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -11674,7 +11877,7 @@ index 0000000000000000000000000000000000000000..7581e753ebc765aabadb623ab423fd55
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -11923,7 +12126,7 @@ index 0000000000000000000000000000000000000000..7581e753ebc765aabadb623ab423fd55
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a7d390ccb144a63919c7c020a6a2cc171ec56f44
+index 0000000000000000000000000000000000000000..25c49f8cb517827d1e341b0d29edd5f1e0a20373
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,360 @@
@@ -12073,7 +12276,7 @@ index 0000000000000000000000000000000000000000..a7d390ccb144a63919c7c020a6a2cc17
 +        throw new Exception ("Template did not attach, load its resource or invoke C#");
 +    Console.WriteLine ("macios installed UIKit template PASS");"""))
 +            elif simulator and name == 'Hosted':
-+                probes = [HERE / 'WindowProbe/Hosting.cs', HERE / 'WindowProbe/Builders.cs',
++                probes = [HERE / 'WindowProbe/Hosting.cs', HERE / 'WindowProbe/GeometryReaders.cs', HERE / 'WindowProbe/Builders.cs',
 +                          HERE / 'WindowProbe/Presentations.cs']
 +                code.write_text(original.replace('    window.MakeKeyAndVisible ();', """
 +    window.MakeKeyAndVisible ();
@@ -12243,14 +12446,14 @@ index 0000000000000000000000000000000000000000..a7d390ccb144a63919c7c020a6a2cc17
 +            elif simulator and name in ('Details', 'Review'):
 +                run(app, identifier, device, ['installed SwiftUI ' + name.lower()], 'workload-' + name.lower())
 +            elif simulator and name == 'Hosted':
-+                markers = ['installed SwiftUI hosting', 'SwiftUI root replacement, sizing and release',
++                markers = ['installed SwiftUI hosting', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release',
 +                           'SwiftUI secure decoder and factory release', 'SwiftUI synchronous content and factory release',
 +                           'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release',
 +                           'SwiftUI presentation, writeback and release']
 +                run(app, identifier, device, markers, 'workload-hosted')
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
-+                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
++                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
 +                           'presentation layer copy and release', 'ARKit native cases and provider arrays',
 +                           'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
@@ -20751,10 +20954,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b92ed2525b
+index 0000000000000000000000000000000000000000..3c241c9ce80ef9ff3987d1161d8ca2e7d8445633
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4732 @@
+@@ -0,0 +1,4724 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -22821,6 +23024,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE11changeBasis4from2toABSgAB_ABtF",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE11descriptionSSvp",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE11translationSo10SPVector3Davp",
++        "Spatial:s:So19SPAffineTransform3Da7SpatialE12customMirrors0E0Vvp",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE1moiyA2B_ABtFZ",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE20isApproximatelyEqual2to9toleranceSbAB_SdtF",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE2eeoiySbAB_ABtFZ",
@@ -22844,7 +23048,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialEyABSo13simd_float4x3acfc"
 +      ],
 +      "pending": [
-+        "Spatial:s:So19SPAffineTransform3Da7SpatialE12customMirrors0E0Vvp",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE7columnsSo10SPVector3Da_A3Ftvp",
 +        "Spatial:s:So19SPAffineTransform3DaABycfc"
 +      ]
@@ -22860,6 +23063,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:c:@SPAngleZero",
 +        "Spatial:s:So7SPAnglea7SpatialE10normalizedABvp",
 +        "Spatial:s:So7SPAnglea7SpatialE11descriptionSSvp",
++        "Spatial:s:So7SPAnglea7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So7SPAnglea7SpatialE1loiySbAB_ABtFZ",
 +        "Spatial:s:So7SPAnglea7SpatialE1poiyA2B_ABtFZ",
 +        "Spatial:s:So7SPAnglea7SpatialE1popyA2BFZ",
@@ -22887,7 +23091,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So7SPAngleaABycfc"
 +      ],
 +      "pending": [
-+        "Spatial:s:So7SPAnglea7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So7SPAnglea7radiansABSd_tcfc"
 +      ]
 +    }
@@ -22955,6 +23158,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So9SPPoint3Da7SpatialE10unapplyingyABSo14SPScaledPose3DaF",
 +        "Spatial:s:So9SPPoint3Da7SpatialE10unapplyingyABSo8SPPose3DaF",
 +        "Spatial:s:So9SPPoint3Da7SpatialE11descriptionSSvp",
++        "Spatial:s:So9SPPoint3Da7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So9SPPoint3Da7SpatialE1doiyA2B_SdtFZ",
 +        "Spatial:s:So9SPPoint3Da7SpatialE1moiyA2B_SdtFZ",
 +        "Spatial:s:So9SPPoint3Da7SpatialE1moiyABSd_ABtFZ",
@@ -22992,9 +23196,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So9SPPoint3Da7SpatialEyABs5SIMD3VySfGcfc",
 +        "Spatial:s:So9SPPoint3Da7SpatialEyABs5SIMD4VySdGcfc",
 +        "Spatial:s:So9SPPoint3DaABycfc"
-+      ],
-+      "pending": [
-+        "Spatial:s:So9SPPoint3Da7SpatialE12customMirrors0D0Vvp"
 +      ]
 +    }
 +  },
@@ -23006,6 +23207,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So8SPPose3Da7SpatialE10isIdentitySbvp",
 +        "Spatial:s:So8SPPose3Da7SpatialE10translated2byABSo10SPVector3Da_tF",
 +        "Spatial:s:So8SPPose3Da7SpatialE11descriptionSSvp",
++        "Spatial:s:So8SPPose3Da7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So8SPPose3Da7SpatialE13concatenatingyA2BF",
 +        "Spatial:s:So8SPPose3Da7SpatialE13concatenatingySo14SPScaledPose3DaAFF",
 +        "Spatial:s:So8SPPose3Da7SpatialE1moiyA2B_ABtFZ",
@@ -23037,7 +23239,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So8SPPose3DaABycfc"
 +      ],
 +      "pending": [
-+        "Spatial:s:So8SPPose3Da7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So8SPPose3Da8position8rotationABSo9SPPoint3Da_So12SPRotation3Datcfc"
 +      ]
 +    }
@@ -23072,6 +23273,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So23SPProjectiveTransform3Da7SpatialE10scaledPoseABSo14SPScaledPose3Da_tcfc",
 +        "Spatial:s:So23SPProjectiveTransform3Da7SpatialE11descriptionSSvp",
 +        "Spatial:s:So23SPProjectiveTransform3Da7SpatialE11translationSo10SPVector3Davp",
++        "Spatial:s:So23SPProjectiveTransform3Da7SpatialE12customMirrors0E0Vvp",
 +        "Spatial:s:So23SPProjectiveTransform3Da7SpatialE14scaleComponentSo8SPSize3Davp",
 +        "Spatial:s:So23SPProjectiveTransform3Da7SpatialE1moiyA2B_ABtFZ",
 +        "Spatial:s:So23SPProjectiveTransform3Da7SpatialE20isApproximatelyEqual2to9toleranceSbAB_SdtF",
@@ -23096,7 +23298,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So23SPProjectiveTransform3Da7SpatialEyABSo13simd_float4x4acfc"
 +      ],
 +      "pending": [
-+        "Spatial:s:So23SPProjectiveTransform3Da7SpatialE12customMirrors0E0Vvp",
 +        "Spatial:s:So23SPProjectiveTransform3DaABycfc"
 +      ]
 +    }
@@ -23117,6 +23318,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So7SPRay3Da7SpatialE10unapplyingyABSo23SPProjectiveTransform3DaF",
 +        "Spatial:s:So7SPRay3Da7SpatialE10unapplyingyABSo8SPPose3DaF",
 +        "Spatial:s:So7SPRay3Da7SpatialE11descriptionSSvp",
++        "Spatial:s:So7SPRay3Da7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So7SPRay3Da7SpatialE1moiyABSo8SPPose3Da_ABtFZ",
 +        "Spatial:s:So7SPRay3Da7SpatialE2eeoiySbAB_ABtFZ",
 +        "Spatial:s:So7SPRay3Da7SpatialE4fromABs7Decoder_p_tKcfc",
@@ -23141,7 +23343,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So7SPRay3DaABycfc"
 +      ],
 +      "pending": [
-+        "Spatial:s:So7SPRay3Da7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So7SPRay3Da7SpatialE6origin9directionABSo9SPPoint3Da_So10SPVector3Datcfc"
 +      ]
 +    }
@@ -23184,6 +23385,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So8SPRect3Da7SpatialE10unapplyingyABSo8SPPose3DaF",
 +        "Spatial:s:So8SPRect3Da7SpatialE11descriptionSSvp",
 +        "Spatial:s:So8SPRect3Da7SpatialE12cornerPointsSaySo9SPPoint3DaGvp",
++        "Spatial:s:So8SPRect3Da7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So8SPRect3Da7SpatialE12intersectionyABSgABF",
 +        "Spatial:s:So8SPRect3Da7SpatialE1moiyABSo19SPAffineTransform3Da_ABtFZ",
 +        "Spatial:s:So8SPRect3Da7SpatialE1moiyABSo23SPProjectiveTransform3Da_ABtFZ",
@@ -23210,8 +23412,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So8SPRect3DaABycfc"
 +      ],
 +      "pending": [
-+        "Spatial:s:So8SPRect3Da6origin4sizeABSo9SPPoint3Da_So8SPSize3Datcfc",
-+        "Spatial:s:So8SPRect3Da7SpatialE12customMirrors0D0Vvp"
++        "Spatial:s:So8SPRect3Da6origin4sizeABSo9SPPoint3Da_So8SPSize3Datcfc"
 +      ]
 +    }
 +  },
@@ -23229,6 +23430,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:c:@UA@SPRotation3D@FI@quaternion",
 +        "Spatial:c:@UA@SPRotation3D@vector",
 +        "Spatial:s:So12SPRotation3Da7SpatialE11descriptionSSvp",
++        "Spatial:s:So12SPRotation3Da7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So12SPRotation3Da7SpatialE1moiyA2B_ABtFZ",
 +        "Spatial:s:So12SPRotation3Da7SpatialE1moiyA2B_SdtFZ",
 +        "Spatial:s:So12SPRotation3Da7SpatialE1moiyABSd_ABtFZ",
@@ -23264,7 +23466,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:c:@F@SPRotation3DGetEulerAngles#$@UA@SPRotation3D#$@EA@SPEulerAngleOrder#",
 +        "Spatial:s:So12SPRotation3Da10quaternionABSo10simd_quatda_tcfc",
 +        "Spatial:s:So12SPRotation3Da7SpatialE10swingTwist9twistAxisAB0C0_AB0E0tSo16SPRotationAxis3Da_tF",
-+        "Spatial:s:So12SPRotation3Da7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So12SPRotation3DaABycfc"
 +      ]
 +    }
@@ -23277,6 +23478,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:c:@UA@SPRotationAxis3D@FI@vector",
 +        "Spatial:s:So16SPRotationAxis3Da6vectorABs5SIMD3VySdG_tcfc",
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialE11descriptionSSvp",
++        "Spatial:s:So16SPRotationAxis3Da7SpatialE12customMirrors0E0Vvp",
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialE1x1y1zABSd_S2dtcfc",
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialE1x1y1zABx_xxtcSBRzlufc",
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialE1xABvpZ",
@@ -23300,9 +23502,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialEyABs5SIMD3VySfGcfc",
 +        "Spatial:s:So16SPRotationAxis3Da7SpatialEyABs5SIMD4VySdGcfc",
 +        "Spatial:s:So16SPRotationAxis3DaABycfc"
-+      ],
-+      "pending": [
-+        "Spatial:s:So16SPRotationAxis3Da7SpatialE12customMirrors0E0Vvp"
 +      ]
 +    }
 +  },
@@ -23315,6 +23514,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So14SPScaledPose3Da7SpatialE10isIdentitySbvp",
 +        "Spatial:s:So14SPScaledPose3Da7SpatialE10translated2byABSo10SPVector3Da_tF",
 +        "Spatial:s:So14SPScaledPose3Da7SpatialE11descriptionSSvp",
++        "Spatial:s:So14SPScaledPose3Da7SpatialE12customMirrors0E0Vvp",
 +        "Spatial:s:So14SPScaledPose3Da7SpatialE13concatenatingyA2BF",
 +        "Spatial:s:So14SPScaledPose3Da7SpatialE13concatenatingyABSo8SPPose3DaF",
 +        "Spatial:s:So14SPScaledPose3Da7SpatialE1moiyA2B_ABtFZ",
@@ -23347,7 +23547,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So14SPScaledPose3DaABycfc"
 +      ],
 +      "pending": [
-+        "Spatial:s:So14SPScaledPose3Da7SpatialE12customMirrors0E0Vvp",
 +        "Spatial:s:So14SPScaledPose3Da8position8rotation5scaleABSo9SPPoint3Da_So12SPRotation3DaSdtcfc"
 +      ]
 +    }
@@ -23379,6 +23578,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So8SPSize3Da7SpatialE10unapplyingyABSo23SPProjectiveTransform3DaF",
 +        "Spatial:s:So8SPSize3Da7SpatialE10unapplyingyABSo8SPPose3DaF",
 +        "Spatial:s:So8SPSize3Da7SpatialE11descriptionSSvp",
++        "Spatial:s:So8SPSize3Da7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So8SPSize3Da7SpatialE12intersectionyABSgABF",
 +        "Spatial:s:So8SPSize3Da7SpatialE1doiyA2B_SdtFZ",
 +        "Spatial:s:So8SPSize3Da7SpatialE1moiyA2B_SdtFZ",
@@ -23416,9 +23616,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So8SPSize3Da7SpatialEyABs5SIMD3VySfGcfc",
 +        "Spatial:s:So8SPSize3Da7SpatialEyABs5SIMD4VySdGcfc",
 +        "Spatial:s:So8SPSize3DaABycfc"
-+      ],
-+      "pending": [
-+        "Spatial:s:So8SPSize3Da7SpatialE12customMirrors0D0Vvp"
 +      ]
 +    }
 +  },
@@ -23442,6 +23639,7 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So10SPVector3Da7SpatialE10unapplyingyABSo23SPProjectiveTransform3DaF",
 +        "Spatial:s:So10SPVector3Da7SpatialE10unapplyingyABSo8SPPose3DaF",
 +        "Spatial:s:So10SPVector3Da7SpatialE11descriptionSSvp",
++        "Spatial:s:So10SPVector3Da7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So10SPVector3Da7SpatialE13lengthSquaredSdvp",
 +        "Spatial:s:So10SPVector3Da7SpatialE15uniformlyScaled2byABSd_tF",
 +        "Spatial:s:So10SPVector3Da7SpatialE1doiyA2B_SdtFZ",
@@ -23501,9 +23699,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "Spatial:s:So10SPVector3Da7SpatialEyABs5SIMD3VySfGcfc",
 +        "Spatial:s:So10SPVector3Da7SpatialEyABs5SIMD4VySdGcfc",
 +        "Spatial:s:So10SPVector3DaABycfc"
-+      ],
-+      "pending": [
-+        "Spatial:s:So10SPVector3Da7SpatialE12customMirrors0D0Vvp"
 +      ]
 +    }
 +  },
@@ -23990,6 +24185,8 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16labelsVisibilityyQrAA0E0OF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16listRowSeparator_5edgesQrAA10VisibilityO_AA12VerticalEdgeO3SetVtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16luminanceToAlphaQryF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE16onGeometryChange3for2of6actionQrqd__m_qd__AA0E5ProxyVcyqd___qd__tctSQRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE16onGeometryChange3for2of6actionQrqd__m_qd__AA0E5ProxyVcyqd__ctSQRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16privacySensitiveyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16projectionEffectyQrAA19ProjectionTransformVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16rotation3DEffect_4axis6anchorAA15ModifiedContentVyxAA010_Rotation3E9AngleAxisVGAA0K0V_So16SPRotationAxis3DaAA11UnitPoint3DVtF",
@@ -24093,6 +24290,8 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18listSectionSpacingyQrAA04ListeF0VF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18minimumScaleFactoryQr14CoreFoundation7CGFloatVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocumentyQr10Foundation3URLVF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18onGeometryChange3D3for2of6actionQrqd__m_qd__AA0E7Proxy3DVcyqd___qd__tctSQRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18onGeometryChange3D3for2of6actionQrqd__m_qd__AA0E7Proxy3DVcyqd__ctSQRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18scrollClipDisabledyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18scrollTargetLayout9isEnabledQrSb_tF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18tableColumnHeadersyQrAA10VisibilityOF",
@@ -24499,8 +24698,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16keyboardShortcutyQrAA08KeyboardE0VSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16keyframeAnimator12initialValue7trigger7content9keyframesQrqd___qd_0_qd_1_AA018PlaceholderContentC0VyxG_qd__tYbcqd_2_qd__ct0G0Qyd_2_Rsd__SQRd_0_AaBRd_1_AA9KeyframesRd_2_r2_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16keyframeAnimator12initialValue9repeating7content9keyframesQrqd___Sbqd_0_AA018PlaceholderContentC0VyxG_qd__tYbcqd_1_qd__ct0G0Qyd_1_Rsd__AaBRd_0_AA9KeyframesRd_1_r1_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE16onGeometryChange3for2of6actionQrqd__m_qd__AA0E5ProxyVcyqd___qd__tctSQRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE16onGeometryChange3for2of6actionQrqd__m_qd__AA0E5ProxyVcyqd__ctSQRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16reorderContainer3for2in9isEnabled4moveQrqd__m_qd_0_mSbyAA17ReorderDifferenceVy2IDQyd__qd_0_Gcts12IdentifiableRd__SHRd_0_s8SendableRd_0_sAoLRQr0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16reorderContainer3for6itemID2in9isEnabled4moveQrqd__m_s7KeyPathCyqd__qd_0_Gqd_1_mSbyAA17ReorderDifferenceVyqd_0_qd_1_GctSHRd_0_s8SendableRd_0_SHRd_1_sAPRd_1_r1_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16reorderContainer3for6itemID9isEnabled4moveQrqd__m_s7KeyPathCyqd__qd_0_GSbyAA17ReorderDifferenceVyqd_0_AA37ReorderableSingleCollectionIdentifierVGctSHRd_0_s8SendableRd_0_r0_lF",
@@ -24529,8 +24726,6 @@ index 0000000000000000000000000000000000000000..3dc8fa492ce9dbea815cd242828ad3b9
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVys5NeverOAIGt16CoreTransferable0K0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVys5NeverOqd_0_Gt16CoreTransferable0K0Rd__AkLRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocumentyQrqd__16CoreTransferable0G0Rd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18onGeometryChange3D3for2of6actionQrqd__m_qd__AA0E7Proxy3DVcyqd___qd__tctSQRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18onGeometryChange3D3for2of6actionQrqd__m_qd__AA0E7Proxy3DVcyqd__ctSQRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18onLongPressGesture15minimumDuration15maximumDistance10inputKinds7perform0D15PressingChangedQrSd_14CoreFoundation7CGFloatVAA0g5InputM0VyycySbcSgtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18onLongPressGesture15minimumDuration15maximumDistance7perform0D15PressingChangedQrSd_14CoreFoundation7CGFloatVyycySbcSgtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18onPreferenceChange_7performQrqd__m_y5ValueQyd__ctAA0E3KeyRd__SQAGRQlF",
@@ -25773,13 +25968,13 @@ index 0000000000000000000000000000000000000000..b362ccac14de9a02781355f6668cbfa5
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..786a2510776fd4cee9254a980f6125a60fc1c080
+index 0000000000000000000000000000000000000000..deaef32f005cfde9be5f8389d0af03322054021e
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 29
++  "packRevision": 30
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -28521,10 +28716,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..1f2edc63dd5efb668453f3630c189ddc9c1627a6
+index 0000000000000000000000000000000000000000..7e22aca5d2af13272a496db5221b597b85b8aaea
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,216 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -28664,7 +28859,8 @@ index 0000000000000000000000000000000000000000..1f2edc63dd5efb668453f3630c189ddc
 +        spatial = (key.startswith('Spatial:') and '.init(' in record['name'] and declaration.get('generic')
 +                   and 'BinaryFloatingPoint' in declaration.get('declaration', ''))
 +        swiftui = key.startswith('SwiftUI:') and record['name'].startswith(
-+            ('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(', 'TextField.init(', 'NavigationStack.init('))
++            ('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(', 'TextField.init(', 'NavigationStack.init(',
++             'GeometryReader.init(', 'GeometryReader3D.init('))
 +        if not spatial and not swiftui and 'binaryFloat' not in record:
 +            continue
 +        if spatial or 'binaryFloat' in record:
@@ -29375,10 +29571,10 @@ index 0000000000000000000000000000000000000000..3382e004ef9eea272b9880b819973ac4
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..17c01cb9732423b0d426d6fc661a4695e3d28777
+index 0000000000000000000000000000000000000000..11a582d3c2c392fee2d5e5f71ec1cd6b227d7735
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,403 @@
+@@ -0,0 +1,417 @@
 +import json
 +import unittest
 +from pathlib import Path
@@ -29717,6 +29913,20 @@ index 0000000000000000000000000000000000000000..17c01cb9732423b0d426d6fc661a4695
 +            verify_constructors({key: record}, {key: dict(declaration, constructorCall={})}, {}, set())
 +        with self.assertRaisesRegex(ValueError, 'precision'):
 +            verify_constructors({key: dict(record, binaryFloat='Double')}, {key: declaration}, {}, set())
++
++    def test_geometry_readers_require_their_own_initializer_proof(self):
++        from swift_audit import verify_constructors
++        for reader in ('GeometryReader', 'GeometryReader3D'):
++            key = 'SwiftUI:s:' + reader + 'fc'
++            record = dict(name=reader + '.init(content:)', status='swift-wrapper',
++                          imports={'call': {'entryPoint': '$sreader'}})
++            call = dict(entryPoint='$sreader', constructor='$s' + reader + 'fC')
++            verify_constructors({key: record}, {key: dict(constructorCall=call)}, {}, set())
++            with self.assertRaisesRegex(ValueError, 'overload evidence'):
++                verify_constructors({key: record}, {}, {}, set())
++            call['entryPoint'] = '$sother'
++            with self.assertRaisesRegex(ValueError, 'different wrapper'):
++                verify_constructors({key: record}, {key: dict(constructorCall=call)}, {}, set())
 +
 +    def test_scene_constructor_proof_requires_the_managed_factory(self):
 +        from swift_audit import verify_constructors
