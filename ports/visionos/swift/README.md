@@ -406,6 +406,63 @@ using var surface = await mesh;
 
 当前清单使用的两个 visionOS SDK 都能读取 `Entity.anchor`。同一套 SDK 的符号图还列出了 `Scene.AnchorCollection` 成员，但 Swift 编译器将 `Scene.anchors` 标为 visionOS 不可用，该集合也没有公开初始化器。请从实体层级查找锚点。清单继续保留未映射的集合成员，不能从一个实体的锚点推断出场景中的所有锚点。
 
+### 在立体窗口里渲染文字
+
+`MeshResource.GenerateText` 直接使用 UIKit 的 `UIFont`，对齐和换行方式由 Core Text 的枚举指定。下面的示例把运行时主版本号和名称生成两个独立的文字模型。先用它们实际的包围盒计算间距，然后一起旋转，露出文字的侧面。
+
+在 `.csproj` 的 `PropertyGroup` 中加入以下两项。
+
+```xml
+<VisionOSAppHost>SwiftUI</VisionOSAppHost>
+<VisionOSDefaultSceneRole>Volumetric</VisionOSDefaultSceneRole>
+```
+
+<!-- visionos-guide MeshTextGuide Volumetric -->
+```csharp
+using System.Numerics;
+using CoreText;
+using SwiftBindings.RealityKit;
+using SwiftBindings.SwiftUI;
+using UIKit;
+
+using var scene = new RealityView(content =>
+{
+    using var font = UIFont.FromName("AvenirNext-Bold", 0.21f) ?? UIFont.BoldSystemFontOfSize(0.21f);
+    MeshResource Lettering(string value) => MeshResource.GenerateText(value, .05f, font, default,
+        CTTextAlignment.Left, CTLineBreakMode.Clipping);
+    using var label = Lettering(".NET");
+    using var number = Lettering(System.Environment.Version.Major.ToString());
+    using var left = label.Bounds;
+    using var right = number.Bounds;
+    var angle = Quaternion.CreateFromYawPitchRoll(-.26f, -.08f, 0);
+    void Add(MeshResource text, Vector3 center, float x, UIColor color)
+    {
+        using var finish = SimpleMaterial.Create(color, .26f);
+        using var model = ModelEntity.Create(text, finish);
+        using var entity = model.AsEntity();
+        entity.Orientation = angle;
+        entity.Position = Vector3.Transform(new Vector3(x, 0, 0) - center, angle);
+        content.Add(entity);
+    }
+    const float gap = .045f;
+    using var blue = UIColor.FromRGBA(.15f, .48f, 1, 1);
+    using var amber = UIColor.FromRGBA(1, .52f, .08f, 1);
+    Add(label, left.Center, -(right.Extents.X + gap) / 2, blue);
+    Add(number, right.Center, (left.Extents.X + gap) / 2, amber);
+    Console.WriteLine($"Text mesh ready, width {left.Extents.X + gap + right.Extents.X} m");
+});
+using var configuration = new SceneConfiguration();
+using var style = VolumetricWindowStyle.Volumetric;
+using var volume = configuration.WindowStyle(style);
+using var cm = UnitLength.Centimeters;
+using var sized = volume.DefaultSize(96, 40, 44, cm);
+return VisionApplication.Main(sized, scene);
+```
+
+富文本可用 `MeshResource.CreateExtrudingTextOptionsExtrusionOptions` 或它的异步版本。它们接受 `NSAttributedString`，转换为 Swift 的 `AttributedString` 后再交给 RealityKit。异步调用返回任务时已经复制了参数。字体和样式的保留范围由 Foundation 的转换规则决定。当前模拟器上，`GenerateText` 的深度传入 0.025 得到 0.025 米，富文本构造器使用 `Linear(2.88f)` 得到约 0.04 米。绑定直接转交原始值。
+
+`MeshResourceSkeleton.CreateIdJointNamesInverseBindPoseMatricesRestPoseTransformsParentIndices` 接受名称、逆绑定矩阵、可选静止姿态和可选父节点索引数组。索引数组中单项为 `null` 表示根节点，传入整个数组为 `null` 时使用原生默认值。构造失败时返回 `null`。
+
 ### 用 C# 数组生成三叶结网格
 
 用 `MeshBuffers` 提供的强类型键读写 `MeshDescriptor` 和 `MeshResourcePart`。每次写入时 Swift 保存一份值，赋 `null` 可以删除相应属性。键、读出的缓冲区、`Buffers` 字典快照及其 `Keys` 数组里的各个键均需独立释放。快照不会跟随源网格变化。包含对象的 `Elements` 数组也需要逐项释放。
