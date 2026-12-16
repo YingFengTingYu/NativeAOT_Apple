@@ -118,6 +118,35 @@ using var host = new UIHostingController(overlay);
 
 两个构建器的 contextMenu 允许菜单和预览分别返回内容。需要选择数据、异步结果或 ToolbarContent 的泛型重载另行跟踪。属性和方法的系统版本要求按每个 Swift 精确符号生成。
 
+## SwiftUI 环境和用户活动
+
+在主线程设置 `EnvironmentValues`，再通过 `CaptureLocale()` 等方法取出指定键和当前值。之后修改或释放原环境不会改变已捕获的值。对于引用类型，快照保留对象引用。生成器只为当前目标有读写绑定的键生成捕获方法，并沿用该键的系统版本限制。`Text` 和视图的 `TypesettingLanguage("fr-FR", true)` 可以单独指定排版语言。
+
+```csharp
+using Foundation;
+using SwiftBindings.SwiftUI;
+
+const string activityType = "org.example.read";
+using var values = EnvironmentValues.Create();
+using var locale = new NSLocale("fr_FR");
+values.Locale = locale;
+using var setting = values.CaptureLocale();
+using var title = Text.CreateVerbatim("Lecture");
+using var body = title.AsAnyView();
+using var localized = body.Environment(setting);
+using var config = new SceneConfiguration();
+using var scene = config.Environment(setting);
+using var resumed = localized.OnContinueUserActivity(activityType,
+    activity => Console.WriteLine(activity.Title));
+using var registered = resumed.UserActivity(activityType, "文档",
+    (id, activity) => activity.Title = id);
+return VisionApplication.Main(scene, registered);
+```
+
+要接收恢复事件，在应用的 `Info.plist` 中把 `org.example.read` 加入 `NSUserActivityTypes` 数组。示例由 SwiftUI 托管应用和窗口。更新回调可用布尔开关控制，也可以传入可空字符串作为活动数据，传入 `null` 会停止发布。当前数据重载只覆盖字符串。回调中的 `NSUserActivity` 可能与其他 macios 代码共享同一个托管对象，请勿在回调中主动释放它。
+
+[场景测试](../SwiftScenes/Checks.cs.in) 验证两种更新回调，并通过公开的场景委托方法传入活动以验证恢复。跨设备接力需要另行在真机上测试。
+
 ## 数组和碰撞形状
 
 异步方法会在启动 Swift 任务之前复制数值数组，包含整数、浮点数、SIMD 向量和矩阵。C# 调用返回后可以重用输入缓冲区。返回的数组也可以独立修改。空数组与 `null` 的含义不同，非可选参数不接受 `null`。
