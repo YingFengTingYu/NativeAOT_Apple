@@ -114,6 +114,18 @@ def swift_inventory(inventories):
                             or proof.get('pixelGetter') != '$s' + symbol[2:-1] + 'g'):
                         raise ValueError('Inconsistent Core Video getter evidence for ' + key)
                     target['pixelBufferCall'] = proof
+                if 'sceneCalls' in row:
+                    calls = row['sceneCalls']
+                    proof = calls.get('call', {})
+                    entry = imports.get('call', {}).get('entryPoint')
+                    method = 'RealityKit.' + name.partition('(')[0]
+                    signature = proof.get('signature', '').removeprefix('static ')
+                    if (module != 'RealityKit' or set(calls) != {'call'} or not entry
+                            or proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry)
+                            or not proof.get('call', '').startswith('$s')
+                            or not signature.startswith((method + '(', method + '<'))):
+                        raise ValueError('Inconsistent RealityKit scene evidence for ' + key)
+                    target['sceneCalls'] = calls
                 if 'metalCalls' in row:
                     calls = row['metalCalls']
                     proof = calls.get('get', {})

@@ -107,6 +107,24 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Core Video getter evidence'):
                 catalog.swift_inventory({'device': doc})
 
+    def test_scene_proof_is_scoped_to_the_same_method_and_entry(self):
+        key = 'RealityKit:s:iterator'
+        proof = dict(entryPoint='$sBridge', body='$sBridge', call='$sNext',
+                     signature='RealityKit.QueryResult.Iterator.next() -> A?')
+        row = dict(name='QueryResult.Iterator.next()', declaration='mutating func next() -> Element?',
+                   introduced=None, sceneCalls=dict(call=proof))
+        doc = dict(sdk='one', minimum='1.0', frameworks={'RealityKit': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=row['name'], status='swift-wrapper', managed='EntityQueryIterator.Next',
+                                    imports={'call': dict(method='next', entryPoint='$sBridge')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        data = decode(catalog.render(catalog.swift_inventory({'device': doc})))
+        self.assertEqual(data['members'][key]['targets']['device']['sceneCalls']['call'], proof)
+        for field in (dict(entryPoint='$sOther'), dict(body='$sOther'), dict(call=''),
+                      dict(signature='RealityKit.QueryResult.Iterator.nextOther() -> A?')):
+            row['sceneCalls'] = dict(call=dict(proof, **field))
+            with self.assertRaisesRegex(ValueError, 'RealityKit scene evidence'):
+                catalog.swift_inventory({'device': doc})
+
     def test_metal_evidence_belongs_to_the_bound_property(self):
         key = 'ARKit:s:source'
         proof = dict(entryPoint='$sBridge', body='$sBridge', call='$sSource',
