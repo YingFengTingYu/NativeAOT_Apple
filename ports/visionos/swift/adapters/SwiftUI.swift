@@ -33,6 +33,12 @@ private final class VSBViewAction {
             invoke(context, 8, Unmanaged.passRetained(error as Foundation.NSError).toOpaque(), nil)
         }
     }
+    // The C# trampoline consumes the retained boxes before this buffer expires.
+    func forward(_ boxes: UnsafeMutableRawPointer...) {
+        boxes.withUnsafeBufferPointer { items in
+            invoke(context, UInt8(10 + items.count), nil, UnsafeMutableRawPointer(mutating: items.baseAddress))
+        }
+    }
     func perform() { invoke(context, 0, nil, nil) }
     func changed(_ value: String?) { invoke(context, 4, nil, value.map(vsbCopy)) }
     func changed(_ value: Bool) { invoke(context, value ? 1 : 0, nil, nil) }
@@ -41,6 +47,14 @@ private final class VSBViewAction {
         invoke(context, 3, vsbRetain(old), vsbRetain(new))
     }
     deinit { invoke(context, 2, nil, nil) }
+}
+
+// Retain the managed target for exactly as long as the modified view.
+// System callbacks can outlive their view and must capture the target weakly.
+private struct VSBActionLifetime<Content: SwiftUI.View>: SwiftUI.View {
+    let handler: VSBViewAction
+    let content: Content
+    var body: some SwiftUI.View { content }
 }
 
 public func vsbnewviewaction(_ context: Int,

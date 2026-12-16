@@ -25,7 +25,48 @@ const double upperBound = 0.6;
 int requested = 1;
 ImmersionStyleSelection? styles = null;
 ImmersionChangeContext? lastContext = null;
-using var window = CreateWindow();
+using var window = windowOnly ? CreateScrollWindow() : CreateWindow();
+
+static AnyView CreateScrollWindow()
+{
+    if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+        throw new PlatformNotSupportedException("The scroll phase probe requires visionOS 2");
+    using var content = ScrollFixture.Create();
+    using var view = content.AsAnyView();
+    ScrollPhaseChangeContext? last = null;
+    bool simple = false;
+    using var observed = view.OnScrollPhaseChange((old, current) =>
+    {
+        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)) return;
+        if (!old.IsScrolling && current.IsScrolling) simple = true;
+    });
+    bool sawGeometry = false;
+    using var changes = observed.OnScrollGeometryChange((before, after) =>
+    {
+        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)) return;
+        if (!sawGeometry && before.ContentOffset.Y < after.ContentOffset.Y && after.VisibleRect.Size.Height > 0)
+        {
+            Console.WriteLine("SwiftUI scroll geometry PASS");
+            sawGeometry = true;
+        }
+    });
+    return changes.OnScrollPhaseChange((old, current, context) =>
+    {
+        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)) return;
+        using var geometry = context.Geometry;
+        Console.WriteLine($"Scroll phase {old.DebugDescription} to {current.DebugDescription} y={geometry.ContentOffset.Y}");
+        if (!old.IsScrolling && current.IsScrolling) last = context;
+        if (!old.IsScrolling || current.IsScrolling || last == null || !simple) return;
+        if (geometry.ContentOffset.Y <= 0 || geometry.ContentSize.Height <= geometry.ContainerSize.Height)
+            throw new Exception("Invalid scroll geometry");
+        try
+        {
+            using var escaped = last.Geometry;
+            throw new Exception("A scroll context escaped its callback");
+        }
+        catch (ObjectDisposedException) { Console.WriteLine("SwiftUI scroll phases and context release PASS"); }
+    });
+}
 
 static AnyView CreateWindow()
 {
@@ -305,7 +346,31 @@ static int CheckVolume(string? units)
         else if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)) _ = Measure(environment.PhysicalMetrics);
         else throw new PlatformNotSupportedException("Reading physicalMetrics requires visionOS 2");
     };
-    return VisionApplication.Main(options, probe, windowId: "volume");
+    if (units != null || !OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+        return VisionApplication.Main(options, probe, windowId: "volume");
+    using var erased = probe.AsAnyView();
+    using var sides = SquareAzimuthSet.All;
+    using var configured = erased.SupportedVolumeViewpoints(sides);
+    using var strategy = VolumeViewpointUpdateStrategy.Supported;
+    using var observed = configured.OnVolumeViewpointChange(strategy, true, (before, after) =>
+    {
+        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)) return;
+        using var azimuth = after.SquareAzimuth;
+        Console.WriteLine($"Volume viewpoint changed from {before.DebugDescription} to {after.DebugDescription}");
+    });
+    // A stationary simulator can omit viewpoint updates even with initial=true.
+    // Verify mounting and value projection separately from actual pose delivery.
+    using var mounted = observed.OnAppear(() =>
+    {
+        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)) return;
+        using var first = Viewpoint3D.Standard;
+        using var second = Viewpoint3D.Standard;
+        using var azimuth = first.SquareAzimuth;
+        if (!Viewpoint3D.AreEqual(first, second) || string.IsNullOrEmpty(first.DebugDescription))
+            throw new Exception("Invalid standard volume viewpoint");
+        Console.WriteLine($"SwiftUI volume viewpoint mounting and values PASS {first.DebugDescription}");
+    });
+    return VisionApplication.Main(options, mounted, windowId: "volume");
 
     SceneConfiguration ConfigureVolume()
     {

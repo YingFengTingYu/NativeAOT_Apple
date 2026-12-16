@@ -633,6 +633,69 @@ class ContentBuilderTests(unittest.TestCase):
 
 
 class ViewActionTests(unittest.TestCase):
+    def test_value_payloads_require_closed_known_types_and_synchronous_actions(self):
+        from emit import discover_types
+        rows = [item(['AnyView'], 'struct', 'struct AnyView'),
+                item(['Phase'], 'enum', 'enum Phase'), item(['Event'], 'struct', 'struct Event')]
+        for selector, action in [('start', '@MainActor (Event) -> Void'), ('change', '(Phase, Phase, Event) -> Void'),
+                                 ('missing', '(Unknown) -> Void'), ('asyncEvent', '(Event) async -> Void'),
+                                 ('many', '(Phase, Phase, Phase, Event) -> Void'), ('edit', '(inout Event) -> Void'),
+                                 ('answer', '(Event) -> Bool'), ('optional', '(Event?) -> Void')]:
+            rows.append(item(['View', selector + '(_:)'], 'method',
+                             f'func {selector}(_ receive: @escaping {action}) -> some View', 'some View', [action]))
+        modifiers = {'View': 'AnyView'}
+        selection = discover_types(rows, dict(types=['AnyView'], modifiers=modifiers, typeDiscovery='referenced'))
+        self.assertEqual(selection, ['AnyView', 'Event', 'Phase'])
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', rows, selection, modifiers=modifiers)
+        self.assertEqual({r['name'] for r in emitter.report if r['status'] == 'swift-wrapper'},
+                         {'View.start(_:)', 'View.change(_:)'})
+        managed = '\n'.join(emitter.managed)
+        self.assertIn('Action<Phase, Phase, Event>', managed)
+        self.assertIn('using var item2 = new Event(items[2]); arg0(item0, item1, item2);', managed)
+        swift = '\n'.join(emitter.swift)
+        self.assertIn('handler.forward(vsbRetain(arg0), vsbRetain(arg1), vsbRetain(arg2))', swift)
+        self.assertIn('[handler = vsbBorrow(a0, VSBViewAction.self).value]', swift)
+
+    def test_scroll_geometry_uses_an_identity_transform_only_for_the_audited_overload(self):
+        decl = ('nonisolated func onScrollGeometryChange<T>(for type: T.Type, of transform: '
+                '@escaping (ScrollGeometry) -> T, action: @escaping (T, T) -> Void) -> some View where T : Equatable')
+        method = dict(item(['View', 'onScrollGeometryChange(for:of:action:)'], 'method', decl,
+                           'some View', ['T.Type', '(ScrollGeometry) -> T', '(T, T) -> Void']), generic=True)
+        for signature in (decl, decl.replace('Equatable', 'Hashable')):
+            emitter = Emitter('Bridge', set())
+            rows = [item(['AnyView'], 'struct', 'struct AnyView'), item(['ScrollGeometry'], 'struct', 'struct ScrollGeometry'),
+                    dict(method, declaration=signature)]
+            emitter.module('SwiftUI', rows, ['AnyView', 'ScrollGeometry'], modifiers={'View': 'AnyView'})
+            self.assertEqual('for: ScrollGeometry.self, of: { $0 }, action:' in '\n'.join(emitter.swift),
+                             signature == decl)
+
+    def test_recenter_listener_does_not_own_the_delegate_after_view_dismissal(self):
+        rows = [item(['AnyView'], 'struct', 'struct AnyView'),
+                item(['WorldRecenterPhase'], 'enum', 'enum WorldRecenterPhase'),
+                item(['View', 'onWorldRecenter(action:)'], 'method',
+                     'func onWorldRecenter(action: @escaping @MainActor (WorldRecenterPhase) -> Void) -> some View',
+                     'some View', ['@MainActor (WorldRecenterPhase) -> Void'])]
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', rows, ['AnyView', 'WorldRecenterPhase'], modifiers={'View': 'AnyView'})
+        swift = '\n'.join(emitter.swift)
+        self.assertIn('VSBActionLifetime(handler: handler, content:', swift)
+        self.assertIn('[weak handler]', swift)
+        # Optional chaining avoids leaking a retained box for a late event.
+        self.assertIn('handler?.forward(vsbRetain(arg0))', swift)
+
+    def test_optional_press_state_and_perform_are_independent(self):
+        selector = 'press(perform:changed:)'
+        row = item(['View', selector], 'method', 'func press(perform: () -> Void, changed: ((Bool) -> Void)?) -> some View',
+                   'some View', ['() -> Void', '((Bool) -> Void)?'])
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', [item(['AnyView'], 'struct', 'struct AnyView'), row], ['AnyView'],
+                       modifiers={'View': 'AnyView'})
+        code = '\n'.join(emitter.swift)
+        self.assertIn('a1.map { vsbBorrow($0, VSBViewAction.self).value.changed }', code)
+        self.assertIn('vsbBorrow(a0, VSBViewAction.self).value.perform', code)
+        self.assertIn('Press(Action arg0, Action<bool>? arg1)', '\n'.join(emitter.managed))
+
     def test_only_supported_escaping_handlers_on_anyview(self):
         methods = [('onAppear(perform:)', '(() -> Void)?'), ('onHover(perform:)', '(Bool) -> Void'),
                    ('onWorldRecenter(action:)', '@MainActor () -> Void'),

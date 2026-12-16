@@ -258,6 +258,10 @@ using var volume = GeometryReader3D.Create(proxy => {
 
 [编译器重载检查](constructor_audit.py) 核对每个自动生成的 SwiftUI View 和 Scene 方法。只接受当前包装函数或它可以到达的内部闭包中的唯一调用。普通修饰器用 `modifierCall` 记录实际链接入口、函数体和原生方法名，弹窗和搜索继续使用各自的证据字段。SDK 的精确符号 ID 与 ABI 名有差异时，仅允许 [已核实的别名](modifier_audit.py)，保留原始 ID。更换 Xcode 后如果名称再次改变，验证会失败。
 
+SwiftUI 同步事件可以把一到三个具体 Swift 值传给 C# 委托。例如 `view.OnScrollPhaseChange((before, after, context) => { ... })`。回调结束时会释放这三个参数对应的包装对象，保存它们供以后使用会导致 `ObjectDisposedException`。需要保留数据时，在回调内复制需要的字段。像 `context.Geometry` 这样单独读取的对象由调用方释放。通常在 SwiftUI 销毁最后一份事件闭包时释放委托目标。系统可能在视图移除后继续持有重新定位监听器，因此 `OnWorldRecenter` 的委托由视图持有，监听器仅弱引用它。视图销毁后，系统再次调用监听器时会直接返回。
+
+`OnScrollGeometryChange` 将 Swift 的泛型投影固定为完整的 `ScrollGeometry`，比较前后两次的几何数据。若只关心一个字段，在 C# 回调中比较该字段，例如 `if (before.ContentOffset.Y == after.ContentOffset.Y) return;`。这和 Swift 端仅在单一字段改变时跨语言调用的频率不同。示例见 [SwiftScenes](../SwiftScenes/Checks.cs.in)。
+
 Swift 同步方法和属性的固定元组可直接解构。桥接按声明顺序逐项传递，源表达式只求值一次。命名成员保留首字母大写的 C# 名称。例如读取 `HandTrackingProvider.LatestAnchors` 时，`LeftHand` 和 `RightHand` 分别可空，每个非空对象都要独立释放。标量元组额外支持整体可空，空值与全部为零的值可以区分。嵌套元组、含闭包的元组和异步元组仍列为缺口。参见[应用端例子](../SwiftBindings/Program.cs)。
 
 `IDataProvider<TSelf>` 继承 `IDataProvider`。在 `where T : IDataProvider<T>` 的约束下，可在创建实例前读取 `T.IsSupported` 和 `T.RequiredAuthorizations`。用实例的 `State` 获取当前状态。

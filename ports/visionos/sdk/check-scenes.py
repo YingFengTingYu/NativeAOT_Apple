@@ -32,9 +32,10 @@ def probe(device, identifier, folder, mode):
     elif mode in ('centimeters', 'meters'):
         markers = [f'SwiftUI {mode} geometry PASS']
     elif mode == 'volume':
-        markers = ['SwiftUI volume geometry PASS']
+        markers = ['SwiftUI volume geometry PASS', 'SwiftUI volume viewpoint mounting and values PASS']
     elif mode == 'window-only':
-        markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI cross-module hosting PASS', 'SwiftUI window PASS']
+        markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI cross-module hosting PASS', 'SwiftUI window PASS',
+                   'SwiftUI scroll geometry PASS', 'SwiftUI scroll phases and context release PASS']
     else:
         markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI space Opened',
                    'RealityView content PASS', 'RealityKit casts PASS', 'RealityView update PASS',

@@ -30,7 +30,7 @@ def pascal(value):
 
 
 def labels(row):
-    if row.get('size_change'):
+    if row.get('size_change') or row.get('scroll_geometry'):
         return ['_']
     if row.get('rotor'):
         return ['_', 'textRanges' if row['parameters'][1] == 'RotorRanges' else 'entries']
@@ -127,6 +127,14 @@ SIZE_ACTIONS = {
 def lower_geometry_change(row):
     if not row['generic'] or row['kind'] != 'method' or row['result'] != 'some View':
         return row
+    if row['name'] == 'View.onScrollGeometryChange(for:of:action:)':
+        expected = ('nonisolated func onScrollGeometryChange<T>(for type: T.Type, of transform: '
+                    '@escaping (ScrollGeometry) -> T, action: @escaping (T, T) -> Void) -> some View where T : Equatable')
+        if (row['parameters'] == ['T.Type', '(ScrollGeometry) -> T', '(T, T) -> Void']
+                and row['declaration'].strip() == expected):
+            return dict(row, parameters=['(ScrollGeometry, ScrollGeometry) -> Void'],
+                        generic=False, scroll_geometry=True)
+        return row
     if row['name'] == 'View.onGeometryChange(for:of:action:)':
         signature = '@preconcurrency nonisolated func onGeometryChange<T>'
         transform = '@Sendable (GeometryProxy) -> T'
@@ -149,11 +157,19 @@ def lower_geometry_change(row):
 VIEW_ACTIONS = {**{key: value[2] for key, value in SIZE_ACTIONS.items()},
                 **{key: value[0] for key, value in FILE_ACTIONS.items()},
                 '() -> Void': 'Action', '@MainActor () -> Void': 'Action',
-                '(() -> Void)?': 'Action?', '(Bool) -> Void': 'Action<bool>',
+                '(() -> Void)?': 'Action?', '((Bool) -> Void)?': 'Action<bool>?', '(Bool) -> Void': 'Action<bool>',
                 '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'Action<ImmersionChangeContext, ImmersionChangeContext>'}
 
 
 def lower_content_builders(row):
+    # An opaque result on the builder itself can also be erased to AnyView.
+    if (row['name'] == 'View.swipeActions(edge:allowsFullSwipe:content:onPresentationChanged:)'
+            and row['parameters'] == ['HorizontalEdge', 'Bool', '() -> some View', '(Bool) -> Void']
+            and row['declaration'].strip() == (
+                'nonisolated func swipeActions(edge: HorizontalEdge = .trailing, allowsFullSwipe: Bool = true, '
+                '@ContentBuilder content: () -> some View, onPresentationChanged: @escaping (Bool) -> Void) -> some View')):
+        return dict(row, parameters=['HorizontalEdge', 'Bool', 'AnyView', '(Bool) -> Void'],
+                    generic=False, content_builders=(2,))
     # A synchronous, nonescaping @ContentBuilder whose only constraint is
     # Content : View can be specialized to AnyView. Never lower ToolbarContent,
     # data-dependent builders, opaque results in parameters or escaping factories.
@@ -648,7 +664,7 @@ def reason(row, owner, types):
         return 'parameter-labels'
     if any(p in FILE_ACTIONS for p in row['parameters']) and not row.get('file_modifier'):
         return 'unsupported-parameter'
-    if any(not (row.get('view_action') and p in VIEW_ACTIONS)
+    if any(not (row.get('view_action') and (p in VIEW_ACTIONS or p in row.get('payloads', {})))
            and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'))
            and not (row.get('rotor') and p in ROTOR_TYPES)
            and not (row.get('optional_pair') and p == '(Float, Float)?')
@@ -696,6 +712,26 @@ def owner_name(row):
     return '.'.join(row['path'][:-1]) or 'Functions'
 
 
+def payload_arguments(typ):
+    # Only synchronous, non-optional closures of one to three concrete values.
+    match = re.fullmatch(r'(?:@MainActor )?\(([A-Za-z]\w*(?:, [A-Za-z]\w*){0,2})\) -> Void', typ)
+    return match[1].split(', ') if match else []
+
+
+def payload_callback(types, slot, variable, steps, *, view_owned):
+    # Capture the Swift action itself while its temporary handle is still valid.
+    # Each typed argument owns one retained box until the callback exits.
+    values = ', '.join(f'arg{n}: SwiftUI.{t}' for n, t in enumerate(types))
+    boxes = ', '.join(f'vsbRetain(arg{n})' for n in range(len(types)))
+    args = ', '.join(f'item{n}' for n in range(len(types)))
+    adopt = ' '.join(f'using var item{n} = new {t}(items[{n}]);' for n, t in enumerate(types))
+    steps.append(f'using var action{slot} = ViewAction.Retain((ViewAction.Payload)(items => {{ {adopt} {variable}({args}); }}));')
+    if view_owned:
+        return f'{{ [weak handler] ({values}) in handler?.forward({boxes}) }}'
+    return (f'{{ [handler = vsbBorrow(a{slot}, VSBViewAction.self).value] '
+            f'({values}) in handler.forward({boxes}) }}')
+
+
 def discover_types(rows, spec):
     """Expand the platform seed types using concrete types from this target's own SDK."""
     seeds = spec['types']
@@ -718,6 +754,10 @@ def discover_types(rows, spec):
         requested = {t.strip('[]?') for r in rows if owner_name(r) in owners and not r['generic']
                      and r['status'] in ('available', 'introduced-later')
                      for t in (*r['parameters'], r['result'])}
+        if 'View' in spec.get('modifiers', {}):
+            requested.update(t for r in rows if owner_name(r) == 'View' and not r['generic']
+                             and r['kind'] == 'method' and r['status'] in ('available', 'introduced-later')
+                             for p in r['parameters'] for t in payload_arguments(p))
     else:
         requested = candidates
     for name in requested & candidates:
@@ -1001,9 +1041,15 @@ class Emitter:
                 else:
                     lower = lower_bool_modifier if 'Binding<Bool>' in row['parameters'] else lower_content_builders
                 row = dict(lower(row), result='AnyView', erase_view=True)
-                if (row['kind'] == 'method' and row['path'][0] == 'View' and
-                        sum(p in VIEW_ACTIONS for p in row['parameters']) == 1):
-                    row = dict(row, view_action=True)
+                if row['kind'] == 'method' and row['path'][0] == 'View':
+                    payloads = {p: fields for p in row['parameters'] if p not in VIEW_ACTIONS
+                                and (fields := payload_arguments(p)) and set(fields) <= types}
+                    if payloads or any(p in VIEW_ACTIONS for p in row['parameters']):
+                        # The system can keep a recenter listener after the view is removed.
+                        view_owned = (row['name'] == 'View.onWorldRecenter(action:)' and
+                                      row['parameters'] == ['@MainActor (WorldRecenterPhase) -> Void'] and
+                                      bool(payloads))
+                        row = dict(row, view_action=True, payloads=payloads, view_owned=view_owned)
             if row['result'] in ('Self', 'Self?') and owner in owners:
                 row = dict(row, result=row['result'].replace('Self', owner))
             if row['name'] in types and row['kind'] in ('struct', 'class', 'enum'):
@@ -1247,7 +1293,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if binding_index is not None:
             callee = f'baseView.`{swift_name}`'
         if row.get('view_action') or builders or factory is not None:
-            formals = ', '.join(f'Func<View> arg{i}' if i in builders or i == factory else f'{VIEW_ACTIONS.get(p, cs_type(p))} arg{i}'
+            actions = {**VIEW_ACTIONS, **{p: 'Action<' + ', '.join(fields) + '>'
+                                         for p, fields in row.get('payloads', {}).items()}}
+            formals = ', '.join(f'Func<View> arg{i}' if i in builders or i == factory else f'{actions.get(p, cs_type(p))} arg{i}'
                                 for i, p in enumerate(args))
         if builders:
             prefix = 'public unsafe ' + managed_type + ' ' + member
@@ -1338,6 +1386,14 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_params.extend([f'_ context{i}: Int',
                                          f'_ make{i}: @convention(c) (Int) -> UnsafeMutableRawPointer?'])
                     sw = f'{{ vsbBuildView(context{i}, make{i}) }}'
+                elif typ in row.get('payloads', {}):
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    sw = payload_callback(row['payloads'][typ], i, variable, steps, view_owned=row['view_owned'])
+                    if row.get('scroll_geometry'):
+                        sw = 'for: ScrollGeometry.self, of: { $0 }, action: ' + sw
+                    call.append(f'action{i}!')
+                    pinvoke_params.append(f'SwiftHandle a{i}')
+                    swift_params.append(f'_ a{i}: UnsafeMutableRawPointer')
                 elif row.get('view_action') and typ in VIEW_ACTIONS:
                     if not nullable:
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
@@ -1346,7 +1402,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
                     if nullable:
-                        sw = f'{sw}.map {{ vsbBorrow($0, VSBViewAction.self).value.perform }}'
+                        method = 'changed' if typ == '((Bool) -> Void)?' else 'perform'
+                        sw = f'{sw}.map {{ vsbBorrow($0, VSBViewAction.self).value.{method} }}'
                     else:
                         method = {'(Bool) -> Void': 'changed',
                                   '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'immersionChanged'}.get(typ, 'perform')
@@ -1701,6 +1758,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'let tint = {callee}; return vsbRetain(SwiftUI.AnyView(tint({expr[0]})))'
                 elif row.get('custom_mirror'):
                     code = f'vsbRetain({code} as Swift.Mirror)'
+                elif row.get('view_owned'):
+                    code = ('let handler = vsbBorrow(a0, VSBViewAction.self).value; '
+                            f'return vsbRetain(SwiftUI.AnyView(VSBActionLifetime(handler: handler, content: {code})))')
                 elif row.get('erase_view'):
                     code = f'vsbRetain(SwiftUI.AnyView({code}))'
                 elif ret not in SCALARS and ret not in SPECIAL:
