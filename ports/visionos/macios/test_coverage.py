@@ -18,6 +18,35 @@ def targets(doc):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_allow_only_whole_new_header_frameworks(self):
+        from catalog import render
+        old = dict(report(), scope='headers')
+        new = deepcopy(old)
+        target = dict(status='bgen', detail=['Input.Controller'])
+        new['members']['Input:controller'] = dict(module='Input', name='Controller', targets={'device': target})
+        new['total'] += 1
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(old, new)
+        self.assertEqual(compare(old, new, allow_new_header_frameworks=True), {'Input': 1})
+        self.assertIn('"added":["Input:controller"]', render(new, old, allow_new_header_frameworks=True))
+        for scope in ('host', 'swift'):
+            with self.assertRaisesRegex(ValueError, 'same SDK'):
+                compare(dict(old, scope=scope), dict(new, scope=scope), allow_new_header_frameworks=True)
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(new, old, allow_new_header_frameworks=True)
+        changed = deepcopy(new)
+        targets(changed)['device']['accessors']['set'] = '27.0'
+        with self.assertRaisesRegex(ValueError, 'later OS'):
+            compare(old, changed, allow_new_header_frameworks=True)
+        changed = deepcopy(new)
+        del targets(changed)['device']
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(old, changed, allow_new_header_frameworks=True)
+        member = new['members'].pop('Input:controller')
+        new['members']['Kit:other'] = dict(member, module='Kit')
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(old, new, allow_new_header_frameworks=True)
+
     def test_a_swap_between_targets_cannot_hide_a_loss(self):
         old = report()
         new = deepcopy(old)

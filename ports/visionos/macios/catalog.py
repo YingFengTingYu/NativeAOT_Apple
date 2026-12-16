@@ -59,6 +59,16 @@ def swift_inventory(inventories):
                 if imports:
                     target['accessors'] = {role: link.get('requires', value.get('requires'))
                                            for role, link in imports.items()}
+                if 'trackingCall' in row:
+                    proof = row['trackingCall']
+                    entry = imports.get('call', {}).get('entryPoint')
+                    expected = ('#Accessory.Source.device!enumelt' if name == 'Accessory.Source.device(_:)'
+                                else '$s' + symbol[2:-1] + 'C' if symbol.endswith('cfc') else None)
+                    if (not entry or proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry)
+                            or module != 'ARKit' or not symbol.startswith('s:') or not expected
+                            or proof.get('trackingTarget') != expected):
+                        raise ValueError('Inconsistent ARKit tracking evidence for ' + key)
+                    target['trackingCall'] = proof
                 if 'pixelBufferCall' in row:
                     proof = row['pixelBufferCall']
                     entry = imports.get('get', {}).get('entryPoint')
@@ -185,24 +195,29 @@ def with_version(doc, folder):
     return doc
 
 
-def same_surface(previous, current):
+def same_surface(previous, current, *, allow_new_header_frameworks=False):
     before, after = previous['members'], current['members']
+    original = {row['module'] for row in before.values()}
+    added = after.keys() - before.keys()
+    expansion = (allow_new_header_frameworks and current.get('scope') == 'headers'
+                 and all(after[k]['module'] not in original and k.startswith(after[k]['module'] + ':')
+                         for k in added))
     if (current.get('scope') != previous.get('scope')
             or current['sdk'] != previous['sdk'] or current['minimum'] != previous['minimum']
-            or before.keys() != after.keys()
-            or any(before[k]['targets'].keys() != after[k]['targets'].keys() for k in after)):
+            or not before.keys() <= after.keys() or (added and not expansion)
+            or any(before[k]['targets'].keys() != after[k]['targets'].keys() for k in before)):
         raise ValueError('Compare inventories for the same SDK, deployment floor, IDs and targets')
 
 
-def render(current, previous=None):
+def render(current, previous=None, *, allow_new_header_frameworks=False):
     validate(current)
     added = []
     if previous is not None:
         validate(previous)
         before = previous['members']
         after = current['members']
-        same_surface(previous, current)
-        added = [key for key in after if pending(before[key]) and not pending(after[key])]
+        same_surface(previous, current, allow_new_header_frameworks=allow_new_header_frameworks)
+        added = [key for key in after if (key not in before or pending(before[key])) and not pending(after[key])]
     data = dict(scope=current.get('scope', 'host'), version=current.get('workload'),
                 baseline=previous.get('workload') if previous else None,
                 sdk=current['sdk'], minimum=current['minimum'], members=current['members'],
@@ -231,9 +246,12 @@ if __name__ == '__main__':
     scope.add_argument('--headers', action='store_true', help='Read the macios public header audit from a report directory')
     scope.add_argument('--swift', action='store_true', help='Read both Swift inventories from a macios obj or verified directory')
     parser.add_argument('--previous', type=Path, help='Earlier inventory of the same public symbols')
+    parser.add_argument('--allow-new-header-frameworks', action='store_true',
+                        help='Permit additions from previously unaudited header frameworks only')
     args = parser.parse_args()
     if args.output.suffix.lower() != '.html' or args.output.resolve() == (HERE / 'catalog.html').resolve():
         parser.error('Choose a separate .html file for the output')
     read = load_headers if args.headers else load_swift if args.swift else load
     old = read(args.previous) if args.previous else None
-    args.output.write_text(render(read(args.inventory), old), encoding='utf-8')
+    args.output.write_text(render(read(args.inventory), old,
+                                  allow_new_header_frameworks=args.allow_new_header_frameworks), encoding='utf-8')
