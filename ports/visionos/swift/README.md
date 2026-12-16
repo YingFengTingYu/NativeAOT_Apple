@@ -549,6 +549,19 @@ return VisionApplication.Main(sized, scene);
 
 `Entity.Move` 接受 `Transform` 或 `System.Numerics.Matrix4x4` 作为目标变换。传入参照实体、时长（秒）和 `AnimationTimingFunction` 即可取得播放控制器。参照实体为 `null` 时，位置按世界坐标解释，使用 `PositionRelativeTo(null)` 读取同一坐标系的结果。`Position` 返回相对于父实体的位置。
 
+### 读取和写回 RealityKit 组件
+
+在主线程调用 `Entity.Components`。读取返回独立持有的组件包装器，组件缺失时返回 `null`。修改读到的值后要写回集合。传入 `null` 可移除对应组件，已读出的值仍可使用。
+
+| Swift 下标 | C# 读取与写入 | 最低 visionOS |
+|---|---|---|
+| `[componentType: T.self]` | `GetByType<T>()` / `SetByType<T>(value)` | 1 |
+| `[T.self, ()]` | `GetBackDeployed<T>()` / `SetBackDeployed<T>(value)` | 1 |
+| `[T.self]` | `GetOptimized<T>()` / `SetOptimized<T>(value)` | 27 |
+| `[withoutAnimation: T.self]` | `GetWithoutAnimation<T>()` / `SetWithoutAnimation<T>(value)` | 27 |
+
+前三种下标还有支持隐式动画的重载，对应 `GetAnimatedByType`、`GetAnimatedBackDeployed`、`GetAnimatedOptimized` 和各自的 `Set` 方法。前两对以及 `SetAnimated(component)` 从 visionOS 26 开始可用，优化版从 visionOS 27 开始可用。传入不支持隐式动画的类型会抛出 `ArgumentException`。这些泛型方法接受 SDK 已投影的 `IComponent<T>`，动态类型仍可通过 `ComponentType` 和原有索引器访问。
+
 ### 从组件创建实体并设置辅助功能
 
 `Entity.CreateComponents` 接收一个 `IComponent[]` 时调用原生数组初始化器，直接传入两个组件时调用 Swift 参数包初始化器。参数包当前仅支持两个组件，其他数量可传数组。两个重载都在返回前复制组件值，可以在主线程上释放输入对象。
@@ -563,6 +576,17 @@ using var transform = Transform.Identity;
 using var opacity = OpacityComponent.CreateOpacity(0.75f);
 using var card = Entity.CreateComponents(transform, opacity);
 using var badge = Entity.CreateComponents([opacity]);
+using var components = badge.Components;
+using var current = components.GetByType<OpacityComponent>();
+if (current != null)
+{
+    current.Opacity = 0.5f;
+    if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27))
+        components.SetWithoutAnimation(current);
+    else
+        components.SetByType(current);
+}
+components.SetByType<OpacityComponent>(null);
 using var label = new LocalizedStringResource("North terminal");
 using var value = new LocalizedStringResource("7");
 card.AccessibilityLabelKey = label;
