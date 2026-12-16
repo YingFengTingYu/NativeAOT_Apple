@@ -39,6 +39,11 @@ def check(macios):
             project = root / name
             subprocess.run(['dotnet', 'new', 'visionos', '-n', name], cwd=root, check=True)
             (project / 'Program.cs').write_text(code)
+            # An unqualified build also runs platform compatibility checks on
+            # escaping callbacks that may be skipped in RID-specific publishing.
+            subprocess.run(['dotnet', 'build', name + '.csproj', '-c', 'Release',
+                            '--disable-build-servers', '-p:NuGetAudit=false'], cwd=project, check=True)
+            print(name, 'README build PASS', flush=True)
             for rid in TARGETS:
                 output = project / 'published' / rid
                 subprocess.run(['dotnet', 'publish', name + '.csproj', '-c', 'Release', '-r', rid,

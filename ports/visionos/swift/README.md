@@ -567,7 +567,10 @@ using var target = view.DropTextDestination(
 if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
 {
     using var receiver = view.DropTextDestination(true, (texts, session) =>
-        Console.WriteLine($"{texts.Length} items at {session.Location}"));
+    {
+        if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+            Console.WriteLine($"{texts.Length} items at {session.Location}");
+    });
 }
 
 if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27))

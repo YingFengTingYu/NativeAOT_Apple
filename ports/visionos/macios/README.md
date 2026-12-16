@@ -35,7 +35,7 @@ python3 visionos/workload.py
 
 [Component Wave](ComponentWave) 在体积窗口中每帧写回 RealityKit 组件，并从实体读回变换进行验证。[Material Gallery](MaterialGallery) 在相同网格和颜色上展示三种材质。两者都使用 SwiftUI 附件，可以在仓库外直接发布。
 
-安装并激活私有 CLI 后，在 NativeAOT_Apple 根目录运行以下命令，检查 [Swift 绑定指南](../swift/README.md) 中的独立示例。脚本用已安装的模板逐个创建临时项目，对每个目标执行发布，并检查签名、平台标识和自动引用的程序集。
+安装并激活私有 CLI 后，在 NativeAOT_Apple 根目录运行以下命令，检查 [Swift 绑定指南](../swift/README.md) 中的独立示例。脚本用已安装的模板逐个创建临时项目。先运行不指定 RID 的 `dotnet build`，检查回调中的平台可用性，再对每个目标执行发布，并检查签名、平台标识和自动引用的程序集。
 
 ```sh
 python3 ports/visionos/macios/check_guides.py ../macios-visionos
