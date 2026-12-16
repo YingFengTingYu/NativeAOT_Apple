@@ -118,6 +118,32 @@ using var host = new UIHostingController(overlay);
 
 两个构建器的 contextMenu 允许菜单和预览分别返回内容。需要选择数据、异步结果或 ToolbarContent 的泛型重载另行跟踪。属性和方法的系统版本要求按每个 Swift 精确符号生成。
 
+## SwiftUI 变更通知和异步任务
+
+`AnyView.OnChange` 和 `SceneConfiguration.OnChange` 可以接收无参数回调或前后两个值。启用 `initial` 后，首次回调的两个值相同。这里和 `TaskWithId` 都用 Swift String 表示可比较的键。要让 SwiftUI 比较两次输入，需在同一个视图位置上更新键。相同的键不会重启任务。
+
+```csharp
+using SwiftBindings.SwiftUI;
+
+const string document = "雾岛";
+using var label = Text.CreateVerbatim(document);
+using var view = label.AsAnyView();
+using var observed = view.OnChange(document, true, (before, after) =>
+    Console.WriteLine($"{before} → {after}"));
+using var refreshed = observed.Refreshable(Load);
+using var content = refreshed.TaskWithId(document, null, ViewTaskPriority.Utility, "Program.cs", 9, Load);
+
+static async Task Load(CancellationToken cancellation)
+{
+    await Task.Delay(100, cancellation);
+    Console.WriteLine("已加载");
+}
+```
+
+将 `content` 放进视图层级后，SwiftUI 会启动任务。刷新控件通过环境中的刷新动作调用同一个加载方法。每次调用有独立的 `CancellationToken`。视图消失或键变化时，旧任务收到取消请求。把令牌传给异步操作，Swift 会等到托管任务结束。其他异常会写入标准错误，在加载方法内处理需要向用户报告的失败。访问 UIKit 时应切回主线程。带执行器偏好的重载可传入由串行队列支持的 `ViewTaskExecutor`，其可用版本由 SDK 符号决定。
+
+`Transaction` 回调内的修改会写回 Swift，退出回调即释放参数。切勿长期保存它。按触发值选择 `SensoryFeedback` 时，返回 `null` 可跳过反馈。返回的非空包装器会被桥接层接管，下一次回调需重新创建。模拟器可验证回调和所有权，实际感受取决于硬件。
+
 ## SwiftUI 双向布尔状态
 
 `BoolBinding` 持有可观察的 Swift 状态。主线程设置 `Value` 时，SwiftUI 会更新视图。用户关闭表单时，SwiftUI 对 `Binding<Bool>` 的写入也会更新 `Value`，可选的 C# 回调在值发生变化时执行。下面的 `host` 是已经显示的 UIHostingController，`button` 是 UIKit 按钮。示例使用本仓库工作负载的 AddAction。
