@@ -8088,10 +8088,10 @@ index 0000000000000000000000000000000000000000..aef6003ee3146f54650a3e6a15cd70fd
 +}
 diff --git a/visionos/WindowProbe/DiscoveredTypes.cs b/visionos/WindowProbe/DiscoveredTypes.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d0c86837269e545b1d64d4e5bdcd1a99269a1f13
+index 0000000000000000000000000000000000000000..1fa2e2db403b63d00e80b9aa0a19f7bbd3b15e2e
 --- /dev/null
 +++ b/visionos/WindowProbe/DiscoveredTypes.cs
-@@ -0,0 +1,828 @@
+@@ -0,0 +1,877 @@
 +using System.Numerics;
 +using CoreGraphics;
 +using SwiftBindings.ARKit;
@@ -8462,7 +8462,56 @@ index 0000000000000000000000000000000000000000..d0c86837269e545b1d64d4e5bdcd1a99
 +        Console.WriteLine ("macios numeric arrays and coordinate events PASS");
 +    }
 +
++    static void CheckEulerAngles () {
++        using var xyz = EulerAnglesOrder.Xyz;
++        using var zxy = EulerAnglesOrder.Zxy;
++        using var copied = EulerAnglesOrder.CreateRawValue (xyz.RawValue);
++        using var other = EulerAnglesOrder.Create (zxy.RawValue);
++        copied.RawValue = other.RawValue;
++        if (copied.RawValue != zxy.RawValue || xyz.RawValue == zxy.RawValue)
++            throw new Exception ("Euler order lost value semantics");
++        var input = new SwiftBindings.Simd.Double3 (0.125, 0.25, -0.5);
++        var vector = new Vector3 (0.125f, 0.25f, -0.5f);
++        var precise = input with { X = input.X + 1e-10, Y = input.Y - 1e-10 };
++        using var full = EulerAngles.CreateAnglesOrder (precise, xyz);
++        if (full.Angles != precise) throw new Exception ("Euler angles truncated to float");
++        using var promoted = EulerAngles.CreateAnglesOrder (vector, zxy);
++        using var rotation = Rotation3D.CreateEulerAngles (full);
++        full.Dispose ();
++        using var restored = rotation.EulerAngles (xyz);
++        using var result = restored.Order;
++        restored.Order = zxy;
++        using var changed = restored.Order;
++        var spin = restored.Angles;
++        // The SDK uses Float intermediates for yaw even in the double-precision XYZ helper.
++        if (result.RawValue != 1 || changed.RawValue != 2 || promoted.Angles != input ||
++            !(Math.Abs (spin.X - precise.X) < 1e-13 && Math.Abs (spin.Y - precise.Y) < 1e-13 && Math.Abs (spin.Z - precise.Z) < 1e-7))
++            throw new Exception ("Euler angles did not survive rotation");
++        using var x = Angle2D.CreateRadians (input.X);
++        using var y = Angle2D.CreateRadians (input.Y);
++        using var z = Angle2D.CreateRadians (input.Z);
++        using var components = EulerAngles.CreateXYZOrder (x, y, z, zxy);
++        if (components.Angles != input) throw new Exception ("Euler angle component order");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++            using var single = EulerAnglesFloat.CreateAnglesOrder (vector, zxy);
++            using var rotationF = Rotation3DFloat.CreateEulerAngles (single);
++            using var restoredF = rotationF.EulerAngles (zxy);
++            using var resultF = restoredF.Order;
++            restoredF.Order = xyz;
++            using var changedF = restoredF.Order;
++            using var xf = Angle2DFloat.CreateRadians (vector.X);
++            using var yf = Angle2DFloat.CreateRadians (vector.Y);
++            using var zf = Angle2DFloat.CreateRadians (vector.Z);
++            using var componentsF = EulerAnglesFloat.CreateXYZOrder (xf, yf, zf, xyz);
++            if (resultF.RawValue != 2 || changedF.RawValue != 1 || componentsF.Angles != vector ||
++                !(Vector3.Distance (restoredF.Angles, vector) < 1e-5f))
++                throw new Exception ("Single-precision Euler angle round trip");
++        }
++        Console.WriteLine ("macios Spatial Euler angle round trips PASS");
++    }
++
 +    static void CheckSpatialReferences (AnyView source) {
++        CheckEulerAngles ();
 +        using var axis = RotationAxis3D.CreateXYZFromFloat (0, 1, 0);
 +        using var degrees = Angle2D.CreateDegreesFromFloat (20);
 +        using var radians = Angle2D.CreateRadiansFromFloat (0.5f);
@@ -11868,10 +11917,10 @@ index 0000000000000000000000000000000000000000..f93977977d7a84db7db6a3fc914a9b0a
 +"WindowTitle" = "Localized title 2026";
 diff --git a/visionos/WindowProbe/ViewActions.cs b/visionos/WindowProbe/ViewActions.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ba509ba9e7c64873e55f8f77212b7725b371c276
+index 0000000000000000000000000000000000000000..e71842fa46bdea1e910f4379c1699c47eb5ba3c8
 --- /dev/null
 +++ b/visionos/WindowProbe/ViewActions.cs
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,171 @@
 +using CoreGraphics;
 +using System.Runtime.CompilerServices;
 +using SwiftBindings.SwiftUI;
@@ -11888,6 +11937,31 @@ index 0000000000000000000000000000000000000000..ba509ba9e7c64873e55f8f77212b7725
 +            if (!MainThread.IsMainThread || !appear.Task.IsCompletedSuccessfully)
 +                disappear.TrySetException (new Exception ("onDisappear thread or ordering mismatch"));
 +            else disappear.TrySetResult ();
++        }
++    }
++
++    sealed class ScopeObserver (TaskCompletionSource<NamespaceID> rendered) {
++        public SwiftBindings.SwiftUI.View Build (NamespaceID scope) {
++            using var role = AccessibilityLabeledPairRole.Content;
++            using var title = Text.CreateVerbatim ("Namespace");
++            using var view = title.AsAnyView ();
++            using var pair = view.AccessibilityLabeledPair (role, "entry", scope);
++            using var group = pair.AccessibilityLinkedGroup ("group", scope);
++            using var rotor = group.AccessibilityRotorEntry ("内容 🧭", scope);
++            using var frame = MatchedGeometryProperties.Frame;
++            using var center = UnitPoint.Center;
++            using var geometry = rotor.MatchedGeometryEffect ("frame", scope, frame, center, true);
++            using var transition = OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)
++                ? geometry.MatchedTransitionSource ("transition", scope) : geometry.AsAnyView ();
++            if (!NamespaceID.AreEqual (scope, scope)) throw new Exception ("Namespace lost identity");
++            if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) {
++                using var unscoped = transition.Draggable ("outside", null);
++                var result = transition.Draggable ("inside", scope);
++                rendered.TrySetResult (scope);
++                return result;
++            }
++            rendered.TrySetResult (scope);
++            return transition.AsAnyView ();
 +        }
 +    }
 +
@@ -11940,7 +12014,8 @@ index 0000000000000000000000000000000000000000..ba509ba9e7c64873e55f8f77212b7725
 +
 +    [MethodImpl (MethodImplOptions.NoInlining)]
 +    static UIViewController Create (TaskCompletionSource appear, TaskCompletionSource disappear,
-+                                    out WeakReference target, Dictionary<string, WeakReference> input) {
++                                    out WeakReference target, Dictionary<string, WeakReference> input,
++                                    TaskCompletionSource<NamespaceID> rendered) {
 +        var observer = new Observer (appear, disappear);
 +        target = new WeakReference (observer);
 +        using var title = Text.CreateVerbatim ("Checking lifecycle");
@@ -11953,7 +12028,10 @@ index 0000000000000000000000000000000000000000..ba509ba9e7c64873e55f8f77212b7725
 +        using var first = observed.OnAppear (observer.Appeared);
 +        using var second = first.OnDisappear (observer.Disappeared);
 +        using var alignment = Alignment.Center;
-+        using var hidden = view.Opacity (0);
++        var owner = new ScopeObserver (rendered);
++        input.Add ("namespace", new WeakReference (owner));
++        using var reader = NamespaceReader.Create (owner.Build);
++        using var hidden = reader.Opacity (0);
 +        // The SwiftUI result retains the overlay and its actions. Only the
 +        // synchronous factory and its temporary input are released immediately.
 +        using var composite = hidden.Overlay (alignment, () => second.AsAnyView ());
@@ -11965,12 +12043,13 @@ index 0000000000000000000000000000000000000000..ba509ba9e7c64873e55f8f77212b7725
 +            var appear = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
 +            var disappear = new TaskCompletionSource (TaskCreationOptions.RunContinuationsAsynchronously);
 +            var input = new Dictionary<string, WeakReference> ();
-+            var child = Create (appear, disappear, out var target, input);
++            var rendered = new TaskCompletionSource<NamespaceID> (TaskCreationOptions.RunContinuationsAsynchronously);
++            var child = Create (appear, disappear, out var target, input, rendered);
 +            GC.Collect ();
 +            Console.WriteLine ("Callbacks retained on creation " + string.Join (", ", input.Where (pair => pair.Value.IsAlive).Select (pair => pair.Key)));
 +            // The simulator can discard the hinge listener immediately. Recenter
 +            // must remain live while the view owns its otherwise weak listener.
-+            if (!target.IsAlive || !input["adjustable"].IsAlive || !input["point tap"].IsAlive || !input["key press"].IsAlive ||
++            if (!target.IsAlive || !input["namespace"].IsAlive || !input["adjustable"].IsAlive || !input["point tap"].IsAlive || !input["key press"].IsAlive ||
 +                (input.TryGetValue ("world", out var world) && !world.IsAlive))
 +                throw new Exception ("Callback released before SwiftUI attached");
 +            parent.AddChildViewController (child);
@@ -11979,6 +12058,13 @@ index 0000000000000000000000000000000000000000..ba509ba9e7c64873e55f8f77212b7725
 +            child.DidMoveToParentViewController (parent);
 +            try {
 +                await appear.Task.WaitAsync (TimeSpan.FromSeconds (5));
++                var scope = await rendered.Task.WaitAsync (TimeSpan.FromSeconds (5));
++                await MainThread.InvokeAsync (() => {
++                    try {
++                        _ = scope.HashValue;
++                        throw new Exception ("Scoped namespace retained outside the builder");
++                    } catch (ObjectDisposedException) { }
++                });
 +                await Task.Delay (100);
 +            } finally {
 +                await MainThread.InvokeAsync (() => {
@@ -11998,6 +12084,7 @@ index 0000000000000000000000000000000000000000..ba509ba9e7c64873e55f8f77212b7725
 +            if (target.IsAlive) throw new Exception ("SwiftUI callbacks kept the observer alive after dismissal");
 +            if (input.Values.Any (item => item.IsAlive)) throw new Exception ("SwiftUI kept input callbacks alive after dismissal: " +
 +                string.Join (", ", input.Where (pair => pair.Value.IsAlive).Select (pair => pair.Key)));
++            Console.WriteLine ("macios SwiftUI namespace modifiers and release PASS");
 +            Console.WriteLine ("macios SwiftUI input callback retention and release PASS");
 +            Console.WriteLine ("macios SwiftUI appearance callbacks and release PASS");
 +        } catch (Exception error) {
@@ -12222,7 +12309,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e7abc99b5295e71c8d0fa8ce31a18b3539b23644
+index 0000000000000000000000000000000000000000..82bce88898b4c7f77ed5e9d4f75911ddffa6b1ca
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -12547,7 +12634,7 @@ index 0000000000000000000000000000000000000000..e7abc99b5295e71c8d0fa8ce31a18b35
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI input callback retention and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -12796,7 +12883,7 @@ index 0000000000000000000000000000000000000000..e7abc99b5295e71c8d0fa8ce31a18b35
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ae5b5d20f5f92909e93fae16fed3fb8dcfbd5d01
+index 0000000000000000000000000000000000000000..86d4e42e4d209a9c2e31ee26967a1871b576afbe
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,362 @@
@@ -13118,14 +13205,14 @@ index 0000000000000000000000000000000000000000..ae5b5d20f5f92909e93fae16fed3fb8d
 +                run(app, identifier, device, ['installed SwiftUI ' + name.lower()], 'workload-' + name.lower())
 +            elif simulator and name == 'Hosted':
 +                markers = ['installed SwiftUI hosting', 'SwiftUI appearance callbacks and release',
-+                           'SwiftUI input callback retention and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release',
++                           'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release',
 +                           'SwiftUI secure decoder and factory release', 'SwiftUI synchronous content and factory release',
 +                           'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release',
 +                           'SwiftUI presentation, writeback and release']
 +                run(app, identifier, device, markers, 'workload-hosted')
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
-+                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
++                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
 +                           'presentation layer copy and release', 'ARKit native cases and provider arrays',
 +                           'ARKit provider streams and release', 'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
@@ -21626,7 +21713,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..0695753e7cd144f9aa5e7edd5a771ec7c5563669
+index 0000000000000000000000000000000000000000..de57647fa222c0181ee9d139ce99df0a8baa617b
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4704 @@
@@ -24071,6 +24158,7 @@ index 0000000000000000000000000000000000000000..0695753e7cd144f9aa5e7edd5a771ec7
 +  "Spatial.Rotation3D": {
 +    "visionos-arm64,visionossimulator-arm64": {
 +      "bound": [
++        "Spatial:c:@F@SPRotation3DGetEulerAngles#$@UA@SPRotation3D#$@EA@SPEulerAngleOrder#",
 +        "Spatial:c:@F@SPRotation3DInverse#$@UA@SPRotation3D#",
 +        "Spatial:c:@F@SPRotation3DIsIdentity#$@UA@SPRotation3D#",
 +        "Spatial:c:@F@SPRotation3DMake#$@SA@SPAngle#$@UA@SPRotationAxis3D#",
@@ -24116,7 +24204,6 @@ index 0000000000000000000000000000000000000000..0695753e7cd144f9aa5e7edd5a771ec7
 +        "Spatial:s:So12SPRotation3Da7SpatialEyABs5SIMD4VySdGcfc"
 +      ],
 +      "pending": [
-+        "Spatial:c:@F@SPRotation3DGetEulerAngles#$@UA@SPRotation3D#$@EA@SPEulerAngleOrder#",
 +        "Spatial:s:So12SPRotation3Da10quaternionABSo10simd_quatda_tcfc",
 +        "Spatial:s:So12SPRotation3DaABycfc"
 +      ]
@@ -25061,6 +25148,7 @@ index 0000000000000000000000000000000000000000..0695753e7cd144f9aa5e7edd5a771ec7
 +        "SwiftUI:s:7SwiftUI4ViewPAAE21glassBackgroundEffect_11displayModeQrqd___AA05Glasse7DisplayH0OtAA0ieF0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE21glassBackgroundEffect_2in11displayModeQrqd_0__qd__AA05Glasse7DisplayI0OtAA15InsettableShapeRd__AA0jeF0Rd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE21handlesExternalEvents10preferring8allowingQrShySSG_AGtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE21matchedGeometryEffect2id2in10properties6anchor8isSourceQrqd___AA9NamespaceV2IDVAA07MatchedE10PropertiesVAA9UnitPointVSbtSHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE21navigationDestination11isPresented11destinationQrAA7BindingVySbG_qd__yXEtAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE21presentationPlacementyQrAA012PresentationE0VF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE21scrollIndicatorsFlash8onAppearQrSb_tF",
@@ -25103,6 +25191,7 @@ index 0000000000000000000000000000000000000000..0695753e7cd144f9aa5e7edd5a771ec7
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22tabBarMinimizeBehavioryQrAA03TabefG0VF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23accessibilityIdentifier_9isEnabledAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSS_SbtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23accessibilityIdentifieryAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSSF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE23accessibilityRotorEntry2id2inQrqd___AA9NamespaceV2IDVtSHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23accessibilityZoomActionyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGyAA0ie7GestureF0VcF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23contentCaptureProtectedyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23dialogSuppressionToggle12isSuppressedQrAA7BindingVySbG_tF",
@@ -25112,6 +25201,7 @@ index 0000000000000000000000000000000000000000..0695753e7cd144f9aa5e7edd5a771ec7
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23dialogSuppressionToggle_12isSuppressedQrqd___AA7BindingVySbGtSyRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23labelIconToTitleSpacingyQr14CoreFoundation7CGFloatVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23layoutDirectionBehavioryQrAA06LayouteF0OF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE23matchedTransitionSource2id2inQrqd___AA9NamespaceV2IDVtSHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23onVolumeViewpointChange14updateStrategy7initial_QrAA0ef6UpdateI0V_SbyAA11Viewpoint3DV_AJtctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23scrollContentBackgroundyQrAA10VisibilityOF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23searchDictationBehavioryQrAA09TextInputeF0VF",
@@ -25125,6 +25215,8 @@ index 0000000000000000000000000000000000000000..0695753e7cd144f9aa5e7edd5a771ec7
 +        "SwiftUI:s:7SwiftUI4ViewPAAE24accessibilityInputLabelsyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSayAA18LocalizedStringKeyVGF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE24accessibilityInputLabelsyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSayAA4TextVGF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE24accessibilityInputLabelsyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSayqd__GSyRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE24accessibilityLabeledPair4role2id2inQrAA013AccessibilityeF4RoleO_qd__AA9NamespaceV2IDVtSHRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE24accessibilityLinkedGroup2id2inQrqd___AA9NamespaceV2IDVtSHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE24fileDialogBrowserOptionsyQrAA04FileefG0VF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE24listSectionSeparatorTint_5edgesQrAA5ColorVSg_AA12VerticalEdgeO3SetVtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE24materialActiveAppearanceyQrAA08MaterialeF0VF",
@@ -25301,6 +25393,7 @@ index 0000000000000000000000000000000000000000..0695753e7cd144f9aa5e7edd5a771ec7
 +        "SwiftUI:s:7SwiftUI4ViewPAAE8trackingyQr14CoreFoundation7CGFloatVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9blendModeyQrAA05BlendE0OF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9clipShape_5styleQrqd___AA9FillStyleVtAA0E0Rd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE9draggable15containerItemID0E9NamespaceQrqd___AA0H0V0G0VSgtSHRd__s8SendableRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9fileMover11isPresented0D012onCompletion0H12CancellationQrAA7BindingVySbG_10Foundation3URLVSgys6ResultOyANs5Error_pGcyyctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9fileMover11isPresented0D012onCompletionQrAA7BindingVySbG_10Foundation3URLVSgys6ResultOyAMs5Error_pGctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9fileMover11isPresented5files12onCompletion0I12CancellationQrAA7BindingVySbG_qd__ys6ResultOySay10Foundation3URLVGs5Error_pGcyyctSlRd__AP7ElementRtd__lF",
@@ -25428,7 +25521,6 @@ index 0000000000000000000000000000000000000000..0695753e7cd144f9aa5e7edd5a771ec7
 +        "SwiftUI:s:7SwiftUI4ViewPAAE20asyncImageURLSessionyQrSo12NSURLSessionCF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE20fileDialogURLEnabledyQr10Foundation9PredicateVyAE3URLV_QPGF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE20transformEnvironment_0D0Qrs15WritableKeyPathCyAA0E6ValuesVqd__G_yqd__zctlF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE21matchedGeometryEffect2id2in10properties6anchor8isSourceQrqd___AA9NamespaceV2IDVAA07MatchedE10PropertiesVAA9UnitPointVSbtSHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE21navigationDestination3for11destinationQrqd__m_qd_0_qd__ctSHRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE21navigationDestination4item11destinationQrAA7BindingVyqd__SgG_qd_0_qd__ctSHRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE21scrollIndicatorsFlash7triggerQrqd___tSQRd__lF",
@@ -25436,11 +25528,7 @@ index 0000000000000000000000000000000000000000..0695753e7cd144f9aa5e7edd5a771ec7
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22onContinueUserActivity_7performQrSS_ySo06NSUserG0CctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22overlayPreferenceValue_9alignment_Qrqd__m_AA9AlignmentVqd_0_0F0Qyd__ctAA0E3KeyRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22overlayPreferenceValueyQrqd__m_qd_0_0F0Qyd__ctAA0E3KeyRd__AaBRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE23accessibilityRotorEntry2id2inQrqd___AA9NamespaceV2IDVtSHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23matchedTransitionSource2id2in13configurationQrqd___AA9NamespaceV2IDVqd_0_AA012EmptyMatchedeF13ConfigurationVXEtSHRd__AA0mefN0Rd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE23matchedTransitionSource2id2inQrqd___AA9NamespaceV2IDVtSHRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE24accessibilityLabeledPair4role2id2inQrAA013AccessibilityeF4RoleO_qd__AA9NamespaceV2IDVtSHRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE24accessibilityLinkedGroup2id2inQrqd___AA9NamespaceV2IDVtSHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE25accessibilityDefaultFocusyQrAA013AccessibilityF5StateV7BindingVyqd___G_qd__tSHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE25accessibilityScrollStatus_9isEnabledAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGqd___SbtSyRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE25backgroundPreferenceValue_9alignment_Qrqd__m_AA9AlignmentVqd_0_0F0Qyd__ctAA0E3KeyRd__AaBRd_0_r0_lF",
@@ -25479,7 +25567,6 @@ index 0000000000000000000000000000000000000000..0695753e7cd144f9aa5e7edd5a771ec7
 +        "SwiftUI:s:7SwiftUI4ViewPAAE8onChange2of7initial_Qrqd___SbyyctSQRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9animation_4bodyQrAA9AnimationVSg_qd__AA018PlaceholderContentC0VyxGXEtAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9animation_5valueQrAA9AnimationVSg_qd__tSQRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE9draggable15containerItemID0E9NamespaceQrqd___AA0H0V0G0VSgtSHRd__s8SendableRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9draggable_18containerNamespace_Qrqd__m_AA0F0V2IDVSgqd__Sgyct16CoreTransferable0I0Rd__s12IdentifiableRd__s8SendableAHsANPRpd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9draggable_2id18containerNamespace_Qrqd__m_s7KeyPathCyqd__qd_0_GAA0G0V2IDVSgqd__Sgyct16CoreTransferable0L0Rd__SHRd_0_s8SendableRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE9draggable_2id4item18containerNamespaceQrqd__m_s7KeyPathCyqd__qd_0_Gqd__SgyXAAA0H0V2IDVSgt16CoreTransferable0M0Rd__SHRd_0_s8SendableRd_0_r0_lF",
@@ -26620,13 +26707,13 @@ index 0000000000000000000000000000000000000000..b362ccac14de9a02781355f6668cbfa5
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..201c025a4942b64bd025652a1f55b9df113f7b21
+index 0000000000000000000000000000000000000000..0965b9e4cce857c872e1e9b7e7906e8c20af5efd
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 38
++  "packRevision": 39
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
