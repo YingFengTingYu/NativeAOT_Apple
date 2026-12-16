@@ -6,6 +6,11 @@ from reality_components import MEMBERS
 from typed_components import TYPED, abi_signature
 
 
+def component_signatures(symbols):
+    # Moved nested types also carry this qualifier inside inout and range arguments.
+    return {k: v.replace('(extension in RealityFoundation):', '') for k, v in demangle(sorted(symbols)).items()}
+
+
 def component_calls(functions, linked, rows):
     names = {'Entity.ComponentSet.' + suffix for suffix, _, _, _ in MEMBERS}
     names.update('Entity.ComponentSet.' + item.suffix for item in TYPED.values())
@@ -42,7 +47,7 @@ def component_calls(functions, linked, rows):
             paths[key, role] = entry, target, calls, row.get('managed', '').split('.')[-1]
     if not paths:
         return {}
-    signatures = {k: v.replace('(extension in RealityFoundation):', '') for k, v in demangle(sorted(symbols)).items()}
+    signatures = component_signatures(symbols)
     verified = {}
     for (key, role), (entry, target, calls, member) in paths.items():
         expected = abi_signature(member, signatures[target])
