@@ -43,6 +43,12 @@ python3 ports/visionos/macios/check_guides.py ../macios-visionos --archive
 
 加上 `--archive` 后，所有示例通过发布检查时才会在 macios 的 `visionos/obj` 下生成 `SwiftExamples-<工作负载版本>.zip`。包内仅含说明、项目文件、示例源码和模板资源。省略该选项可以只执行验证。
 
+要验证 SwiftUI 工具栏的交互，选择一台已启动的 visionOS 模拟器，确保测试时没有其他应用抢占前台。在激活私有 CLI 后执行以下命令。脚本使用独立标识安装临时 C# 示例，使用 XCUITest 点按 Archive 并检查 C# 回调只触发一次，最后卸载示例与测试运行器。
+
+```sh
+python3 ports/visionos/macios/check_toolbar.py ../macios-visionos --device "$VISION_SIM" --screenshot ToolbarGuide.png
+```
+
 在可独立编译的 C# 代码块上方紧接一行 `<!-- visionos-guide ReadingGuide -->` 就可以添加示例。每段示例使用不同的项目名。
 
 ## 组装离线 SDK

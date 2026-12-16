@@ -1,0 +1,116 @@
+"""Publish the C# ToolbarGuide and tap its SwiftUI button through XCUITest."""
+import argparse
+import json
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import uuid
+
+from check_guides import README, examples
+
+HERE = Path(__file__).resolve().parent
+SIMCTL = ['xcrun', 'simctl']
+
+
+def write_test(root, identifier, minimum):
+    # Only the test runner uses Xcode. The application under test comes from dotnet publish.
+    code = (HERE / 'ToolbarTests.swift.in').read_text()
+    (root / 'ToolbarTests.swift').write_text(code.replace('@IDENTIFIER@', identifier))
+    objects = {}
+
+    def add(kind, **fields):
+        key = f'{len(objects) + 1:024X}'
+        objects[key] = dict(isa=kind, **fields)
+        return key
+
+    def configs(**settings):
+        builds = [add('XCBuildConfiguration', name=name, buildSettings=settings) for name in ('Debug', 'Release')]
+        return add('XCConfigurationList', buildConfigurations=builds, defaultConfigurationName='Release',
+                   defaultConfigurationIsVisible=0)
+
+    source = add('PBXFileReference', lastKnownFileType='sourcecode.swift', path='ToolbarTests.swift', sourceTree='<group>')
+    product = add('PBXFileReference', explicitFileType='wrapper.cfbundle', path='ToolbarTests.xctest',
+                  sourceTree='BUILT_PRODUCTS_DIR')
+    products = add('PBXGroup', children=[product], name='Products', sourceTree='<group>')
+    group = add('PBXGroup', children=[source, products], sourceTree='<group>')
+    sources = add('PBXSourcesBuildPhase', buildActionMask=2147483647, files=[add('PBXBuildFile', fileRef=source)],
+                  runOnlyForDeploymentPostprocessing=0)
+    build = configs(PRODUCT_BUNDLE_IDENTIFIER=identifier + '.uitests', GENERATE_INFOPLIST_FILE='YES',
+                    PRODUCT_NAME='ToolbarTests', SWIFT_VERSION='5.0')
+    target = add('PBXNativeTarget', buildConfigurationList=build, buildPhases=[sources], buildRules=[], dependencies=[],
+                 name='ToolbarTests', productName='ToolbarTests', productReference=product,
+                 productType='com.apple.product-type.bundle.ui-testing')
+    platform = configs(SDKROOT='xros', SUPPORTED_PLATFORMS='xrsimulator', TARGETED_DEVICE_FAMILY='7',
+                       XROS_DEPLOYMENT_TARGET=minimum, CLANG_ENABLE_MODULES='YES')
+    project = add('PBXProject', buildConfigurationList=platform, compatibilityVersion='Xcode 14.0',
+                  developmentRegion='en', knownRegions=['en', 'Base'], mainGroup=group, productRefGroup=products,
+                  projectDirPath='', projectRoot='', targets=[target])
+    folder = root / 'ToolbarTests.xcodeproj'
+    folder.mkdir()
+    (folder / 'project.pbxproj').write_text(json.dumps(dict(archiveVersion='1', classes={}, objectVersion='56',
+                                                           objects=objects, rootObject=project)))
+
+
+def check(macios, device, screenshot):
+    sys.path.insert(0, str(macios.resolve() / 'visionos'))
+    from build import FRAMEWORK, MINIMUM, TARGETS
+    from probe import verify_bundle
+
+    rid, = [name for name in TARGETS if 'simulator' in name]
+    name = 'ToolbarGuide'
+    identifier = 'org.nativeaot.toolbar.p' + uuid.uuid4().hex
+    with tempfile.TemporaryDirectory(prefix='Toolbar test ') as work:
+        root = Path(work)
+        write_test(root, identifier, MINIMUM)
+        subprocess.run(['dotnet', 'new', 'visionos', '-n', name], cwd=root, check=True)
+        project = root / name
+        (project / 'Program.cs').write_text(examples(README.read_text())[name])
+        output = root / 'out'
+        subprocess.run(['dotnet', 'publish', '-c', 'Release', '-r', rid, '-p:ApplicationId=' + identifier,
+                        '-p:NuGetAudit=false', '-o', output], cwd=project, check=True)
+        app = verify_bundle(project, output, name, FRAMEWORK + '-visionos', rid)
+        if plistlib.loads((app / 'Info.plist').read_bytes())['CFBundleIdentifier'] != identifier:
+            raise RuntimeError('Expected an isolated application identifier')
+        xcode = ['xcodebuild', '-project', 'ToolbarTests.xcodeproj', '-scheme', 'ToolbarTests', '-destination',
+                 'platform=visionOS Simulator,id=' + device, '-derivedDataPath', 'Derived']
+        subprocess.run([*xcode, 'build-for-testing'], cwd=root, check=True, timeout=180)
+        subprocess.run([*SIMCTL, 'install', device, app], check=True, timeout=60)
+        try:
+            test_button(root, device, identifier, xcode, screenshot)
+        finally:
+            for suffix in ('', '.uitests.xctrunner'):
+                subprocess.run([*SIMCTL, 'uninstall', device, identifier + suffix], check=False, timeout=30)
+
+
+def test_button(root, device, identifier, xcode, screenshot):
+    console = root / 'app.log'
+    with console.open('w') as log, subprocess.Popen(
+            [*SIMCTL, 'launch', '--console', device, identifier], stdout=log, stderr=subprocess.STDOUT) as app:
+        try:
+            result = subprocess.run([*xcode, 'test-without-building'], cwd=root, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+            text = console.read_text(errors='replace')
+            if (result.returncode or 'Tapped Archive' not in result.stdout or app.poll() is not None
+                    or 'Exception' in text or text.count('Archive requested') != 1):
+                raise RuntimeError(result.stdout + '\n' + text)
+            if screenshot:
+                subprocess.run([*SIMCTL, 'io', device, 'screenshot', screenshot], check=True, timeout=30)
+            print('SwiftUI toolbar XCUITest tap and single C# callback PASS')
+        finally:
+            if app.poll() is None:
+                try:
+                    subprocess.run([*SIMCTL, 'terminate', device, identifier], check=False, timeout=20)
+                    app.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    app.terminate()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('macios', type=Path)
+    parser.add_argument('--device', required=True, help='UDID of a booted visionOS simulator')
+    parser.add_argument('--screenshot', type=Path)
+    args = parser.parse_args()
+    check(args.macios, args.device, args.screenshot)
