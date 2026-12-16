@@ -79,6 +79,20 @@ def inventory(graph, minimum):
                   if rel['kind'] == 'conformsTo' and not rel.get('swiftConstraints')
                   and (rel['target'] in component_ids or rel.get('targetFallback') in (
                        'RealityKit.Component', 'RealityFoundation.Component'))}
+    ui_protocols = {}
+    if graph.get('module', {}).get('name') in ('SwiftUI', 'SwiftUICore'):
+        local = {s['identifier']['precise']: s['pathComponents'][0] for s in graph['symbols']
+                 if s['kind']['identifier'] == 'swift.protocol' and len(s['pathComponents']) == 1}
+        for edge in graph.get('relationships', []):
+            if edge['kind'] != 'conformsTo' or edge.get('swiftConstraints'):
+                continue
+            target = local.get(edge['target'])
+            if not target:
+                module, _, name = edge.get('targetFallback', '').partition('.')
+                if module not in ('SwiftUI', 'SwiftUICore') or '.' in name:
+                    continue
+                target = name
+            ui_protocols.setdefault(edge['source'], set()).add(target)
     # Preserve exact base declaration IDs, including Objective-C selectors.
     # A name alone cannot establish that an inherited wrapper dispatches here.
     overrides = {}
@@ -109,6 +123,7 @@ def inventory(graph, minimum):
                          name='.'.join(path), path=path, id=symbol['identifier']['precise'], kind=kind,
                          view=symbol['identifier']['precise'] in views,
                          provider=symbol['identifier']['precise'] in providers,
+                         ui_protocols=sorted(ui_protocols.get(symbol['identifier']['precise'], ())),
                          component=symbol['identifier']['precise'] in components,
                          declaration=declaration, parameters=parameters, result=result,
                          overrides=sorted(overrides.get(symbol['identifier']['precise'], ())),

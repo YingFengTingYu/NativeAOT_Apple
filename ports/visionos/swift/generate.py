@@ -68,7 +68,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 emitter.swift.extend('import ' + identifier(overlay) for overlay in spec.get('crossImports', []))
             types = discover_types(rows, spec)
             emitter.module(name, rows, types, spec.get('protocols'), adapters=spec.get('adapters'),
-                           modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []))
+                           modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
+                           view_protocols=spec.get('viewProtocols', ()))
             if spec.get('adapters'):
                 from adapters import append
                 append(emitter, name, rows, spec['adapters'], types, spec.get('scenes'))

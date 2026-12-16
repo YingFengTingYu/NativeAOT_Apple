@@ -6,6 +6,7 @@ import re
 
 import numerics
 import tuple_result
+import view_protocols as ui
 from symbols import KINDS, MEMBERS, identifier, version
 
 HERE = Path(__file__).resolve().parent
@@ -168,7 +169,8 @@ def lower_geometry_change(row):
     return row
 
 
-VIEW_ACTIONS = {**{key: value[2] for key, value in SIZE_ACTIONS.items()},
+VIEW_ACTIONS = {'(CGPoint) -> Void': 'Action<global::CoreGraphics.CGPoint>',
+                **{key: value[2] for key, value in SIZE_ACTIONS.items()},
                 **{key: value[0] for key, value in FILE_ACTIONS.items()},
                 '() -> Void': 'Action', '@MainActor () -> Void': 'Action',
                 '(() -> Void)?': 'Action?', '((Bool) -> Void)?': 'Action<bool>?', '(Bool) -> Void': 'Action<bool>',
@@ -683,6 +685,7 @@ def reason(row, owner, types):
            and not (row.get('rotor') and p in ROTOR_TYPES)
            and not (row.get('optional_pair') and p == '(Float, Float)?')
            and not (row.get('material_list') and p == '[any Material]')
+           and p not in row.get('ui_params', ())
            and p not in row.get('spatial_types', ())
            and not (row.get('custom_content') and p == 'AXCustomContent.Importance')
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
@@ -762,6 +765,9 @@ def discover_types(rows, spec):
     candidates = {r['name'] for r in rows if r['kind'] in ('struct', 'enum', 'class')
                   and not r['generic'] and not r['view'] and r['status'] in ('available', 'introduced-later')}
     selected = set(seeds)
+    protocols = spec.get('viewProtocols', ())
+    if protocols:
+        selected.update(t for _, t in ui.conformers(rows, protocols) if t not in reserved)
     if spec.get('componentSets'):
         selected.update(r['name'] for r in rows if r.get('component') and r['name'] in candidates
                         and r['name'] in spec['commonComponents'])
@@ -772,6 +778,12 @@ def discover_types(rows, spec):
         requested = {t.strip('[]?') for r in rows if owner_name(r) in owners and not r['generic']
                      and r['status'] in ('available', 'introduced-later')
                      for t in (*r['parameters'], r['result'])}
+        if protocols:
+            for row in rows:
+                lowered = ui.lower(row, protocols)
+                if lowered.get('ui_args') and row['status'] in ('available', 'introduced-later'):
+                    requested.update(lowered['parameters'])
+                    requested.update(t for p in lowered['parameters'] for t in payload_arguments(p))
         if 'View' in spec.get('modifiers', {}):
             requested.update(t for r in rows if owner_name(r) == 'View' and not r['generic']
                              and r['kind'] == 'method' and r['status'] in ('available', 'introduced-later')
@@ -925,7 +937,7 @@ class Emitter:
         self.spatial = {}
 
     def module(self, name, rows, selection=None, protocols=None, *, adapters=None, modifiers=None,
-               prefer_methods=()):
+               prefer_methods=(), view_protocols=()):
         identifier(name)
         self.swift.append('import ' + name)
         self.managed.append('namespace SwiftBindings.' + name + ' {')
@@ -936,12 +948,14 @@ class Emitter:
                           key=lambda r: len(r['path'])):
             if row['generic'] or (len(row['path']) > 1 and owner_name(row) not in owners):
                 continue
-            if row['status'] == 'available' or (selection is not None and not row['view']
+            if row['status'] == 'available' or (selection is not None and (not row['view'] or view_protocols)
                                                  and row['status'] == 'introduced-later'):
                 owners[row['name']] = row
         types = set(owners) if selection is None else set(selection) & set(owners)
         if selection is not None and types != set(selection):
             raise ValueError(f'{name}: missing or unsupported types {sorted(set(selection) - types)}')
+        if view_protocols:
+            ui.append(self, rows, types, view_protocols)
         if name == 'Spatial' and selection is not None:
             self.spatial = {t: owners[t]['introduced'] if owners[t]['status'] == 'introduced-later' else None
                             for t in types if owners[t]['kind'] == 'struct' and '.' not in t}
@@ -970,6 +984,9 @@ class Emitter:
         # Snapshot the required protocol members before adding optional candidates.
         # Select by symbol ID: overloads can differ in availability or constraints.
         automatic = set()
+        style_types = {owners[t]['id']: t for t in types if t in owners
+                       and set(owners[t].get('ui_protocols', ())).intersection(view_protocols)}
+        factories = {}
         if discover:
             for row in rows:
                 if row['kind'] not in MEMBERS or row['status'] not in ('available', 'introduced-later'):
@@ -978,6 +995,11 @@ class Emitter:
                     continue
                 parent = owner_name(row)
                 if parent in types:
+                    automatic.add(row['id'])
+                elif (parent in view_protocols and row['kind'] in ('type.property', 'type.method')
+                      and row.get('concrete_self') in style_types):
+                    # Several extensions can reuse a selector with different Self constraints.
+                    factories[row['id']] = style_types[row['concrete_self']]
                     automatic.add(row['id'])
                 elif parent in (modifiers or {}) and row['kind'] == 'method':
                     if row['result'] not in ('some ' + parent, 'ModifiedContent<Self, AccessibilityAttachmentModifier>', SPATIAL_MODIFIER):
@@ -1002,6 +1024,11 @@ class Emitter:
             if selection is not None and row['name'] not in required and row['id'] not in automatic:
                 continue
             owner = projection.get(row['name'], owner_name(row))
+            if row['id'] in factories:
+                owner = factories[row['id']]
+                row = dict(row, generic=False)
+            if view_protocols and row['kind'] == 'init' and owner in types:
+                row = ui.lower_initializer(row, view_protocols)
             if (row['name'] in projection and owner in types and row['kind'] in ('type.method', 'type.property')
                     and row.get('concrete_self') == owners[owner]['id']):
                 row = dict(row, generic=False)
@@ -1039,7 +1066,7 @@ class Emitter:
                 if owner == 'AnyView':
                     row = lower_geometry_change(row)
                     row = lower_rotor(row)
-                row = lower_styles(row)
+                row = ui.lower(lower_styles(row), view_protocols)
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'Text'):
                 # Keep the entire generic signature intact until binding specialization.
                 row = dict(row, swiftui_text=True) if "Binding<String>" in row["parameters"] else lower_text(row)
@@ -1143,6 +1170,13 @@ class Emitter:
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
             member = 'HashInto' if row.get('hash_into') else pascal(api)
+            if row['id'] in factories:
+                # Protocol factories often share a base name with a property or the
+                # conforming type. Keep the Swift name on unambiguous properties.
+                if row['kind'] == 'type.method':
+                    member = 'Create' + member
+                elif member == managed_name(owner) or (owner, member) in properties:
+                    member = 'Default' + member
             if row.get('size_change'):
                 member = 'OnSizeChange3D' if '3D' in api else 'OnSizeChange'
             if row.get('rotor'):
@@ -1153,6 +1187,12 @@ class Emitter:
                 member += 'Sequence'
             if row.get('coding'):
                 member = row['coding']
+            if member == 'Background' and 'IInsettableShape' in row.get('ui_params', ()):
+                member += 'Insettable'
+            if member == 'ContainerShape' and 'IRoundedRectangularShape' in row.get('ui_params', ()):
+                member += 'Rounded'
+            if member == 'KeyboardShortcut' and row['parameters'] == ['KeyboardShortcut?']:
+                member += 'Optional'
             if row.get('shape_style') and member == 'Tint':
                 member = 'TintStyle'
             if row.get('editable_tokens'):
@@ -1206,7 +1246,8 @@ class Emitter:
                 if name == 'ARKit' and owners[owner]['provider']:
                     self.managed.append('SwiftHandle IDataProvider.ProviderHandle => Handle;')
                 if view:
-                    self.host_view(name, owner)
+                    info = owners[owner]
+                    self.host_view(name, owner, info['introduced'] if info['status'] == 'introduced-later' else None)
             for row, member, entry in by_owner[owner]:
                 start = len(self.managed)
                 self.member(name, owner, owners.get(owner, {}), row, member, entry)
@@ -1248,19 +1289,21 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
     }
 }''')
 
-    def host_view(self, module, owner):
+    def host_view(self, module, owner, minimum=None):
+        prefix = f'@available(visionOS {minimum}, *) ' if minimum else ''
+        guard = 'global::VisionOS.Platform.Require(' + minimum.replace('.', ', ') + '); ' if minimum else ''
         # Specialize UIHostingController in Swift where the concrete View type is known.
         symbol = 'vsb' + sha256(f'hosting:{module}.{owner}'.encode()).hexdigest()[:16]
         if 'import SwiftUI' not in self.swift:
             self.swift.append('import SwiftUI')
-        self.swift.append(f'''@MainActor public func {symbol}(_ me: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {{
+        self.swift.append(f'''{prefix}@MainActor public func {symbol}(_ me: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {{
     let view = vsbBorrow(me, {module}.{owner}.self).value
     return Unmanaged.passRetained(UIHostingController(rootView: view)).toOpaque()
 }}''')
         # AnyView is a Swift value type. Transfer an initialized, typed allocation to the
         # platform bridge. The two modules have distinct private VSBStorage definitions.
         export = 'vsb' + sha256(f'view:{module}.{owner}'.encode()).hexdigest()[:16]
-        self.swift.append(f'''@MainActor public func {export}(_ me: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {{
+        self.swift.append(f'''{prefix}@MainActor public func {export}(_ me: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {{
     let result = UnsafeMutablePointer<SwiftUI.AnyView>.allocate(capacity: 1)
     result.initialize(to: SwiftUI.AnyView(vsbBorrow(me, {module}.{owner}.self).value))
     return UnsafeMutableRawPointer(result)
@@ -1268,12 +1311,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         self.managed.append(f'''    [DllImport("__Internal", EntryPoint = "@{export}@")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
     private static extern nint {export}(SwiftHandle me);
-    protected override nint ExportView() => {export}(Handle);
+    protected override nint ExportView() {{ {guard}return {export}(Handle); }}
 
     [DllImport("__Internal", EntryPoint = "@{symbol}@")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
     private static extern nint {symbol}(SwiftHandle me);
-    protected override nint CreateRetainedController() => {symbol}(Handle);''')
+    protected override nint CreateRetainedController() {{ {guard}return {symbol}(Handle); }}''')
 
     def member(self, module, owner, info, row, member, entry):
         kind, args = row['kind'], row['parameters']
@@ -1463,7 +1506,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         method = 'changed' if typ == '((Bool) -> Void)?' else 'perform'
                         sw = f'{sw}.map {{ vsbBorrow($0, VSBViewAction.self).value.{method} }}'
                     else:
-                        method = {'(Bool) -> Void': 'changed',
+                        method = {'(Bool) -> Void': 'changed', '(CGPoint) -> Void': 'tapped',
                                   '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'immersionChanged'}.get(typ, 'perform')
                         if typ in FILE_ACTIONS:
                             method = FILE_ACTIONS[typ][1]
@@ -1696,6 +1739,13 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         # The P/Invoke array is pinned only until the Swift task is scheduled.
                         copies.append(f'let text{i} = {sw}')
                         sw = f'text{i}'
+                elif i in row.get('ui_args', {}):
+                    protocol = row['ui_args'][i]
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    call.append(f'{variable}.{protocol}Handle')
+                    sw = f'p{i}'
                 elif typ in numerics.TYPES:
                     if 'import simd' not in self.swift:
                         self.swift.append('import simd')
@@ -1836,6 +1886,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif row.get('view_owned'):
                     code = ('let handler = vsbBorrow(a0, VSBViewAction.self).value; '
                             f'return vsbRetain(SwiftUI.AnyView(VSBActionLifetime(handler: handler, content: {code})))')
+                elif row.get('ui_args'):
+                    code = ui.apply(code, row['ui_args'], base if kind == 'init' else None)
                 elif row.get('erase_view'):
                     code = f'vsbRetain(SwiftUI.AnyView({code}))'
                 elif ret not in SCALARS and ret not in SPECIAL:

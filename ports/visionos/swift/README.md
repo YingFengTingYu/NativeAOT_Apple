@@ -24,7 +24,7 @@ python3 ports/visionos/swift/coverage.py
 
 选中的 Hashable 类型通过 `HashInto(SwiftBindings.SwiftHasher)` 调用 Swift 的 `hash(into:)`。Swift 持有 Hasher 的真实存储，C# 在同一个句柄上串行追加、读取和释放。`GetCurrentHash()` 对副本执行 finalize，可以继续追加其他框架的值。哈希只用于当前进程，不能持久化。其他 inout 参数仍按各自的可变性和生命周期单独处理。
 
-SwiftUI 的 AnyView 修饰符支持返回 `some View` 和带 `AccessibilityAttachmentModifier` 的视图。对已选的无参数和 Bool 回调，Swift 闭包共同持有一个托管委托句柄。Swift 最后一个副本释放时归还句柄，临时 AnyView 可以先行释放。可选的 onAppear、onDisappear 接受 null。异步和带其他参数的回调继续单独列为缺口。
+SwiftUI 的 AnyView 修饰符支持返回 `some View` 和带 `AccessibilityAttachmentModifier` 的视图。对已选的无参数和 Bool 回调，Swift 闭包共同持有一个托管委托句柄。Swift 最后一个副本释放时归还句柄，临时 AnyView 可以先行释放。可选的 onAppear、onDisappear 接受 null。尚未支持的回调签名继续单独列为缺口。
 
 嵌套类型在 Swift 一侧保留完整名称，C# 类型名按外层到内层拼接。例如 `HandSkeleton.JointName` 映射为 `HandSkeletonJointName`，`HandSkeleton.Joint` 映射为 `HandSkeletonJoint`。生成器拒绝拼接后重名的类型和未指定泛型实参的父类型。可空值、数组和异步返回值采用同一映射。可执行 `python3 ports/visionos/swift/test_projection.py` 测试命名与版本规则。应用内的三级嵌套类型、异步数组、值复制及释放由 `sdk/check-swift-bindings.py` 检查。
 
@@ -48,6 +48,25 @@ await foreach (var update in updates.WithCancellation(token))
 ## 文本与本地化
 
 `Text.Create("WindowTitle")` 使用 Swift 的 StringProtocol 重载，按普通字符串显示。若要读取应用资源表，用 `new LocalizedStringResource("WindowTitle", "SceneTitles", "en")`，并把结果传给 `Text.Create`、`NavigationTitle` 或其他接受资源的重载。省略表名或区域标识时由 Foundation 选择默认值。用 `Key` 读取键名，`Resolve()` 获取当前译文。视图持有独立的 Swift 值，用完资源包装器即可释放。`AccessibilityInputLabels(string[])` 保留顺序和重复项，拒绝空引用元素。
+
+## SwiftUI 协议参数
+
+`viewProtocols` 选择可传给 SwiftUI 的协议。生成器读取当前 SDK 中公开、无条件的遵循关系，按精确的 Self 类型匹配协议扩展中的静态工厂。C# 接口只接受 SDK 提供的原生实例。将它们传给修饰符后，可以释放参数，SwiftUI 会保留结果需要的值。多个约束相近的重载通过 `BackgroundInsettable`、`ContainerShapeRounded` 等名称区分。
+
+```csharp
+using var text = Text.CreateVerbatim("SwiftUI");
+using var view = text.AsAnyView();
+using IListStyle list = PlainListStyle.Create();
+using var styled = view.ListStyle(list);
+using var circle = Circle.Create();
+using var fill = FillStyle.CreateEoFillAntialiased(false, true);
+using var clipped = styled.ClipShape(circle, fill);
+using var space = LocalCoordinateSpace.Create();
+using var tapped = clipped.OnTapGesture(1, space, p => Console.WriteLine($"{p.X}, {p.Y}"));
+using var host = new UIHostingController(tapped);
+```
+
+坐标回调接收复制出的 `CoreGraphics.CGPoint`。若同时导入 System.IO 和 SwiftBindings.SwiftUI，可用 `using Path = System.IO.Path;` 区分文件路径和 SwiftUI 图形。关联类型、额外泛型约束以及没有具体实现的协议签名仍在缺口清单中。
 
 ## SwiftUI 内容构建器
 

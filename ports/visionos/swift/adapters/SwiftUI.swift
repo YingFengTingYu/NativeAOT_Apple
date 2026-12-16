@@ -39,6 +39,11 @@ private final class VSBViewAction {
             invoke(context, UInt8(10 + items.count), nil, UnsafeMutableRawPointer(mutating: items.baseAddress))
         }
     }
+    func tapped(_ point: CGPoint) {
+        [Double(point.x), Double(point.y)].withUnsafeBufferPointer { lanes in
+            invoke(context, 14, nil, UnsafeMutableRawPointer(mutating: lanes.baseAddress))
+        }
+    }
     func perform() { invoke(context, 0, nil, nil) }
     func changed(_ value: String?) { invoke(context, 4, nil, value.map(vsbCopy)) }
     func changed(_ value: Bool) { invoke(context, value ? 1 : 0, nil, nil) }
