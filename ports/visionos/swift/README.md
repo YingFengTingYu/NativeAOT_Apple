@@ -345,6 +345,29 @@ SwiftUI 同步事件可以把一到三个具体 Swift 值传给 C# 委托。例�
 
 `OnScrollGeometryChange` 将 Swift 的泛型投影固定为完整的 `ScrollGeometry`，比较前后两次的几何数据。若只关心一个字段，在 C# 回调中比较该字段，例如 `if (before.ContentOffset.Y == after.ContentOffset.Y) return;`。这和 Swift 端仅在单一字段改变时跨语言调用的频率不同。示例见 [SwiftScenes](../SwiftScenes/Checks.cs.in)。
 
+RealityKit 可以把 `SwiftBindings.SwiftUI.Path` 挤出成网格。调用 `MeshResource.CreateExtrudingExtrusionOptions` 需要主线程，异步版本会在启动任务前复制路径和选项。倒角轮廓 `ChamferProfile` 可以设为 `null`，读取的路径由调用方释放。
+
+```csharp
+using CoreGraphics;
+using SwiftBindings.RealityKit;
+
+if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+{
+    Task<MeshResource> pending;
+    using (var outline = SwiftBindings.SwiftUI.Path.Create())
+    using (var options = MeshResourceShapeExtrusionOptions.Create())
+    using (var linear = MeshResourceShapeExtrusionOptionsExtrusionMethod.Linear(0.0625f))
+    {
+        outline.AddRect(new CGRect(0, 0, 0.25, 0.125), new CGAffineTransform(1, 0, 0, 1, 0, 0));
+        options.ExtrusionMethod = linear;
+        pending = MeshResource.CreateExtrudingExtrusionOptionsAsync(outline, options);
+    }
+    using var mesh = await pending;
+}
+```
+
+`MeshResource.CreateFromAsync` 也支持 ARKit 的 `MeshAnchor` 和 `PlaneAnchor`。可以用 `ShapeResource.GenerateStaticMeshAsync` 从网格锚点生成静态碰撞体。编译检查分别验证这三个调用的 Swift 目标，真实锚点数据需要在有权限的设备上验证。
+
 RealityKit 中指向同一类型的材质别名共享 C# 包装类型。例如 `SimpleMaterial.Color` 和 `UnlitMaterial.Color` 都使用 `PhysicallyBasedMaterialBaseColor`。读取返回独立的 Swift 值，修改后要写回材质属性。其 `Tint` 使用 macios 的 `UIKit.UIColor`，同一个原生颜色可能返回已有的托管对象。模拟器上将 sRGB 颜色写入材质再读回时，RGB 分量会转换为线性 sRGB，透明度保持不变。创建模型时，`IMaterial[]` 可以传入简单材质、无光照材质和基于物理的材质。调用返回后可释放输入包装对象。
 
 Swift 同步方法和属性的固定元组可直接解构。桥接按声明顺序逐项传递，源表达式只求值一次。命名成员保留首字母大写的 C# 名称。例如读取 `HandTrackingProvider.LatestAnchors` 时，`LeftHand` 和 `RightHand` 分别可空，每个非空对象都要独立释放。标量元组额外支持整体可空，空值与全部为零的值可以区分。嵌套元组、含闭包的元组和异步元组仍列为缺口。参见[应用端例子](../SwiftBindings/Program.cs)。

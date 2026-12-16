@@ -881,6 +881,14 @@ OBJC_OBJECTS = {
     'Foundation.Data': ('global::Foundation.NSData', 'Foundation.NSData', 'AdoptData'),
 }
 FILE_TYPE = 'UniformTypeIdentifiers.UTType'
+# These value handles share storage inside the SDK bridge. The public
+# Swift owner is different from the consuming framework.
+MESH_VALUES = {
+    'Path': 'SwiftUI.Path',
+    'MeshAnchor': 'ARKit.MeshAnchor',
+    'PlaneAnchor': 'ARKit.PlaneAnchor',
+}
+MESH_BOXES = frozenset(MESH_VALUES.values())
 
 
 def qualify_platform_types(row, module):
@@ -888,6 +896,8 @@ def qualify_platform_types(row, module):
         name = t.removesuffix('?')
         if 'CoreGraphics.' + t in numerics.GEOMETRY and not row.get('scene_modifier'):
             return 'CoreGraphics.' + t
+        if module == 'RealityKit' and name in MESH_VALUES:
+            return MESH_VALUES[name] + t[len(name):]
         if name == 'UIColor' and module == 'RealityKit':
             return 'UIKit.' + t
         if 'Foundation.' + name in OBJC_OBJECTS:
@@ -900,7 +910,7 @@ def qualify_platform_types(row, module):
 
 
 def external_value(t):
-    return t.removesuffix('?') in OBJC_OBJECTS or t == FILE_TYPE
+    return t.removesuffix('?') in OBJC_OBJECTS or t == FILE_TYPE or t.removesuffix('?') in MESH_BOXES
 
 
 def retain_object(t, code):
@@ -927,7 +937,7 @@ def cs_type(typ):
         return cs_type(element) + '[]'
     if typ.removesuffix('?') in OBJC_OBJECTS:
         return OBJC_OBJECTS[typ.removesuffix('?')][0] + ('?' if typ.endswith('?') else '')
-    if typ == FILE_TYPE:
+    if typ == FILE_TYPE or typ.removesuffix('?') in MESH_BOXES:
         return 'global::SwiftBindings.' + typ
     if typ == '[UniformTypeIdentifiers.UTType]':
         return 'global::SwiftBindings.UniformTypeIdentifiers.UTType[]'
@@ -1876,12 +1886,16 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     namespace = 'Spatial' if typ in row.get('spatial_types', ()) else module
+                    target = typ.removesuffix('?')
+                    swift_type = target if target in MESH_BOXES else f'{namespace}.{target}'
+                    if target in MESH_BOXES and not nullable:
+                        steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     if nullable:
                         call.append(variable + '?.Handle ?? SwiftHandle.Nil')
-                        sw = f'{sw}.map {{ vsbBorrow($0, {namespace}.{typ[:-1]}.self).value }}'
+                        sw = f'{sw}.map {{ vsbBorrow($0, {swift_type}.self).value }}'
                     else:
                         call.append(variable + '.Handle')
-                        sw = f'vsbBorrow({sw}, {namespace}.{typ}.self).value'
+                        sw = f'vsbBorrow({sw}, {swift_type}.self).value'
                     if asynchronous:
                         copies.append(f'let input{i} = {sw}')
                         sw = f'input{i}'
@@ -1960,7 +1974,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     native_ret, pinvoke_ret = 'Void', 'void'
                 elif ret.removesuffix('?') in OBJC_OBJECTS:
                     code = retain_object(ret, code)
-                elif ret == FILE_TYPE:
+                elif ret == FILE_TYPE or ret in MESH_BOXES:
                     code = f'vsbRetain({code} as {ret})'
                 elif ret == 'UUID':
                     code = f'vsbCopy(({code}).uuidString)'
@@ -2054,7 +2068,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif ret == 'Bool':
                     value = 'data != 0'
                 elif ret not in SCALARS:
-                    qualified = row.get('spatial_result') or row.get('component_type') or row.get('custom_mirror')
+                    qualified = (row.get('spatial_result') or row.get('component_type') or row.get('custom_mirror')
+                                 or ret.removesuffix('?') in MESH_BOXES)
                     wrapper = managed_type.rstrip('?') if qualified else managed_name(ret.rstrip("?"))
                     value = f'new {wrapper}(data)'
                     if ret.endswith('?'):

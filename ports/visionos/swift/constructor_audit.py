@@ -12,6 +12,7 @@ from coding_audit import coding_calls
 from scenes import scene_symbol
 import modifier_audit
 import reality_materials
+from mesh_audit import mesh_calls
 
 
 def check_calls(sil, linked, rows):
@@ -125,6 +126,7 @@ def check_calls(sil, linked, rows):
         if len(calls) != 1:
             raise ValueError('Initializer overload mismatch for ' + key + ' in ' + entry)
         verified[key] = dict(entryPoint=entry, constructor=calls[0])
+    verified.update(mesh_calls(functions, linked, rows))
     verified.update(coding_calls(sil, functions, linked, rows))
     verified.update(event_calls(sil, functions, linked, rows))
     verified.update(component_calls(functions, linked, rows))
@@ -144,6 +146,7 @@ def audit_overloads(target, output, rows):
     coding = sum('requirement' in row for row in result.values())
     components = sum('componentCalls' in row for row in result.values())
     streams = sum('providerCall' in row for row in result.values())
-    events = len(result) - streams - components - constructors - dialogs - searches - modifiers - coding
-    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements, {streams} ARKit stream calls, {components} component members and {events} RealityKit event calls in compiler SIL')
+    meshes = sum('meshCalls' in row for row in result.values())
+    events = len(result) - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
+    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {meshes} mesh members and {events} RealityKit event calls in compiler SIL')
     return result

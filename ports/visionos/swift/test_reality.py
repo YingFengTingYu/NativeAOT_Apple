@@ -6,6 +6,40 @@ from reality_components import component_types, event_components
 from reality_events import PATHS, emit_path, tokens
 
 
+class MeshTests(unittest.TestCase):
+    def test_mesh_types_are_qualified_only_for_the_consumer(self):
+        from emit import qualify_platform_types, cs_type
+        data = dict(parameters=['Path', 'MeshAnchor', 'PlaneAnchor'], result='Path?')
+        projected = qualify_platform_types(data, 'RealityKit')
+        self.assertEqual(['SwiftUI.Path', 'ARKit.MeshAnchor', 'ARKit.PlaneAnchor'], projected['parameters'])
+        self.assertEqual('global::SwiftBindings.SwiftUI.Path?', cs_type(projected['result']))
+        for module in ('SwiftUI', 'ARKit'):
+            other = qualify_platform_types(data, module)
+            self.assertEqual(data['parameters'], other['parameters'])
+            self.assertEqual(data['result'], other['result'])
+
+    def test_expected_overload_must_be_reachable_from_its_own_entry(self):
+        from mesh_audit import mesh_calls
+        from unittest.mock import patch
+        row = dict(module='RealityKit', name='MeshResource.init(extruding:extrusionOptions:)',
+                   id='s:17RealityFoundationInit', status='swift-async',
+                   imports={'call': dict(entryPoint='$sBridge')})
+        functions = {'$sBridge': '%1 = function_ref @$sBridgeJob : impl',
+                     '$sBridgeJob': '%2 = function_ref @$s10RealityKitInit : impl',
+                     '$sOther': '%3 = function_ref @$s10RealityKitInit : impl'}
+        def names(args, **kwargs):
+            labels = {'$s17RealityFoundationInit': 'RealityFoundation.MeshResource.init(extruding: SwiftUI.Path) async throws',
+                      '$s10RealityKitInit': 'RealityKit.MeshResource.__allocating_init(extruding: SwiftUI.Path) async throws',
+                      '$s10RealityKitSync': 'RealityKit.MeshResource.init(extruding: SwiftUI.Path) throws'}
+            return chr(10).join(labels[t] for t in args[3:])
+        with patch('mesh_audit.subprocess.check_output', names):
+            verified = mesh_calls(functions, {'$sBridge'}, [row])
+            self.assertEqual('$sBridgeJob', next(iter(verified.values()))['meshCalls']['call']['body'])
+            functions['$sBridgeJob'] = '%2 = function_ref @$s10RealityKitSync : impl'
+            with self.assertRaisesRegex(ValueError, 'Unexpected mesh dispatch'):
+                mesh_calls(functions, {'$sBridge'}, [row])
+
+
 class RealityEventTests(unittest.TestCase):
     def test_component_selection_and_metatypes(self):
         row = dict(name='Shadow.Light', kind='class', generic=False, component=True,
