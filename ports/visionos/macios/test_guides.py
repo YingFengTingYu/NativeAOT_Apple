@@ -1,9 +1,10 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import plistlib
 import unittest
 from zipfile import ZipFile
 
-from check_guides import archive_guides, configure_project, examples, guide_projects
+from check_guides import archive_guides, configure_project, examples, guide_projects, verify_volume
 from check_toolbar import verify_press, verify_scroll
 
 
@@ -42,6 +43,21 @@ class GuideTests(unittest.TestCase):
                 configure_project(project, role)
         with self.assertRaises(ValueError):
             examples(marker.replace('Volumetric', 'Unknown'))
+
+    def test_volume_requires_the_right_scene_and_temporary_identifier(self):
+        with TemporaryDirectory() as work:
+            app = Path(work)
+            path = app / 'Info.plist'
+            info = dict(CFBundleIdentifier='test')
+            path.write_bytes(plistlib.dumps(info))
+            with self.assertRaisesRegex(ValueError, 'launch role'):
+                verify_volume(app)
+            info['UIApplicationSceneManifest'] = {
+                'UIApplicationPreferredDefaultSceneSessionRole': 'UIWindowSceneSessionRoleVolumetricApplication'}
+            path.write_bytes(plistlib.dumps(info))
+            verify_volume(app, 'test')
+            with self.assertRaisesRegex(ValueError, 'temporary identifier'):
+                verify_volume(app, 'other')
 
     def test_only_marked_programs_publish(self):
         code = '```csharp\nConsole.WriteLine("示例");\n```\n'

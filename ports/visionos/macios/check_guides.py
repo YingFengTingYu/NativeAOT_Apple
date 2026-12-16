@@ -1,7 +1,9 @@
 """Publish marked Swift projection examples from the installed visionOS workload."""
 import argparse
 from pathlib import Path
+import plistlib
 import re
+import uuid
 import subprocess
 import sys
 import tempfile
@@ -85,7 +87,38 @@ def archive_guides(root, snippets, destination, tfm, targets):
         temp.replace(destination)
 
 
-def check(macios, archive=False):
+VOLUMES = {
+    'MeshKnotGuide': 'Trefoil mesh ready, 4608 vertices, 9216 triangles',
+    'MeshTextGuide': 'Text mesh ready, width ',
+}
+
+
+def verify_volume(app, identifier=None):
+    info = plistlib.loads((app / 'Info.plist').read_bytes())
+    role = info.get('UIApplicationSceneManifest', {}).get('UIApplicationPreferredDefaultSceneSessionRole')
+    if role != 'UIWindowSceneSessionRoleVolumetricApplication':
+        raise ValueError(f'Unexpected launch role for {app}: {role}')
+    if identifier is not None and info.get('CFBundleIdentifier') != identifier:
+        raise ValueError('Refusing to install a guide without its unique temporary identifier')
+
+
+def run_volume(device, name, identifier, app, output):
+    sys.path.insert(0, str(HERE.parent))
+    try:
+        from simulator_console import run_console
+    finally:
+        sys.path.pop(0)
+    output.mkdir(parents=True, exist_ok=True)
+    simctl = ['xcrun', 'simctl']
+    subprocess.run([*simctl, 'install', device, app], check=True)
+    try:
+        run_console(device, identifier, output / (name + '.log'), [VOLUMES[name]],
+                    screenshot=output / (name + '.png'), screenshot_delay=3)
+    finally:
+        subprocess.run([*simctl, 'uninstall', device, identifier], check=True)
+
+
+def check(macios, archive=False, volumes=None):
     sys.path.insert(0, str(macios.resolve() / 'visionos'))
     from build import FRAMEWORK, OBJ, PACK_VERSION, TARGETS
     from probe import verify_bundle
@@ -93,6 +126,10 @@ def check(macios, archive=False):
     with tempfile.TemporaryDirectory(prefix='Swift guides ') as work:
         root = Path(work)
         projects = guide_projects(README.read_text())
+        if volumes:
+            if any(projects.get(name, (None, None))[1] != 'Volumetric' for name in VOLUMES):
+                raise ValueError('A required volumetric sample or its launch role is missing')
+            projects = {name: projects[name] for name in VOLUMES}
         for name, (code, role) in projects.items():
             project = root / name
             subprocess.run(['dotnet', 'new', 'visionos', '-n', name], cwd=root, check=True)
@@ -105,10 +142,17 @@ def check(macios, archive=False):
             print(name, 'README build PASS', flush=True)
             for rid in TARGETS:
                 output = project / 'published' / rid
+                launch = volumes and 'simulator' in rid
+                identifier = 'org.nativeaot.volume.p' + uuid.uuid4().hex if launch else None
+                extra = ['-p:ApplicationId=' + identifier] if launch else []
                 subprocess.run(['dotnet', 'publish', name + '.csproj', '-c', 'Release', '-r', rid,
-                                '--disable-build-servers', '-p:NuGetAudit=false', '-o', output],
+                                '--disable-build-servers', '-p:NuGetAudit=false', '-o', output, *extra],
                                cwd=project, check=True)
-                verify_bundle(project, output, name, FRAMEWORK + '-visionos', rid)
+                app = verify_bundle(project, output, name, FRAMEWORK + '-visionos', rid)
+                if role == 'Volumetric':
+                    verify_volume(app, identifier)
+                if launch:
+                    run_volume(volumes, name, identifier, app, OBJ / ('volumes-' + PACK_VERSION))
                 print(name, rid, 'README compile PASS', flush=True)
         if archive:
             destination = OBJ / f'SwiftExamples-{PACK_VERSION}.zip'
@@ -120,6 +164,8 @@ def check(macios, archive=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('macios', type=Path, help='Path to the restored macios checkout')
-    parser.add_argument('--archive', action='store_true', help='Save verified source projects to the macios obj folder')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--volumes', metavar='UDID', help='Publish both mesh guides and run them on a booted simulator')
+    mode.add_argument('--archive', action='store_true', help='Save verified source projects to the macios obj folder')
     args = parser.parse_args()
-    check(args.macios, args.archive)
+    check(args.macios, args.archive, args.volumes)
