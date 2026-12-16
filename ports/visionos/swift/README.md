@@ -524,6 +524,64 @@ if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
 
 `MeshResource.CreateFromAsync` 也支持 ARKit 的 `MeshAnchor` 和 `PlaneAnchor`。可以用 `ShapeResource.GenerateStaticMeshAsync` 从网格锚点生成静态碰撞体。编译检查分别验证这三个调用的 Swift 目标，真实锚点数据需要在有权限的设备上验证。
 
+### 从 ARKit 和 RealityKit 读取 Metal 资源
+
+`GeometrySource.Buffer` 和 `GeometryElement.Buffer` 分别提供顶点数据和索引数据。先检查 `Format`、`Offset`、`Stride` 和缓冲区长度，不能假设每个顶点恰好占 12 字节。下面的示例只读取 CPU 可访问、格式为 `Float3` 的第一个顶点。在锚点回调中调用 `MeshData.FirstVertex`，需要跨帧保存时复制读出的值。
+
+<!-- visionos-guide MetalGuide -->
+```csharp
+using Metal;
+using SwiftBindings.ARKit;
+using System.Numerics;
+using System.Runtime.InteropServices;
+
+using var device = MTLDevice.SystemDefault;
+using var queue = device?.CreateCommandQueue();
+using var commands = queue?.CommandBuffer();
+if (commands != null)
+{
+    commands.Commit();
+    commands.WaitUntilCompleted();
+    Console.WriteLine(commands.Status);
+}
+
+static class MeshData
+{
+    public static Vector3? FirstVertex(GeometrySource vertices)
+    {
+        if (vertices.Format != MTLVertexFormat.Float3 || vertices.Count <= 0 ||
+            vertices.Offset < 0 || vertices.Stride < 12) return null;
+        using var buffer = vertices.Buffer;
+        var offset = (nuint)vertices.Offset;
+        if (buffer.Length < 12 || offset > buffer.Length - 12) return null;
+        var pointer = buffer.Contents;
+        if (pointer == 0) return null;
+        var start = pointer + vertices.Offset;
+        float Read(int i) => BitConverter.Int32BitsToSingle(Marshal.ReadInt32(start, i));
+        return new Vector3(Read(0), Read(4), Read(8));
+    }
+
+    public static void Describe(GeometryElement faces, EnvironmentProbeAnchor probe,
+                                SwiftBindings.RealityKit.Scene scene)
+    {
+        using var indices = faces.Buffer;
+        Console.WriteLine($"{faces.Count} primitives, {indices.Length} bytes");
+        if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+        {
+            using var texture = probe.EnvironmentTexture;
+            if (texture != null) Console.WriteLine($"{texture.Width} × {texture.Height}");
+        }
+        if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27))
+        {
+            using var queue = scene.CommandQueue;
+            Console.WriteLine(queue?.Label);
+        }
+    }
+}
+```
+
+`Contents` 是借用指针，必须在缓冲区存活期间使用。每次读取 Metal 对象都要独立释放。请在主线程访问 `Scene.CommandQueue`，场景可以没有队列。环境探针也可能没有纹理。模拟器测试使用独立的 Metal 对象验证所有权，真实几何和环境纹理仍需在获得权限的设备上验证。
+
 RealityKit 中指向同一类型的材质别名共享 C# 包装类型。例如 `SimpleMaterial.Color` 和 `UnlitMaterial.Color` 都使用 `PhysicallyBasedMaterialBaseColor`。读取返回独立的 Swift 值，修改后要写回材质属性。其 `Tint` 使用 macios 的 `UIKit.UIColor`，同一个原生颜色可能返回已有的托管对象。模拟器上将 sRGB 颜色写入材质再读回时，RGB 分量会转换为线性 sRGB，透明度保持不变。创建模型时，`IMaterial[]` 可以传入简单材质、无光照材质和基于物理的材质。调用返回后可释放输入包装对象。
 
 Swift 同步方法和属性的固定元组可直接解构。桥接按声明顺序逐项传递，源表达式只求值一次。命名成员保留首字母大写的 C# 名称。例如读取 `HandTrackingProvider.LatestAnchors` 时，`LeftHand` 和 `RightHand` 分别可空，每个非空对象都要独立释放。标量元组额外支持整体可空，空值与全部为零的值可以区分。嵌套元组、含闭包的元组和异步元组仍列为缺口。参见[应用端例子](../SwiftBindings/Program.cs)。
