@@ -230,6 +230,11 @@ VIEW_ACTIONS = {**{key: value[0] for key, value in VIEW_QUERIES.items()},
 
 
 def lower_content_builders(row):
+    # A nullable view parameter can carry an AnyView value directly.
+    if (row['generic'] and row['parameters'] == ['V?'] and row['result'] == 'some View'
+            and re.fullmatch(r'nonisolated func \w+<V>\(_ \w+: V\?\) -> some View where V : View',
+                             row['declaration'].strip())):
+        return dict(row, parameters=['AnyView?'], generic=False)
     # An opaque result on the builder itself can also be erased to AnyView.
     if (row['name'] == 'View.swipeActions(edge:allowsFullSwipe:content:onPresentationChanged:)'
             and row['parameters'] == ['HorizontalEdge', 'Bool', '() -> some View', '(Bool) -> Void']
@@ -597,6 +602,10 @@ def lower_text(row):
     params = list(row['parameters'])
     if row['generic']:
         decl = row['declaration'].strip()
+        if params == ['some StringProtocol', 'Bool'] and re.fullmatch(
+                r'nonisolated func \w+\(_ \w+: some StringProtocol, isEnabled: Bool = true\) -> ModifiedContent<Self, AccessibilityAttachmentModifier>',
+                decl):
+            return dict(row, generic=False, parameters=['String', 'Bool'], swiftui_text=True)
         match = re.fullmatch(r'(?:@export\(implementation\) )?(?:nonisolated )?(?:func \w+|init)<(\w+)>'
                              r'\(.*\)(?: -> .+)? where (\w+) : StringProtocol', decl)
         if match and match[1] == match[2]:
@@ -677,10 +686,34 @@ def lower_data_dialog(row):
 
 OBSERVED = {
     'Binding<Bool>': ('BoolBinding', 'VSBBoolState'),
+    'Binding<PresentationDetent>': ('PresentationDetentBinding', 'VSBObservedState<SwiftUI.PresentationDetent>'),
     'Binding<String?>': ('OptionalStringBinding', 'VSBOptionalStringState'),
     'Binding<String>': ('StringBinding', 'VSBStringState'),
     'Binding<[SearchToken]>': ('SearchTokensBinding', 'VSBSearchTokensState'),
 }
+
+
+SELECTION_MODIFIERS = {
+    'View.presentationDetents(_:selection:)': (
+        'nonisolated func presentationDetents(_ detents: Set<PresentationDetent>, '
+        'selection: Binding<PresentationDetent>) -> some View',
+        ['[PresentationDetent]', 'Binding<PresentationDetent>'], 1),
+    'View.scrollPosition(id:anchor:)': (
+        'nonisolated func scrollPosition(id: Binding<(some Hashable)?>, anchor: UnitPoint? = nil) -> some View',
+        ['Binding<(some Hashable)?>', 'UnitPoint?'], 0),
+}
+
+
+def lower_selection(row):
+    signature, params, index = SELECTION_MODIFIERS[row['name']]
+    if row['declaration'].strip() != signature or row['parameters'] != params:
+        return row
+    if params[index] == 'Binding<(some Hashable)?>':
+        # Preserve nil and empty IDs as distinct scroll positions.
+        params = ['Binding<String?>', *params[1:]]
+    elif row.get('view_sets') != (0,):
+        return row
+    return dict(row, generic=False, parameters=params, observed_binding=index)
 
 
 def lower_search_tokens(row):
@@ -1604,6 +1637,8 @@ class Emitter:
                     lower = focus.lower
                 elif 'Binding<C>' in row['parameters'] or row['name'] in ('View.searchCompletion(_:)', 'View.tag(_:includeOptional:)'):
                     lower = lower_search_tokens
+                elif selection is not None and row['name'] in SELECTION_MODIFIERS:
+                    lower = lower_selection
                 elif 'Binding<String>' in row['parameters'] or 'Binding<V>' in row['parameters']:
                     lower = lower_observed
                 elif 'Binding<E?>' in row['parameters'] or 'E?' in row['parameters']:

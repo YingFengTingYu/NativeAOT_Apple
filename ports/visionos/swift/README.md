@@ -609,6 +609,10 @@ UIWindow? window = null;
 using var path = new TextNavigationPath([], values => Console.WriteLine($"路径深度 {values.Length}"));
 using var note = new OptionalStringBinding(null, value => Console.WriteLine(value ?? "说明已关闭"));
 
+using var medium = PresentationDetent.Medium;
+using var large = PresentationDetent.Large;
+using var height = new PresentationDetentBinding(medium);
+
 AnyView Card(string title, Action open)
 {
     using var text = Text.CreateVerbatim(title);
@@ -632,7 +636,10 @@ return UIApplication.Main(scene =>
         using var details = Card("显示观测说明", () => note.Value = station);
         using var page = details.NavigationTitle(station);
         return page.Sheet(note, null, name =>
-            Card($"{name} · 今晚可观测月面环形山，点按收起", () => note.Value = null));
+        {
+            using var tip = Card($"{name} · 今晚可观测月面环形山，点按收起", () => note.Value = null);
+            return tip.PresentationDetents([medium, large], height);
+        });
     });
     using var stack = NavigationStack.CreateTextPath(path, routes);
     var host = new UIHostingController(stack);
@@ -644,7 +651,11 @@ return UIApplication.Main(scene =>
 
 `Sheet`、`FullScreenCover`、`Popover` 和 `NavigationDestination` 也可直接接收 `OptionalStringBinding`。前三个把字符串作为项目标识，导航使用字符串的哈希和相等性。空字符串是有效内容，`null` 表示关闭。系统关闭弹窗时会把状态写回绑定。弹出位置可以传 `UnitPoint` 和可选的 `Edge`，传入两个 `null` 会以整个来源视图为锚点，让系统决定箭头方向。
 
-这些重载将泛型参数具体化为字符串。主线程上创建和修改绑定，并在关联窗口的生命周期内保留它们。内容工厂可能多次执行，每次都应返回新的视图。桥接层在导出视图后释放临时 C# 包装对象。
+`PresentationDetentBinding` 保存弹窗高度选项。给 `Value` 赋值时，应使用 `PresentationDetents` 中提供的选项。读取时会获得独立的 `PresentationDetent`，用完后需要释放。可选的回调没有参数，只在高度选项变化时触发。实际显示高度由系统决定。
+
+`ScrollPosition` 接收 `OptionalStringBinding` 和可选的 `UnitPoint` 锚点。滚动目标使用字符串 ID。`ListRowBackground` 可传入 `AnyView` 或用 `null` 清除背景。`AccessibilityScrollStatus` 的字符串重载可以传入动态文本。编译器会按照 SDK 中的可用版本提示调用方添加系统版本检查。
+
+导航和弹窗项目的标识符使用字符串。主线程上创建和修改绑定，并在关联窗口的生命周期内保留它们。内容工厂可能多次执行，每次都应返回新的视图。桥接层在导出视图后释放临时 C# 包装对象。
 
 ### 让 SwiftUI 管理文本框焦点
 

@@ -1218,6 +1218,40 @@ class SceneFactoryTests(unittest.TestCase):
             project([*rows[:-1], dict(rows[-1], declaration=rows[-1]['declaration'] + ', V : Equatable')])
 
 
+class SelectionTests(unittest.TestCase):
+    def test_the_two_selection_calls_keep_distinct_binding_types(self):
+        from emit import lower_selection, SELECTION_MODIFIERS
+        for name, (decl, args, index) in SELECTION_MODIFIERS.items():
+            scroll = name.startswith('View.scrollPosition')
+            row = dict(item(name.split('.'), 'method', decl, 'some View', args), generic=scroll)
+            if not scroll:
+                self.assertIs(row, lower_selection(row))
+                row['view_sets'] = (0,)
+            result = lower_selection(row)
+            self.assertEqual(index, result['observed_binding'])
+            self.assertEqual('Binding<String?>' if scroll else 'Binding<PresentationDetent>',
+                             result['parameters'][index])
+            for change in (dict(declaration=decl + ' where V : Sendable'), dict(parameters=args[::-1])):
+                self.assertNotIn('observed_binding', lower_selection(dict(row, **change)))
+
+    def test_optional_background_and_opaque_text_check_constraints(self):
+        from emit import lower_text, lower_content_builders
+        optional = dict(item(['View', 'listRowBackground(_:)'], 'method',
+                             'nonisolated func listRowBackground<V>(_ view: V?) -> some View where V : View',
+                             'some View', ['V?']), generic=True)
+        self.assertEqual(['AnyView?'], lower_content_builders(optional)['parameters'])
+        for constraint in ('Equatable', 'View, V : Codable'):
+            stronger = dict(optional, declaration=optional['declaration'][:-4] + constraint)
+            self.assertTrue(lower_content_builders(stronger)['generic'])
+        result = 'ModifiedContent<Self, AccessibilityAttachmentModifier>'
+        decl = 'nonisolated func accessibilityScrollStatus(_ status: some StringProtocol, isEnabled: Bool = true) -> '
+        text = dict(item(['View', 'accessibilityScrollStatus(_:isEnabled:)'], 'method',
+                         decl + result, result, ['some StringProtocol', 'Bool']), generic=True)
+        self.assertEqual(['String', 'Bool'], lower_text(text)['parameters'])
+        different = dict(text, declaration=text['declaration'].replace('StringProtocol', 'CustomStringConvertible'))
+        self.assertTrue(lower_text(different)['generic'])
+
+
 class TextProjectionTests(unittest.TestCase):
     def test_single_string_constraint_and_resource_stay_distinct(self):
         view = item(['AnyView'], 'struct', 'struct AnyView')
