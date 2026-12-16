@@ -77,6 +77,8 @@ def audit(target, output, spec):
         field = 'eventCall' if key.startswith('RealityKit:') else ('constructorCall' if 'constructor' in call else 'dialogCall')
         if 'searchModifier' in call:
             field = 'searchCall'
+        if 'requirement' in call:
+            field = 'codingCall'
         declarations[key][field] = call
     document = dict(target=target.triple, sdk=target.sdk_version, minimum=target.minimum,
                     frameworks=summary, bound=found, boundDeclarations=declarations, requires=requires, notGenerated=missing)

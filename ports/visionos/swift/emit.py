@@ -29,6 +29,8 @@ def pascal(value):
 
 
 def labels(row):
+    if row.get('coding') == 'EncodeJson':
+        return []
     text = row['path'][-1].partition('(')[2].rstrip(')')
     return text.rstrip(':').split(':') if text else []
 
@@ -112,6 +114,43 @@ def lower_content_builders(row):
     if len(names) != declaration.count('@ContentBuilder'):
         return row
     return dict(row, generic=False, parameters=params, content_builders=tuple(indexes))
+
+
+def lower_coding(row):
+    """Expose Swift's coding requirements using Foundation JSON coders."""
+    if row['generic']:
+        return row
+    if (row['kind'] == 'method' and row['path'][-1] == 'encode(to:)' and row['result'] == '()'
+            and row['parameters'] == ['any Encoder']
+            and row['declaration'].strip() == 'func encode(to encoder: any Encoder) throws'):
+        return dict(row, coding='EncodeJson', parameters=[], result='String')
+    if (row['kind'] == 'init' and row['path'][-1] == 'init(from:)' and row['result'] == 'Void'
+            and row['parameters'] == ['any Decoder']
+            and row['declaration'].strip() == 'init(from decoder: any Decoder) throws'):
+        return dict(row, coding='DecodeJson', parameters=['String'])
+    return row
+
+
+def coding_body(kind, base):
+    # A concrete proxy calls the SDK declaration directly with a live Encoder
+    # or Decoder. Never serialize the object's in-memory representation.
+    if kind == 'EncodeJson':
+        return f'''struct Payload: Encodable {{
+        let value: {base}
+        func encode(to encoder: any Encoder) throws {{ try value.encode(to: encoder) }}
+    }}
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    let payload = Payload(value: vsbBorrow(me, {base}.self).value)
+    return vsbCopy(String(decoding: try encoder.encode(payload), as: UTF8.self))
+'''
+    return f'''struct Payload: Decodable {{
+        let value: {base}
+        init(from decoder: any Decoder) throws {{ value = try {base}(from: decoder) }}
+    }}
+    let data = Data(UnsafeRawBufferPointer(start: a0, count: n0))
+    return vsbRetain(try JSONDecoder().decode(Payload.self, from: data).value)
+'''
 
 
 def lower_text(row):
@@ -567,6 +606,8 @@ class Emitter:
                 row = dict(row, swiftui_ranges=True)
             if selection is not None and owner in types and hash_method(row):
                 row = dict(row, hash_into=True)
+            if discover and owner in types and owners[owner]['kind'] in ('struct', 'enum'):
+                row = lower_coding(row)
             if row['kind'] == 'func.op' and selection is not None and owner in types:
                 row = lower_operator(row)
             if row['kind'] == 'enum.case' and owner in types:
@@ -625,6 +666,8 @@ class Emitter:
             member = 'HashInto' if row.get('hash_into') else pascal(api)
             if row.get('entity_sequence') and 'preservingWorldTransforms:' in row['name']:
                 member += 'Sequence'
+            if row.get('coding'):
+                member = row['coding']
             if row.get('editable_tokens'):
                 member += 'Editable'
             if row.get('dialog_error'):
@@ -765,6 +808,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                       and all(p in SCALARS for p in args) and result in (*SCALARS, '()', 'Void'))
         entry.update(status='direct' if can_import else 'swift-wrapper',
                      managed=f'SwiftBindings.{module}.{managed_name(owner)}.{member}')
+        if row.get('coding'):
+            entry['coding'] = row['coding']
         base = f'{module}.{owner}'
         prefix_swift = module if kind == 'func' else base
         if instance:
@@ -1135,6 +1180,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     # Give overload resolution the exact type expected by vsbBorrow.
                     namespace = 'Spatial' if row.get('spatial_result') else module
                     code = f'vsbRetain({code} as {namespace}.{ret})'
+                if row.get('coding'):
+                    code = coding_body(row['coding'], base)
                 self.swift.append(('@MainActor ' if main else '') + f'public func {symbol}({", ".join(swift_params)})'
                                   + (' throws' if throws else '') + f' -> {native_ret} {{ {code} }}')
             if throws:

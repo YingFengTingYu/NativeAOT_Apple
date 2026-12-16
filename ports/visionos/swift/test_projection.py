@@ -283,6 +283,49 @@ class ConstructorAuditTests(unittest.TestCase):
                         decl.replace('() ->', '@escaping () ->'), decl + ', S : Hashable'):
             self.assertNotIn(' Present(', '\n'.join(emit(invalid).managed))
 
+    def test_only_public_coding_requirements_are_lowered(self):
+        from emit import lower_coding
+        source = item(['Value', 'init(from:)'], 'init', 'init(from decoder: any Decoder) throws',
+                      'Void', ['any Decoder'])
+        sink = item(['Value', 'encode(to:)'], 'method', 'func encode(to encoder: any Encoder) throws',
+                    '()', ['any Encoder'])
+        for row, name in ((source, 'DecodeJson'), (sink, 'EncodeJson')):
+            self.assertEqual(lower_coding(row)['coding'], name)
+            for invalid in (dict(row, generic=True), dict(row, parameters=['URL']),
+                            dict(row, declaration=row['declaration'].replace('throws', 'async throws'))):
+                self.assertNotIn('coding', lower_coding(invalid))
+        emitter = Emitter('Bridge', set())
+        owner = item(['Value'], 'struct', 'struct Value')
+        emitter.module('Spatial', [owner, source, sink], ['Value'])
+        output = '\n'.join(emitter.managed)
+        self.assertIn('public static Value DecodeJson(string arg0)', output)
+        self.assertIn('public string EncodeJson()', output)
+        self.assertEqual(output.count('SwiftHandle.Check(error,'), 2)
+
+    def test_linker_ignores_local_type_metadata(self):
+        from generate import exported
+        names = '000000000001a020 T _$s5valueF\n000000000001beec S _$s5valueFMXX\n'
+        with patch('generate.subprocess.check_output', return_value=names):
+            self.assertEqual(exported('mock.a'), {'$s5valueF'})
+
+    def test_coding_checks_the_called_requirement_through_the_correct_witness(self):
+        from coding_audit import coding_calls
+        witness = '$sEntryPayloadTW'
+        body = '$sEntryBody'
+        sil = '  method #Encodable.encode: function : @' + witness + ' // witness\n'
+        row = dict(module='Spatial', id='s:Expected', coding='EncodeJson',
+                   imports={'call': {'entryPoint': '$sEntry'}})
+        functions = {'$sEntry': '...', witness: ' %1 = function_ref @' + body + ' : ',
+                     body: ' %1 = function_ref @$sAlias : '}
+        with patch('coding_audit.demangle', return_value={'$sExpected': 'A.encode', '$sAlias': 'A.encode'}):
+            verified = coding_calls(sil, functions, {'$sEntry'}, [row])
+            self.assertEqual(verified['Spatial:s:Expected']['callee'], '$sAlias')
+            with self.assertRaisesRegex(ValueError, 'coding witness'):
+                coding_calls(sil.replace(witness, '$sOtherTW'), functions, {'$sEntry'}, [row])
+        with patch('coding_audit.demangle', return_value={'$sExpected': 'A.encode', '$sAlias': 'B.encode'}):
+            with self.assertRaisesRegex(ValueError, 'Wrong Swift coding'):
+                coding_calls(sil, functions, {'$sEntry'}, [row])
+
     def test_token_builder_keeps_generic_requirements_and_escape_semantics(self):
         from emit import lower_search_tokens
         method = item(['View', 'searchable(text:tokens:suggestedTokens:isPresented:placement:prompt:token:)'], 'method',

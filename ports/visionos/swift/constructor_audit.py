@@ -7,6 +7,7 @@ from pathlib import Path
 from build_platform import BRIDGE
 from generate import exported
 from event_audit import event_calls
+from coding_audit import coding_calls
 from scenes import scene_symbol
 
 
@@ -84,6 +85,7 @@ def check_calls(sil, linked, rows):
         if len(matching_bodies(entry, constructor)) != 1:
             raise ValueError('SwiftUI initializer overload mismatch for ' + key + ' in ' + entry)
         verified[key] = dict(entryPoint=entry, constructor=constructor)
+    verified.update(coding_calls(sil, functions, linked, rows))
     verified.update(event_calls(sil, functions, linked, rows))
     return verified
 
@@ -97,6 +99,7 @@ def audit_overloads(target, output, rows):
     constructors = sum('constructor' in row for row in result.values())
     dialogs = sum('modifier' in row for row in result.values())
     searches = sum('searchModifier' in row for row in result.values())
-    events = len(result) - constructors - dialogs - searches
-    print(f'{target.rid} checked {constructors} SwiftUI constructors, {dialogs} dialogs, {searches} search modifiers and {events} RealityKit event calls in compiler SIL')
+    coding = sum('requirement' in row for row in result.values())
+    events = len(result) - constructors - dialogs - searches - coding
+    print(f'{target.rid} checked {constructors} SwiftUI constructors, {dialogs} dialogs, {searches} search modifiers, {coding} coding requirements and {events} RealityKit event calls in compiler SIL')
     return result

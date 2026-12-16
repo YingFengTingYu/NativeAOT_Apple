@@ -13,8 +13,10 @@ from symbols import identifier, Target, MINIMUM, TARGETS
 
 
 def exported(obj):
-    names = subprocess.check_output(['xcrun', 'nm', '-gjU', obj], text=True)
-    return {n.removeprefix('_') for n in names.splitlines() if n.startswith('_$s')}
+    # Local coding proxies produce public metadata symbols containing the
+    # parent wrapper name. Only external text symbols can be called.
+    names = subprocess.check_output(['xcrun', 'nm', '-gU', obj], text=True)
+    return set(re.findall(r'^[\da-fA-F]+\s+T\s+_(\$s\S+)$', names, re.M))
 
 
 def compile_swift(target, module, sources, work, emit_module=False):
