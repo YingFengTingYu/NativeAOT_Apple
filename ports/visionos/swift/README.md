@@ -634,6 +634,27 @@ using var editor = FocusedTextReader.Create(values =>
 
 `FocusedOptionalText` 和 `FocusedOptionalObject` 接受 `null`。要在场景范围传值，可使用名称以 `FocusedScene` 开头的对应方法。请在主线程更新对象，并保持构建回调捕获的输入有效。示例只实现字符串键和这里列出的两种可观察类型。其他自定义键、类型及泛型约束仍需单独适配。
 
+### 通过环境传递可观察的文本
+
+`AnyView` 和 `SceneConfiguration` 都提供 `EnvironmentObject` 与 `EnvironmentModel`。前者接受非空的 `StringBinding`，后者接受 `FocusedTextModel`。这些是两种泛型约束的具体实现。环境值沿 SwiftUI 层级向内传递，读取时无需获得键盘焦点。
+
+<!-- visionos-guide EnvironmentTextGuide -->
+```csharp
+using SwiftBindings.SwiftUI;
+
+using var station = new StringBinding("广场");
+using var route = new FocusedTextModel("7 号线");
+using var reader = EnvironmentTextReader.Create(snapshot =>
+{
+    var stationName = snapshot.ObjectText ?? "未选择车站";
+    return Text.CreateVerbatim($"{snapshot.ModelText} · {stationName}");
+});
+using var named = reader.EnvironmentObject(station);
+using var window = named.EnvironmentModel(route);
+```
+
+将 `window` 放入视图层级后，在主线程写入 `station.Value` 或 `route.Value` 可更新文本。读取器只提供两个字符串的快照。缺失的值为 `null`，空字符串仍是空字符串。内层用 `EnvironmentModel(null)` 可以清除外层传入的模型。若要共享给整个场景，可把这两个修饰符应用到传给 `VisionApplication.Main` 的窗口配置上。
+
 ### 在 SwiftUI 视图之间拖放文本
 
 `DraggableText` 把 SwiftUI 的 `Transferable` 参数具体化为字符串。第二个重载接受一个 `AnyView` 作为预览。Swift 在调用返回前复制数据，拖动开始时不再访问 C# 传入的缓冲区。下面的独立程序只构造视图。放入应用时，把需要显示的视图传给 `UIHostingController` 并将控制器挂到窗口。
