@@ -668,8 +668,6 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             if module == 'RealityKit' and owner in ('RealityViewEntityCollection', 'Entity.ChildCollection'):
                 if row['path'][-1] in ('remove(at:)', 'remove(at:preservingWorldTransform:)', 'index(after:)'):
                     steps.append('if (arg0 < StartIndex || arg0 >= EndIndex) throw new ArgumentOutOfRangeException(nameof(arg0));')
-                if row['path'][-1] == 'insert(contentsOf:beforeIndex:)':
-                    steps.append('if (arg1 < StartIndex || arg1 > EndIndex) throw new ArgumentOutOfRangeException(nameof(arg1));')
             if instance:
                 swift_params.append('_ me: UnsafeMutableRawPointer')
                 pinvoke_params.append('SwiftHandle me')
@@ -806,6 +804,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if nullable:
                         create = f'{variable} == null ? null : ' + create
                     steps.append(f'using var list{i} = {create};')
+                    # Enumerating user code may change the live collection. Check
+                    # the insertion index only after the sequence is materialized.
+                    if (module == 'RealityKit' and owner in ('RealityViewEntityCollection', 'Entity.ChildCollection')
+                            and row['path'][-1] == 'insert(contentsOf:beforeIndex:)'):
+                        steps.append('if (arg1 < StartIndex || arg1 > EndIndex) throw new ArgumentOutOfRangeException(nameof(arg1));')
                     swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append(f'list{i}' + (' ?? SwiftHandle.Nil' if nullable else ''))

@@ -66,8 +66,21 @@ namespace SwiftBindings.RealityKit
     public sealed class EventSubscription : IDisposable
     {
         private readonly SwiftHandle handle;
-        private Action<nint>? listener;
-        internal EventSubscription(nint retained, Action<nint> receive)
+        // Native teardown may be dispatched to the main thread. Detach the
+        // managed handler immediately, even when cancelled on a worker.
+        internal sealed class Listener(Action<nint> action)
+        {
+            private Action<nint>? target = action;
+            internal void Stop() => System.Threading.Interlocked.Exchange(ref target, null);
+            internal void Send(nint raw)
+            {
+                if (System.Threading.Volatile.Read(ref target) is { } receive) receive(raw);
+                else new SwiftHandle(raw).Dispose();
+            }
+        }
+
+        private readonly Listener listener;
+        internal EventSubscription(nint retained, Listener receive)
         {
             handle = new SwiftHandle(retained);
             listener = receive;
@@ -77,7 +90,7 @@ namespace SwiftBindings.RealityKit
 
         public void Dispose()
         {
-            System.Threading.Interlocked.Exchange(ref listener, null);
+            listener.Stop();
             handle.Dispose();
         }
 
@@ -92,22 +105,22 @@ namespace SwiftBindings.RealityKit
             if (value == 0) { token.Free(); return; }
             try
             {
-                if (token.Target is Action<nint> receive) receive(value);
+                if (token.Target is Listener listener) listener.Send(value);
                 else new SwiftHandle(value).Dispose();
             }
             catch (Exception error) { Console.Error.WriteLine(error); }
         }
 
-        internal static unsafe SwiftHandle Retain<T>(RealityEvent<T> type, Action<T> handler, out Action<nint> receive)
+        internal static unsafe SwiftHandle Retain<T>(RealityEvent<T> type, Action<T> handler, out Listener receive)
             where T : class, IDisposable
         {
             ArgumentNullException.ThrowIfNull(type);
             ArgumentNullException.ThrowIfNull(handler);
-            receive = raw => {
+            receive = new Listener(raw => {
                 using var data = type.Wrap(raw);
                 global::UIKit.MainThread.VerifyAccess();
                 handler(data);
-            };
+            });
             // Only the managed token owns the delegate. A subscriber may capture
             // its own subscription without creating a GCHandle root cycle.
             var token = GCHandle.Alloc(receive, GCHandleType.Weak);
