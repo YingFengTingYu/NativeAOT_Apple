@@ -45,7 +45,7 @@ def probe(device, identifier, folder, mode):
                    'RealityView content PASS', 'RealityKit scene Metal queue', 'RealityKit casts PASS', 'RealityView update PASS',
                    'SwiftUI immersion PASS']
         if mode == 'styled':
-            markers.extend(['SwiftUI captured scene environment PASS', 'SwiftUI scene environment writeback PASS', 'SwiftUI scene change pair PASS', 'SwiftUI scene change action PASS',
+            markers.extend(['SwiftUI injected scene objects PASS', 'SwiftUI captured scene environment PASS', 'SwiftUI scene environment writeback PASS', 'SwiftUI scene change pair PASS', 'SwiftUI scene change action PASS',
                             'SwiftUI selected style PASS', 'SwiftUI scene window size PASS'])
     run_console(device, identifier, folder / 'scene.log', markers, options=['--check', *options],
                 timeout=50, errors=('Exception', 'SwiftUI space Error'))
