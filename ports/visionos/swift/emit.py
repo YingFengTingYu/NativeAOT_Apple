@@ -38,6 +38,8 @@ def pascal(value):
 def labels(row):
     if 'preview_fields' in row:
         return ['_'] * len(row['parameters'])
+    if row.get('component_pair'):
+        return ['_', '_']
     if row.get('drag_item') or row.get('transfer'):
         return ['_', '_']
     if row.get('preference'):
@@ -57,6 +59,29 @@ def labels(row):
 OPERATORS = {'+': 'Add', '-': 'Subtract', '*': 'Multiply', '/': 'Divide',
              '==': 'AreEqual', '<': 'LessThan', '+=': 'AddAssign', '-=': 'SubtractAssign',
              '*=': 'MultiplyAssign', '/=': 'DivideAssign'}
+
+
+def lower_entity(row):
+    decl = row['declaration'].strip()
+    actor = '@MainActor @preconcurrency '
+    if row['name'] == 'Entity.init(components:)' and row['kind'] == 'init':
+        if (row['parameters'] == ['[any Component]']
+                and decl == actor + 'convenience init(components: [any Component])'):
+            return dict(row, parameters=['IComponent[]'], component_list=True)
+        if (row['parameters'] == ['repeat each T'] and decl == actor +
+                'convenience init<each T>(components: repeat each T) where repeat each T : Component'):
+            return dict(row, parameters=['IComponent', 'IComponent'], generic=False, component_pair=True)
+    if row['kind'] != 'property':
+        return row
+    name = row['path'][-1]
+    types = {'accessibilityLabelKey': 'LocalizedStringResource?', 'accessibilityValue': 'LocalizedStringResource?',
+             'accessibilityTraits': 'UIAccessibilityTraits'}
+    if (name not in types or row['result'] != types[name] or
+            decl != actor + f'var {name}: {types[name]} {{ get set }}'):
+        return row
+    if name == 'accessibilityTraits':
+        return dict(row, result='UInt64', accessibility_traits=True)
+    return dict(row, entity_resource=True)
 
 
 def lower_operator(row):
@@ -947,7 +972,10 @@ def reason(row, owner, types):
     if row.get('trigger') and 'TriggerTransaction' in row['parameters']:
         # Only the inner Transaction parameter uses inout.
         row = dict(row, declaration=row['declaration'].replace('(inout Transaction) -> Void', '(Transaction) -> Void'))
-    if re.search(r'\b(rethrows|consuming|borrowing|isolated|inout)\b|init!|throws\s*\(|@\w+Actor\b(?<!@MainActor)', row['declaration']):
+    # Only the isolation modifier is an effect. The SDK also uses the
+    # identifier in enum cases and dot-qualified default arguments.
+    effects = re.sub(r'\.isolated\b|(?<=\bcase )isolated\b', '', row['declaration'])
+    if re.search(r'\b(rethrows|consuming|borrowing|isolated|inout)\b|init!|throws\s*\(|@\w+Actor\b(?<!@MainActor)', effects):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
@@ -964,6 +992,8 @@ def reason(row, owner, types):
            and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]', FILE_TYPE + '?'))
            and not (row.get('rotor') and p in ROTOR_TYPES)
            and not (row.get('optional_pair') and p == '(Float, Float)?')
+           and not (row.get('component_pair') and p == 'IComponent')
+           and not (row.get('component_list') and p == 'IComponent[]')
            and not (row.get('material_list') and p == '[any Material]')
            and p not in row.get('ui_params', ())
            and p not in row.get('spatial_types', ())
@@ -981,7 +1011,7 @@ def reason(row, owner, types):
     if row.get('pixel_buffer') or row.get('custom_mirror') or row.get('tuple_fields') or row.get('optional_provider'):
         return None
     if (not row.get('component_type') and not row.get('anchor_type') and not row.get('provider_element')
-            and not row.get('spatial_result') and result not in LINE_ENUMS and not external_value(result) and not value_array(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
+            and not row.get('entity_resource') and not row.get('spatial_result') and result not in LINE_ENUMS and not external_value(result) and not value_array(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
             and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
     return None
@@ -1409,6 +1439,8 @@ class Emitter:
                 if owner in ('Entity.ChildCollection', 'RealityViewEntityCollection'):
                     from reality_collections import lower_sequence
                     row = lower_sequence(row, owner)
+                if owner == 'Entity':
+                    row = lower_entity(row)
                 if (row['name'] == 'Entity.anchor' and row['kind'] == 'property'
                         and row['result'] == '(any HasAnchoring)?'
                         and row['declaration'].strip() == '@MainActor @preconcurrency var anchor: (any HasAnchoring)? { get }'):
@@ -1600,6 +1632,8 @@ class Emitter:
                 member = row['transfer']
             if row.get('document_member'):
                 member = row['document_member']
+            if row.get('component_pair'):
+                member = 'CreateComponents'
             if row.get('drag_text'):
                 member = 'DraggableText'
             if row.get('tracking') == 'image':
@@ -1779,6 +1813,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if kind == 'init':
             result = owner + ('?' if 'init?' in row['declaration'] else '')
         managed_type = 'ARKitSession.AuthorizationType[]' if row.get('permissions') else cs_type(result)
+        if row.get('entity_resource'):
+            managed_type = 'global::SwiftBindings.SwiftUI.' + managed_type
         if row.get('component_type'):
             managed_type = 'ComponentType'
         if element := row.get('provider_element'):
@@ -1908,6 +1944,18 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 nullable = typ.endswith('?')
                 if setter and fields:
                     sw = tuple_result.setter(fields, nullable, module, swift_params, pinvoke_params, call, steps)
+                elif row.get('component_list'):
+                    steps.append(f'using var components = EntityComponentSet.PackComponents({variable});')
+                    call.append('components')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    sw = f'vsbBorrow({sw}, [any RealityKit.Component].self).value'
+                elif row.get('component_pair'):
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    call.append(variable + '.ComponentHandle')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    sw = f'vsbUnboxComponent({sw})'
                 elif row.get('material_list') and typ == '[any Material]':
                     steps.append(f'using var materials{i} = ModelEntity.PackMaterials({variable});')
                     call.append(f'materials{i}')
@@ -2370,6 +2418,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     namespace = 'Spatial' if typ in row.get('spatial_types', ()) else module
+                    if row.get('entity_resource'):
+                        namespace = 'Foundation'
                     target = typ.removesuffix('?')
                     swift_type = target if target in MESH_BOXES else f'{namespace}.{target}'
                     if target in MESH_BOXES and not nullable:
@@ -2404,6 +2454,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     # Copy the Swift values while native arguments are pinned.
                     copies.append(f'let input{i} = {sw}')
                     sw = f'input{i}'
+                if setter and row.get('accessibility_traits'):
+                    sw = f'UIKit.UIAccessibilityTraits(rawValue: {sw})'
                 label = '_' if setter else labels(row)[i]
                 expr.append(sw if label == '_' else identifier(label) + ': ' + sw)
             if not can_import:
@@ -2419,6 +2471,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif setter:
                     value = 'Set(' + expr[0] + ')' if row.get('tracking_set') else expr[0]
                     code += ' = ' + value
+                elif row.get('accessibility_traits'):
+                    code += '.rawValue'
                 elif 'preview_fields' in row:
                     code = navigation_document_call(row, callee, expr)
                 elif not prop:
@@ -2489,6 +2543,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'({code}).map {{ vsbRetain($0 as RealityKit.Entity) }}'
                 elif ret.endswith('?'):
                     code = f'({code}).map {{ vsbRetain($0) }}'
+                elif row.get('component_pair'):
+                    # Open both existential boxes independently so the compiler
+                    # selects the pack overload even for unrelated components.
+                    code = ('func build<A: RealityKit.Component, B: RealityKit.Component>(_ a: A, _ b: B) -> RealityKit.Entity '
+                            '{ RealityKit.Entity(components: a, b) }; '
+                            f'return vsbRetain(build({expr[0]}, {expr[1]}))')
                 elif row.get('drag_item'):
                     code = drag_item_call(row, callee, expr)
                 elif row.get('transfer'):
@@ -2590,7 +2650,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif ret == 'Bool':
                     value = 'data != 0'
                 elif ret not in SCALARS:
-                    qualified = (row.get('pixel_buffer') or row.get('spatial_result') or row.get('component_type') or row.get('custom_mirror')
+                    qualified = (row.get('entity_resource') or row.get('pixel_buffer') or row.get('spatial_result') or row.get('component_type') or row.get('custom_mirror')
                                  or ret.removesuffix('?') in MESH_BOXES)
                     wrapper = managed_type.rstrip('?') if qualified else managed_name(ret.rstrip("?"))
                     value = f'new {wrapper}(data)'

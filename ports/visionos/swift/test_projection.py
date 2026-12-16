@@ -18,6 +18,46 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class EntityInputTests(unittest.TestCase):
+    def test_isolated_case_and_default_do_not_hide_isolation_effects(self):
+        from emit import lower_case, reason
+        owner = item(['Space'], 'enum', 'enum Space')
+        case = item(['Space', 'isolated'], 'enum.case', 'case isolated', 'Space')
+        method = item(['Space', 'choose(_:)'], 'method', 'func choose(_ mode: Space = .isolated)', args=['Space'])
+        for row in [lower_case(case, 'Space'), method]:
+            self.assertIsNone(reason(row, owner, {'Space'}))
+        for arg in ['isolated any Actor', '@isolated(any) () -> Void', 'inout Space']:
+            bad = dict(method, declaration=f'func choose(_ mode: {arg} = .isolated)')
+            self.assertEqual('unsupported-effects', reason(bad, owner, {'Space'}))
+
+    def test_entity_initializers_respect_parameter_pack_and_array_signatures(self):
+        from emit import lower_entity
+        actor = '@MainActor @preconcurrency convenience init'
+        for param, declaration, flag in [
+                ('[any Component]', '(components: [any Component])', 'component_list'),
+                ('repeat each T', '<each T>(components: repeat each T) where repeat each T : Component', 'component_pair')]:
+            row = dict(item(['Entity', 'init(components:)'], 'init', actor + declaration, args=[param]),
+                       generic=flag == 'component_pair')
+            self.assertTrue(lower_entity(row)[flag])
+            for bad in (dict(row, parameters=['[Component]']), dict(row, declaration=actor + declaration + ' throws')):
+                self.assertIs(lower_entity(bad), bad)
+
+    def test_accessibility_only_binds_writable_single_resource_fields_and_traits(self):
+        from emit import lower_entity
+        for name in ('accessibilityLabelKey', 'accessibilityValue', 'accessibilityTraits', 'accessibilityCustomActions'):
+            result = ('UIAccessibilityTraits' if name == 'accessibilityTraits' else
+                      '[LocalizedStringResource]' if name == 'accessibilityCustomActions' else 'LocalizedStringResource?')
+            decl = f'@MainActor @preconcurrency var {name}: {result} {{ get set }}'
+            row = item(['Entity', name], 'property', decl, result)
+            if name == 'accessibilityCustomActions':
+                self.assertIs(lower_entity(row), row)
+            else:
+                mapped = lower_entity(row)
+                self.assertTrue(mapped['accessibility_traits' if name == 'accessibilityTraits' else 'entity_resource'])
+            readonly = dict(row, declaration=decl.replace('get set', 'get'))
+            self.assertIs(lower_entity(readonly), readonly)
+
+
 class DocumentTests(unittest.TestCase):
     def test_navigation_preview_shapes_never_swap_icon_and_image(self):
         from emit import lower_text_document

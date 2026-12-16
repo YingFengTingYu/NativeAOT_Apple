@@ -11,6 +11,7 @@ from event_audit import event_calls
 from coding_audit import coding_calls
 from scenes import scene_symbol
 import modifier_audit
+import reality_entities
 import reality_materials
 from mesh_audit import mesh_calls
 
@@ -83,7 +84,8 @@ def check_calls(sil, linked, rows):
         spatial = row['module'] == 'Spatial' and '.init(' in row['name'] and 'binaryFloat' in row
         material = (row['module'] == 'RealityKit' and row['status'] == 'swift-wrapper'
                     and row['name'] in reality_materials.CONSTRUCTORS)
-        if row['module'] != 'SwiftUI' and not spatial and not material:
+        entity = row['module'] == 'RealityKit' and row['name'] in reality_entities.CONSTRUCTORS
+        if row['module'] != 'SwiftUI' and not spatial and not material and not entity:
             continue
         if row['status'] not in ('swift-wrapper', 'adapter'):
             continue
@@ -124,7 +126,7 @@ def check_calls(sil, linked, rows):
             target, body = matches[0]
             verified[key] = dict(entryPoint=entry, body=body, swiftModifier=target)
             continue
-        if not (spatial or material) and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
+        if not (spatial or material or entity) and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
                                        'TextField.init(', 'NavigationStack.init(', 'GeometryReader.init(', 'GeometryReader3D.init(')):
             continue
         if not row['id'].startswith('s:') or not row['id'].endswith('fc'):
@@ -145,6 +147,9 @@ def check_calls(sil, linked, rows):
         if entry not in linked or entry not in functions:
             raise ValueError('Missing compiled initializer wrapper for ' + key)
         targets = reality_materials.targets(row['name'], row['id']) if material else {constructor}
+        if entity:
+            candidates = {s for name in functions if name.startswith(entry) for s in references(name)}
+            targets = reality_entities.matching_constructors(row['id'], candidates)
         calls = [target for target in targets for _ in matching_bodies(entry, target)]
         if len(calls) != 1:
             raise ValueError('Initializer overload mismatch for ' + key + ' in ' + entry)
