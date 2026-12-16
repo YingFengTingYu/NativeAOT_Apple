@@ -328,8 +328,48 @@ sealed partial class Window
         Console.WriteLine("RealityKit hierarchy and System.Numerics PASS");
     }
 
+    private static void CheckTrackingImages()
+    {
+        var bytes = new byte[63 * 48 * 4];
+        for (int i = 0; i < bytes.Length; i += 4)
+        {
+            bytes[i] = (byte)(i / 4);
+            bytes[i + 3] = 255;
+        }
+        try
+        {
+            using var invalid = CGImage.CreateBgra(64, 48, bytes);
+            throw new Exception("Accepted a truncated pixel array");
+        }
+        catch (ArgumentException) { }
+        using var cg = CGImage.CreateBgra(63, 48, bytes);
+        using var cv = CoreVideo.CVPixelBuffer.CreateBgra(63, 48, bytes);
+        Array.Clear(bytes);
+        var size = new CGSize(0.315, 0.24);
+        using var first = ReferenceImage.Create(cg, size);
+        using var second = ReferenceImage.Create(cv, size, ImageIO.CGImagePropertyOrientation.Down);
+        cg.Dispose();
+        cv.Dispose();
+        first.Name = "CG";
+        second.Name = "CV";
+        foreach (var image in new[] { first, second })
+            if (Math.Abs(image.PhysicalSize.Width - size.Width) > 1e-5 ||
+                Math.Abs(image.PhysicalSize.Height - size.Height) > 1e-5)
+                throw new Exception("Lost physical reference size");
+        if (first.Name != "CG" || second.Name != "CV") throw new Exception("Reference images alias");
+        if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+        {
+            using var controller = GameController.GCController.GetExtendedGamepadController();
+            using var source = AccessorySource.Device(controller);
+            controller.Dispose();
+            if (string.IsNullOrEmpty(source.Description)) throw new Exception("Lost controller source");
+        }
+        Console.WriteLine("ARKit tracking inputs PASS");
+    }
+
     private static async Task CheckARKit()
     {
+        CheckTrackingImages();
         using var session = ARKitSession.Create();
         using var world = WorldTrackingProvider.Create();
         using var state = world.State;

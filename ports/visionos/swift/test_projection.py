@@ -18,6 +18,43 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class TrackingTests(unittest.TestCase):
+    def test_only_discovered_input_signatures_are_specialized(self):
+        from emit import tracking_inputs
+        for label, native in [('cgimage', 'CGImage'), ('pixelBuffer', 'CVPixelBuffer')]:
+            row = item(['ReferenceImage', f'init({label}:physicalSize:orientation:)'], 'init',
+                       f'init({label}: {native}, physicalSize: CGSize, orientation: CGImagePropertyOrientation = .up)',
+                       args=[native, 'CGSize', 'CGImagePropertyOrientation'])
+            self.assertEqual(tracking_inputs(row)['tracking'], 'image')
+            changed = dict(row, declaration=row['declaration'].replace('.up', '.down'))
+            self.assertIs(tracking_inputs(changed), changed)
+        case = item(['Accessory', 'Source', 'device(_:)'], 'enum.case', 'case device(any GCDevice)')
+        self.assertEqual(tracking_inputs(case)['tracking'], 'source')
+        init = item(['Accessory', 'init(device:)'], 'init', 'init(device: any GCDevice) async throws',
+                    args=['any GCDevice'])
+        self.assertEqual(tracking_inputs(init)['tracking'], 'accessory')
+        for row in (case, init):
+            changed = dict(row, declaration=row['declaration'].replace('GCDevice', 'GCController'))
+            self.assertIs(tracking_inputs(changed), changed)
+
+    def test_tracking_calls_need_reachable_compiled_evidence(self):
+        from constructor_audit import check_calls
+        for kind, instruction, target in (
+                ('source', 'inject_enum_addr %1, #Accessory.Source.device!enumelt // id: %2',
+                 '#Accessory.Source.device!enumelt'),
+                ('image', '%0 = function_ref @$sImagecfC : $@convention(method) () -> ()', '$sImagecfC')):
+            row = dict(module='ARKit', id='s:Imagecfc', imports={'call': {'entryPoint': '$sWrapper'}},
+                       trackingInput=kind, name='test', status='swift-wrapper')
+            body = ("sil [ossa] @$sWrapper : $@convention(thin) () -> () {\n"
+                    "  " + instruction + "\n} // end sil function '$sWrapper'\n")
+            result = check_calls(body, {'$sWrapper'}, [row])
+            self.assertEqual(result['ARKit:s:Imagecfc']['trackingTarget'], target)
+            with self.assertRaisesRegex(ValueError, 'overload mismatch'):
+                check_calls(body.replace(target, 'wrong'), {'$sWrapper'}, [row])
+            with self.assertRaisesRegex(ValueError, 'Missing compiled'):
+                check_calls(body, set(), [row])
+
+
 class CameraPixelTests(unittest.TestCase):
     def test_only_sdk_getters_use_the_discovered_core_video_floor(self):
         anchor = item(['CameraRegionAnchor'], 'struct', 'struct CameraRegionAnchor')

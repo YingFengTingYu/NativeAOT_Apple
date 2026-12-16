@@ -7,6 +7,11 @@ namespace Foundation;
 internal static class SwiftFoundation
 {
     internal static ObjCHandle Borrow(NSObject? value) => NSObject.HandleOf(value);
+    internal static ObjCHandle BorrowImage(global::CoreGraphics.CGImage value) => value.NativeHandle;
+    internal static ObjCHandle BorrowPixels(global::CoreVideo.CVPixelBuffer value) => value.NativeHandle;
+    internal static ObjCHandle BorrowDevice(global::GameController.IGCDevice value) =>
+        value is global::GameController.GCController controller ? controller.NativeHandle :
+        throw new ArgumentException("Expected a native GCDevice.", nameof(value));
     internal static NSLocale AdoptLocale(nint retained) => new(retained);
     internal static NSCalendar AdoptCalendar(nint retained) => new(retained);
     internal static NSTimeZone AdoptTimeZone(nint retained) => new(retained);

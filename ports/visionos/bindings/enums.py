@@ -4,7 +4,7 @@ import re
 import subprocess
 from surface import TARGETS
 
-UNDERLYING = {'NSInteger': 'long', 'NSUInteger': 'ulong', 'uint64_t': 'ulong', 'unsigned int': 'uint'}
+UNDERLYING = {'NSInteger': 'long', 'NSUInteger': 'ulong', 'uint64_t': 'ulong', 'unsigned int': 'uint', 'uint32_t': 'uint'}
 
 
 def evaluate(imports, identifiers, rid, *, minimums=None):
@@ -65,7 +65,7 @@ def emit(inventories, classes, known, imports, managed, *, swift_enums=()):
             continue
         managed.append(f'namespace {module} {{ public enum {name} : {base} {{')
         for field in sorted(members[name]):
-            suffix = field.removeprefix(name)
+            suffix = field.removeprefix('k' + name if name == 'CGImagePropertyOrientation' else name)
             member = suffix if suffix and suffix[0].isupper() and suffix != name and suffix not in members[name] else field
             if name == 'MTLVertexFormat':
                 member = {'UChar4Normalized_BGRA': 'UChar4NormalizedBgra',

@@ -82,6 +82,8 @@ def audit(target, output, spec):
             field = 'modifierCall'
         if 'searchModifier' in call:
             field = 'searchCall'
+        if 'trackingTarget' in call:
+            field = 'trackingCall'
         if 'pixelGetter' in call:
             field = 'pixelBufferCall'
         if 'providerCall' in call:

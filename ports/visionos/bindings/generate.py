@@ -318,6 +318,7 @@ def generate():
                     raise ValueError(f'Missing required selector {owner}.{selector}')
     (OUTPUT / 'Bindings.g.cs').write_text('\n'.join(managed) + '\n')
     native.append((HERE / 'Metal.m.in').read_text())
+    native.append((HERE / 'TrackingInputs.m.in').read_text())
     (OUTPUT / 'bindings.m').write_text('\n'.join(native) + '\n')
     (OUTPUT / 'bound.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
     print(f'Generated {len(CLASSES)} classes, {len(report)} properties and methods')

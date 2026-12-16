@@ -39,6 +39,26 @@ def check_calls(sil, linked, rows):
 
     verified = {}
     for row in rows:
+        if row['module'] == 'ARKit' and row.get('trackingInput'):
+            key = 'ARKit:' + row['id']
+            entry = row['imports']['call']['entryPoint']
+            if not row['id'].startswith('s:') or entry not in functions or entry not in linked:
+                raise ValueError('Missing compiled tracking wrapper for ' + key)
+            if row['trackingInput'] == 'source':
+                expected = '#Accessory.Source.device!enumelt'
+                # SIL materializes the enum payload in-place. Require the
+                # injection in this wrapper, not just a payload projection.
+                injections = re.findall(r'^\s*inject_enum_addr %\d+, (\S+)', functions[entry], re.M)
+                bodies = [entry] if injections == [expected] else []
+            elif row['id'].endswith('cfc'):
+                expected = '$s' + row['id'][2:-1] + 'C'
+                bodies = matching_bodies(entry, expected)
+            else:
+                raise ValueError('Unexpected tracking initializer ' + key)
+            if len(bodies) != 1:
+                raise ValueError('ARKit tracking overload mismatch for ' + key)
+            verified[key] = dict(entryPoint=entry, body=bodies[0], trackingTarget=expected)
+            continue
         if row['module'] == 'ARKit' and (row.get('providerElement') or row.get('pixelBuffer') or row['name'] in (
                 'CameraFrameProvider.CameraFrameUpdates.makeAsyncIterator()',
                 'CameraFrameProvider.CameraFrameUpdates.Iterator.next()')):
@@ -152,6 +172,7 @@ def audit_overloads(target, output, rows):
     meshes = sum('meshCalls' in row for row in result.values())
     metal = sum('metalCalls' in row for row in result.values())
     pixels = sum('pixelGetter' in row for row in result.values())
-    events = len(result) - pixels - metal - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
-    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {meshes} mesh members, {metal} Metal getters, {pixels} Core Video getters and {events} RealityKit event calls in compiler SIL')
+    tracking = sum('trackingTarget' in row for row in result.values())
+    events = len(result) - tracking - pixels - metal - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
+    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {meshes} mesh members, {metal} Metal getters, {pixels} Core Video getters, {tracking} tracking inputs and {events} RealityKit event calls in compiler SIL')
     return result

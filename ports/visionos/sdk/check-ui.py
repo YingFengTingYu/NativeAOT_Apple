@@ -75,7 +75,8 @@ def check(root, device, folder, use_run):
                             'Foundation collections PASS' in output and
                             'Foundation dictionary PASS' in output and 'UIKit scene configuration PASS' in output and
                             'UIKit window delegate PASS' in output and 'UIKit activities PASS' in output and 'RealityKit hierarchy and System.Numerics PASS' in output and
-                            'ARKit providers PASS' in output and 'Spatial geometry PASS' in output and
+                            'ARKit tracking inputs PASS' in output and 'ARKit providers PASS' in output and
+                            'Spatial geometry PASS' in output and
                             'Swift frameworks PASS' in output and 'ARKit authorization query PASS' in output and
                             ('worldTracking=False' in output or 'ARKit event stream PASS' in output) and
                             'WebKit local HTML PASS' in output and 'UIKit host PASS ' + identifier in output and

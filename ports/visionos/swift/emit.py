@@ -964,6 +964,34 @@ MESH_VALUES = {
 MESH_BOXES = frozenset(MESH_VALUES.values())
 
 
+# Input-only Core Foundation and Objective-C values. Keep these separate
+# from Swift-owned boxes and retained object results.
+TRACKING_INPUTS = {
+    'CoreGraphics.CGImage': ('global::CoreGraphics.CGImage', 'BorrowImage'),
+    'CoreVideo.CVPixelBuffer': ('global::CoreVideo.CVPixelBuffer', 'BorrowPixels'),
+    'GameController.GCDevice': ('global::GameController.IGCDevice', 'BorrowDevice'),
+}
+ORIENTATION = 'ImageIO.CGImagePropertyOrientation'
+
+
+def tracking_inputs(row):
+    if row['kind'] == 'init' and row['parameters'][1:] == ['CGSize', 'CGImagePropertyOrientation']:
+        for label, typ in (('cgimage', 'CoreGraphics.CGImage'), ('pixelBuffer', 'CoreVideo.CVPixelBuffer')):
+            native = typ.split('.')[1]
+            if (row['name'] == f'ReferenceImage.init({label}:physicalSize:orientation:)'
+                    and row['parameters'][0] == native
+                    and row['declaration'] == f'init({label}: {native}, physicalSize: CGSize, orientation: CGImagePropertyOrientation = .up)'):
+                return dict(row, parameters=[typ, 'CGSize', ORIENTATION], tracking='image')
+    if (row['kind'] == 'init' and row['name'] == 'Accessory.init(device:)'
+            and row['parameters'] == ['any GCDevice'] and row['declaration'] == 'init(device: any GCDevice) async throws'):
+        return dict(row, parameters=['GameController.GCDevice'], tracking='accessory')
+    if (row['kind'] == 'enum.case' and row['name'] == 'Accessory.Source.device(_:)'
+            and not row['parameters'] and row['declaration'] == 'case device(any GCDevice)'):
+        return dict(row, kind='type.method', parameters=['GameController.GCDevice'],
+                    result='Accessory.Source', tracking='source')
+    return row
+
+
 def qualify_platform_types(row, module):
     def qualify(t):
         name = t.removesuffix('?')
@@ -989,7 +1017,8 @@ def qualify_platform_types(row, module):
 
 
 def external_value(t):
-    return t.removesuffix('?') in OBJC_OBJECTS or t in (FILE_TYPE, 'Metal.MTLVertexFormat') or t.removesuffix('?') in MESH_BOXES
+    return (t.removesuffix('?') in OBJC_OBJECTS or t in TRACKING_INPUTS or t in (FILE_TYPE, 'Metal.MTLVertexFormat', ORIENTATION)
+            or t.removesuffix('?') in MESH_BOXES)
 
 
 def retain_object(t, code):
@@ -1006,6 +1035,10 @@ def adopt_object(t):
 
 
 def cs_type(typ):
+    if typ in TRACKING_INPUTS:
+        return TRACKING_INPUTS[typ][0]
+    if typ == ORIENTATION:
+        return 'global::' + typ
     if typ == '[any Material]':
         return 'IMaterial[]'
     if typ == '(Float, Float)?':
@@ -1318,6 +1351,12 @@ class Emitter:
                 minimum = max(version(owners[owner]['introduced']), version(row.get('requires', '0.0')))
                 row = dict(row, requires='.'.join(map(str, minimum)))
             if selection is not None:
+                if name == 'ARKit':
+                    row = tracking_inputs(row)
+                    if row.get('tracking'):
+                        for framework in ('ImageIO', 'GameController', 'CoreVideo'):
+                            if 'import ' + framework not in self.swift:
+                                self.swift.append('import ' + framework)
                 row = qualify_platform_types(row, name)
                 if (name == 'ARKit' and self.pixel_minimum and row['kind'] == 'property'
                         and not row['parameters'] and row['result'].removesuffix('?') == 'CVReadOnlyPixelBuffer'
@@ -1368,6 +1407,8 @@ class Emitter:
                 member = 'OnSizeChange3D' if '3D' in api else 'OnSizeChange'
             if row.get('rotor'):
                 member = row['rotor']
+            if row.get('tracking') == 'image':
+                member = 'Create'
             if row.get('binary_float'):
                 member += 'From' + row['binary_float']
             if row.get('entity_sequence') and 'preservingWorldTransforms:' in row['name']:
@@ -1569,6 +1610,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                      managed=f'SwiftBindings.{module}.{managed_name(owner)}.{member}')
         if row.get('pixel_buffer'):
             entry['pixelBuffer'] = True
+        if row.get('tracking'):
+            entry['trackingInput'] = row['tracking']
         if row.get('metal_result'):
             entry['metalResult'] = row['metal_result']
         if row.get('provider_element'):
@@ -1583,6 +1626,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             prefix_swift = 'receiver' if asynchronous else f'vsbBorrow(me, {base}.self).value'
         callee = base if kind == 'init' else prefix_swift + '.`' + swift_name + '`'
         formals = ', '.join(f'{cs_type(p)} arg{i}' for i, p in enumerate(args))
+        if row.get('tracking') == 'image':
+            formals += ' = global::ImageIO.CGImagePropertyOrientation.Up'
         if row.get('preference'):
             role = row['preference']
             if role == 'PreferenceBuilder':
@@ -1998,6 +2043,25 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if asynchronous:
                         copies.append(f'let array{i} = {sw}')
                         sw = f'array{i}'
+                elif typ in TRACKING_INPUTS:
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    pinvoke_params.append(f'global::Foundation.ObjCHandle {sw}')
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    call.append(f'global::Foundation.SwiftFoundation.{TRACKING_INPUTS[typ][1]}({variable})')
+                    if typ == 'GameController.GCDevice':
+                        # BorrowDevice has already verified the Objective-C protocol.
+                        sw = f'(Unmanaged<AnyObject>.fromOpaque({sw}).takeUnretainedValue() as! any GameController.GCDevice)'
+                    else:
+                        sw = f'Unmanaged<{typ}>.fromOpaque({sw}).takeUnretainedValue()'
+                    if asynchronous:
+                        copies.append(f'let object{i} = {sw}')
+                        sw = f'object{i}'
+                elif typ == ORIENTATION:
+                    swift_params.append(f'_ {sw}: UInt32')
+                    pinvoke_params.append(f'uint {sw}')
+                    steps.append(f'if (!Enum.IsDefined({variable})) throw new ArgumentOutOfRangeException(nameof({variable}));')
+                    call.append(f'(uint){variable}')
+                    sw = f'ImageIO.CGImagePropertyOrientation(rawValue: {sw})!'
                 elif typ.removesuffix('?') in OBJC_OBJECTS:
                     swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
                     pinvoke_params.append(f'global::Foundation.ObjCHandle {sw}')
