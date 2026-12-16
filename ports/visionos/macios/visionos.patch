@@ -9910,6 +9910,99 @@ index 0000000000000000000000000000000000000000..28408f36dffb29accf693f7cf40feacf
 +        Console.WriteLine ("macios discovered audio, rotation and layout types PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/EnvironmentTextProbe.cs b/visionos/WindowProbe/EnvironmentTextProbe.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f3d1a94aedea266b8bb7c024afb2fdc239a925f9
+--- /dev/null
++++ b/visionos/WindowProbe/EnvironmentTextProbe.cs
+@@ -0,0 +1,87 @@
++using System.Runtime.CompilerServices;
++using SwiftBindings.SwiftUI;
++using UIKit;
++
++static class EnvironmentTextProbe {
++    const string Initial = "Coral 🪸";
++    const string Changed = "深\0海";
++    const string Model = "Current";
++
++    sealed class Reader {
++        public EnvironmentTextSnapshot? Snapshot;
++        public View Read (EnvironmentTextSnapshot snapshot) {
++            Snapshot = snapshot;
++            return Text.CreateVerbatim (snapshot.ModelText ?? "No model");
++        }
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static Reader Install (UIHostingController host, int mode, StringBinding source, FocusedTextModel data) {
++        var reader = new Reader ();
++        using var view = EnvironmentTextReader.Create (reader.Read);
++        using var inner = mode == 2 ? view.EnvironmentModel (null) : view.AsAnyView ();
++        using var modeled = mode == 0 ? inner.AsAnyView () : inner.EnvironmentModel (data);
++        using var content = mode == 0 ? modeled.AsAnyView () : modeled.EnvironmentObject (source);
++        host.RootView = content;
++        return reader;
++    }
++
++    static async Task Observe (Reader reader, EnvironmentTextSnapshot expected) {
++        for (int i = 0; i < 60; i++) {
++            await Task.Delay (40);
++            bool ready = false;
++            await MainThread.InvokeAsync (() => ready = reader.Snapshot == expected);
++            if (ready) return;
++        }
++        throw new Exception ($"Expected {expected}, got {reader.Snapshot}");
++    }
++
++    static async Task<WeakReference> Run (UIHostingController host, int mode) {
++        Reader? reader = null;
++        StringBinding? source = null;
++        FocusedTextModel? data = null;
++        await MainThread.InvokeAsync (() => {
++            source = new (Initial);
++            data = new (Model);
++            reader = Install (host, mode, source, data);
++        });
++        try {
++            var expected = new EnvironmentTextSnapshot (mode == 0 ? null : Initial, mode == 1 ? Model : null);
++            await Observe (reader!, expected);
++            if (mode != 0) {
++                await MainThread.InvokeAsync (() => source!.Value = Changed);
++                expected = expected with { ObjectText = Changed };
++                await Observe (reader!, expected);
++                if (mode == 1) {
++                    await MainThread.InvokeAsync (() => data!.Value = "");
++                    await Observe (reader!, expected with { ModelText = "" });
++                }
++            }
++        } finally {
++            await MainThread.InvokeAsync (() => {
++                using var text = Text.CreateVerbatim ("Detached");
++                using var root = text.AsAnyView ();
++                host.RootView = root;
++                source!.Dispose ();
++                data!.Dispose ();
++            });
++        }
++        var reference = new WeakReference (reader);
++        reader = null;
++        return reference;
++    }
++
++    public static async Task Check (UIHostingController host) {
++        for (int mode = 0; mode < 3; mode++) {
++            var callback = await Run (host, mode);
++            for (int i = 0; i < 60 && callback.IsAlive; i++) {
++                GC.Collect ();
++                GC.WaitForPendingFinalizers ();
++                await Task.Delay (50);
++            }
++            if (callback.IsAlive) throw new Exception ($"Environment reader {mode} retained its callback");
++            Console.WriteLine ($"Verified environment text mode {mode}");
++        }
++        Console.WriteLine ("macios SwiftUI environment objects and release PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/FocusProbe.cs b/visionos/WindowProbe/FocusProbe.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..0a0a0dad341e4440db9efb28d6c49c51cd3faecf
@@ -10495,10 +10588,10 @@ index 0000000000000000000000000000000000000000..2ec8d2ba13470c236e7011034ab169f7
 +}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2c25b3650303e95cd6f9da49d2b42a411e7575fb
+index 0000000000000000000000000000000000000000..344a493226faa0b19b134c1f481ab42507bf9117
 --- /dev/null
 +++ b/visionos/WindowProbe/Hosting.cs
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,201 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -10679,6 +10772,7 @@ index 0000000000000000000000000000000000000000..2c25b3650303e95cd6f9da49d2b42a41
 +                await GeometryReaders.Check (host);
 +                await FocusProbe.Check (host);
 +                await FocusedTextProbe.Check (host);
++                await EnvironmentTextProbe.Check (host);
 +            } finally {
 +                await MainThread.InvokeAsync (() => {
 +                    host.WillMoveToParentViewController (null);
@@ -13862,7 +13956,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..623bc30d4e23f5e9d5219bfe57237416b71ad3b8
+index 0000000000000000000000000000000000000000..12d0b1c9a84ad4d44c75cb1e372e486ba150a237
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -14187,7 +14281,7 @@ index 0000000000000000000000000000000000000000..623bc30d4e23f5e9d5219bfe57237416
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -14436,7 +14530,7 @@ index 0000000000000000000000000000000000000000..623bc30d4e23f5e9d5219bfe57237416
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..1b919a785498a791fe8eec8bfc6a4707b01dd582
+index 0000000000000000000000000000000000000000..7c071d6976210b361c8ca5035ba9604a7a184a01
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,362 @@
@@ -14586,7 +14680,7 @@ index 0000000000000000000000000000000000000000..1b919a785498a791fe8eec8bfc6a4707
 +        throw new Exception ("Template did not attach, load its resource or invoke C#");
 +    Console.WriteLine ("macios installed UIKit template PASS");"""))
 +            elif simulator and name == 'Hosted':
-+                probes = [HERE / 'WindowProbe/Hosting.cs', HERE / 'WindowProbe/ChangeProbe.cs', HERE / 'WindowProbe/GeometryReaders.cs', HERE / 'WindowProbe/FocusProbe.cs', HERE / 'WindowProbe/FocusedTextProbe.cs', HERE / 'WindowProbe/Builders.cs',
++                probes = [HERE / 'WindowProbe/Hosting.cs', HERE / 'WindowProbe/ChangeProbe.cs', HERE / 'WindowProbe/GeometryReaders.cs', HERE / 'WindowProbe/FocusProbe.cs', HERE / 'WindowProbe/FocusedTextProbe.cs', HERE / 'WindowProbe/EnvironmentTextProbe.cs', HERE / 'WindowProbe/Builders.cs',
 +                          HERE / 'WindowProbe/Presentations.cs', HERE / 'WindowProbe/ViewActions.cs']
 +                code.write_text(original.replace('    window.MakeKeyAndVisible ();', """
 +    window.MakeKeyAndVisible ();
@@ -14758,7 +14852,7 @@ index 0000000000000000000000000000000000000000..1b919a785498a791fe8eec8bfc6a4707
 +                run(app, identifier, device, ['installed SwiftUI ' + name.lower()], 'workload-' + name.lower())
 +            elif simulator and name == 'Hosted':
 +                markers = ['installed SwiftUI hosting', 'SwiftUI appearance callbacks and release',
-+                           'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release',
++                           'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release',
 +                           'SwiftUI secure decoder and factory release', 'SwiftUI synchronous content and factory release',
 +                           'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release',
 +                           'SwiftUI presentation, writeback and release']
@@ -23490,7 +23584,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..0c72745e27488bbd029be22d85a19200cb7fbd55
+index 0000000000000000000000000000000000000000..a65cdf1224e06087e272014ec16a07fe19234595
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4686 @@
@@ -26437,11 +26531,13 @@ index 0000000000000000000000000000000000000000..0c72745e27488bbd029be22d85a19200
 +        "SwiftUI:s:7SwiftUI5ScenePAAE11defaultSize_2inQrSo8SPSize3Da_So12NSUnitLengthCtF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE11defaultSizeyQrSo6CGSizeVF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE11defaultSizeyQrSo8SPSize3DaF",
++        "SwiftUI:s:7SwiftUI5ScenePAAE11environmentyQrqd__SgRld__C11Observation10ObservableRd__lF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE11environmentyQrs15WritableKeyPathCyAA17EnvironmentValuesVqd__G_qd__tlF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE11windowStyleyQrqd__AA06WindowE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE14immersionStyle9selection2inQrAA7BindingVyAA09ImmersionE0_pG_AaI_pdtF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE15commandsRemovedQryF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE17defaultAppStorageyQrSo14NSUserDefaultsCF",
++        "SwiftUI:s:7SwiftUI5ScenePAAE17environmentObjectyQrqd__7Combine010ObservableE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE17windowManagerRoleyQrAA06WindoweF0VF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE18windowResizabilityyQrAA06WindowE0VF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE19defaultWorldScalingyQrAA0eF8BehaviorVF",
@@ -26460,10 +26556,8 @@ index 0000000000000000000000000000000000000000..0c72745e27488bbd029be22d85a19200
 +        "SwiftUI:s:7SwiftUI5ScenePAAE8onChange2of7initial_Qrqd___SbyyctSQRd__lF"
 +      ],
 +      "pending": [
-+        "SwiftUI:s:7SwiftUI5ScenePAAE11environmentyQrqd__SgRld__C11Observation10ObservableRd__lF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE14backgroundTask_6actionQrAA010BackgroundE0Vyqd__qd_0_G_qd_0_qd__YaYbcts8SendableRd__sAIRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE16commandsReplaced7contentQrqd__yXE_tAA8CommandsRd__lF",
-+        "SwiftUI:s:7SwiftUI5ScenePAAE17environmentObjectyQrqd__7Combine010ObservableE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE23windowToolbarLabelStyleyQrAA7BindingVyAA0efG0VGF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE26documentBrowserContextMenuyQrqd__Say10Foundation3URLVGSgcAA4ViewRd__lF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE8commands7contentQrqd__yXE_tAA8CommandsRd__lF"
@@ -26604,6 +26698,7 @@ index 0000000000000000000000000000000000000000..0c72745e27488bbd029be22d85a19200
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11contextMenu9menuItemsQrqd__yXE_tAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11controlSizeyQrAA07ControlE0OF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11controlSizeyQrqd__SXRd__AA07ControlE0O5BoundRtd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE11environmentyQrqd__SgRld__C11Observation10ObservableRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11environmentyQrs15WritableKeyPathCyAA17EnvironmentValuesVqd__G_qd__tlF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11hoverEffect_2in9isEnabledQrqd___AA05HoverE5GroupVSgSbtAA06CustomiE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11hoverEffect_9isEnabledQrAA05HoverE0V_SbtF",
@@ -26789,6 +26884,7 @@ index 0000000000000000000000000000000000000000..0c72745e27488bbd029be22d85a19200
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17controlGroupStyleyQrqd__AA07ControleF0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17defaultAppStorageyQrSo14NSUserDefaultsCF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17dragConfigurationyQrAA04DragE0VF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE17environmentObjectyQrqd__7Combine010ObservableE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17fileDialogMessageyQr10Foundation23LocalizedStringResourceVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17fileDialogMessageyQrAA18LocalizedStringKeyVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17fileDialogMessageyQrAA4TextVSgF",
@@ -27269,7 +27365,6 @@ index 0000000000000000000000000000000000000000..0c72745e27488bbd029be22d85a19200
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10onKeyPress10characters6phases6actionQr10Foundation12CharacterSetV_AA0eF0V6PhasesVAL6ResultOALctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11buttonStyleyQrqd__AA06ButtonE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11contextMenu16forSelectionType4menu13primaryActionQrqd__m_qd_0_Shyqd__GcyAHcSgtSHRd__AaBRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE11environmentyQrqd__SgRld__C11Observation10ObservableRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11hoverEffect2in9isEnabled4bodyQrAA05HoverE5GroupVSg_Sbqd__AA05EmptyjE7ContentV_SbAA13GeometryProxyVtctAA0jeM0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11layoutValue3key5valueQrqd__m_0E0Qyd__tAA06LayoutE3KeyRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11manipulable15coordinateSpace10operations7inertia9isEnabled9onChangedQrqd___AA11ManipulableO9OperationV3SetVAK7InertiaVSbyAK5EventVcSgtAA010CoordinateF8ProtocolRd__lF",
@@ -27300,7 +27395,6 @@ index 0000000000000000000000000000000000000000..0c72745e27488bbd029be22d85a19200
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16scrollTransition10topLeading14bottomTrailing4axis10transitionQrAA06ScrollE13ConfigurationV_AjA4AxisOSgqd__AA17EmptyVisualEffectV_AA0lE5PhaseOtYbctAA0pQ0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16scrollTransition_4axis10transitionQrAA06ScrollE13ConfigurationV_AA4AxisOSgqd__AA17EmptyVisualEffectV_AA0hE5PhaseOtYbctAA0lM0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17dropConfigurationyQrAA04DropE0VAA0F7SessionVcF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE17environmentObjectyQrqd__7Combine010ObservableE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17listRowBackgroundyQrqd__SgAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityLabel7contentQrqd__AA018PlaceholderContentC0VyxGXE_tAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19containerBackground3for9alignment7contentQrAA09ContainerE9PlacementV_AA9AlignmentVqd__yXEtAaBRd__lF",
@@ -28182,10 +28276,10 @@ index 0000000000000000000000000000000000000000..0c72745e27488bbd029be22d85a19200
 +}
 diff --git a/visionos/host.py b/visionos/host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..41ec9296367fe681f08c0c2d97a7f4bc340de570
+index 0000000000000000000000000000000000000000..8004d3aa95cd0bb782ee5d89d8f850d663f35b84
 --- /dev/null
 +++ b/visionos/host.py
-@@ -0,0 +1,284 @@
+@@ -0,0 +1,292 @@
 +"""Join verified macios projections using the same priority list as NativeAOT_Apple."""
 +import argparse
 +from hashlib import sha256
@@ -28393,6 +28487,14 @@ index 0000000000000000000000000000000000000000..41ec9296367fe681f08c0c2d97a7f4bc
 +        if row['module'] == 'SwiftUI' and any(t.get('modifierCall') for t in row['targets'].values()):
 +            if any(' : PreferenceKey' in t['declaration'] for t in row['targets'].values()):
 +                lines.append('- `ViewPreferences` 仅映射按名称归并的文本与矩形边界，锚点来源为 `.bounds`。')
++            elif row['name'].endswith('.environmentObject(_:)'):
++                lines.append('- `EnvironmentObject` 仅支持非空的 `StringBinding`，由 Swift 的 ObservableObject 发布文本更新。')
++            elif row['name'].endswith('.environment(_:)'):
++                lines.append('- `EnvironmentModel` 仅支持 `FocusedTextModel`。传入 `null` 可移除继承的模型。')
++            elif row['name'].startswith(('View.focusedValue(', 'View.focusedSceneValue(')):
++                lines.append('- 键路径形式只支持字符串键，按类型传值时仅支持 `FocusedTextModel`。')
++            elif row['name'].startswith(('View.focusedObject(', 'View.focusedSceneObject(')):
++                lines.append('- 当前支持可选或必填的 `StringBinding`，分别对应原始声明中的可选或必填对象。')
 +            elif row['name'].endswith('.transformEnvironment(_:transform:)'):
 +                lines.append('- `EnvironmentTransform` 支持已映射且同时具有 getter 和 setter 的环境键。')
 +        grouped = {}
@@ -28472,13 +28574,13 @@ index 0000000000000000000000000000000000000000..41ec9296367fe681f08c0c2d97a7f4bc
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..6e50f4f50d81b6079be6e1ffe0154d5e7d0bc272
+index 0000000000000000000000000000000000000000..8070401e01f98efc454b4ca3597dc63ebc6bd7a7
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 55
++  "packRevision": 56
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
