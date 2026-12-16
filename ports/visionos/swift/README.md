@@ -208,6 +208,58 @@ using var host = new UIHostingController(overlay);
 
 两个构建器的 contextMenu 允许菜单和预览分别返回内容。需要选择数据或异步结果的泛型重载另行跟踪。属性和方法的系统版本要求按每个 Swift 精确符号生成。
 
+## 滚动、布局与视觉效果
+
+`ForEach.Create` 复制字符串 ID，并按 Swift 的字符串相等规则拒绝重复值。行构建器在 SwiftUI 需要时调用，返回的视图由桥接层接管。可以把结果交给 `VStack.Create` 和 `ScrollView.Create`。用 `ScrollTargetLayout(true)` 标记容器，使用 `OnScrollTargetVisibilityChange` 得到达到可见比例的 ID 快照。
+
+<!-- visionos-guide ScrollGuide -->
+```csharp
+using SwiftBindings.SwiftUI;
+
+string[] names = ["海松", "青瓷", "碧波", "晴空", "群青", "鸢尾", "紫藤", "木槿", "绯红", "朱砂", "琥珀", "金茶"];
+using var rows = ForEach.Create(names, name =>
+{
+    int index = Array.IndexOf(names, name);
+    using var title = Text.CreateVerbatim($"{index + 1:D2}    {name}");
+    using var font = Font.Title2;
+    using var styled = title.Font(font);
+    using var view = styled.AsAnyView();
+    using var align = Alignment.Leading;
+    using var frame = view.Frame(384, 44, align);
+    using var padded = frame.Padding(18);
+    using var color = Color.CreateHueSaturationBrightnessOpacity((0.44 + index * 0.059) % 1, 0.73, 0.55, 0.94);
+    using var paint = AnyShapeStyle.Create(color);
+    using var style = RoundedCornerStyle.Continuous;
+    using var shape = RoundedRectangle.CreateCornerRadiusStyle(22, style);
+    using var fill = FillStyle.CreateEoFillAntialiased(false, true);
+    using var card = padded.Background(paint, shape, fill);
+    using var config = ScrollTransitionConfiguration.Interactive;
+    using var animated = card.ScrollTransition(config, null, phase =>
+    {
+        double scale = 1 - Math.Abs(phase.Value) * 0.15;
+        return new(Opacity: scale, ScaleX: scale, ScaleY: scale, RotationDegrees: phase.Value * 3);
+    });
+    return animated.Id(name);
+});
+using var center = HorizontalAlignment.Center;
+using var column = VStack.Create(center, 12, rows);
+using var targets = column.ScrollTargetLayout(true);
+using var axis = AxisSet.Vertical;
+using var scroll = ScrollView.Create(axis, targets);
+using var observed = OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)
+    ? scroll.OnScrollTargetVisibilityChange(0.5, ids => Console.WriteLine("Visible IDs " + string.Join(" · ", ids)))
+    : scroll.AsAnyView();
+using var titleView = observed.NavigationTitle("色谱");
+using var navigation = NavigationStack.Create(titleView);
+using var defaults = new SceneConfiguration();
+using var window = defaults.DefaultSize(520, 600);
+return VisionApplication.Main(window, navigation);
+```
+
+`VisualEffect`、`VisualEffect3D` 和两种 `ScrollTransition` 的回调都返回 `VisualEffectValues`。效果依次应用平面缩放、旋转（度）、平移（点）、深度偏移（点）和透明度。用 `new VisualEffectValues()` 返回恒等效果。`HoverEffect` 的内容回调接收激活状态和几何信息，返回不含深度偏移的 `HoverEffectValues`。这些重载支持上述数值组合，不接受任意 Swift 效果类型。
+
+几何代理和滚动阶段仅在回调中有效。需要保留的信息请复制数值。效果回调可能并发执行，避免直接修改 UIKit 或依赖主线程。回调抛出异常或返回非有限值时，桥接层向标准错误报告错误，并保留恒等效果。
+
 ## 工具栏和尺寸范围
 
 `Toolbar`、`ToolbarBackground`、`ToolbarColorScheme` 等修饰符接受 `params ToolbarPlacement[]`。可以省略位置，或将多个位置同时传给 SwiftUI。参数个数上限取自该目标 SDK 的公开位置数量，当前为五个。超过上限会抛出 `ArgumentOutOfRangeException`。生成器为每种参数个数生成一次对应的 Swift 调用，并用编译器生成的 SIL 核对重载。

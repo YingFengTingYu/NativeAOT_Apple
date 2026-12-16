@@ -7,6 +7,7 @@ import re
 import numerics
 import menu_builders
 import placeholder
+import visual_effects
 import focus
 import triggers
 import environment
@@ -39,6 +40,8 @@ def pascal(value):
 
 
 def labels(row):
+    if row.get('visible_ids'):
+        return ['threshold', '_']
     if row.get('menu_builder'):
         return ['_'] * len(row['parameters'])
     if row.get('destination_type'):
@@ -1574,7 +1577,7 @@ class Emitter:
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'SceneConfiguration', 'Text'):
                 row = preferences.lower(environment.lower(row))
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'SceneConfiguration'):
-                row = placeholder.lower(menu_builders.lower(row, types))
+                row = visual_effects.lower(placeholder.lower(menu_builders.lower(row, types)))
             if name == 'SwiftUI' and owner == 'SceneConfiguration' and row['name'] in projection:
                 if (row['kind'] != 'method' or row['path'][0] != 'Scene' or row['result'] != 'some Scene'
                         or 'async' in row['declaration'].split() or 'throws' in row['declaration'].split()):
@@ -2054,6 +2057,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if row.get('trigger'):
             formals = ', '.join((triggers.CALLBACKS[t][0] if t in triggers.CALLBACKS else cs_type(t))
                                 + f' arg{i}' for i, t in enumerate(args))
+        if row.get('visible_ids'):
+            formals = 'double arg0, Action<string[]> arg1'
+        if row.get('effect'):
+            i = len(args) - 1
+            formals = formals.replace(f'AnyView arg{i}', row['effect'][0] + f' arg{i}')
         if row.get('button_style'):
             formals = 'Func<ButtonStyleConfiguration, View> arg0'
         if 'placeholder' in row or row.get('custom_modifier'):
@@ -2162,6 +2170,21 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     copies.append(f'let factory = vsbBorrow({sw}, VSBPresentationFactory.self).value')
                     sw = '{ factory.build() }'
+                elif row.get('visible_ids') and i == 1:
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    steps.append(f'using var callback = ViewAction.Retain((ViewAction.Payload)(items => '
+                                 f'{variable}(StringLabels.Read(items[0]))));')
+                    call.append('callback!')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    sw = (f'{{ [handler = vsbBorrow({sw}, VSBViewAction.self).value] in '
+                          'handler.forward(vsbRetain($0)) }')
+                elif row.get('effect') and i == len(args) - 1:
+                    steps.append(f'using var callback = EffectCallback.Retain({variable});')
+                    call.append('callback')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    sw = visual_effects.closure(row['effect'][1], sw)
                 elif row.get('button_style'):
                     steps.append(f'using var builder = PresentationFactory.RetainFactory({variable}, raw => {{ '
                                  f'using var config = new ButtonStyleConfiguration(raw); return {variable}(config); }});')
@@ -2677,6 +2700,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     # Missing @EnvironmentObject values trap on access. Only
                     # mount the object reader below an actual injection.
                     code += '(' + expr[0] + r').environment(\.vsbHasStringObject, true)'
+                elif row.get('visible_ids'):
+                    code += '(idType: String.self, ' + ', '.join(expr) + ')'
                 elif row.get('menu_builder'):
                     code += row['menu_builder']
                 elif row.get('destination_type'):

@@ -22,3 +22,18 @@ def targets(symbol, name):
     if name == 'View.writingDirection(strategy:)':
         aliases.add(expected.replace('AA4TextV07WritingE8StrategyV', 'AA4TextVAAE07WritingE8StrategyV'))
     return aliases
+
+
+def constructor_targets(name, symbol):
+    """Keep the full allocating initializer signature when normalizing known SwiftUI spellings."""
+    if not symbol.startswith('s:') or not symbol.endswith('fc'):
+        raise ValueError('Not an initializer ID: ' + symbol)
+    target = '$s' + symbol[2:-1] + 'C'
+    aliases = {target}
+    if name == 'ForEach.init(_:id:content:)':
+        # The graph omits the unconstrained SwiftUI extension context.
+        # A View-constrained or table / attachment builder has a different ABI.
+        aliases.add(target.replace('7SwiftUI7ForEachV_2id7content', '7SwiftUI7ForEachVAAE_2id7content', 1))
+    if name == 'VStack.init(alignment:spacing:content:)':
+        aliases.add(target.replace('14CoreFoundation7CGFloatV', '12CoreGraphics7CGFloatV'))
+    return aliases

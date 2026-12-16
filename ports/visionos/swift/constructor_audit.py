@@ -127,6 +127,7 @@ def check_calls(sil, linked, rows):
             verified[key] = dict(entryPoint=entry, body=body, swiftModifier=target)
             continue
         if not (spatial or material or entity) and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
+                                       'ForEach.init(', 'VStack.init(', 'ScrollView.init(',
                                        'Button.init(', 'TextField.init(', 'NavigationStack.init(', 'GeometryReader.init(', 'GeometryReader3D.init(')):
             continue
         if not row['id'].startswith('s:') or not row['id'].endswith('fc'):
@@ -147,6 +148,8 @@ def check_calls(sil, linked, rows):
         if entry not in linked or entry not in functions:
             raise ValueError('Missing compiled initializer wrapper for ' + key)
         targets = reality_materials.targets(row['name'], row['id']) if material else {constructor}
+        if row['module'] == 'SwiftUI':
+            targets = modifier_audit.constructor_targets(row['name'], row['id'])
         if entity:
             candidates = {s for name in functions if name.startswith(entry) for s in references(name)}
             targets = reality_entities.matching_constructors(row['id'], candidates)

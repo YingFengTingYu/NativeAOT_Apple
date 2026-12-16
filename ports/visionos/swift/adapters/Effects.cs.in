@@ -1,0 +1,141 @@
+namespace SwiftBindings.SwiftUI
+{
+    public readonly record struct VisualEffectValues(double Opacity = 1, double ScaleX = 1, double ScaleY = 1,
+                                                      double RotationDegrees = 0, double X = 0, double Y = 0, double Z = 0)
+    {
+        public VisualEffectValues() : this(Opacity: 1) { }
+    }
+
+    public readonly record struct HoverEffectValues(double Opacity = 1, double ScaleX = 1, double ScaleY = 1,
+                                                     double RotationDegrees = 0, double X = 0, double Y = 0)
+    {
+        public HoverEffectValues() : this(Opacity: 1) { }
+    }
+
+    internal static unsafe class EffectCallback
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbneweffect@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New(nint context, delegate* unmanaged<nint, byte, nint, double*, void> invoke);
+
+        internal static SwiftHandle Retain(Delegate callback)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            var token = GCHandle.Alloc(callback);
+            try { return new SwiftHandle(New(GCHandle.ToIntPtr(token), &Invoke)); }
+            catch { token.Free(); throw; }
+        }
+
+        [UnmanagedCallersOnly]
+        private static void Invoke(nint context, byte operation, nint input, double* output)
+        {
+            var token = GCHandle.FromIntPtr(context);
+            if (operation == 0) { token.Free(); return; }
+            try
+            {
+                VisualEffectValues result;
+                switch (operation)
+                {
+                    case 1:
+                        using (var proxy = new GeometryProxy(input))
+                            result = ((Func<GeometryProxy, VisualEffectValues>)token.Target!)(proxy);
+                        break;
+                    case 2:
+                        using (var proxy = new GeometryProxy3D(input))
+                            result = ((Func<GeometryProxy3D, VisualEffectValues>)token.Target!)(proxy);
+                        break;
+                    case 3:
+                        using (var phase = new ScrollTransitionPhase(input))
+                            result = ((Func<ScrollTransitionPhase, VisualEffectValues>)token.Target!)(phase);
+                        break;
+                    case 4:
+                    case 5:
+                        using (var proxy = new GeometryProxy(input))
+                        {
+                            var v = ((Func<bool, GeometryProxy, HoverEffectValues>)token.Target!)(operation == 5, proxy);
+                            result = new(v.Opacity, v.ScaleX, v.ScaleY, v.RotationDegrees, v.X, v.Y);
+                        }
+                        break;
+                    default:
+                        new SwiftHandle(input).Dispose();
+                        return;
+                }
+                ReadOnlySpan<double> components = [result.Opacity, result.ScaleX, result.ScaleY,
+                    result.RotationDegrees, result.X, result.Y, result.Z];
+                foreach (double value in components)
+                    if (!double.IsFinite(value))
+                        throw new ArgumentException("SwiftUI effect values must be finite.");
+                components.CopyTo(new Span<double>(output, components.Length));
+            }
+            catch (Exception error)
+            {
+                // Swift supplied identity defaults. Preserve all of them on failure.
+                Console.Error.WriteLine(error);
+            }
+        }
+    }
+
+    public static class ScrollView
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbscrollview@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbscrollview(SwiftHandle axes, SwiftHandle content);
+
+        [DllImport("__Internal", EntryPoint = "@vsbscrollindicators@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbscrollindicators(SwiftHandle axes, byte indicators, SwiftHandle content);
+
+        public static AnyView Create(AxisSet axes, View content)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(axes);
+            ArgumentNullException.ThrowIfNull(content);
+            using var view = content.AsAnyView();
+            return new AnyView(vsbscrollview(axes.Handle, view.Handle));
+        }
+
+        public static AnyView CreateWithIndicators(AxisSet axes, bool showsIndicators, View content)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(axes);
+            ArgumentNullException.ThrowIfNull(content);
+            using var view = content.AsAnyView();
+            return new AnyView(vsbscrollindicators(axes.Handle, showsIndicators ? (byte)1 : (byte)0, view.Handle));
+        }
+    }
+
+    public static class ForEach
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbrows@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbrows(SwiftHandle keys, SwiftHandle builder);
+
+        public static AnyView Create(string[] ids, Func<string, View> content)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            using var keys = StringLabels.Pack(ids);
+            using var builder = PresentationFactory.Retain(content);
+            var view = vsbrows(keys, builder);
+            if (view == 0)
+                throw new ArgumentException("ForEach IDs must be unique under Swift String equality.", nameof(ids));
+            return new AnyView(view);
+        }
+    }
+
+    public static class VStack
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbstack@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbstack(SwiftHandle alignment, byte specified, double spacing, SwiftHandle content);
+
+        public static AnyView Create(HorizontalAlignment alignment, double? spacing, View content)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(alignment);
+            ArgumentNullException.ThrowIfNull(content);
+            using var view = content.AsAnyView();
+            return new AnyView(vsbstack(alignment.Handle, spacing.HasValue ? (byte)1 : (byte)0,
+                                       spacing.GetValueOrDefault(), view.Handle));
+        }
+    }
+}
