@@ -16,6 +16,25 @@ def decode(html):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_single_storage_binding_has_no_fictitious_peer(self):
+        key = 'Spatial:s:So12SPRotation3Da10quaternionABSo10simd_quatda_tcfc'
+        proof = dict(origin='storage', entryPoint='entry', function='storedRotation',
+                     target='$sSo14storedRotationySo12SPRotation3DaSo10simd_quatdaFTo',
+                     storage=dict(symbol=key, outcome='quaternion-store',
+                                  call='$sSo12SPRotation3Da10quaternionABSo10simd_quatda_tcfC'))
+        target = dict(status='swift-wrapper', detail='SwiftBindings.Spatial.Rotation3D.CreateQuaternion',
+                      declaration='init(quaternion: simd_quatd)', spatialCall=proof)
+        row = dict(module='Spatial', name='Rotation3D.init(quaternion:)', targets=dict(device=target))
+        doc = dict(members={key: row}, pending=0, total=1, sdk='test', minimum='1.0')
+        catalog.validate(doc)
+        del target['spatialCall']
+        with self.assertRaisesRegex(ValueError, 'Missing Spatial'):
+            catalog.validate(doc)
+        for override in [dict(peer='fake'), dict(target='wrong'), dict(origin='overlay'), dict(storage={})]:
+            target['spatialCall'] = dict(proof, **override)
+            with self.assertRaisesRegex(ValueError, 'Spatial'):
+                catalog.validate(doc)
+
     def test_only_new_mappings_are_highlighted_and_html_is_inert(self):
         mapped = inventory('bgen')
         html = catalog.render(mapped, inventory())

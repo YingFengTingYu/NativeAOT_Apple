@@ -14,6 +14,11 @@ def pending(member):
 
 
 def validate(doc):
+    sys.path.insert(0, str(HERE.parent / 'swift'))
+    try:
+        from spatial_storage import QUATERNION, verify_quaternion
+    finally:
+        sys.path.pop(0)
     members = doc['members']
     if not members or any(not r['targets'] for r in members.values()):
         raise ValueError('No target evidence for one or more symbols')
@@ -25,8 +30,15 @@ def validate(doc):
     for key, member in members.items():
         for rid, target in member['targets'].items():
             if 'spatialCall' not in target:
+                if key == 'Spatial:' + QUATERNION and target['status'] != 'pending':
+                    raise ValueError('Missing Spatial storage evidence for ' + key)
                 continue
             proof = target['spatialCall']
+            if key == 'Spatial:' + QUATERNION:
+                if member['module'] != 'Spatial' or target['status'] != 'swift-wrapper':
+                    raise ValueError('Invalid Spatial storage binding for ' + key)
+                verify_quaternion(key, member['name'], target['detail'], proof, proof.get('entryPoint'))
+                continue
             peer = members.get(proof.get('peer'), {})
             partner = peer.get('targets', {}).get(rid, {})
             other = partner.get('spatialCall', {})
@@ -81,7 +93,7 @@ def swift_inventory(inventories):
                     proof = row['spatialCall']
                     entry = imports.get('call', {}).get('entryPoint')
                     if (not entry or proof.get('entryPoint') != entry or module != 'Spatial'
-                            or not proof.get('target') or not proof.get('peer', '').startswith('Spatial:')):
+                            or not proof.get('target') or ('peer' in proof and not proof['peer'].startswith('Spatial:'))):
                         raise ValueError('Inconsistent Spatial constructor evidence for ' + key)
                     target['spatialCall'] = proof
                 if 'trackingCall' in row:
