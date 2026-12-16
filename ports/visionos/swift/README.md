@@ -77,7 +77,15 @@ using var host = new UIHostingController(overlay);
 
 将 `registration` 和 `showDetails` 保留到窗口关闭，在主线程上依次释放订阅和绑定。macios 实验包的按钮改用 `button.PrimaryActionTriggered += handler`，关闭窗口时用同一个 handler 解除订阅。避免在状态回调中强引用绑定本身。表单关闭后还可以再次展示，因此 `Sheet` 和 `FullScreenCover` 的内容工厂由修饰后的视图持有。每次展示都应返回一个新视图。工厂异常写入标准错误，SwiftUI 得到空视图。移除修饰后的最后一个视图副本后，内容工厂和关闭通知的委托才会释放。
 
-`Alert`、`ConfirmationDialog` 和 `NavigationDestination` 的同步内容工厂在 C# 调用期间执行。桥接层保留返回的 Swift 视图值用于下次布局。字符串标题使用 StringProtocol 重载，本地化键和 Text 有各自的重载。
+无数据的 `Alert`、`ConfirmationDialog` 和 `NavigationDestination` 的同步内容工厂在 C# 调用期间执行。桥接层保留返回的 Swift 视图值用于下次布局。字符串标题使用 StringProtocol 重载，本地化键和 Text 有各自的重载。
+
+## 数据和错误弹窗
+
+`OptionalStringBinding` 对应 SwiftUI 的 `Binding<String?>`。在主线程把 `Value` 从 null 改成字符串即可显示 `Alert` 或 `ConfirmationDialog`，写入 null 则关闭弹窗。空字符串是有效数据。也可以传入 `BoolBinding` 和单独的可空字符串，分别指定展示状态与内容。使用模型时，可以把文档标识作为字符串传入，在 C# 中按标识取出对象。
+
+数据重载的动作与消息工厂各自接收 SwiftUI 实际传入的字符串。它们可能在下一次界面更新时才执行，每次调用都应返回新视图。原生视图持有工厂，直到最后一个副本被移除。避免在工厂中捕获持有该视图的控制器。
+
+`AlertLocalizedError` 把字符串封装为实现 LocalizedError 的 Swift 错误，可接受 `OptionalStringBinding` 或 `BoolBinding` 加可空描述。支持普通 Error 的新重载用 `AlertError`，对应的最低系统版本由 SDK 符号图决定。这两组 API 传递错误描述，暂不传递自定义错误类型的其他字段。
 
 ## 从 UIKit 托管 SwiftUI
 
@@ -162,6 +170,8 @@ return VisionApplication.Main(app);
 ### 验证重载
 
 运行 `python3 ports/visionos/swift/coverage.py` 时，每个目标都会用当前 Xcode 的 swiftc 从实际桥接源码生成优化前的 Swift 中间表示（SIL）。对于 WindowGroup、ImmersiveSpace 和 Text 构造器，检查器要求静态库导出对应包装函数，并在该函数的 SIL 中查到与公开符号 ID 一致的初始化调用。这样即使优化阶段内联了构造器，也能发现同名重载选择错误。结果在每个目标的 `coverage.json` 中，路径为 `boundDeclarations[符号 ID].constructorCall`。
+
+对 `View.alert` 和 `View.confirmationDialog`，调用发生在 SwiftUI 计算视图内容时。检查器会沿包装函数引用的闭包查找对应重载，并将入口、闭包和调用的公开符号写入 `boundDeclarations[符号 ID].dialogCall`。
 
 ## SwiftUI 场景配置
 

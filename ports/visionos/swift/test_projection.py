@@ -241,6 +241,26 @@ class ConstructorAuditTests(unittest.TestCase):
             check_calls(wrong, linked, [row])
 
 
+    def test_dialog_requires_a_direct_reference_in_its_own_body(self):
+        from constructor_audit import check_calls
+        row = dict(module='SwiftUI', name='View.alert(error:actions:)', status='swift-wrapper',
+                   id='s:Expected', imports={'call': {'entryPoint': '$sWrapper'}})
+        def body(entry, target):
+            return (f'sil [ossa] @{entry} : $@convention(thin) () -> () {{\n'
+                    f'  %1 = function_ref @{target} : $@convention(method) () -> ()\n'
+                    f"}} // end sil function '{entry}'\n")
+        linked = {'$sWrapper'}
+        first = body('$sWrapper', '$sWrapperBody')
+        valid = first + body('$sWrapperBody', '$sExpected')
+        result = check_calls(valid, linked, [row])
+        self.assertEqual(result['SwiftUI:s:Expected']['body'], '$sWrapperBody')
+        other = body('$sOtherBody', '$sExpected')
+        with self.assertRaisesRegex(ValueError, 'dialog overload mismatch'):
+            check_calls(first + body('$sWrapperBody', '$sOther') + other, linked, [row])
+        with self.assertRaisesRegex(ValueError, 'dialog overload mismatch'):
+            check_calls(body('$sWrapper', '$sOtherBody') + other, linked, [row])
+
+
 class SceneFactoryTests(unittest.TestCase):
     def test_compositor_builders_keep_distinct_defaults_and_generic_types(self):
         from scenes import emit_factory, signature
@@ -366,6 +386,18 @@ class ObservedBindingTests(unittest.TestCase):
         self.assertIn('VSBBoolState.self', capture)
         self.assertIn('vsbString(a2, n2)', capture)
         self.assertIn('presenting: input2, actions: { value in factory3.build(value) }', body)
+
+    def test_error_constraints_select_different_swift_types(self):
+        decl = ('nonisolated func alert<E, A>(error: Binding<E?>, @ContentBuilder actions: () -> A) '
+                '-> some View where E : Error, A : View')
+        row = dict(item(['View', 'alert(error:actions:)'], 'method', decl, 'some View',
+                        ['Binding<E?>', '() -> A']), generic=True)
+        for protocol, typ in [('Error', 'VSBDialogError'), ('LocalizedError', 'VSBLocalizedDialogError')]:
+            managed, swift = self.generate(dict(row, declaration=decl.replace(': Error', ': ' + protocol)))
+            self.assertIn('Alert' + protocol + '(OptionalStringBinding arg0, Func<View> arg1)', managed)
+            self.assertIn('vsbErrorBinding(binding, ' + typ + '.self)', swift)
+        with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+            self.generate(dict(row, declaration=decl.replace(': Error', ': Equatable')))
 
     def test_escaping_factory_has_a_native_owner_and_no_pinned_captures(self):
         decl = ('nonisolated func sheet<Content>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, '

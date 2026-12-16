@@ -98,6 +98,28 @@ private typealias VSBOptionalStringState = VSBObservedState<String?>
     if state.value != (value != 0) { state.value = value != 0 }
 }
 
+// Keep the Error and LocalizedError overloads distinct in overload resolution.
+// String payloads surface the native description and round-trip via Binding.
+private protocol VSBMessageError: Error {
+    var message: String { get }
+    init(message: String)
+}
+
+private struct VSBLocalizedDialogError: VSBMessageError, LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+private struct VSBDialogError: VSBMessageError, CustomNSError {
+    let message: String
+    var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: message] }
+}
+
+@MainActor private func vsbErrorBinding<E: VSBMessageError>(_ source: Binding<String?>, _: E.Type) -> Binding<E?> {
+    Binding(get: { source.wrappedValue.map(E.init(message:)) },
+            set: { source.wrappedValue = $0?.message })
+}
+
 // SwiftUI can create the presented content repeatedly, long after the
 // modifier call. The last native reference releases the managed factory.
 private final class VSBPresentationFactory {

@@ -131,6 +131,36 @@ def lower_text(row):
     return dict(row, swiftui_text=True)
 
 
+def lower_error_dialog(row):
+    if (row['kind'] != 'method' or not row['generic'] or row['result'] != 'some View'
+            or not row['name'].startswith(('View.alert(error:', 'View.alert(isPresented:error:'))):
+        return row
+    presented = row['name'].startswith('View.alert(isPresented:')
+    message = row['name'].endswith('message:)')
+    decl = row['declaration'].strip().removeprefix('@export(implementation) ')
+    error = 'LocalizedError' if 'E : LocalizedError' in decl else 'Error'
+    if presented and error != 'LocalizedError':
+        return row
+    params = ['Binding<Bool>', 'E?'] if presented else ['Binding<E?>']
+    first = 'isPresented: Binding<Bool>, error: E?' if presented else 'error: Binding<E?>'
+    if message:
+        expected = (f'nonisolated func alert<E, A, M>({first}, @ContentBuilder actions: (E) -> A, '
+                    f'@ContentBuilder message: (E) -> M) -> some View where E : {error}, A : View, M : View')
+        params.extend(['(E) -> A', '(E) -> M'])
+    else:
+        expected = (f'nonisolated func alert<E, A>({first}, @ContentBuilder actions: () -> A) '
+                    f'-> some View where E : {error}, A : View')
+        params.append('() -> A')
+    if row['parameters'] != params or decl != expected:
+        return row
+    inputs = ['Binding<Bool>', 'String?'] if presented else ['Binding<String?>']
+    start = len(inputs)
+    return dict(row, generic=False, parameters=inputs + ['AnyView'] * (2 if message else 1),
+                observed_binding=0, dialog_error=error,
+                data_factories=(start, start + 1) if message else (),
+                presentation_factory=None if message else start)
+
+
 def lower_data_dialog(row):
     # Only the data payload T is unconstrained. The title and the two builders
     # each have independent overloads, including one absent combination on Xcode.
@@ -396,7 +426,9 @@ class Emitter:
                     ('some View', 'ModifiedContent<Self, AccessibilityAttachmentModifier>')):
                 # Keep opaque modifier result types inside Swift. Every returned handle stores
                 # exactly AnyView, even when the original view came from an app-specific module.
-                if 'Binding<T?>' in row['parameters'] or 'T?' in row['parameters']:
+                if 'Binding<E?>' in row['parameters'] or 'E?' in row['parameters']:
+                    lower = lower_error_dialog
+                elif 'Binding<T?>' in row['parameters'] or 'T?' in row['parameters']:
                     lower = lower_data_dialog
                 else:
                     lower = lower_bool_modifier if 'Binding<Bool>' in row['parameters'] else lower_content_builders
@@ -424,6 +456,8 @@ class Emitter:
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
             member = 'HashInto' if row.get('hash_into') else pascal(api)
+            if row.get('dialog_error'):
+                member += row['dialog_error']
             if owner == 'ProgressiveImmersionStyle' and row['kind'] == 'type.method' and member == 'Progressive':
                 member = 'CreateProgressive'
             if owner == 'RotationAxis3D' and row['kind'] == 'type.property' and member in ('X', 'Y', 'Z'):
@@ -565,6 +599,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         factory = row.get('presentation_factory')
         binding_index = row.get('observed_binding')
         data_factories = row.get('data_factories', ())
+        error = row.get('dialog_error')
+        error_type = 'VSBLocalizedDialogError' if error == 'LocalizedError' else 'VSBDialogError'
         if data_factories:
             formals = ', '.join(f'Func<string, View> arg{i}' if i in data_factories else f'{cs_type(p)} arg{i}'
                                 for i, p in enumerate(args))
@@ -613,7 +649,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     state = 'VSBOptionalStringState' if typ == 'Binding<String?>' else 'VSBBoolState'
                     copies.append(f'let state = vsbBorrow({sw}, {state}.self).value')
-                    sw = 'binding'
+                    sw = (f'vsbErrorBinding(binding, {error_type}.self)' if error and typ == 'Binding<String?>'
+                          else 'binding')
                 elif i in data_factories:
                     # The native modifier runs during body evaluation. Hold each
                     # managed builder until the last copy of that view is released.
@@ -622,7 +659,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     copies.append(f'let factory{i} = vsbBorrow({sw}, VSBPresentationFactory.self).value')
-                    sw = f'{{ value in factory{i}.build(value) }}'
+                    payload = 'value.message' if error else 'value'
+                    sw = f'{{ value in factory{i}.build({payload}) }}'
                 elif i == factory:
                     steps.append(f'using var factory{i} = PresentationFactory.Retain({variable});')
                     call.append(f'factory{i}')
@@ -797,6 +835,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if asynchronous:
                         copies.append(f'let input{i} = {sw}')
                         sw = f'input{i}'
+                if error and typ == 'String?':
+                    sw = f'({sw}).map({error_type}.init(message:))'
                 if binding_index is not None and i in builders:
                     # Nonescaping builders run exactly during this call. Only a
                     # Swift value can survive into subsequent body evaluations.

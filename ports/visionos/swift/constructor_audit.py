@@ -1,4 +1,4 @@
-"""Verify SwiftUI constructor overload resolution on the selected visionOS SDK."""
+"""Verify SwiftUI constructor and dialog overload resolution on the selected visionOS SDK."""
 import re
 import subprocess
 import tempfile
@@ -14,12 +14,29 @@ def check_calls(sil, linked, rows):
     # disappear from the optimized object's undefined-symbol table.
     functions = {name: body for name, body in re.findall(
         r"^sil [^\n]*?@(\$s\S+) : [^\n]*\{\n(.*?)^\} // end sil function ", sil, re.S | re.M)}
+    def references(symbol):
+        return re.findall(r' = function_ref @(\$s\S+) : ', functions[symbol])
+
     verified = {}
     for row in rows:
-        if (row['module'] != 'SwiftUI' or row['status'] not in ('swift-wrapper', 'adapter')
-                or not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init('))):
+        if row['module'] != 'SwiftUI' or row['status'] not in ('swift-wrapper', 'adapter'):
             continue
         key = row['module'] + ':' + row['id']
+        if row['name'].startswith(('View.alert(', 'View.confirmationDialog(')):
+            # SwiftUI evaluates the modifier in the observed content closure.
+            # An overload used elsewhere in the same compilation is unrelated.
+            entry = row['imports']['call']['entryPoint']
+            if not row['id'].startswith('s:') or entry not in linked or entry not in functions:
+                raise ValueError('Missing compiled SwiftUI dialog wrapper for ' + key)
+            expected = '$s' + row['id'][2:]
+            bodies = [name for name in references(entry) if name.startswith(entry) and name in functions
+                      and references(name).count(expected) == 1]
+            if len(bodies) != 1:
+                raise ValueError('SwiftUI dialog overload mismatch for ' + key + ' in ' + entry)
+            verified[key] = dict(entryPoint=entry, body=bodies[0], modifier=expected)
+            continue
+        if not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(')):
+            continue
         if not row['id'].startswith('s:') or not row['id'].endswith('fc'):
             raise ValueError('Unexpected constructor ID ' + key)
         # Symbol graph IDs name the initializing form (fc). Construction
@@ -37,18 +54,19 @@ def check_calls(sil, linked, rows):
             entry = row['imports']['call']['entryPoint']
         if entry not in linked or entry not in functions:
             raise ValueError('Missing compiled SwiftUI wrapper for ' + key)
-        calls = re.findall(r' = function_ref @(\$s\S+) : ', functions[entry])
+        calls = references(entry)
         if calls.count(constructor) != 1:
             raise ValueError('SwiftUI initializer overload mismatch for ' + key + ' in ' + entry)
         verified[key] = dict(entryPoint=entry, constructor=constructor)
     return verified
 
 
-def audit_constructors(target, output, rows):
+def audit_overloads(target, output, rows):
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / 'Bindings.sil'
         subprocess.run(['xcrun', 'swiftc', '-module-name', BRIDGE, *target.flags, '-parse-as-library',
                         '-emit-silgen', '-o', path, output / 'Bindings.swift'], check=True)
         result = check_calls(path.read_text(), exported(output / 'libSwiftBindings.a'), rows)
-    print(f'{target.rid} checked {len(result)} SwiftUI constructor overloads in compiler SIL')
+    constructors = sum('constructor' in row for row in result.values())
+    print(f'{target.rid} checked {constructors} SwiftUI constructors and {len(result)-constructors} dialogs in compiler SIL')
     return result
