@@ -39,25 +39,26 @@ def check_calls(sil, linked, rows):
 
     verified = {}
     for row in rows:
-        if row['module'] == 'ARKit' and (row.get('providerElement') or row['name'] in (
+        if row['module'] == 'ARKit' and (row.get('providerElement') or row.get('pixelBuffer') or row['name'] in (
                 'CameraFrameProvider.CameraFrameUpdates.makeAsyncIterator()',
                 'CameraFrameProvider.CameraFrameUpdates.Iterator.next()')):
             key = 'ARKit:' + row['id']
             expected = '$s' + row['id'].removeprefix('s:')
-            if row.get('providerElement'):
+            if row.get('providerElement') or row.get('pixelBuffer'):
                 entry = row['imports']['get']['entryPoint']
                 if not expected.endswith('vp'):
-                    raise ValueError('Unexpected provider getter ID ' + key)
+                    raise ValueError('Unexpected ARKit getter ID ' + key)
                 expected = expected[:-1] + 'g'
             else:
                 name = 'vsbcameraiterator'
                 entry, = [entry for entry in linked if str(len(name)) + name in entry]
             if not row['id'].startswith('s:') or entry not in functions or entry not in linked:
-                raise ValueError('Missing compiled provider stream wrapper for ' + key)
+                raise ValueError('Missing compiled ARKit wrapper for ' + key)
             bodies = matching_bodies(entry, expected)
             if len(bodies) != 1:
-                raise ValueError(f'ARKit stream overload mismatch for {key} in {entry}')
-            verified[key] = dict(entryPoint=entry, body=bodies[0], providerCall=expected)
+                raise ValueError(f'ARKit overload mismatch for {key} in {entry}')
+            field = 'pixelGetter' if row.get('pixelBuffer') else 'providerCall'
+            verified[key] = {'entryPoint': entry, 'body': bodies[0], field: expected}
             continue
         spatial = row['module'] == 'Spatial' and '.init(' in row['name'] and 'binaryFloat' in row
         material = (row['module'] == 'RealityKit' and row['status'] == 'swift-wrapper'
@@ -150,6 +151,7 @@ def audit_overloads(target, output, rows):
     streams = sum('providerCall' in row for row in result.values())
     meshes = sum('meshCalls' in row for row in result.values())
     metal = sum('metalCalls' in row for row in result.values())
-    events = len(result) - metal - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
-    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {meshes} mesh members, {metal} Metal getters and {events} RealityKit event calls in compiler SIL')
+    pixels = sum('pixelGetter' in row for row in result.values())
+    events = len(result) - pixels - metal - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
+    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {meshes} mesh members, {metal} Metal getters, {pixels} Core Video getters and {events} RealityKit event calls in compiler SIL')
     return result

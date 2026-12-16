@@ -794,7 +794,7 @@ def reason(row, owner, types):
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if row.get('custom_mirror') or row.get('tuple_fields') or row.get('optional_provider'):
+    if row.get('pixel_buffer') or row.get('custom_mirror') or row.get('tuple_fields') or row.get('optional_provider'):
         return None
     if (not row.get('component_type') and not row.get('anchor_type') and not row.get('provider_element')
             and not row.get('spatial_result') and result not in LINE_ENUMS and not external_value(result) and not value_array(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
@@ -1065,6 +1065,8 @@ class Emitter:
         self.swift = [(HERE / 'runtime.swift').read_text()]
         self.managed = [(HERE / 'runtime.cs.in').read_text().replace('@BRIDGE@', bridge)]
         self.hasher_emitted = False
+        self.pixel_minimum = None
+        self.pixels_emitted = False
         self.mirror_emitted = False
         self.report = []
         self.wrappers = {}
@@ -1317,6 +1319,11 @@ class Emitter:
                 row = dict(row, requires='.'.join(map(str, minimum)))
             if selection is not None:
                 row = qualify_platform_types(row, name)
+                if (name == 'ARKit' and self.pixel_minimum and row['kind'] == 'property'
+                        and not row['parameters'] and row['result'].removesuffix('?') == 'CVReadOnlyPixelBuffer'
+                        and row['declaration'].endswith(': ' + row['result'] + ' { get }')):
+                    minimum = max(version(self.pixel_minimum), version(row.get('requires', '0.0')))
+                    row = dict(row, pixel_buffer=True, requires='.'.join(map(str, minimum)))
                 if owner in self_aliases:
                     row = tuple_result.element_alias(row, owner)
                 if (name == 'RealityKit' and owner in ('ModelEntity', 'ModelComponent') and row['kind'] == 'init'
@@ -1450,6 +1457,15 @@ class Emitter:
     public static EulerAnglesOrder {order.title()} => new EulerAnglesOrder({symbol}());""")
             self.managed.append('} }')
 
+        if not self.pixels_emitted and any(row.get('pixel_buffer') for members in by_owner.values()
+                                           for row, _, _ in members):
+            self.pixels_emitted = True
+            floor = version(self.pixel_minimum)
+            number = '.'.join(map(str, floor if floor[2] else floor[:2]))
+            self.swift.append((HERE / 'adapters/PixelBuffer.swift').read_text().replace('@MINIMUM@', number))
+            self.managed.append((HERE / 'adapters/PixelBuffer.cs.in').read_text()
+                                .replace('@MINIMUM@', number).replace('@VERSION@', ', '.join(map(str, floor))))
+
         if not self.mirror_emitted and any(row.get('custom_mirror') for members in by_owner.values()
                                            for row, _, _ in members):
             self.mirror_emitted = True
@@ -1536,6 +1552,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         fields = row.get('tuple_fields')
         if fields:
             managed_type = tuple_result.signature(fields, result.endswith('?'))
+        if row.get('pixel_buffer'):
+            managed_type = 'global::SwiftBindings.CoreVideo.' + result
         if row.get('custom_mirror'):
             managed_type = 'global::SwiftBindings.SwiftMirror'
         if row.get('spatial_result'):
@@ -1549,6 +1567,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                       and all(p in SCALARS for p in args) and result in (*SCALARS, '()', 'Void'))
         entry.update(status='direct' if can_import else 'swift-wrapper',
                      managed=f'SwiftBindings.{module}.{managed_name(owner)}.{member}')
+        if row.get('pixel_buffer'):
+            entry['pixelBuffer'] = True
         if row.get('metal_result'):
             entry['metalResult'] = row['metal_result']
         if row.get('provider_element'):
@@ -2200,6 +2220,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     # An unconstrained method reference selects the non-generic
                     # method. A direct invocation implicitly picks ShapeStyle.
                     code = f'let tint = {callee}; return vsbRetain(SwiftUI.AnyView(tint({expr[0]})))'
+                elif row.get('pixel_buffer'):
+                    code = f'vsbRetain({code} as CoreVideo.CVReadOnlyPixelBuffer)'
                 elif row.get('custom_mirror'):
                     code = f'vsbRetain({code} as Swift.Mirror)'
                 elif row.get('view_owned'):
@@ -2276,7 +2298,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif ret == 'Bool':
                     value = 'data != 0'
                 elif ret not in SCALARS:
-                    qualified = (row.get('spatial_result') or row.get('component_type') or row.get('custom_mirror')
+                    qualified = (row.get('pixel_buffer') or row.get('spatial_result') or row.get('component_type') or row.get('custom_mirror')
                                  or ret.removesuffix('?') in MESH_BOXES)
                     wrapper = managed_type.rstrip('?') if qualified else managed_name(ret.rstrip("?"))
                     value = f'new {wrapper}(data)'

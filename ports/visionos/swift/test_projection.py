@@ -18,6 +18,43 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class CameraPixelTests(unittest.TestCase):
+    def test_only_sdk_getters_use_the_discovered_core_video_floor(self):
+        anchor = item(['CameraRegionAnchor'], 'struct', 'struct CameraRegionAnchor')
+        getter = item(['CameraRegionAnchor', 'pixelBuffer'], 'property',
+                      'var pixelBuffer: CVReadOnlyPixelBuffer? { get }', 'CVReadOnlyPixelBuffer?', minimum='2.0.0')
+        def emit_one(row, floor=None):
+            emitter = Emitter('Bridge', set())
+            emitter.pixel_minimum = floor
+            emitter.module('ARKit', [anchor, row], ['CameraRegionAnchor'])
+            return emitter
+        for prop, minimum in ((getter, None), (dict(getter, declaration='var x: CVReadOnlyPixelBuffer?'), '3.1.2')):
+            self.assertNotIn('pixelBuffer', emit_one(prop, minimum).report[-1])
+        emitter = emit_one(getter, '3.1.2')
+        entry, = [e for e in emitter.report if e.get('pixelBuffer')]
+        declared, = [floor for _, member, floor in emitter.wrappers.values() if member is entry]
+        self.assertEqual('3.1.2', declared)
+        managed = chr(10).join(emitter.managed)
+        self.assertIn('global::SwiftBindings.CoreVideo.CVReadOnlyPixelBuffer? PixelBuffer', managed)
+        self.assertIn('data == 0 ? null : new global::SwiftBindings.CoreVideo.CVReadOnlyPixelBuffer', managed)
+        self.assertIn('Platform.Require(3, 1, 2)', managed)
+        self.assertIn('@available(visionOS 3.1.2, *)', chr(10).join(emitter.swift))
+
+    def test_pixel_getter_needs_an_exact_linked_call(self):
+        from constructor_audit import check_calls
+        row = dict(module='ARKit', name='CameraRegionAnchor.pixelBuffer', status='swift-wrapper',
+                   id='s:Pixelsvp', imports={'get': {'entryPoint': '$sWrapper'}}, pixelBuffer=True)
+        body = ("sil [ossa] @$sWrapper : $@convention(thin) () -> () {\n"
+                "  %0 = function_ref @$sPixelsvg : $@convention(method) () -> ()\n"
+                "} // end sil function '$sWrapper'\n")
+        result = check_calls(body, {'$sWrapper'}, [row])
+        self.assertEqual(result['ARKit:s:Pixelsvp']['pixelGetter'], '$sPixelsvg')
+        with self.assertRaisesRegex(ValueError, 'overload mismatch'):
+            check_calls(body.replace('$sPixelsvg', '$sOther'), {'$sWrapper'}, [row])
+        with self.assertRaisesRegex(ValueError, 'Missing compiled'):
+            check_calls(body, set(), [row])
+
+
 class ToolbarTests(unittest.TestCase):
     def test_variadic_calls_follow_discovered_placements(self):
         view = item(['AnyView'], 'struct', 'struct AnyView')

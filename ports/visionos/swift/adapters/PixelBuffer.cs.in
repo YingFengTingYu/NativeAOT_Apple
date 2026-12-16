@@ -1,0 +1,87 @@
+namespace SwiftBindings.CoreVideo
+{
+    /// <summary>One logical plane. Packed formats have a single plane at index zero.</summary>
+    public readonly record struct PixelPlane(int Width, int Height, int BytesPerRow);
+
+    [global::System.Runtime.Versioning.SupportedOSPlatform("visionos@MINIMUM@")]
+    public sealed unsafe class CVReadOnlyPixelBuffer : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        internal CVReadOnlyPixelBuffer(nint retained) => Handle = new SwiftHandle(retained);
+        public void Dispose() => Handle.Dispose();
+
+        public static CVReadOnlyPixelBuffer CreateBgra(int width, int height, ReadOnlySpan<byte> pixels)
+        {
+            global::VisionOS.Platform.Require(@VERSION@);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+            if (pixels.Length != checked(width * height * 4))
+                throw new ArgumentException("Expected tightly packed BGRA pixels.", nameof(pixels));
+            return Create(width, height, 0, pixels);
+        }
+
+        /// <summary>Copy tightly packed luma followed by interleaved CbCr. Both dimensions must be even.</summary>
+        public static CVReadOnlyPixelBuffer CreateNv12(int width, int height, ReadOnlySpan<byte> pixels, bool fullRange = false)
+        {
+            global::VisionOS.Platform.Require(@VERSION@);
+            if (width <= 0 || width % 2 != 0) throw new ArgumentOutOfRangeException(nameof(width));
+            if (height <= 0 || height % 2 != 0) throw new ArgumentOutOfRangeException(nameof(height));
+            int luma = checked(width * height);
+            if (pixels.Length != checked(luma + luma / 2))
+                throw new ArgumentException("Expected tightly packed NV12 pixels.", nameof(pixels));
+            return Create(width, height, fullRange ? (byte)2 : (byte)1, pixels);
+        }
+
+        private static CVReadOnlyPixelBuffer Create(int width, int height, byte kind, ReadOnlySpan<byte> pixels)
+        {
+            fixed (byte* input = pixels)
+            {
+                var result = CreateNative(width, height, kind, input, pixels.Length);
+                if (result == 0) throw new InvalidOperationException("Core Video could not create a pixel buffer.");
+                return new(result);
+            }
+        }
+
+        public int Width => Info(0).Width;
+        public int Height => Info(0).Height;
+        public uint PixelFormat => Info(0).Format;
+        public int PlaneCount => Info(0).Count;
+        public PixelPlane GetPlane(int plane) => Info(plane).Plane;
+
+        private (PixelPlane Plane, int Count, uint Format, int Width, int Height) Info(int plane)
+        {
+            nint* info = stackalloc nint[7];
+            if (Describe(Handle, plane, info) == 0) throw new ArgumentOutOfRangeException(nameof(plane));
+            checked
+            {
+                return (new((int)info[0], (int)info[1], (int)info[2]), (int)info[3],
+                        (uint)info[4], (int)info[5], (int)info[6]);
+            }
+        }
+
+        /// <summary>Copy a row prefix for each line without retaining any native pointer.</summary>
+        public void CopyRows(int plane, int bytesPerRow, Span<byte> destination)
+        {
+            var info = GetPlane(plane);
+            if (bytesPerRow <= 0 || bytesPerRow > info.BytesPerRow)
+                throw new ArgumentOutOfRangeException(nameof(bytesPerRow));
+            if (info.Height > destination.Length / bytesPerRow)
+                throw new ArgumentException("The destination is too short.", nameof(destination));
+            fixed (byte* output = destination)
+                if (Rows(Handle, plane, bytesPerRow, output, destination.Length) == 0)
+                    throw new InvalidOperationException("Core Video could not read the pixel plane.");
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsbpixelinfo@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Describe(SwiftHandle handle, nint plane, nint* info);
+
+        [DllImport("__Internal", EntryPoint = "@vsbpixelrows@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Rows(SwiftHandle handle, nint plane, nint bytes, byte* output, nint capacity);
+
+        [DllImport("__Internal", EntryPoint = "@vsbpixelcreate@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint CreateNative(nint width, nint height, byte kind, byte* input, nint capacity);
+    }
+}
