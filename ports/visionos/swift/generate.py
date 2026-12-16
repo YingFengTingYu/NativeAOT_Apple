@@ -98,6 +98,9 @@ def generate(target, output, module, sources, frameworks, bridge):
         if 'SwiftUI' in frameworks:
             import environment
             emitter.swift.append(environment.SUPPORT)
+        if 'import VSBSpatialStorage' in emitter.swift:
+            from spatial_storage import bridge_target
+            target = bridge_target(target, work, emitter.report)
         glue = work / 'Bindings.swift'
         glue.write_text('\n'.join(emitter.swift) + '\n')
         guards = {}

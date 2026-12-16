@@ -1,4 +1,4 @@
-"""Swift initializer collisions are diagnostic only, never additional coverage."""
+"""Require compiler proof for Spatial constructor pairs and leave ambiguous cases pending."""
 from copy import deepcopy
 import unittest
 
@@ -67,3 +67,34 @@ return %9"""
         self.assertEqual(self.verify('$sOther'), 'unresolved')
         self.inventory[1]['parameters'] = ['UInt']
         self.assertEqual(self.verify('$sOnecfC'), 'unresolved')
+
+
+class SpatialStorageTests(unittest.TestCase):
+    def test_parameters_and_declaring_module_select_different_factories(self):
+        from spatial_storage import projection
+        row = dict(kind='init', path=['Ray3D', 'init(origin:direction:)'],
+                   id='s:So7SPRay3Da6origin9directionABSo9SPPoint3Da_So10SPVector3Datcfc',
+                   parameters=['Point3D', 'Vector3D'])
+        native = projection(row)
+        self.assertEqual(native['origin'], 'storage')
+        self.assertEqual(native['member'], 'CreateStored')
+        self.assertEqual(native['function'], 'storedRay')
+        extended = dict(row, id=row['id'].replace('a6origin', 'a7SpatialE6origin'))
+        self.assertEqual(projection(extended), {'origin': 'overlay'})
+        for bad in (dict(row, id='s:anotherModule'), dict(row, generic=True),
+                    dict(row, parameters=['Point3DFloat', 'Vector3DFloat']),
+                    dict(row, path=['Ray3D', 'init(direction:origin:)'])):
+            self.assertIsNone(projection(bad))
+
+    def test_unguarded_or_unpaired_storage_is_not_credited(self):
+        from spatial_storage import verify_pairs
+        native = dict(kind='init', path=['Rotation3D', 'init()'], parameters=[],
+                      name='Rotation3D.init()', id='s:So12SPRotation3DaABycfc')
+        row = dict(native, module='Spatial', status='swift-wrapper', imports={},
+                   spatialInit=dict(origin='storage', function='zeroRotation', member='CreateZeroed', minimum=None))
+        with self.assertRaisesRegex(ValueError, 'pair'):
+            verify_pairs(None, [row], [native], '', {}, set())
+        for change in [dict(minimum='2.0.0'), dict(function='zeroAffine'), dict(origin='overlay')]:
+            invalid = dict(row, spatialInit=dict(row['spatialInit'], **change))
+            with self.assertRaisesRegex(ValueError, 'Unexpected Spatial'):
+                verify_pairs(None, [invalid], [native], '', {}, set())

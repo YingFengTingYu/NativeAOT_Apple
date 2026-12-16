@@ -164,10 +164,21 @@ def check_calls(sil, linked, rows):
 def audit_overloads(target, output, rows):
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / 'Bindings.sil'
-        subprocess.run(['xcrun', 'swiftc', '-module-name', BRIDGE, *target.flags, '-parse-as-library',
+        compile_target = target
+        if any('spatialInit' in row for row in rows):
+            from spatial_storage import bridge_target
+            compile_target = bridge_target(target, Path(work), rows)
+        subprocess.run(['xcrun', 'swiftc', '-module-name', BRIDGE, *compile_target.flags, '-parse-as-library',
                         '-emit-silgen', '-o', path, output / 'Bindings.swift'], check=True)
-        result = check_calls(path.read_text(), exported(output / 'libSwiftBindings.a'), rows)
-    constructors = sum('constructor' in row for row in result.values())
+        sil = path.read_text()
+        linked = exported(output / 'libSwiftBindings.a')
+        result = check_calls(sil, linked, rows)
+        if any('spatialInit' in row for row in rows):
+            from spatial_storage import verify_pairs
+            bodies = dict(re.findall(r'^sil [^\n]*?@(\$s\S+) : [^\n]*\{\n(.*?)^\} // end sil function ', sil, re.S | re.M))
+            for key, proof in verify_pairs(target, rows, target.inspect('Spatial'), sil, bodies, linked).items():
+                result[key] = dict(spatialCall=proof)
+    constructors = sum('constructor' in row or 'spatialCall' in row for row in result.values())
     dialogs = sum('modifier' in row for row in result.values())
     searches = sum('searchModifier' in row for row in result.values())
     modifiers = sum('swiftModifier' in row for row in result.values())

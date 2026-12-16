@@ -1627,6 +1627,19 @@ class Emitter:
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
             member = 'HashInto' if row.get('hash_into') else pascal(api)
+            if name == 'Spatial' and selection is not None and row['kind'] == 'init':
+                import spatial_storage
+                if plan := spatial_storage.projection(row):
+                    if 'import VSBSpatialStorage' not in self.swift:
+                        self.swift.append('import VSBSpatialStorage')
+                    for t in row['parameters']:
+                        if t in owners and owners[t]['status'] == 'introduced-later':
+                            minimum = max(version(owners[t]['introduced']), version(row.get('requires', '0.0')))
+                            row = dict(row, requires='.'.join(map(str, minimum)))
+                    entry['spatialInit'] = dict(plan, minimum=row.get('requires'))
+                    member = plan.get('member', member)
+                    if 'function' in plan:
+                        row = dict(row, spatial_factory=plan['function'])
             if row['id'] in factories:
                 # Protocol factories often share a base name with a property or the
                 # conforming type. Keep the Swift name on unambiguous properties.
@@ -2508,6 +2521,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code += ' = ' + value
                 elif row.get('accessibility_traits'):
                     code += '.rawValue'
+                elif row.get('spatial_factory'):
+                    arguments = ', '.join(arg.split(': ', 1)[1] for arg in expr)
+                    code = 'VSBSpatialStorage.' + row['spatial_factory'] + '(' + arguments + ')'
                 elif row.get('focus_key'):
                     code += r'(\.vsbText, ' + expr[0] + ')'
                 elif row.get('environment_object') == 'EnvironmentObject':

@@ -136,13 +136,25 @@ def audit(target, folder):
         raise ValueError('Rebuild Swift bindings for ' + target.rid)
     with tempfile.TemporaryDirectory() as temp:
         sil = Path(temp) / 'Bindings.sil'
-        subprocess.run(['xcrun', 'swiftc', '-module-name', BRIDGE, *target.flags, '-parse-as-library',
+        compile_target = target
+        if any('spatialInit' in row for row in data['symbols']):
+            from spatial_storage import bridge_target
+            compile_target = bridge_target(target, Path(temp), data['symbols'])
+        subprocess.run(['xcrun', 'swiftc', '-module-name', BRIDGE, *compile_target.flags, '-parse-as-library',
                         '-emit-silgen', '-o', sil, folder / 'Bindings.swift'], check=True)
+        source = sil.read_text()
         functions = dict(re.findall(r'^sil [^\n]*?@(\$s\S+) : [^\n]*\{\n(.*?)^\} // end sil function ',
-                                    sil.read_text(), re.S | re.M))
+                                    source, re.S | re.M))
     inventory = target.inspect('Spatial')
     report = inspect_calls(data['symbols'], inventory, functions, exported(folder / 'libSwiftBindings.a'))
     inspect_storage(target, report, inventory)
+    if any('spatialInit' in row for row in data['symbols']):
+        from spatial_storage import verify_pairs
+        proofs = verify_pairs(target, data['symbols'], inventory, source, functions, exported(folder / 'libSwiftBindings.a'))
+        for key, proof in proofs.items():
+            if proof['origin'] == 'storage':
+                report[key] = dict(outcome='separate-bindings', storageProbe=proof['storage'],
+                                   stored=proof, other=proofs[proof['peer']])
     return report
 
 

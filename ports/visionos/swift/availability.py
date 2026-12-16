@@ -60,6 +60,14 @@ def guard_platform(target, module, source, emitter):
         entry.pop('imports', None)
         required.pop(index, None)
         del emitter.wrappers[index]
+    # A synthesized Clang memberwise initializer can omit the platform
+    # floor of the Swift overlay type. Do not expose its raw storage helper
+    # before the peer that constructs the same value (e.g. ScaledPose3D).
+    peers = {entry['name']: required[index] for index, (_, entry, _) in emitter.wrappers.items()
+             if entry.get('spatialInit', {}).get('origin') == 'overlay' and index in required}
+    for index, (_, entry, _) in emitter.wrappers.items():
+        if entry.get('spatialInit', {}).get('origin') == 'storage' and entry['name'] in peers:
+            required[index] = max(required.get(index, ()), peers[entry['name']])
     # The symbol report records when the full property becomes available.
     # Emit each accessor against its own floor, e.g. attachment gained a
     # setter after shipping as a read-only property.

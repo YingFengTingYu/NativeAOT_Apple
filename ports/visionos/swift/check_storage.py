@@ -9,33 +9,8 @@ from symbols import TARGETS, Target, sdk_version
 
 def reference(suffix, number):
     """Build the same checks for both of Spatial's scalar widths."""
-    precision = number.lower()
-    header = f"""
-static inline SPAffineTransform3D{suffix} zeroAffine{suffix}(void) {{
-    return (SPAffineTransform3D{suffix}){{0}};
-}}
-static inline SPProjectiveTransform3D{suffix} zeroProjective{suffix}(void) {{
-    return (SPProjectiveTransform3D{suffix}){{0}};
-}}
-static inline SPRotation3D{suffix} zeroRotation{suffix}(void) {{
-    return (SPRotation3D{suffix}){{0}};
-}}
-static inline SPAngle{suffix} makeAngle{suffix}({precision} value) {{
-    return SPAngle{suffix}MakeWithRadians(value);
-}}
-static inline SPRect3D{suffix} makeRect{suffix}(SPPoint3D{suffix} point, SPSize3D{suffix} size) {{
-    return SPRect3D{suffix}MakeAtOrigin(point, size);
-}}
-static inline SPPose3D{suffix} storedPose{suffix}(SPPoint3D{suffix} p, SPRotation3D{suffix} r) {{
-    return (SPPose3D{suffix}){{.position = p, .rotation = r}};
-}}
-static inline SPScaledPose3D{suffix} storedScaledPose{suffix}(SPPoint3D{suffix} p, SPRotation3D{suffix} r, {precision} s) {{
-    return (SPScaledPose3D{suffix}){{.position = p, .rotation = r, .scale = s}};
-}}
-static inline SPRay3D{suffix} storedRay{suffix}(SPPoint3D{suffix} p, SPVector3D{suffix} v) {{
-    return (SPRay3D{suffix}){{.origin = p, .direction = v}};
-}}
-"""
+    from spatial_storage import reference_header
+    header = reference_header(suffix, number)
     swift = f"""
 do {{
     let point = Point3D{suffix}(x: 5, y: -7, z: -1)
