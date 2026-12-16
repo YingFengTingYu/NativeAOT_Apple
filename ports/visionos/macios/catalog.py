@@ -56,6 +56,9 @@ def swift_inventory(inventories):
                         any(not link.get('entryPoint') or not link.get('method') for link in imports.values()))):
                     raise ValueError('Incomplete Swift import evidence for ' + key)
                 target.update(status=value['status'], detail=value['managed'], requires=value.get('requires'))
+                if imports:
+                    target['accessors'] = {role: link.get('requires', value.get('requires'))
+                                           for role, link in imports.items()}
                 if 'pixelBufferCall' in row:
                     proof = row['pixelBufferCall']
                     entry = imports.get('get', {}).get('entryPoint')
@@ -182,6 +185,15 @@ def with_version(doc, folder):
     return doc
 
 
+def same_surface(previous, current):
+    before, after = previous['members'], current['members']
+    if (current.get('scope') != previous.get('scope')
+            or current['sdk'] != previous['sdk'] or current['minimum'] != previous['minimum']
+            or before.keys() != after.keys()
+            or any(before[k]['targets'].keys() != after[k]['targets'].keys() for k in after)):
+        raise ValueError('Compare inventories for the same SDK, deployment floor, IDs and targets')
+
+
 def render(current, previous=None):
     validate(current)
     added = []
@@ -189,11 +201,7 @@ def render(current, previous=None):
         validate(previous)
         before = previous['members']
         after = current['members']
-        if (current.get('scope') != previous.get('scope')
-                or current['sdk'] != previous['sdk'] or current['minimum'] != previous['minimum']
-                or before.keys() != after.keys()
-                or any(before[k]['targets'].keys() != after[k]['targets'].keys() for k in after)):
-            raise ValueError('Compare inventories for the same SDK, deployment floor, IDs and targets')
+        same_surface(previous, current)
         added = [key for key in after if pending(before[key]) and not pending(after[key])]
     data = dict(scope=current.get('scope', 'host'), version=current.get('workload'),
                 baseline=previous.get('workload') if previous else None,
