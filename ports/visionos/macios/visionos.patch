@@ -7577,10 +7577,10 @@ index 0000000000000000000000000000000000000000..d66e00155a97a067ba1dd215207c14ae
 +}
 diff --git a/visionos/WindowProbe/ARKitValues.cs b/visionos/WindowProbe/ARKitValues.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3e0c22fbc19c002ad6597717bd98f2a3167cea51
+index 0000000000000000000000000000000000000000..7127d543317b98ca34fe9e9b4d8ffda81305e794
 --- /dev/null
 +++ b/visionos/WindowProbe/ARKitValues.cs
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,218 @@
 +using SwiftBindings;
 +using SwiftBindings.ARKit;
 +
@@ -7730,6 +7730,7 @@ index 0000000000000000000000000000000000000000..3e0c22fbc19c002ad6597717bd98f2a3
 +    }
 +
 +    public static void Check () {
++        PixelProbe.Check ();
 +        CheckHands ();
 +        using var horizontal = PlaneAnchorAlignment.Horizontal;
 +        using var vertical = PlaneAnchorAlignment.Vertical;
@@ -10646,6 +10647,63 @@ index 0000000000000000000000000000000000000000..688a5eb620e8fd129a5a2b24416d3aa9
 +        }
 +    }
 +}
+diff --git a/visionos/WindowProbe/PixelProbe.cs b/visionos/WindowProbe/PixelProbe.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874624aa268
+--- /dev/null
++++ b/visionos/WindowProbe/PixelProbe.cs
+@@ -0,0 +1,51 @@
++using SwiftBindings.CoreVideo;
++
++static class PixelProbe {
++    public static void Check () {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26))
++            return;
++        var input = Enumerable.Range (0, 60).Select (i => (byte)(2 * i + 7)).ToArray ();
++        var expected = input.ToArray ();
++        using var frame = CVReadOnlyPixelBuffer.CreateBgra (5, 3, input);
++        input.AsSpan ().Clear ();
++        var info = frame.GetPlane (0);
++        if (frame.Width != 5 || frame.Height != 3 || info.Width != 5 || info.Height != 3 ||
++            frame.PixelFormat != 0x42475241 || frame.PlaneCount != 1 || info.BytesPerRow < 20)
++            throw new Exception ("Incorrect Core Video layout");
++        var bytes = new byte[62];
++        frame.CopyRows (0, 20, bytes.AsSpan (1, 60));
++        if (bytes[0] != 0 || bytes[^1] != 0 || !bytes.AsSpan (1, 60).SequenceEqual (expected))
++            throw new Exception ("Pixel buffer row stride or ownership mismatch");
++        var first = new byte[3];
++        frame.CopyRows (0, 1, first);
++        if (!first.SequenceEqual (new byte[] { expected[0], expected[20], expected[40] }))
++            throw new Exception ("Pixel row prefix mismatch");
++        try { frame.CopyRows (0, 20, bytes.AsSpan (0, 59)); throw new Exception ("Accepted truncated output"); }
++        catch (ArgumentException) { }
++        try { frame.GetPlane (1); throw new Exception ("Accepted a nonexistent plane"); }
++        catch (ArgumentOutOfRangeException) { }
++        try { frame.CopyRows (0, info.BytesPerRow + 1, bytes); throw new Exception ("Accepted an oversized row"); }
++        catch (ArgumentOutOfRangeException) { }
++        var source = Enumerable.Range (0, 36).Select (i => (byte)(i * 3)).ToArray ();
++        foreach (bool fullRange in new[] { false, true }) {
++            using var yuv = CVReadOnlyPixelBuffer.CreateNv12 (6, 4, source, fullRange);
++            var chroma = yuv.GetPlane (1);
++            if (yuv.PlaneCount != 2 || chroma.Width != 3 || chroma.Height != 2 ||
++                yuv.PixelFormat != (fullRange ? 0x34323066u : 0x34323076u))
++                throw new Exception ("Unexpected NV12 layout");
++            var copy = new byte[36];
++            yuv.CopyRows (0, 6, copy.AsSpan (0, 24));
++            yuv.CopyRows (1, 6, copy.AsSpan (24));
++            if (!copy.SequenceEqual (source))
++                throw new Exception ("NV12 planes did not round-trip");
++        }
++        try { using var odd = CVReadOnlyPixelBuffer.CreateNv12 (5, 4, source); throw new Exception ("Accepted odd NV12 width"); }
++        catch (ArgumentOutOfRangeException) { }
++        try { using var shortInput = CVReadOnlyPixelBuffer.CreateBgra (6, 3, source); throw new Exception ("Accepted truncated input"); }
++        catch (ArgumentException) { }
++        frame.Dispose ();
++        try { _ = frame.Width; throw new Exception ("Read disposed pixel buffer"); }
++        catch (ObjectDisposedException) { }
++        Console.WriteLine ($"macios Core Video read-only pixels and release PASS stride={info.BytesPerRow}");
++    }
++}
 diff --git a/visionos/WindowProbe/Presentations.cs b/visionos/WindowProbe/Presentations.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..991c5674f62f13537e68ad04973d224ade64b6b8
@@ -13066,7 +13124,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e4f5c34e38fb0a809865bf0015fa1bab30192ebc
+index 0000000000000000000000000000000000000000..cd74ae3bac2ba8a39ecdc68ccdafbb5700a4d9af
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -13391,7 +13449,7 @@ index 0000000000000000000000000000000000000000..e4f5c34e38fb0a809865bf0015fa1bab
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -13640,7 +13698,7 @@ index 0000000000000000000000000000000000000000..e4f5c34e38fb0a809865bf0015fa1bab
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e60915ba3e61ba9d78820a5082f02d65f8c48e17
+index 0000000000000000000000000000000000000000..6ae1e3fc5c7794c44e53f65c233d64ca0e86e57a
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,362 @@
@@ -13774,7 +13832,7 @@ index 0000000000000000000000000000000000000000..e60915ba3e61ba9d78820a5082f02d65
 +            code = path / 'Program.cs'
 +            original = code.read_text()
 +            if simulator and name == 'HelloVision':
-+                probes = [HERE / 'WindowProbe/ControlLifetime.cs', HERE / 'WindowProbe/ARKitValues.cs',
++                probes = [HERE / 'WindowProbe/ControlLifetime.cs', HERE / 'WindowProbe/ARKitValues.cs', HERE / 'WindowProbe/PixelProbe.cs',
 +                          HERE / 'WindowProbe/Coding.cs', HERE / 'WindowProbe/DiscoveredTypes.cs',
 +                          HERE / 'RegistrarProbe/LayerCopy.cs']
 +                instrumented = original.replace('    int count = 0;', '    ControlLifetime.Check (button);\n    int count = 0;')
@@ -13970,7 +14028,7 @@ index 0000000000000000000000000000000000000000..e60915ba3e61ba9d78820a5082f02d65
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
 +                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
-+                           'presentation layer copy and release', 'ARKit native cases and provider arrays',
++                           'presentation layer copy and release', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays',
 +                           'ARKit provider streams and release', 'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
 +            if simulator:
@@ -22687,10 +22745,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..ea24b9c34751ada9fd7170f8471bf08c659477f6
+index 0000000000000000000000000000000000000000..4745c021b9c5e205ef825b45ad527489edade849
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4696 @@
+@@ -0,0 +1,4692 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -22905,11 +22963,9 @@ index 0000000000000000000000000000000000000000..ea24b9c34751ada9fd7170f8471bf08c
 +        "ARKit:s:5ARKit11CameraFrameV6SampleV10parametersAE10ParametersVvp",
 +        "ARKit:s:5ARKit11CameraFrameV6SampleV11descriptionSSvp",
 +        "ARKit:s:5ARKit11CameraFrameV6SampleV2eeoiySbAE_AEtFZ",
++        "ARKit:s:5ARKit11CameraFrameV6SampleV6buffer9CoreVideo21CVReadOnlyPixelBufferCvp",
 +        "ARKit:s:5ARKit11CameraFrameV6sample3forAC6SampleVSgAA0bC8ProviderC0B8PositionO_tF",
 +        "ARKit:s:5ARKit11CameraFrameV7samplesSayAC6SampleVGvp"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit11CameraFrameV6SampleV6buffer9CoreVideo21CVReadOnlyPixelBufferCvp"
 +      ]
 +    }
 +  },
@@ -22956,15 +23012,13 @@ index 0000000000000000000000000000000000000000..ea24b9c34751ada9fd7170f8471bf08c
 +        "ARKit:s:5ARKit18CameraRegionAnchorV0B11EnhancementO4hash4intoys6HasherVz_tF",
 +        "ARKit:s:5ARKit18CameraRegionAnchorV0B11EnhancementO9hashValueSivp",
 +        "ARKit:s:5ARKit18CameraRegionAnchorV11descriptionSSvp",
++        "ARKit:s:5ARKit18CameraRegionAnchorV11pixelBuffer9CoreVideo015CVReadOnlyPixelF0CSgvp",
 +        "ARKit:s:5ARKit18CameraRegionAnchorV15coordinateSpace10correctionAA0a10CoordinateF0VAG10CorrectionO_tF",
 +        "ARKit:s:5ARKit18CameraRegionAnchorV17cameraEnhancementAC0bF0Ovp",
 +        "ARKit:s:5ARKit18CameraRegionAnchorV2eeoiySbAC_ACtFZ",
 +        "ARKit:s:5ARKit18CameraRegionAnchorV2id10Foundation4UUIDVvp",
 +        "ARKit:s:5ARKit18CameraRegionAnchorV5widthSfvp",
 +        "ARKit:s:5ARKit18CameraRegionAnchorV6heightSfvp"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit18CameraRegionAnchorV11pixelBuffer9CoreVideo015CVReadOnlyPixelF0CSgvp"
 +      ]
 +    }
 +  },
@@ -27389,7 +27443,7 @@ index 0000000000000000000000000000000000000000..ea24b9c34751ada9fd7170f8471bf08c
 +}
 diff --git a/visionos/host.py b/visionos/host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..bbdfcd4053674ca85c07860c4131d6a4fa2ccdd4
+index 0000000000000000000000000000000000000000..ee7406a418b9cd0f6734114b7f0e627465646896
 --- /dev/null
 +++ b/visionos/host.py
 @@ -0,0 +1,284 @@
@@ -27561,7 +27615,7 @@ index 0000000000000000000000000000000000000000..bbdfcd4053674ca85c07860c4131d6a4
 +                        introduced=source.get('introduced'), declaration=source['declaration'].strip(),
 +                        generic=source['generic'])
 +            for proof in ('constructorCall', 'dialogCall', 'searchCall', 'eventCall', 'codingCall',
-+                          'modifierCall', 'providerStreamCall', 'componentCalls', 'meshCalls', 'metalCalls'):
++                          'modifierCall', 'providerStreamCall', 'pixelBufferCall', 'componentCalls', 'meshCalls', 'metalCalls'):
 +                if proof in source:
 +                    info[proof] = source[proof]
 +            add(module, ident, row['name'], rid, info)
@@ -27679,13 +27733,13 @@ index 0000000000000000000000000000000000000000..bbdfcd4053674ca85c07860c4131d6a4
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..0afc0ed9ec5743675c5557f93e07a493c3a0c333
+index 0000000000000000000000000000000000000000..1695be0cf1e220b8b607fdd47107661ea5bab5e6
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 46
++  "packRevision": 47
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -30521,10 +30575,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..c09789ecabffc7b98dfd6bd73025b7771e3a7ec6
+index 0000000000000000000000000000000000000000..8d064cbd57c4da56307450ed7d59c8dec0966fdd
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,293 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -30708,21 +30762,23 @@ index 0000000000000000000000000000000000000000..c09789ecabffc7b98dfd6bd73025b777
 +            continue
 +        declaration = declarations.get(key, {})
 +        target = '$s' + key.removeprefix('ARKit:s:')
++        source = declaration.get('declaration', '')
++        pixel = source.endswith((': CVReadOnlyPixelBuffer { get }', ': CVReadOnlyPixelBuffer? { get }'))
 +        if record['name'] in (camera + 'makeAsyncIterator()', camera + 'Iterator.next()'):
 +            entry = imports.get('SwiftBindings.ARKit.CameraFrameProviderCameraFrameUpdates.NewFrameIterator')
 +            if not entry or 'vsbcameraiterator' not in entry:
 +                raise ValueError('Missing Swift camera frame iterator')
-+        elif 'some AsyncSequence<' in declaration.get('declaration', ''):
++        elif pixel or 'some AsyncSequence<' in source:
 +            entry = record.get('imports', {}).get('get', {}).get('entryPoint')
 +            if not target.endswith('vp'):
-+                raise ValueError('Unexpected ARKit stream property ' + key)
++                raise ValueError('Unexpected ARKit provider property ' + key)
 +            target = target[:-1] + 'g'
 +        else:
 +            continue
-+        proof = declaration.get('providerStreamCall', {})
++        proof = declaration.get('pixelBufferCall' if pixel else 'providerStreamCall', {})
 +        if (not entry or proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry)
-+                or proof.get('providerCall') != target):
-+            raise ValueError('Missing or mismatched ARKit stream call for ' + key)
++                or proof.get('pixelGetter' if pixel else 'providerCall') != target):
++            raise ValueError('Missing or mismatched ARKit provider call for ' + key)
 +
 +
 +def verify_constructors(records, declarations, metadata, native):
@@ -31451,10 +31507,10 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7354f093ededbd15ff7e84a7d692d1ca7736fa9b
+index 0000000000000000000000000000000000000000..0c1e4ddf89788152a1b3ab0f2241cabe66361d73
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,493 @@
 +import json
 +import unittest
 +from pathlib import Path
@@ -31800,6 +31856,19 @@ index 0000000000000000000000000000000000000000..7354f093ededbd15ff7e84a7d692d1ca
 +            bad = {**proof, field: '$sUnrelated'}
 +            with self.assertRaisesRegex(ValueError, 'mismatched ARKit'):
 +                verify_provider_calls({key: record}, {key: dict(declaration, providerStreamCall=bad)}, imports)
++
++    def test_pixel_buffers_need_their_own_getter_evidence(self):
++        from swift_audit import verify_provider_calls
++        key = 'ARKit:s:anchorpixelvp'
++        record = dict(name='CameraRegionAnchor.pixelBuffer', imports={'get': {'entryPoint': '$sBuffer'}})
++        proof = dict(entryPoint='$sBuffer', body='$sBuffer', pixelGetter='$sanchorpixelvg')
++        for typ in ('CVReadOnlyPixelBuffer', 'CVReadOnlyPixelBuffer?'):
++            decl = dict(declaration='var buffer: ' + typ + ' { get }')
++            verify_provider_calls({key: record}, {key: dict(decl, pixelBufferCall=proof)}, {})
++            for field in proof:
++                bad = {**proof, field: '$sUnrelated'}
++                with self.assertRaisesRegex(ValueError, 'mismatched ARKit'):
++                    verify_provider_calls({key: record}, {key: dict(decl, pixelBufferCall=bad)}, {})
 +
 +    def test_metal_getter_must_match_native_signature_and_managed_entry(self):
 +        from swift_audit import verify_metal
