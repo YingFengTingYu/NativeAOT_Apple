@@ -279,7 +279,7 @@ def reason(row, owner, types):
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if (not row.get('anchor_type') and not row.get('spatial_result') and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
+    if (not row.get('component_type') and not row.get('anchor_type') and not row.get('spatial_result') and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
             and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
     return None
@@ -393,6 +393,17 @@ class Emitter:
             if (row['name'] in projection and owner in types and row['kind'] in ('type.method', 'type.property')
                     and row.get('concrete_self') == owners[owner]['id']):
                 row = dict(row, generic=False)
+            if name == 'RealityKit' and selection is not None:
+                if (row['name'] == 'Scene.findEntity(id:)' and row['parameters'] == ['Entity.ID']
+                        and any(alias['name'] == 'Entity.ID' and alias['status'] == 'available'
+                                and alias['declaration'] == 'typealias ID = UInt64' for alias in rows)):
+                    row = dict(row, parameters=['UInt64'])
+                if (row['name'] == 'SceneEvents.AnchoredStateChanged.anchor' and row['kind'] == 'property'
+                        and row['declaration'] == 'let anchor: any HasAnchoring'):
+                    row = dict(row, result='Entity')
+                if (owner.startswith('ComponentEvents.') and row['kind'] == 'property'
+                        and row['declaration'] == 'let componentType: any Component.Type'):
+                    row = dict(row, component_type=True)
             if name == 'SwiftUI' and owner == 'SceneConfiguration' and row['name'] in projection:
                 if (row['kind'] != 'method' or row['path'][0] != 'Scene' or row['result'] != 'some Scene'
                         or 'async' in row['declaration'].split() or 'throws' in row['declaration'].split()):
@@ -588,6 +599,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if kind == 'init':
             result = owner + ('?' if 'init?' in row['declaration'] else '')
         managed_type = 'ARKitSession.AuthorizationType[]' if row.get('permissions') else cs_type(result)
+        if row.get('component_type'):
+            managed_type = 'ComponentType'
         if row.get('spatial_result'):
             managed_type = 'global::SwiftBindings.Spatial.' + result
         prefix = 'public ' + ('' if instance else 'static ') + managed_type + ' ' + member
@@ -885,6 +898,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = 'try ' + code
                 if row.get('permissions'):
                     code = f'vsbRequiredPermissions({code})'
+                elif row.get('component_type'):
+                    code = f'vsbRetain({code} as any RealityKit.Component.Type)'
                 elif row.get('anchor_type'):
                     code = f'vsbRetain(VSBAnchorStream({code}))'
                 elif row.get('tracking_set') and not setter:
@@ -964,7 +979,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif ret == 'Bool':
                     value = 'data != 0'
                 elif ret not in SCALARS:
-                    wrapper = managed_type if row.get('spatial_result') else managed_name(ret.rstrip("?"))
+                    wrapper = managed_type if row.get('spatial_result') or row.get('component_type') else managed_name(ret.rstrip("?"))
                     value = f'new {wrapper}(data)'
                     if ret.endswith('?'):
                         value = 'data == 0 ? null : ' + value

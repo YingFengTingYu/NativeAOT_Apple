@@ -1,0 +1,118 @@
+namespace SwiftBindings.RealityKit
+{
+    public interface IEventSource
+    {
+        internal SwiftHandle Source { get; }
+    }
+
+    public sealed partial class Entity : IEventSource { SwiftHandle IEventSource.Source => Handle; }
+    public sealed partial class AnchorEntity : IEventSource { SwiftHandle IEventSource.Source => Handle; }
+    public sealed partial class ModelEntity : IEventSource { SwiftHandle IEventSource.Source => Handle; }
+    public sealed partial class Scene : IEventSource { SwiftHandle IEventSource.Source => Handle; }
+
+    public sealed class ComponentType : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        internal ComponentType(nint value) => Handle = new SwiftHandle(value);
+
+        [DllImport("__Internal", EntryPoint = "@vsbcomponenttype@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New(nint kind);
+
+        [DllImport("__Internal", EntryPoint = "@vsbcomponentname@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint GetName(SwiftHandle value);
+
+        [DllImport("__Internal", EntryPoint = "@vsbcomponentmatches@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Same(SwiftHandle a, SwiftHandle b);
+
+        public string Name => SwiftHandle.Read(GetName(Handle));
+        public bool Matches(ComponentType other) => Same(Handle, other.Handle) != 0;
+        public void Dispose() => Handle.Dispose();
+
+@components@
+    }
+
+    public sealed class RealityEvent<T> where T : class, IDisposable
+    {
+        internal readonly nint Kind;
+        internal readonly Func<nint, T> Wrap;
+
+        internal RealityEvent(nint kind, Func<nint, T> wrap) => (Kind, Wrap) = (kind, wrap);
+    }
+
+@events@
+
+    public interface IRealityViewContent
+    {
+        internal SwiftHandle Content { get; }
+    }
+
+    public sealed partial class RealityViewContent : IRealityViewContent
+    {
+        SwiftHandle IRealityViewContent.Content => handle;
+    }
+
+    public sealed class ScenePublisher<T> : IDisposable where T : class, IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        internal RealityEvent<T> Type { get; }
+        internal ScenePublisher(nint value, RealityEvent<T> type) => (Handle, Type) = (new SwiftHandle(value), type);
+        public void Dispose() => Handle.Dispose();
+    }
+
+    /// <summary>Retain the subscription while observing. Event arguments are borrowed during delivery.</summary>
+    public sealed class EventSubscription : IDisposable
+    {
+        private readonly SwiftHandle handle;
+        private Action<nint>? listener;
+        internal EventSubscription(nint retained, Action<nint> receive)
+        {
+            handle = new SwiftHandle(retained);
+            listener = receive;
+        }
+
+        public void Cancel() => Dispose();
+
+        public void Dispose()
+        {
+            System.Threading.Interlocked.Exchange(ref listener, null);
+            handle.Dispose();
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsbeventsink@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint New(nint context, delegate* unmanaged<nint, nint, void> deliver);
+
+        [UnmanagedCallersOnly]
+        private static void Invoke(nint context, nint value)
+        {
+            var token = GCHandle.FromIntPtr(context);
+            if (value == 0) { token.Free(); return; }
+            try
+            {
+                if (token.Target is Action<nint> receive) receive(value);
+                else new SwiftHandle(value).Dispose();
+            }
+            catch (Exception error) { Console.Error.WriteLine(error); }
+        }
+
+        internal static unsafe SwiftHandle Retain<T>(RealityEvent<T> type, Action<T> handler, out Action<nint> receive)
+            where T : class, IDisposable
+        {
+            ArgumentNullException.ThrowIfNull(type);
+            ArgumentNullException.ThrowIfNull(handler);
+            receive = raw => {
+                using var data = type.Wrap(raw);
+                global::UIKit.MainThread.VerifyAccess();
+                handler(data);
+            };
+            // Only the managed token owns the delegate. A subscriber may capture
+            // its own subscription without creating a GCHandle root cycle.
+            var token = GCHandle.Alloc(receive, GCHandleType.Weak);
+            try { return new SwiftHandle(New(GCHandle.ToIntPtr(token), &Invoke)); }
+            catch { token.Free(); throw; }
+        }
+    }
+}

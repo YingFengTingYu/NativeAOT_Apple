@@ -60,6 +60,9 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('adapters'):
                 from adapters import append
                 append(emitter, name, rows, spec['adapters'], spec['types'], spec.get('scenes'))
+            if spec.get('events'):
+                from reality_events import append_events
+                append_events(emitter, name, rows, spec['events'], spec['types'])
         glue = work / 'Bindings.swift'
         glue.write_text('\n'.join(emitter.swift) + '\n')
         guards = {}
