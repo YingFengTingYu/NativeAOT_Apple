@@ -1,6 +1,8 @@
-"""Build a standalone, offline index from macios's verified host symbol inventory."""
+"""Build a standalone, offline index from verified macios host or Swift inventories."""
 import argparse
 import json
+import sys
+from itertools import chain
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -13,14 +15,91 @@ def pending(member):
 def validate(doc):
     members = doc['members']
     if not members or any(not r['targets'] for r in members.values()):
-        raise ValueError('No target evidence for one or more host symbols')
+        raise ValueError('No target evidence for one or more symbols')
     for member in members.values():
         for target in member['targets'].values():
             if target['status'] not in {'bgen', 'bgen-override', 'swift-wrapper', 'swift-async',
                                        'direct', 'adapter', 'pending'} or not target.get('detail'):
-                raise ValueError('Unknown host status or missing member evidence')
+                raise ValueError('Unknown binding status or missing member evidence')
     if doc['total'] != len(members) or doc['pending'] != sum(map(pending, members.values())):
-        raise ValueError('Host summary disagrees with its individual symbols')
+        raise ValueError('Inventory summary disagrees with its individual symbols')
+
+
+def swift_inventory(inventories):
+    """Merge verified per-target reports without counting missing declarations on unrelated targets."""
+    members = {}
+    settings = {(d['sdk'], d['minimum']) for d in inventories.values()}
+    if len(settings) != 1:
+        raise ValueError('Expected a consistent SDK and deployment target')
+    sdk, minimum = settings.pop()
+    for rid, doc in inventories.items():
+        bound, declarations, gaps = doc['bound'], doc['boundDeclarations'], doc['notGenerated']
+        if (bound.keys() != declarations.keys() or bound.keys() & gaps.keys()
+                or not doc['requires'].keys() <= bound.keys()):
+            raise ValueError('Conflicting Swift inventory or missing declaration on ' + rid)
+        totals = {module: dict(public=0, bound=0, missing=0) for module in doc['frameworks']}
+        for key, row in chain(declarations.items(), gaps.items()):
+            module, _, symbol = key.partition(':')
+            if module not in totals or not symbol or not row['declaration']:
+                raise ValueError('Invalid Swift declaration ' + key)
+            name = row['name']
+            target = dict(declaration=row['declaration'], introduced=row['introduced'])
+            if key in bound:
+                value = bound[key]
+                if (value['name'] != name or value['status'] not in {'swift-wrapper', 'swift-async', 'adapter', 'direct'}
+                        or value.get('requires') != doc['requires'].get(key)):
+                    raise ValueError('Inconsistent Swift binding for ' + key)
+                imports = value.get('imports', {})
+                if (value['status'] == 'adapter' and imports) or (value['status'] != 'adapter' and (
+                        set(imports) not in ({'call'}, {'get'}, {'get', 'set'}) or
+                        any(not link.get('entryPoint') or not link.get('method') for link in imports.values()))):
+                    raise ValueError('Incomplete Swift import evidence for ' + key)
+                target.update(status=value['status'], detail=value['managed'], requires=value.get('requires'))
+            else:
+                if row['framework'] != module or row['status'] not in ('available', 'introduced-later'):
+                    raise ValueError('Invalid Swift gap for ' + key)
+                target.update(status='pending', detail=row['reason'])
+                if row.get('diagnostic'):
+                    target['detail'] += ' · ' + row['diagnostic']
+            totals[module]['public'] += 1
+            totals[module]['bound' if key in bound else 'missing'] += 1
+            member = members.setdefault(key, dict(module=module, name=name, targets={}))
+            if member['name'] != name:
+                raise ValueError('Inconsistent Swift names across targets for ' + key)
+            member['targets'][rid] = target
+        for module, counts in totals.items():
+            if any(n != doc['frameworks'][module][k] for k, n in counts.items()):
+                raise ValueError('Swift counts disagree with individual symbols on ' + rid + ' for ' + module)
+    return dict(scope='swift', members=members, total=len(members), pending=sum(map(pending, members.values())),
+                sdk=sdk, minimum=minimum)
+
+
+def load_swift(folder):
+    # Reuse the build matrix, while allowing an older report to retain its
+    # own recorded OS floor when viewed with a later SDK checkout.
+    sys.path.insert(0, str(HERE.parents[1]))
+    try:
+        from apple.config import MINIMUM, TARGETS
+    finally:
+        sys.path.pop(0)
+    inventories = {}
+    for rid, (_, template) in TARGETS.items():
+        inputs = [p for p in (folder / rid / 'swift-inventory.json', folder / (rid + '.swift.json')) if p.is_file()]
+        if len(inputs) != 1:
+            raise ValueError('Expected one audited Swift inventory for ' + rid)
+        data = json.loads(inputs[0].read_bytes())
+        triple = template.replace('xros' + MINIMUM, 'xros' + data['minimum'])
+        if data['target'] != triple:
+            raise ValueError('Wrong Swift target for ' + rid)
+        inventories[rid] = data
+    doc = swift_inventory(inventories)
+    release = folder / 'release.json'
+    if release.is_file():
+        receipt = json.loads(release.read_bytes())
+        if receipt['xcodeSDK'] != doc['sdk']:
+            raise ValueError('Release receipt does not match the Swift SDK')
+        doc['workload'] = receipt['workload']
+    return doc
 
 
 def render(current, previous=None):
@@ -30,12 +109,14 @@ def render(current, previous=None):
         validate(previous)
         before = previous['members']
         after = current['members']
-        if (current['sdk'] != previous['sdk'] or current['minimum'] != previous['minimum']
+        if (current.get('scope') != previous.get('scope')
+                or current['sdk'] != previous['sdk'] or current['minimum'] != previous['minimum']
                 or before.keys() != after.keys()
                 or any(before[k]['targets'].keys() != after[k]['targets'].keys() for k in after)):
             raise ValueError('Compare inventories for the same SDK, deployment floor, IDs and targets')
         added = [key for key in after if pending(before[key]) and not pending(after[key])]
-    data = dict(version=current.get('workload'), baseline=previous.get('workload') if previous else None,
+    data = dict(scope=current.get('scope', 'host'), version=current.get('workload'),
+                baseline=previous.get('workload') if previous else None,
                 sdk=current['sdk'], minimum=current['minimum'], members=current['members'],
                 added=added if previous is not None else None)
     # Never let a native declaration terminate the containing script element.
@@ -56,11 +137,13 @@ def load(path):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('inventory', type=Path, help='macios visionos/obj/host/coverage.json')
+    parser.add_argument('inventory', type=Path, help='Host coverage.json or a Swift report directory with --swift')
     parser.add_argument('output', type=Path, help='Output HTML file')
-    parser.add_argument('--previous', type=Path, help='Earlier coverage.json for the same public symbols')
+    parser.add_argument('--swift', action='store_true', help='Read both Swift inventories from a macios obj or verified directory')
+    parser.add_argument('--previous', type=Path, help='Earlier inventory of the same public symbols')
     args = parser.parse_args()
     if args.output.suffix.lower() != '.html' or args.output.resolve() == (HERE / 'catalog.html').resolve():
         parser.error('Choose a separate .html file for the output')
-    old = load(args.previous) if args.previous else None
-    args.output.write_text(render(load(args.inventory), old), encoding='utf-8')
+    read = load_swift if args.swift else load
+    old = read(args.previous) if args.previous else None
+    args.output.write_text(render(read(args.inventory), old), encoding='utf-8')

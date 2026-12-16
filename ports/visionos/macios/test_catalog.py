@@ -35,6 +35,41 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             catalog.render(current)
 
+    def test_swift_index_uses_target_union_and_checked_declarations(self):
+        from copy import deepcopy
+        row = dict(declaration='func go()', name='Thing.go()', introduced=None)
+        key = 'Kit:s:id'
+        live = dict(sdk='one', minimum='1.0', frameworks={'Kit': dict(public=1, bound=1, missing=0)},
+                    bound={key: dict(name=row['name'], status='swift-wrapper', managed='Managed.Go',
+                                    imports={'call': dict(method='go', entryPoint='$sGo')})},
+                    boundDeclarations={key: row}, notGenerated={}, requires={})
+        gap = dict(live, bound={}, boundDeclarations={}, frameworks={'Kit': dict(public=1, bound=0, missing=1)},
+                   notGenerated={key: dict(row, framework='Kit', reason='generic', status='available')})
+        before = catalog.swift_inventory({'device': live, 'simulator': gap})
+        self.assertEqual((before['pending'], before['total']), (1, 1))
+        after = catalog.swift_inventory({'device': live, 'simulator': live})
+        data = decode(catalog.render(after, before))
+        self.assertEqual((data['scope'], data['added']), ('swift', [key]))
+        other = deepcopy(gap)
+        other['notGenerated'] = {'Kit:s:other': dict(other['notGenerated'][key], name='Another.go()')}
+        union = catalog.swift_inventory({'device': live, 'simulator': other})
+        self.assertEqual((union['pending'], union['total']), (1, 2))
+        self.assertEqual(list(union['members'][key]['targets']), ['device'])
+
+    def test_inconsistent_swift_reports_are_rejected(self):
+        key = 'Kit:s:precise'
+        row = dict(declaration='func go()', name='Thing.go()', introduced=None)
+        doc = dict(sdk='one', minimum='1.0', frameworks={'Kit': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=row['name'], status='swift-wrapper', managed='Managed.Go',
+                                    imports={'call': dict(method='go', entryPoint='$sGo')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        for invalid in [dict(doc, sdk='two'), dict(doc, bound={key: dict(doc['bound'][key], imports={})}),
+                        dict(doc, boundDeclarations={}), dict(doc, notGenerated={key: row}),
+                        dict(doc, frameworks={'Kit': dict(public=2, bound=1, missing=1)}),
+                        dict(doc, requires={key: '2.0.0'}), dict(doc, boundDeclarations={key: dict(row, name='Other')})]:
+            with self.assertRaises(ValueError):
+                catalog.swift_inventory({'device': doc, 'simulator': invalid})
+
     def test_unrelated_baselines_and_unknown_states_are_rejected(self):
         for before in (inventory(rid='sim'), dict(inventory(), sdk='other'),
                        dict(inventory(), minimum='other'), inventory('not-generated')):

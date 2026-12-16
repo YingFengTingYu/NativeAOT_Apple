@@ -54,3 +54,13 @@ python3 ports/visionos/macios/catalog.py ../macios-visionos/visionos/obj/host/co
 用原生名称、精确标识符或 C# 方法名搜索。展开一项可查看适用目标的原始声明、绑定要求和缺口原因。页首的比例始终针对清单中所有宿主成员。任何适用目标尚未映射时，该成员仍计入缺口。平台中未选入宿主范围的 API 不计入分母。
 
 加上 `--previous 旧版清单路径` 可以筛选新增映射。两份清单需要来自同一版 Apple SDK，并使用相同的部署下限、成员标识符和适用目标。对比工具会拒绝范围不同的清单。泛型特化按清单记录的声明显示，具体支持范围请查阅 [Swift 绑定说明](../swift/README.md)。
+
+## 离线检索 Swift 框架成员
+
+使用 `--swift` 时，输入目录为 macios 的 `visionos/obj`。它必须包含两个目标的 `swift-inventory.json` 审计结果。也可使用保存了两份 `<rid>.swift.json` 的验证归档目录。同一命令的 `--previous` 参数也接受这两种目录。
+
+```sh
+python3 ports/visionos/macios/catalog.py --swift ../macios-visionos/visionos/obj ./visionos-swift.html
+```
+
+这份索引列出 SwiftUI、RealityKit、ARKit、Spatial 和 UniformTypeIdentifiers 的符号图中可用且未弃用的公开成员，包括未进入宿主清单的类型及成员。精确符号按两个目标的并集去重。只在真机或模拟器出现的成员可以用目标筛选。选择待绑定后，还可以搜索 `generic`、`unselected` 等具体原因。两种索引有重叠，不能把统计结果相加。
