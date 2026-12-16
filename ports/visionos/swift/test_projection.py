@@ -538,6 +538,54 @@ class HasherTests(unittest.TestCase):
         self.assertNotIn('SwiftHasher', '\n'.join(emitter.managed))
 
 
+class DiscoveryTests(unittest.TestCase):
+    def test_lists_discover_overloads_but_leave_dependencies_and_adapters_out(self):
+        owner = item(['Widget'], 'struct', 'struct Widget')
+        prop = item(['Widget', 'width'], 'property', 'var width: Int { get }', 'Int')
+        hidden = item(['Widget', 'box'], 'property', 'var box: Unsupported { get }', 'Unsupported')
+        later = item(['Widget', 'fit(_:)'], 'method', 'func fit(_ x: Float)', args=['Float'], minimum='5.0.0')
+        overload = dict(later, id='test:generic', generic=True)
+        adapter = item(['Widget', 'manual'], 'property', 'var manual: String { get }', 'String')
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [owner, prop, hidden, later, overload, adapter], ['Widget'],
+                       adapters={'Widget.manual': 'Example.Manual'})
+        result = {row['id']: row['status'] for row in emitter.report}
+        self.assertEqual(result, {prop['id']: 'swift-wrapper', hidden['id']: 'unsupported-result',
+                                  later['id']: 'swift-wrapper', overload['id']: 'generic'})
+        self.assertIn('5.0.0', [m for _, _, m in emitter.wrappers.values()])
+
+    def test_discover_opaque_modifiers_without_listing_selectors(self):
+        owner = item(['AnyView'], 'struct', 'struct AnyView')
+        modifier = item(['View', 'shiny(_:)'], 'method', 'func shiny(_ enabled: Bool) -> some View',
+                        'some View', ['Bool'])
+        effect = item(['View', 'later()'], 'method', 'func later() async -> some View', 'some View')
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', [owner, effect, modifier], ['AnyView'], modifiers={'View': 'AnyView'})
+        self.assertEqual([r['managed'] for r in emitter.report], ['SwiftBindings.SwiftUI.AnyView.Shiny'])
+
+    @patch('availability.subprocess.run')
+    def test_compiler_deprecation_of_one_accessor_hides_only_that_symbol(self, run):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['Widget'], 'struct', 'struct Widget'),
+            item(['Widget', 'width'], 'property', 'var width: Int { get set }', 'Int'),
+            item(['Widget', 'name'], 'property', 'var name: String { get }', 'String'),
+        ], ['Widget'])
+        setter = next(i for i, (symbol, entry, _) in emitter.wrappers.items()
+                      if entry['imports'].get('set', {}).get('method') == symbol)
+        line = 1 + sum(chunk.count('\n') + 1 for chunk in emitter.swift[:setter])
+        run.return_value = SimpleNamespace(stderr=f"Bindings.swift:{line}:1: warning: 'width' is deprecated")
+        with tempfile.TemporaryDirectory() as folder:
+            guards = guard_platform(SimpleNamespace(flags=[]), 'Bridge', Path(folder) / 'Bindings.swift', emitter)
+        managed = decorate_managed(emitter, guards)
+        self.assertNotIn(' Width', managed)
+        self.assertIn(' Name', managed)
+        width, = [r for r in emitter.report if r['name'] == 'Widget.width']
+        self.assertEqual(width['status'], 'compiler-deprecated')
+        self.assertNotIn('imports', width)
+        self.assertEqual(len(emitter.wrappers), 1)
+
+
 class AvailabilityTests(unittest.TestCase):
     @patch('availability.subprocess.run')
     def test_setter_version_keeps_earlier_getter(self, run):

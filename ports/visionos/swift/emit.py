@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 import numerics
-from symbols import KINDS, identifier, version
+from symbols import KINDS, MEMBERS, identifier, version
 
 HERE = Path(__file__).resolve().parent
 SCALARS = {'CGFloat': 'double', 'Int': 'nint', 'UInt': 'nuint', 'Double': 'double', 'Float': 'float',
@@ -346,8 +346,10 @@ class Emitter:
         self.hasher_emitted = False
         self.report = []
         self.wrappers = {}
+        self.discovered = {}
 
-    def module(self, name, rows, selection=None, protocols=None):
+    def module(self, name, rows, selection=None, protocols=None, *, adapters=None, modifiers=None,
+               prefer_methods=()):
         identifier(name)
         self.swift.append('import ' + name)
         self.managed.append('namespace SwiftBindings.' + name + ' {')
@@ -370,24 +372,50 @@ class Emitter:
             if alias in aliases:
                 raise ValueError(f'{name}: ambiguous managed type {alias} for {aliases[alias]} and {typ}')
             aliases[alias] = typ
-        required = {f'{k}.{member}' for k, members in (selection or {}).items() for member in members}
+        # A platform type list opts every concrete type into public member
+        # discovery. A dict still permits explicit requirements in focused builds.
+        discover = isinstance(selection, list)
+        required = set() if discover else {f'{k}.{member}' for k, members in (selection or {}).items()
+                                          for member in members}
         # Swift declares members on protocols such as HasHierarchy. Expose the selected
         # requirements on concrete managed types and let swiftc verify their conformance.
         projection = {f'{proto}.{method}': owner for owner, groups in (protocols or {}).items()
                       for proto, methods in groups.items() for method in methods}
         required.update(projection)
-        if name == 'SwiftUI' and 'SceneConfiguration' in (protocols or {}):
+        if name == 'SwiftUI' and ('SceneConfiguration' in (protocols or {}) or 'Scene' in (modifiers or {})):
             scene, = (r for r in rows if r['name'] == 'Scene' and r['kind'] == 'protocol' and r['status'] == 'available')
             # Keep the protocol ID for the audit. A configuration stores a transform,
             # not a concrete SwiftUI scene, and has no public type symbol of its own.
             owners['SceneConfiguration'] = scene
             types.add('SceneConfiguration')
+        # Snapshot the required protocol members before adding optional candidates.
+        # Select by symbol ID: overloads can differ in availability or constraints.
+        automatic = set()
+        if discover:
+            for row in rows:
+                if row['kind'] not in MEMBERS or row['status'] not in ('available', 'introduced-later'):
+                    continue
+                if row['name'] in (adapters or {}):
+                    continue
+                parent = owner_name(row)
+                if parent in types:
+                    automatic.add(row['id'])
+                elif parent in (modifiers or {}) and row['kind'] == 'method':
+                    if row['result'] not in ('some ' + parent, 'ModifiedContent<Self, AccessibilityAttachmentModifier>'):
+                        continue
+                    if set(row['declaration'].split()) & {'async', 'throws', 'rethrows'}:
+                        continue
+                    projection[row['name']] = modifiers[parent]
+                    automatic.add(row['id'])
+        methods = {(owner_name(r), pascal(r['path'][-1].split('(')[0]))
+                   for r in rows if r['id'] in automatic and r['kind'].endswith('method')
+                   and owner_name(r) in prefer_methods}
         properties = {(projection.get(r['name'], owner_name(r)), pascal(r['path'][-1]))
-                      for r in rows if r['kind'].endswith('property') and (selection is None or r['name'] in required)}
+                      for r in rows if r['kind'].endswith('property') and (selection is None or r['name'] in required or r['id'] in automatic)}
         by_owner = defaultdict(list)
         seen = set()
         for row in rows:
-            if selection is not None and row['name'] not in required:
+            if selection is not None and row['name'] not in required and row['id'] not in automatic:
                 continue
             owner = projection.get(row['name'], owner_name(row))
             if (row['name'] in projection and owner in types and row['kind'] in ('type.method', 'type.property')
@@ -494,7 +522,10 @@ class Emitter:
             if 'async' in row['declaration'].split():
                 member = ('Get' if row['kind'].endswith('property') else '') + member + 'Async'
             key = (owner, member, tuple(cs_type(t).rstrip('?') for t in row['parameters']))
-            if (owner, member) in properties and not row['kind'].endswith('property'):
+            if (owner, member) in methods and row['kind'].endswith('property'):
+                member = 'Default' + member
+                key = (owner, member, key[-1])
+            if (owner, member) in properties and (owner, member) not in methods and not row['kind'].endswith('property'):
                 member += ''.join(pascal(k) for k in labels(row) if k != '_') or 'Value'
                 key = (owner, member, key[-1])
             if key in seen and row['kind'] != 'init':
@@ -533,7 +564,10 @@ class Emitter:
                 if view:
                     self.host_view(name, owner)
             for row, member, entry in by_owner[owner]:
+                start = len(self.managed)
                 self.member(name, owner, owners.get(owner, {}), row, member, entry)
+                if row['id'] in automatic and row['name'] not in required:
+                    self.discovered[name, row['id']] = range(start, len(self.managed))
             self.managed.append('}')
         self.managed.append('}')
 

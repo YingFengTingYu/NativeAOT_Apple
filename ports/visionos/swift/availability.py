@@ -22,7 +22,14 @@ def guard_platform(target, module, source, emitter):
     for index, (_, entry, declared) in emitter.wrappers.items():
         if declared:
             required[index] = version(declared)
+    deprecated = {}
     for diagnostic in check.stderr.splitlines():
+        warning = re.search(r'Bindings\.swift:(\d+):\d+: warning: (.*?\bis deprecated\b.*)', diagnostic)
+        if warning and int(warning[1]) in lines:
+            _, entry, _ = emitter.wrappers[lines[int(warning[1])]]
+            key = entry['module'], entry['id']
+            if key in emitter.discovered:
+                deprecated[key] = warning[2]
         match = re.search(r'Bindings\.swift:(\d+):\d+: (?:error|warning): .*?available in visionOS ([\d.]+) or newer', diagnostic)
         if not match:
             continue
@@ -30,6 +37,21 @@ def guard_platform(target, module, source, emitter):
         if index is None:
             raise ValueError('Availability diagnostic outside generated Swift wrapper: ' + diagnostic)
         required[index] = max(required.get(index, ()), version(match[2]))
+    # Some extensions are deprecated only after overload resolution. Leave
+    # the exact symbol pending, including both accessors of a property. The
+    # existing baseline still rejects any previously published mapping loss.
+    for index, (_, entry, _) in list(emitter.wrappers.items()):
+        key = entry['module'], entry['id']
+        if key not in deprecated:
+            continue
+        emitter.swift[index] = ''
+        for line in emitter.discovered[key]:
+            emitter.managed[line] = ''
+        entry.update(status='compiler-deprecated', diagnostic=deprecated[key])
+        entry.pop('managed', None)
+        entry.pop('imports', None)
+        required.pop(index, None)
+        del emitter.wrappers[index]
     # The symbol report records when the full property becomes available.
     # Emit each accessor against its own floor, e.g. attachment gained a
     # setter after shipping as a read-only property.

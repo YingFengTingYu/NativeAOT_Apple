@@ -59,7 +59,8 @@ def generate(target, output, module, sources, frameworks, bridge):
             rows = target.inspect(spec.get('module', name))
             for extra in spec.get('index', []):
                 rows.extend(target.inspect(extra, extensions=True))
-            emitter.module(name, rows, spec['types'], spec.get('protocols'))
+            emitter.module(name, rows, spec['types'], spec.get('protocols'), adapters=spec.get('adapters'),
+                           modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []))
             if spec.get('adapters'):
                 from adapters import append
                 append(emitter, name, rows, spec['adapters'], spec['types'], spec.get('scenes'))

@@ -31,6 +31,7 @@ def audit(target, output, spec):
     overloads = audit_overloads(target, output, report['symbols'])
     managed = imports(report)
     statuses = {s['module'] + ':' + s['id']: s['status'] for s in report['symbols']}
+    diagnostics = {s['module'] + ':' + s['id']: s['diagnostic'] for s in report['symbols'] if 'diagnostic' in s}
     requires = {s['module'] + ':' + s['id']: s['requires'] for s in report['symbols'] if 'requires' in s}
     summary, missing, found, declarations = {}, {}, {}, {}
     for name, config in spec.items():
@@ -61,6 +62,8 @@ def audit(target, output, spec):
                 why = gap_reason(row, owner, types, statuses.get(key))
                 missing[key] = dict(framework=name, name=row['name'], declaration=row['declaration'],
                                     kind=row['kind'], status=state, reason=why, introduced=row['introduced'])
+                if key in diagnostics:
+                    missing[key]['diagnostic'] = diagnostics[key]
                 if row.get('overrides'):
                     missing[key]['overrides'] = row['overrides']
             available[state] += 1
