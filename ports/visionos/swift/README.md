@@ -750,3 +750,5 @@ python3 ports/visionos/host_coverage.py --record
 生成平台库后，在仓库根目录运行 `python3 ports/visionos/swift/check_collisions.py`。脚本分别读取两个目标的 Spatial 符号图、生成报告、静态库导出和编译器 SIL，写出 `artifacts/obj/apple/visionos-swift/spatial-initializers.json`。
 
 对同名同参数的构造器，`mapped-symbol` 表示编译器调用了已登记的 Swift 符号，`pending-symbol` 表示调用了仍在缺口清单中的符号。`unresolved` 表示没有找到唯一的匹配。报告只标明调用目标，不会把同名声明合并，也不会改变覆盖率。将另一个声明计作等价封装前，还需要单独验证其行为。
+
+另一个仅供审计的编译步骤使用公开的 Spatial 头文件，在临时目录生成 Swift SIL，检查同名的底层构造器。它不会产生可链接的对象文件或替换 SDK 模块。报告中的 `storageProbe.symbol` 指明被检查的精确符号。只有编译器直接按参数顺序构造并返回结构体时，结果才记作 `memberwise`。只有能追踪到零值写入同一块存储并原样返回时，结果才记作 `zero-initialized`。无法证实的情形保留为 `unresolved`。零初始化不能直接当作恒等变换。
