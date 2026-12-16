@@ -63,6 +63,9 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('events'):
                 from reality_events import append_events
                 append_events(emitter, name, rows, spec['events'], spec['types'])
+            if spec.get('entityCollections'):
+                from reality_collections import append_collections
+                append_collections(emitter, rows)
         glue = work / 'Bindings.swift'
         glue.write_text('\n'.join(emitter.swift) + '\n')
         guards = {}

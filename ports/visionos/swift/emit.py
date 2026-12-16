@@ -394,6 +394,9 @@ class Emitter:
                     and row.get('concrete_self') == owners[owner]['id']):
                 row = dict(row, generic=False)
             if name == 'RealityKit' and selection is not None:
+                if owner in ('Entity.ChildCollection', 'RealityViewEntityCollection'):
+                    from reality_collections import lower_sequence
+                    row = lower_sequence(row, owner)
                 if (row['name'] == 'Scene.findEntity(id:)' and row['parameters'] == ['Entity.ID']
                         and any(alias['name'] == 'Entity.ID' and alias['status'] == 'available'
                                 and alias['declaration'] == 'typealias ID = UInt64' for alias in rows)):
@@ -480,6 +483,8 @@ class Emitter:
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
             member = 'HashInto' if row.get('hash_into') else pascal(api)
+            if row.get('entity_sequence') and 'preservingWorldTransforms:' in row['name']:
+                member += 'Sequence'
             if row.get('dialog_error'):
                 member += row['dialog_error']
             if owner == 'ProgressiveImmersionStyle' and row['kind'] == 'type.method' and member == 'Progressive':
@@ -593,6 +598,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         context = row['declaration'] + ' ' + info.get('declaration', '')
         main = ('@MainActor' in context or row.get('erase_view', False)
                 or row.get('scene_modifier', False) or (module == 'SwiftUI' and owner == 'EnvironmentValues'))
+        if module == 'RealityKit' and owner == 'RealityViewEntityCollection':
+            main = True
         asynchronous = 'async' in row['declaration'].split()
         throws = 'throws' in row['declaration'].split()
         result = row['result']
@@ -621,6 +628,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             formals = ', '.join(f'{SCENE_TYPES.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
         if row.get('metric_conversion'):
             formals = ', '.join(f'{METRIC_TYPES.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
+        if row.get('entity_sequence'):
+            formals = formals.replace('Entity[] arg0', 'global::System.Collections.Generic.IEnumerable<Entity> arg0')
         builders = row.get('content_builders', ())
         factory = row.get('presentation_factory')
         binding_index = row.get('observed_binding')
@@ -656,6 +665,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 steps.append('/*guard:' + symbol + '*/')
             if main and not asynchronous:
                 steps.append('if (!global::UIKit.MainThread.IsMainThread) throw new InvalidOperationException("Swift @MainActor requires the main thread.");')
+            if module == 'RealityKit' and owner in ('RealityViewEntityCollection', 'Entity.ChildCollection'):
+                if row['path'][-1] in ('remove(at:)', 'remove(at:preservingWorldTransform:)', 'index(after:)'):
+                    steps.append('if (arg0 < StartIndex || arg0 >= EndIndex) throw new ArgumentOutOfRangeException(nameof(arg0));')
+                if row['path'][-1] == 'insert(contentsOf:beforeIndex:)':
+                    steps.append('if (arg1 < StartIndex || arg1 > EndIndex) throw new ArgumentOutOfRangeException(nameof(arg1));')
             if instance:
                 swift_params.append('_ me: UnsafeMutableRawPointer')
                 pinvoke_params.append('SwiftHandle me')
@@ -787,7 +801,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         sw = f'vsbBorrow({sw}, Foundation.LocalizedStringResource.self).value'
                 elif array_element(typ):
                     element = array_element(typ)
-                    create = f'SwiftHandle.Pack({variable}, static item => item.Handle)'
+                    elements = f'global::System.Linq.Enumerable.ToArray({variable})' if row.get('entity_sequence') else variable
+                    create = f'SwiftHandle.Pack({elements}, static item => item.Handle)'
                     if nullable:
                         create = f'{variable} == null ? null : ' + create
                     steps.append(f'using var list{i} = {create};')
@@ -797,6 +812,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     base_type = f'{module}.{element}.self'
                     sw = (f'{sw}.map {{ vsbUnpackArray($0, {base_type}) }}' if nullable else
                           f'vsbUnpackArray({sw}, {base_type})')
+                    if row.get('entity_sequence'):
+                        # A concrete Array would bind the separate array overload.
+                        sw = f'AnySequence({sw})'
                     if asynchronous:
                         copies.append(f'let array{i} = {sw}')
                         sw = f'array{i}'

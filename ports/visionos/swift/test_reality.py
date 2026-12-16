@@ -65,3 +65,22 @@ class EventAuditTests(unittest.TestCase):
             functions['$sUnrelated'], functions['$sWrapperHelper'] = functions['$sWrapperHelper'], functions['$sUnrelated']
             with self.assertRaisesRegex(ValueError, 'overload mismatch'):
                 event_calls('', functions, {entry}, [row])
+
+
+class EntityCollectionTests(unittest.TestCase):
+    def test_constrained_sequence_avoids_array_overload(self):
+        from reality_collections import lower_sequence, CHILDREN
+        method = 'append(contentsOf:preservingWorldTransforms:)'
+        decl = ('@MainActor @preconcurrency func append<S>(contentsOf sequence: S, preservingWorldTransforms: Bool = false) '
+                'where S : Sequence, S.Element : Entity')
+        row = dict(generic=True, parameters=['S', 'Bool'], result='()', path=['Entity', 'ChildCollection', method],
+                   declaration=decl, name=CHILDREN + '.' + method)
+        converted = lower_sequence(row, CHILDREN)
+        self.assertEqual(converted['parameters'], ['[Entity]', 'Bool'])
+        self.assertTrue(converted['entity_sequence'])
+        self.assertFalse(converted['generic'])
+        for wrong in (decl.replace('S.Element : Entity', 'S.Element == Entity'), decl.replace('Sequence', 'Collection')):
+            with self.assertRaisesRegex(ValueError, 'Unexpected'):
+                lower_sequence(dict(row, declaration=wrong), CHILDREN)
+        concrete = dict(row, generic=False, parameters=['[Entity]', 'Bool'])
+        self.assertIs(lower_sequence(concrete, CHILDREN), concrete)
