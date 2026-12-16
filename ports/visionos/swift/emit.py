@@ -35,6 +35,8 @@ def pascal(value):
 
 
 def labels(row):
+    if row.get('size_range'):
+        return ['_', '_']
     if row.get('size_change') or row.get('scroll_geometry') or row.get('environment_setting'):
         return ['_']
     if row.get('rotor'):
@@ -386,6 +388,37 @@ def spatial_references(row, spatial, local):
         minimum = max(version(row.get('requires', '0.0')), *requirements)
         row = dict(row, requires='.'.join(map(str, minimum)))
     return dict(row, spatial_types=used, spatial_result=row['result'] in used)
+
+
+def lower_size_range(row):
+    sizes = {'View.controlSize(_:)': 'ControlSize', 'View.dynamicTypeSize(_:)': 'DynamicTypeSize'}
+    size = sizes.get(row['name'])
+    if (size and row['kind'] == 'method' and row['parameters'] == ['T'] and row['result'] == 'some View' and
+            row['declaration'].strip() == (f'nonisolated func {row["path"][-1].split("(")[0]}<T>(_ range: T) -> some View '
+                                           f'where T : RangeExpression, T.Bound == {size}')):
+        return dict(row, generic=False, parameters=[size, size], size_range=size)
+    return row
+
+
+def lower_toolbar(row, placements):
+    # Swift has no array spread at a variadic call site. Permit one argument
+    # for each public placement discovered on this target, including zero.
+    args = row['parameters']
+    if (placements and row['kind'] == 'method' and row['name'].startswith('View.toolbar') and
+            row['name'].endswith('(_:for:)') and row['result'] == 'some View' and not row['generic'] and
+            len(args) == 2 and args[1] == 'ToolbarPlacement...' and
+            'for bars: ToolbarPlacement...) -> some View' in row['declaration']):
+        return dict(row, parameters=[args[0], '[ToolbarPlacement]'], toolbar_arity=placements)
+    return row
+
+
+def toolbar_call(callee, value, placements, limit):
+    result = [f'let bars = {placements}; switch bars.count {{']
+    for count in range(limit + 1):
+        args = ', for: ' + ', '.join(f'bars[{i}]' for i in range(count)) if count else ''
+        result.append(f'case {count}: return vsbRetain(SwiftUI.AnyView({callee}({value}{args})));')
+    result.append('default: preconditionFailure("Invalid number of toolbar placements") }')
+    return ' '.join(result)
 
 
 def lower_styles(row):
@@ -1103,6 +1136,8 @@ class Emitter:
                    and owner_name(r) in prefer_methods}
         properties = {(projection.get(r['name'], owner_name(r)), pascal(r['path'][-1]))
                       for r in rows if r['kind'].endswith('property') and (selection is None or r['name'] in required or r['id'] in automatic)}
+        toolbar_arity = sum(1 for r in rows if r['id'] in automatic and r['kind'] == 'type.property' and
+                            owner_name(r) == 'ToolbarPlacement' and r['result'] == 'ToolbarPlacement') if name == 'SwiftUI' else 0
         primitives = scalar_aliases(rows, types) if selection is not None else {}
         if name == 'RealityKit' and selection is not None:
             primitives.update(concrete_aliases(rows, types))
@@ -1166,6 +1201,7 @@ class Emitter:
                     row = lower_namespace(row)
                     row = lower_rotor(row)
                 row = ui.lower(lower_styles(row), view_protocols)
+                row = lower_toolbar(lower_size_range(row), toolbar_arity)
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'Text'):
                 # Keep the entire generic signature intact until binding specialization.
                 row = dict(row, swiftui_text=True) if "Binding<String>" in row["parameters"] else lower_text(row)
@@ -1496,6 +1532,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             prefix_swift = 'receiver' if asynchronous else f'vsbBorrow(me, {base}.self).value'
         callee = base if kind == 'init' else prefix_swift + '.`' + swift_name + '`'
         formals = ', '.join(f'{cs_type(p)} arg{i}' for i, p in enumerate(args))
+        if row.get('toolbar_arity'):
+            entry['toolbarArity'] = row['toolbar_arity']
+            formals = f'{cs_type(args[0])} arg0, params ToolbarPlacement[] arg1'
         if row.get('scene_modifier'):
             callee = 'scene.`' + swift_name + '`'
         if row.get('scene_modifier') or row.get('shared_settings'):
@@ -1850,6 +1889,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         sw = f'map{i}'
                 elif array_element(typ):
                     element = array_element(typ)
+                    if row.get('toolbar_arity'):
+                        steps.append('ArgumentNullException.ThrowIfNull(arg1);')
+                        steps.append(f"if (arg1.Length > {row['toolbar_arity']}) throw new ArgumentOutOfRangeException(nameof(arg1));")
                     elements = f'global::System.Linq.Enumerable.ToArray({variable})' if row.get('entity_sequence') else variable
                     create = f'SwiftHandle.Pack({elements}, static item => item.Handle)'
                     if nullable:
@@ -2099,6 +2141,13 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                             f'return vsbRetain(SwiftUI.AnyView(VSBActionLifetime(handler: handler, content: {code})))')
                 elif row.get('ui_args'):
                     code = ui.apply(code, row['ui_args'], base if kind == 'init' else None)
+                elif row.get('size_range'):
+                    size = row['size_range']
+                    steps.extend(('ArgumentNullException.ThrowIfNull(arg0);', 'ArgumentNullException.ThrowIfNull(arg1);',
+                                  f'if (global::SwiftBindings.SwiftUI.{size}.LessThan(arg1, arg0)) throw new ArgumentOutOfRangeException(nameof(arg1));'))
+                    code = f'vsbRetain(SwiftUI.AnyView({callee}({expr[0]}...{expr[1]})))'
+                elif row.get('toolbar_arity'):
+                    code = toolbar_call(callee, expr[0], expr[1].partition(': ')[2], row['toolbar_arity'])
                 elif row.get('erase_view'):
                     code = f'vsbRetain(SwiftUI.AnyView({code}))'
                 elif ret not in SCALARS and ret not in SPECIAL:

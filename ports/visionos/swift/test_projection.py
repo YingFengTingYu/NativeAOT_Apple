@@ -18,6 +18,61 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class ToolbarTests(unittest.TestCase):
+    def test_variadic_calls_follow_discovered_placements(self):
+        view = item(['AnyView'], 'struct', 'struct AnyView')
+        visible = item(['Visibility'], 'enum', 'enum Visibility')
+        placement = item(['ToolbarPlacement'], 'struct', 'struct ToolbarPlacement')
+        bars = [item(['ToolbarPlacement', name], 'type.property', f'static var {name}: ToolbarPlacement {{ get }}',
+                     'ToolbarPlacement') for name in ['automatic', 'bottomOrnament']]
+        bars.append(dict(bars[-1], status='unavailable', name='ToolbarPlacement.removed', id='removed'))
+        method = item(['View', 'toolbarVisibility(_:for:)'], 'method',
+                      'nonisolated func toolbarVisibility(_ visibility: Visibility, for bars: ToolbarPlacement...) -> some View',
+                      'some View', ['Visibility', 'ToolbarPlacement...'], '2.0.0')
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', [view, visible, placement, *bars, method],
+                       ['AnyView', 'Visibility', 'ToolbarPlacement'], modifiers={'View': 'AnyView'})
+        swift, managed = '\n'.join(emitter.swift), '\n'.join(emitter.managed)
+        self.assertIn('ToolbarVisibility(Visibility arg0, params ToolbarPlacement[] arg1)', managed)
+        self.assertIn('if (arg1.Length > 2)', managed)
+        self.assertEqual(swift.count('.`toolbarVisibility`('), 3)
+        self.assertIn('for: bars[0], bars[1]', swift)
+        self.assertNotIn('bars[2]', swift)
+        entry, = [e for e in emitter.report if e['id'] == method['id']]
+        self.assertEqual(entry['toolbarArity'], 2)
+        from emit import lower_toolbar
+        for other in (dict(method, parameters=['Visibility', 'ToolbarPlacement']),
+                      dict(method, name='View.title(_:for:)'), dict(method, generic=True),
+                      dict(method, declaration=method['declaration'].replace('for bars:', 'in bars:'))):
+            self.assertIs(lower_toolbar(other, 2), other)
+
+    def test_every_variadic_arm_requires_the_same_compiled_overload(self):
+        from constructor_audit import check_calls
+        row = dict(module='SwiftUI', name='View.toolbar(_:for:)', status='swift-wrapper',
+                   id='s:Toolbar', imports={'call': {'entryPoint': '$sWrapper'}}, toolbarArity=2)
+        def body(*symbols):
+            lines = ''.join(f'  %{i} = function_ref @{s} : $@convention(method) () -> ()\n' for i, s in enumerate(symbols))
+            return ("sil [ossa] @$sWrapper : $@convention(thin) () -> () {\n" + lines +
+                    "} // end sil function '$sWrapper'\n")
+        target = '$sToolbar'
+        result = check_calls(body(target, target, target), {'$sWrapper'}, [row])
+        self.assertEqual(result['SwiftUI:s:Toolbar']['swiftModifier'], target)
+        with self.assertRaisesRegex(ValueError, 'overload mismatch'):
+            check_calls(body(target, '$sOtherToolbar', target), {'$sWrapper'}, [row])
+
+    def test_range_specialization_checks_the_bound(self):
+        from emit import lower_size_range
+        for size in ('ControlSize', 'DynamicTypeSize'):
+            method = size[0].lower() + size[1:]
+            declaration = (f'nonisolated func {method}<T>(_ range: T) -> some View '
+                           f'where T : RangeExpression, T.Bound == {size}')
+            row = dict(item(['View', method + '(_:)'], 'method', declaration, 'some View', ['T']), generic=True)
+            self.assertEqual(lower_size_range(row)['parameters'], [size, size])
+            for bad in (dict(row, parameters=['T?']), dict(row, result='Void'),
+                        dict(row, declaration=declaration.replace(size, 'Int'))):
+                self.assertIs(lower_size_range(bad), bad)
+
+
 class TaskTests(unittest.TestCase):
     def test_task_only_suspends_inside_the_callback(self):
         from view_tasks import lower

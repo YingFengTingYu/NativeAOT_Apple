@@ -96,7 +96,9 @@ def check_calls(sil, linked, rows):
                 raise ValueError('Missing compiled SwiftUI modifier wrapper for ' + key)
             matches = [(target, body) for target in modifier_audit.targets(row['id'], row['name'])
                        for body in matching_bodies(entry, target)]
-            if len(matches) != 1:
+            # A variadic toolbar wrapper calls the same overload once for each
+            # argument count, including the call without explicit placements.
+            if len(matches) != 1 + row.get('toolbarArity', 0) or len(set(matches)) != 1:
                 raise ValueError(f"SwiftUI modifier overload mismatch for {key} in {entry}: {matches}")
             target, body = matches[0]
             verified[key] = dict(entryPoint=entry, body=body, swiftModifier=target)
