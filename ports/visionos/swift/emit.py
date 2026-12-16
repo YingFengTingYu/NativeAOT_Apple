@@ -6,6 +6,7 @@ import re
 
 import numerics
 import menu_builders
+import mesh_inputs
 import placeholder
 import visual_effects
 import focus
@@ -1097,6 +1098,8 @@ def reason(row, owner, types):
            and not (row.get('material_list') and p == '[any Material]')
            and p not in row.get('ui_params', ())
            and p not in row.get('spatial_types', ())
+           and not (row.get('mesh_skeleton') and p in ('[String]', '[Int?]?'))
+           and not (row.get('mesh_text') and p in mesh_inputs.TEXT_ENUMS)
            and not (row.get('keyboard_type') and p == 'UIKit.UIKeyboardType')
            and not (row.get('custom_content') and p == 'AXCustomContent.Importance')
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
@@ -1285,6 +1288,8 @@ MESH_BOXES = frozenset(MESH_VALUES.values())
 # Input-only Core Foundation and Objective-C values. Keep these separate
 # from Swift-owned boxes and retained object results.
 TRACKING_INPUTS = {
+    'UIKit.UIFont': ('global::UIKit.UIFont', 'Borrow'),
+    'Foundation.NSAttributedString': ('global::Foundation.NSAttributedString', 'Borrow'),
     'CoreGraphics.CGImage': ('global::CoreGraphics.CGImage', 'BorrowImage'),
     'CoreVideo.CVPixelBuffer': ('global::CoreVideo.CVPixelBuffer', 'BorrowPixels'),
     'GameController.GCDevice': ('global::GameController.IGCDevice', 'BorrowDevice'),
@@ -1385,6 +1390,10 @@ def cs_type(typ):
         return 'SwiftFoundationUrl[]'
     if typ == 'AXCustomContent.Importance':
         return 'AccessibilityCustomContentImportance'
+    if typ in mesh_inputs.TEXT_ENUMS:
+        return 'global::CoreText.' + typ
+    if typ == '[Int?]?':
+        return 'nint?[]?'
     if typ == '[String]':
         return 'string[]'
     if typ in OBSERVED:
@@ -1713,6 +1722,8 @@ class Emitter:
                         for framework in ('ImageIO', 'GameController', 'CoreVideo'):
                             if 'import ' + framework not in self.swift:
                                 self.swift.append('import ' + framework)
+                if name == 'RealityKit' and row['name'] in mesh_inputs.TARGETS:
+                    row = mesh_inputs.lower(row)
                 row = qualify_platform_types(row, name)
                 if (name == 'ARKit' and self.pixel_minimum and row['kind'] == 'property'
                         and not row['parameters'] and row['result'].removesuffix('?') == 'CVReadOnlyPixelBuffer'
@@ -2408,12 +2419,20 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'byte {sw}')
                     call.append(f'(byte){variable}')
                     sw = f'{sw} == 0 ? .default : .high'
-                elif row.get('swiftui_text') and typ == '[String]':
-                    steps.append(f'using var list{i} = StringLabels.Pack({variable});')
+                elif (row.get('mesh_skeleton') or row.get('swiftui_text')) and typ == '[String]':
+                    steps.append(f'using var list{i} = global::SwiftBindings.SwiftUI.StringLabels.Pack({variable});')
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append(f'list{i}')
                     sw = f'vsbBorrow({sw}, [String].self).value'
+                elif row.get('mesh_skeleton') and typ == '[Int?]?':
+                    sw = mesh_inputs.parents(i, sw, variable, swift_params, pinvoke_params, call, steps)
+                elif row.get('mesh_text') and typ in mesh_inputs.TEXT_ENUMS:
+                    swift_params.append(f'_ {sw}: UInt8')
+                    pinvoke_params.append(f'byte {sw}')
+                    steps.append(f'if (!Enum.IsDefined({variable})) throw new ArgumentOutOfRangeException(nameof({variable}));')
+                    call.append(f'(byte){variable}')
+                    sw = f'CoreText.{typ}(rawValue: {sw})!'
                 elif row.get('swiftui_text') and typ.removesuffix('?') == 'LocalizedStringResource':
                     swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
                     pinvoke_params.append(f'SwiftHandle {sw}')
@@ -2524,6 +2543,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         sw = f'(Unmanaged<AnyObject>.fromOpaque({sw}).takeUnretainedValue() as! any GameController.GCDevice)'
                     else:
                         sw = f'Unmanaged<{typ}>.fromOpaque({sw}).takeUnretainedValue()'
+                        if typ == 'Foundation.NSAttributedString':
+                            sw = f'Foundation.AttributedString({sw})'
                     if asynchronous:
                         copies.append(f'let object{i} = {sw}')
                         sw = f'object{i}'

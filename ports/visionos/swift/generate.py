@@ -78,6 +78,12 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('meshBuffers'):
                 from reality_buffers import RESERVED, append_buffers
                 reserved.update(RESERVED)
+            if name == 'RealityKit' and types is not None and 'MeshResource' in types:
+                from mesh_inputs import paragraph_enums
+                sdk = Path(target.flags[target.flags.index('-sdk') + 1])
+                header = sdk / 'System/Library/Frameworks/CoreText.framework/Headers/CTParagraphStyle.h'
+                emitter.swift.extend(['import CoreText', 'import UIKit', 'import Foundation'])
+                emitter.managed.append(paragraph_enums(header.read_text()))
             if spec.get('entityQueries'):
                 from reality_queries import QUERIES, append_queries
                 reserved.update(QUERIES)

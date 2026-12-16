@@ -3,6 +3,7 @@ import re
 import subprocess
 
 from reality_queries import SCENE_CALLS
+import mesh_inputs
 
 
 def canonical(name):
@@ -32,7 +33,7 @@ def mesh_calls(functions, linked, rows):
             continue
         name = row['name']
         scene = name in SCENE_CALLS
-        if not metal and not scene and name not in ('MeshResource.ShapeExtrusionOptions.chamferProfile',
+        if not metal and not scene and name not in mesh_inputs.TARGETS and name not in ('MeshResource.ShapeExtrusionOptions.chamferProfile',
                         'MeshResource.init(extruding:extrusionOptions:)') and not (
                 name in ('MeshResource.init(from:)', 'ShapeResource.generateStaticMesh(from:)') and 'ARKit' in row['id']):
             continue
