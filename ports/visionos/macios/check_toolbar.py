@@ -84,6 +84,17 @@ def check(macios, device, screenshot):
                 subprocess.run([*SIMCTL, 'uninstall', device, identifier + suffix], check=False, timeout=30)
 
 
+def verify_press(text):
+    """SwiftUI may recompute the style several times without a state change."""
+    states = []
+    for line in text.splitlines():
+        if 'Archive pressed=' in line:
+            state = line.partition('Archive pressed=')[2].strip()
+            if not states or state != states[-1]:
+                states.append(state)
+    return states == ['False', 'True', 'False'] and text.count('Archive requested') == 1
+
+
 def test_button(root, device, identifier, xcode, screenshot):
     console = root / 'app.log'
     with console.open('w') as log, subprocess.Popen(
@@ -93,11 +104,12 @@ def test_button(root, device, identifier, xcode, screenshot):
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
             text = console.read_text(errors='replace')
             if (result.returncode or 'Tapped Archive' not in result.stdout or app.poll() is not None
-                    or 'Exception' in text or text.count('Archive requested') != 1):
+                    or 'Exception' in text or not verify_press(text)):
                 raise RuntimeError(result.stdout + '\n' + text)
             if screenshot:
                 subprocess.run([*SIMCTL, 'io', device, 'screenshot', screenshot], check=True, timeout=30)
             print('SwiftUI toolbar XCUITest tap and single C# callback PASS')
+            print('SwiftUI button style released, pressed and released PASS')
         finally:
             if app.poll() is None:
                 try:

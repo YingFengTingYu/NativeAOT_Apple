@@ -4,9 +4,19 @@ import unittest
 from zipfile import ZipFile
 
 from check_guides import archive_guides, examples
+from check_toolbar import verify_press
 
 
 class GuideTests(unittest.TestCase):
+    def test_press_requires_a_full_cycle_and_exactly_one_action(self):
+        idle = "Archive pressed=False\n"
+        press = "Archive pressed=True\n"
+        action = "Archive requested\n"
+        self.assertTrue(verify_press(idle + idle + press + press + action + idle))
+        for invalid in (idle + action + idle, press + action + idle, idle + press + action,
+                        idle + press + idle, idle + press + action + action + idle):
+            self.assertFalse(verify_press(invalid))
+
     def test_only_marked_programs_publish(self):
         code = '```csharp\nConsole.WriteLine("示例");\n```\n'
         text = code + '<!-- visionos-guide Reading -->\n' + code + code
