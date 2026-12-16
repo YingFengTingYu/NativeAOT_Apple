@@ -3498,6 +3498,84 @@ index 0000000000000000000000000000000000000000..6b04e2452b0b5cd75ab1c5afd44aaeab
 +        } catch (Exception error) { Console.Error.WriteLine (error); }
 +    }
 +}
+diff --git a/visionos/RegistrarProbe/MetalFixture.swift b/visionos/RegistrarProbe/MetalFixture.swift
+new file mode 100644
+index 0000000000000000000000000000000000000000..d1a4d2e80248cbbcd2389cfe95b205d52e2579fd
+--- /dev/null
++++ b/visionos/RegistrarProbe/MetalFixture.swift
+@@ -0,0 +1,31 @@
++import Foundation
++import Metal
++
++// Use a pool per handoff so that weak references measure the ownership
++// transferred across the bridge independently of UIKit's outer pool.
++@MainActor private weak var latest: AnyObject?
++
++@MainActor public func makeRetainedMetal(_ kind: Int) -> Int {
++    autoreleasepool {
++        guard let device = MTLCreateSystemDefaultDevice() else { return 0 }
++        let value: AnyObject?
++        switch kind {
++        case 0:
++            value = device.makeBuffer(length: 128, options: .storageModeShared)
++        case 1:
++            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
++                pixelFormat: .rgba8Unorm, width: 8, height: 4, mipmapped: false)
++            value = device.makeTexture(descriptor: descriptor)
++        case 2:
++            let queue = device.makeCommandQueue()
++            queue?.label = "Swift queue"
++            value = queue
++        default:
++            value = nil
++        }
++        latest = value
++        return value.map { Int(bitPattern: Unmanaged.passRetained($0).toOpaque()) } ?? 0
++    }
++}
++
++@MainActor public func releasedMetal() -> Bool { latest == nil }
+diff --git a/visionos/RegistrarProbe/MetalOwnership.cs b/visionos/RegistrarProbe/MetalOwnership.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..63c134fe9b85c88db63bd605a248e33f4dfb80b4
+--- /dev/null
++++ b/visionos/RegistrarProbe/MetalOwnership.cs
+@@ -0,0 +1,35 @@
++using Metal;
++using ObjCRuntime;
++using Fixture = SwiftBindings.AppSwift.Functions;
++
++static class MetalOwnership {
++    static void CheckRelease () {
++        if (!Fixture.ReleasedMetal ()) throw new Exception ("Swift Metal object outlived managed disposal");
++    }
++
++    public static void Check () {
++        using (var buffer = Runtime.GetINativeObject<IMTLBuffer> (Fixture.MakeRetainedMetal (0), owns: true)) {
++            if (buffer == null || buffer.Length != 128 || buffer.Contents == 0 || Fixture.ReleasedMetal ())
++                throw new Exception ("Invalid Swift Metal buffer");
++        }
++        CheckRelease ();
++        using (var texture = Runtime.GetINativeObject<IMTLTexture> (Fixture.MakeRetainedMetal (1), owns: true)) {
++            if (texture == null || texture.Width != 8 || texture.Height != 4 || Fixture.ReleasedMetal ())
++                throw new Exception ("Invalid Swift Metal texture");
++        }
++        CheckRelease ();
++        using (var queue = Runtime.GetINativeObject<IMTLCommandQueue> (Fixture.MakeRetainedMetal (2), owns: true)) {
++            if (queue == null || queue.Label != "Swift queue" || Fixture.ReleasedMetal ())
++                throw new Exception ("Invalid Swift Metal queue");
++        }
++        CheckRelease ();
++        if (Runtime.GetINativeObject<IMTLTexture> (Fixture.MakeRetainedMetal (-1), owns: true) != null)
++            throw new Exception ("Metal nil result did not round-trip");
++        try {
++            using var invalid = Runtime.GetINativeObject<IMTLTexture> (Fixture.MakeRetainedMetal (0), owns: true);
++            throw new Exception ("Adopted a buffer as a texture");
++        } catch (InvalidCastException) { }
++        CheckRelease ();
++        Console.WriteLine ("macios Metal retained protocol returns and release PASS");
++    }
++}
 diff --git a/visionos/RegistrarProbe/ProbeScene.m b/visionos/RegistrarProbe/ProbeScene.m
 new file mode 100644
 index 0000000000000000000000000000000000000000..6f327f6bc37b3256d2864fdeba950832e73b366a
@@ -3904,10 +3982,10 @@ index 0000000000000000000000000000000000000000..6f327f6bc37b3256d2864fdeba950832
 +}
 diff --git a/visionos/RegistrarProbe/Program.cs b/visionos/RegistrarProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c488f6a62a82cdf3e6ab14ea7fc592b1ecc5e673
+index 0000000000000000000000000000000000000000..9b2b1e8dbab29191b7af4e392f1f826085599678
 --- /dev/null
 +++ b/visionos/RegistrarProbe/Program.cs
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,463 @@
 +// Exercise actual Objective-C class registration and lifetime independently of system scene teardown.
 +using Foundation;
 +using ObjCRuntime;
@@ -3950,6 +4028,7 @@ index 0000000000000000000000000000000000000000..c488f6a62a82cdf3e6ab14ea7fc592b1
 +        ApplicationCallbacks.Check (UIApplication.SharedApplication, Window!);
 +        Input.Check (Window!);
 +        Trust.Check ();
++        MetalOwnership.Check ();
 +        LayerCallbacks.Check ();
 +        _ = CopyLayer.Check (Window!.RootViewController!.View!.Layer);
 +        _ = ErrorProvider.Check ();
@@ -4372,10 +4451,10 @@ index 0000000000000000000000000000000000000000..c488f6a62a82cdf3e6ab14ea7fc592b1
 +}
 diff --git a/visionos/RegistrarProbe/RegistrarProbe.csproj b/visionos/RegistrarProbe/RegistrarProbe.csproj
 new file mode 100644
-index 0000000000000000000000000000000000000000..e46feb0931fbe9625060e25a08939c232cb3e95e
+index 0000000000000000000000000000000000000000..1cf359d8190b7cd6d9f794d6b2bb7814b9d8a57e
 --- /dev/null
 +++ b/visionos/RegistrarProbe/RegistrarProbe.csproj
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,16 @@
 +<Project Sdk="Microsoft.NET.Sdk">
 +  <PropertyGroup>
 +    <TargetFramework>$(NativeAOTVisionOSTargetFramework)</TargetFramework>
@@ -4389,6 +4468,7 @@ index 0000000000000000000000000000000000000000..e46feb0931fbe9625060e25a08939c23
 +  <ItemGroup>
 +    <EmbeddedResource Include="../../tests/monotouch-test/Security/openssl_crt.der" LogicalName="test-certificate.der" />
 +    <VisionOSNativeSource Include="ProbeScene.m" />
++    <VisionOSSwiftSource Include="MetalFixture.swift" />
 +  </ItemGroup>
 +</Project>
 diff --git a/visionos/RegistrarProbe/Trust.cs b/visionos/RegistrarProbe/Trust.cs
@@ -6051,10 +6131,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4c60749914c2e0830651c706d994ec8c5b2c0e3c
+index 0000000000000000000000000000000000000000..c354a67259c33ebb78bb474fcaed2fe0e8648da7
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1026 @@
+@@ -0,0 +1,1036 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -6382,6 +6462,11 @@ index 0000000000000000000000000000000000000000..4c60749914c2e0830651c706d994ec8c
 +                }
 +                var attributes = SelectAttributes (member, "Export", "Static", "DesignatedInitializer",
 +                    "NullAllowed", "Abstract", "Internal", "Sealed", "New", "ThreadSafe");
++                if (framework == "Metal" && nativeOnly) {
++                    // new* methods return retained objects. Preserve the upstream
++                    // ownership annotation when generating the protocol wrappers.
++                    attributes = attributes.AddRange (SelectAttributes (member, "Release"));
++                }
 +                if (nativeName == "WKWebView" && trimmed is MethodDeclarationSyntax operationWK) {
 +                    // Action<T, NSError> in this upstream source predates nullable
 +                    // annotations. Model the nullable result and error explicitly.
@@ -6563,6 +6648,11 @@ index 0000000000000000000000000000000000000000..4c60749914c2e0830651c706d994ec8c
 +        if (type is "NSDataBase64DecodingOptions" or "NSDataBase64EncodingOptions" &&
 +            decl.Members.Any (m => m.Identifier.Text == "None" && m.EqualsValue?.Value.ToString () == "0"))
 +            cases.TryAdd ("None", 0);
++        // The SDK names the default hazard mode. Older macios declarations
++        // omit the name. Read the value with Clang just like all other flags.
++        if (type == "MTLResourceOptions" && cases.ContainsKey ("HazardTrackingModeDefault") &&
++            !decl.Members.Any (m => m.Identifier.Text == "HazardTrackingModeDefault"))
++            decl = decl.AddMembers (EnumMemberDeclaration ("HazardTrackingModeDefault"));
 +        // Clang prints i64 in signed decimal, including NSUIntegerMax (-1).
 +        // Recover the original bit pattern using the upstream enum's storage.
 +        string Number (long value) => decl.BaseList?.Types.Single ().Type.ToString () == "ulong"
@@ -7083,10 +7173,10 @@ index 0000000000000000000000000000000000000000..4c60749914c2e0830651c706d994ec8c
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..48afc1f48e4bbf3a71635f0f2e96618ed7862c77
+index 0000000000000000000000000000000000000000..d79ea0e9612b28306bf0a8816287d6af533c5de3
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,119 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
@@ -7106,6 +7196,12 @@ index 0000000000000000000000000000000000000000..48afc1f48e4bbf3a71635f0f2e96618e
 +        internal static NSBundle AdoptBundle (nint retained) => Runtime.GetNSObject<NSBundle> (retained, owns: true)!;
 +        internal static NSError AdoptError (nint retained) => Runtime.GetNSObject<NSError> (retained, owns: true)!;
 +        internal static UIColor AdoptColor (nint retained) => Runtime.GetNSObject<UIColor> (retained, owns: true)!;
++        internal static global::Metal.IMTLBuffer AdoptMetalBuffer (nint retained) =>
++            Runtime.GetINativeObject<global::Metal.IMTLBuffer> (retained, owns: true)!;
++        internal static global::Metal.IMTLTexture AdoptMetalTexture (nint retained) =>
++            Runtime.GetINativeObject<global::Metal.IMTLTexture> (retained, owns: true)!;
++        internal static global::Metal.IMTLCommandQueue AdoptMetalCommandQueue (nint retained) =>
++            Runtime.GetINativeObject<global::Metal.IMTLCommandQueue> (retained, owns: true)!;
 +        internal static NSData AdoptData (nint retained) => Runtime.GetNSObject<NSData> (retained, owns: true)!;
 +    }
 +
@@ -9752,10 +9848,10 @@ index 0000000000000000000000000000000000000000..9ebb7a73f3896ff5300db7bdee12c75e
 +}
 diff --git a/visionos/WindowProbe/Graphics.cs b/visionos/WindowProbe/Graphics.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4580c39830b99b256e9114e474e69c699d3b46d2
+index 0000000000000000000000000000000000000000..2ec8d2ba13470c236e7011034ab169f771c0aea9
 --- /dev/null
 +++ b/visionos/WindowProbe/Graphics.cs
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,155 @@
 +using CoreAnimation;
 +using CoreGraphics;
 +using Foundation;
@@ -9765,11 +9861,44 @@ index 0000000000000000000000000000000000000000..4580c39830b99b256e9114e474e69c69
 +using System.Runtime.InteropServices;
 +
 +static class GraphicsProbe {
++    static void CheckCommands (IMTLDevice device) {
++        using var buffer = device.CreateBuffer (256, MTLResourceOptions.StorageModeShared)
++            ?? throw new Exception ("Missing shared Metal buffer");
++        if (buffer.Length != 256 || buffer.Contents == 0)
++            throw new Exception ("Invalid Metal buffer allocation");
++        Marshal.WriteInt32 (buffer.Contents, 12, 0x12345678);
++        if (Marshal.ReadInt32 (buffer.Contents, 12) != 0x12345678)
++            throw new Exception ("Shared Metal buffer write failed");
++        GC.KeepAlive (buffer);
++        using var bounded = device.CreateCommandQueue (2) ?? throw new Exception ("Missing bounded queue");
++        using var queue = device.CreateCommandQueue () ?? throw new Exception ("Missing queue");
++        queue.Label = "visionOS queue";
++        var handle = queue.Handle;
++        using var commands = queue.CommandBuffer () ?? throw new Exception ("Missing command buffer");
++        commands.Label = "visionOS commands";
++        queue.Dispose ();
++        using var owner = commands.CommandQueue;
++        using var source = owner.Device;
++        using var target = commands.Device;
++        if (owner.Handle != handle || owner.Label != "visionOS queue" || commands.Label != "visionOS commands" ||
++            source.RegistryId != device.RegistryId || target.RegistryId != device.RegistryId)
++            throw new Exception ("Metal command buffer lost its parent queue");
++        commands.Enqueue ();
++        commands.Commit ();
++        commands.WaitUntilScheduled ();
++        commands.WaitUntilCompleted ();
++        using var error = commands.Error;
++        if (commands.Status != MTLCommandBufferStatus.Completed || error != null)
++            throw new Exception ($"Metal submission failed with status {commands.Status}");
++        Console.WriteLine ("macios Metal buffers and queue lifetime PASS");
++    }
++
 +    public static void CheckMetal (CALayer host) {
 +        using var device = MTLDevice.SystemDefault ?? throw new Exception ("Metal device unavailable");
 +        using var independent = MTLDevice.SystemDefault ?? throw new Exception ("No second device reference");
 +        if (ReferenceEquals (device, independent) || independent.Handle != device.Handle)
 +            throw new Exception ("Unexpected Metal device wrapper identity");
++        CheckCommands (independent);
 +        using var layer = new CAMetalLayer {
 +            Frame = new CGRect (0, 0, 40, 20), DrawableSize = new CGSize (40, 20),
 +            FramebufferOnly = false, PixelFormat = MTLPixelFormat.BGRA8Unorm_sRGB
@@ -12937,7 +13066,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..103f9076c06fa44c47b43de232a22e2b9d7f81a2
+index 0000000000000000000000000000000000000000..e4f5c34e38fb0a809865bf0015fa1bab30192ebc
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -13261,7 +13390,7 @@ index 0000000000000000000000000000000000000000..103f9076c06fa44c47b43de232a22e2b
 +def run(app, identifier, device, markers=None, log_name='simulator', *, screenshot_delay=1.5):
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
-+    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
++    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
 +               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
@@ -13358,7 +13487,7 @@ index 0000000000000000000000000000000000000000..103f9076c06fa44c47b43de232a22e2b
 +            raise ValueError(f'Missing explicit background notification mode in {app}')
 +        if rid != 'visionossimulator-arm64':
 +            continue
-+        run(app, identifier, device, ['named configuration parity', 'presentation layer copy and release', 'layer delegate drawing and native action', 'WebKit server trust ownership', 'NSError provider blocks and release', 'activity delegates and continuation streams', 'WebKit guarded immersive delegate', 'native touch fixture and responder dispatch', 'native press fixture and typed set', 'native menu builder array callback', 'guarded style and native orientation mask', 'secure restoration and identifier paths', 'restoration protocol and release', 'UIKit shortcut parity', 'explicit application callbacks', 'explicit activity callbacks', 'optional selectors', 'intent callback and id result', 'explicit lifecycle dispatch',
++        run(app, identifier, device, ['Metal retained protocol returns and release', 'named configuration parity', 'presentation layer copy and release', 'layer delegate drawing and native action', 'WebKit server trust ownership', 'NSError provider blocks and release', 'activity delegates and continuation streams', 'WebKit guarded immersive delegate', 'native touch fixture and responder dispatch', 'native press fixture and typed set', 'native menu builder array callback', 'guarded style and native orientation mask', 'secure restoration and identifier paths', 'restoration protocol and release', 'UIKit shortcut parity', 'explicit application callbacks', 'explicit activity callbacks', 'optional selectors', 'intent callback and id result', 'explicit lifecycle dispatch',
 +                                      'managed delegate release', 'copied error block and release', 'nil scene audio', 'deferred native completions and release'], 'registrar')
 +        inputs = HERE / 'RegistrarProbe/obj/Release' / (FRAMEWORK + '-visionos') / rid / 'visionos.registrar.inputs'
 +        host, = STAGE.glob('packs/*/*/tools/registrar/AppRegistrar.dll')
@@ -14483,10 +14612,10 @@ index 0000000000000000000000000000000000000000..1f1a3fd545738be0788ef6c6995b41a9
 +    audit_compositor(parser.parse_args().record)
 diff --git a/visionos/enums.json b/visionos/enums.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..dfb10939c4b86d0add7364bd2b2d54d77f2e8d8e
+index 0000000000000000000000000000000000000000..55c236e5d253ddc7eb3d699522e5d398bb6b1628
 --- /dev/null
 +++ b/visionos/enums.json
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,184 @@
 +{
 +  "UIKit": {
 +    "sources": [
@@ -14646,9 +14775,19 @@ index 0000000000000000000000000000000000000000..dfb10939c4b86d0add7364bd2b2d54d7
 +      "Metal/MTLEnums"
 +    ],
 +    "types": {
-+      "MTLPixelFormat": "MTLPixelFormat"
++      "MTLPixelFormat": "MTLPixelFormat",
++      "MTLVertexFormat": "MTLVertexFormat",
++      "MTLCommandBufferStatus": "MTLCommandBufferStatus",
++      "MTLResourceOptions": "MTLResourceOptions"
++    },
++    "prefixes": {
++      "MTLResourceOptions": "MTLResource"
 +    },
 +    "aliases": {
++      "MTLVertexFormatUChar4Normalized_BGRA": "UChar4NormalizedBgra",
++      "MTLVertexFormatFloatRGB9E5": "FloatRgb9E5",
++      "MTLResourceCPUCacheModeDefaultCache": "CpuCacheModeDefault",
++      "MTLResourceCPUCacheModeWriteCombined": "CpuCacheModeWriteCombined",
 +      "MTLPixelFormatBC6H_RGBUfloat": "BC6H_RGBUFloat",
 +      "MTLPixelFormatBC1_RGBA": "BC1RGBA",
 +      "MTLPixelFormatBC2_RGBA": "BC2RGBA",
@@ -22548,10 +22687,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..654726cb5b2e656d3961d35e4477ab718f6db59c
+index 0000000000000000000000000000000000000000..ea24b9c34751ada9fd7170f8471bf08c659477f6
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4702 @@
+@@ -0,0 +1,4696 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -22953,12 +23092,10 @@ index 0000000000000000000000000000000000000000..654726cb5b2e656d3961d35e4477ab71
 +        "ARKit:s:5ARKit22EnvironmentProbeAnchorV010originFromD9TransformSo13simd_float4x4avp",
 +        "ARKit:s:5ARKit22EnvironmentProbeAnchorV11descriptionSSvp",
 +        "ARKit:s:5ARKit22EnvironmentProbeAnchorV15coordinateSpace10correctionAA0a10CoordinateF0VAG10CorrectionO_tF",
++        "ARKit:s:5ARKit22EnvironmentProbeAnchorV18environmentTextureSo10MTLTexture_pSgvp",
 +        "ARKit:s:5ARKit22EnvironmentProbeAnchorV20cameraScaleReferenceSfvp",
 +        "ARKit:s:5ARKit22EnvironmentProbeAnchorV2eeoiySbAC_ACtFZ",
 +        "ARKit:s:5ARKit22EnvironmentProbeAnchorV2id10Foundation4UUIDVvp"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit22EnvironmentProbeAnchorV18environmentTextureSo10MTLTexture_pSgvp"
 +      ]
 +    }
 +  },
@@ -22983,6 +23120,7 @@ index 0000000000000000000000000000000000000000..654726cb5b2e656d3961d35e4477ab71
 +        "ARKit:s:5ARKit15GeometryElementV13bytesPerIndexSivp",
 +        "ARKit:s:5ARKit15GeometryElementV2eeoiySbAC_ACtFZ",
 +        "ARKit:s:5ARKit15GeometryElementV5countSivp",
++        "ARKit:s:5ARKit15GeometryElementV6bufferSo9MTLBuffer_pvp",
 +        "ARKit:s:5ARKit15GeometryElementV9PrimitiveO10indexCountSivp",
 +        "ARKit:s:5ARKit15GeometryElementV9PrimitiveO11descriptionSSvp",
 +        "ARKit:s:5ARKit15GeometryElementV9PrimitiveO2eeoiySbAE_AEtFZ",
@@ -22991,9 +23129,6 @@ index 0000000000000000000000000000000000000000..654726cb5b2e656d3961d35e4477ab71
 +        "ARKit:s:5ARKit15GeometryElementV9PrimitiveO8triangleyA2EmF",
 +        "ARKit:s:5ARKit15GeometryElementV9PrimitiveO9hashValueSivp",
 +        "ARKit:s:5ARKit15GeometryElementV9primitiveAC9PrimitiveOvp"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit15GeometryElementV6bufferSo9MTLBuffer_pvp"
 +      ]
 +    }
 +  },
@@ -23004,12 +23139,10 @@ index 0000000000000000000000000000000000000000..654726cb5b2e656d3961d35e4477ab71
 +        "ARKit:s:5ARKit14GeometrySourceV19componentsPerVectorSivp",
 +        "ARKit:s:5ARKit14GeometrySourceV2eeoiySbAC_ACtFZ",
 +        "ARKit:s:5ARKit14GeometrySourceV5countSivp",
++        "ARKit:s:5ARKit14GeometrySourceV6bufferSo9MTLBuffer_pvp",
++        "ARKit:s:5ARKit14GeometrySourceV6formatSo15MTLVertexFormatVvp",
 +        "ARKit:s:5ARKit14GeometrySourceV6offsetSivp",
 +        "ARKit:s:5ARKit14GeometrySourceV6strideSivp"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit14GeometrySourceV6bufferSo9MTLBuffer_pvp",
-+        "ARKit:s:5ARKit14GeometrySourceV6formatSo15MTLVertexFormatVvp"
 +      ]
 +    }
 +  },
@@ -24406,6 +24539,7 @@ index 0000000000000000000000000000000000000000..654726cb5b2e656d3961d35e4477ab71
 +        "RealityKit:s:17RealityFoundation5SceneC10convexCast0D5Shape12fromPosition0G11Orientation02toH00jI05query4mask10relativeToSayAA09CollisionE3HitVGAA0F8ResourceC_s5SIMD3VySfGSo10simd_quatfaAtvA0oE9QueryTypeOAA0O5GroupVAA6EntityCSgtF",
 +        "RealityKit:s:17RealityFoundation5SceneC10findEntity2idAA0E0CSgs6UInt64V_tF",
 +        "RealityKit:s:17RealityFoundation5SceneC10findEntity5namedAA0E0CSgSS_tF",
++        "RealityKit:s:17RealityFoundation5SceneC12commandQueueSo010MTLCommandE0_pSgvp",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV10startIndexSivp",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV11descriptionSSvp",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV5index5afterS2i_tF",
@@ -24429,7 +24563,6 @@ index 0000000000000000000000000000000000000000..654726cb5b2e656d3961d35e4477ab71
 +        "RealityKit:s:17RealityFoundation5SceneC9transform4fromSo23SPProjectiveTransform3DaAC_tKF"
 +      ],
 +      "pending": [
-+        "RealityKit:s:17RealityFoundation5SceneC12commandQueueSo010MTLCommandE0_pSgvp",
 +        "RealityKit:s:17RealityFoundation5SceneC12performQueryyAA0E6ResultVyAA6EntityCGAA0gE0VF",
 +        "RealityKit:s:17RealityFoundation5SceneC13ancestorSpaceQrSgvp",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV10replaceAllyySayAA12HasAnchoring_pGF",
@@ -27256,7 +27389,7 @@ index 0000000000000000000000000000000000000000..654726cb5b2e656d3961d35e4477ab71
 +}
 diff --git a/visionos/host.py b/visionos/host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0c17eacec7144691a1d8ef202fa8d550dcc23b58
+index 0000000000000000000000000000000000000000..bbdfcd4053674ca85c07860c4131d6a4fa2ccdd4
 --- /dev/null
 +++ b/visionos/host.py
 @@ -0,0 +1,284 @@
@@ -27428,7 +27561,7 @@ index 0000000000000000000000000000000000000000..0c17eacec7144691a1d8ef202fa8d550
 +                        introduced=source.get('introduced'), declaration=source['declaration'].strip(),
 +                        generic=source['generic'])
 +            for proof in ('constructorCall', 'dialogCall', 'searchCall', 'eventCall', 'codingCall',
-+                          'modifierCall', 'providerStreamCall', 'componentCalls', 'meshCalls'):
++                          'modifierCall', 'providerStreamCall', 'componentCalls', 'meshCalls', 'metalCalls'):
 +                if proof in source:
 +                    info[proof] = source[proof]
 +            add(module, ident, row['name'], rid, info)
@@ -27546,13 +27679,13 @@ index 0000000000000000000000000000000000000000..0c17eacec7144691a1d8ef202fa8d550
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..655679bfdd4dd0aae25cac311555aa5073b7818d
+index 0000000000000000000000000000000000000000..0afc0ed9ec5743675c5557f93e07a493c3a0c333
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 45
++  "packRevision": 46
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -29837,10 +29970,10 @@ index 0000000000000000000000000000000000000000..d948058b893ff1dd84c04c02e4fef910
 +}
 diff --git a/visionos/native-protocols.json b/visionos/native-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..fcb9c1acb9738b4f35e4808c1552f8049052bc81
+index 0000000000000000000000000000000000000000..b9c40126ea9a5ebaf4c608454908f71f6b4d471f
 --- /dev/null
 +++ b/visionos/native-protocols.json
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,188 @@
 +{
 +  "UIKit": {
 +    "UILayoutGuideAspectFitting": [
@@ -29982,7 +30115,31 @@ index 0000000000000000000000000000000000000000..fcb9c1acb9738b4f35e4808c1552f804
 +      "registryID",
 +      "supportsTextureSampleCount:",
 +      "hasUnifiedMemory",
-+      "maxBufferLength"
++      "maxBufferLength",
++      "newBufferWithLength:options:",
++      "newCommandQueue",
++      "newCommandQueueWithMaxCommandBufferCount:"
++    ],
++    "MTLBuffer": [
++      "length",
++      "contents"
++    ],
++    "MTLCommandQueue": [
++      "label",
++      "device",
++      "commandBuffer"
++    ],
++    "MTLCommandBuffer": [
++      "device",
++      "commandQueue",
++      "retainedReferences",
++      "label",
++      "status",
++      "error",
++      "enqueue",
++      "commit",
++      "waitUntilScheduled",
++      "waitUntilCompleted"
 +    ],
 +    "MTLTexture": [
 +      "width",
@@ -30007,7 +30164,7 @@ index 0000000000000000000000000000000000000000..fcb9c1acb9738b4f35e4808c1552f804
 +}
 diff --git a/visionos/platform_build.py b/visionos/platform_build.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..167a82ac6708cd2b15f06cf1c1bd56f05b24b4cb
+index 0000000000000000000000000000000000000000..1ec9b51da13703e4151d268ebbd5eb751753e780
 --- /dev/null
 +++ b/visionos/platform_build.py
 @@ -0,0 +1,48 @@
@@ -30042,7 +30199,7 @@ index 0000000000000000000000000000000000000000..167a82ac6708cd2b15f06cf1c1bd56f0
 +        'ObjCRuntime/Messaging', 'ObjCRuntime/IManagedRegistrar', 'ObjCRuntime/BindingImplAttribute',
 +        'ObjCRuntime/DisposableObject', 'ObjCRuntime/BaseWrapper', 'ObjCRuntime/ErrorConstants',
 +        'Foundation/NSRange', 'Foundation/ModelAttribute', 'Foundation/ProtocolAttribute', 'Foundation/ModelNotImplementedException',
-+        'ObjCRuntime/DesignatedInitializerAttribute', 'ObjCRuntime/ThreadSafeAttribute', 'UIKit/UIControl',
++        'ObjCRuntime/ReleaseAttribute', 'ObjCRuntime/DesignatedInitializerAttribute', 'ObjCRuntime/ThreadSafeAttribute', 'UIKit/UIControl',
 +        'WebKit/WKWindowFeatures')]
 +    compile_cs(OBJ / 'Microsoft.visionOS.dll',
 +               [*BASICS, *shared, *swift_sources(), *sources, HERE / 'Blocks.cs', OBJ / 'Blocks.g.cs',
@@ -30364,10 +30521,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..cfd9d5bb71d95c89f07b0c1ada5c2001e91b989c
+index 0000000000000000000000000000000000000000..c09789ecabffc7b98dfd6bd73025b7771e3a7ec6
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,291 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -30508,6 +30665,30 @@ index 0000000000000000000000000000000000000000..cfd9d5bb71d95c89f07b0c1ada5c2001
 +            raise ValueError('Missing or mismatched SwiftUI search overload evidence for ' + key)
 +
 +
++def verify_metal(records, declarations):
++    from mesh_audit import signatures_for
++    checks = []
++    for key, record in records.items():
++        declaration = declarations.get(key, {})
++        if not key.startswith(('ARKit:', 'RealityKit:')) or not re.search(
++                r': (?:any MTLBuffer|(?:\(any MTL(?:Texture|CommandQueue)\)\?)|any MTLTexture|MTLVertexFormat) \{ get \}$',
++                declaration.get('declaration', '')):
++            continue
++        proof = declaration.get('metalCalls', {}).get('get', {})
++        entry = record.get('imports', {}).get('get', {}).get('entryPoint')
++        symbol = key.partition(':')[2]
++        if (not symbol.startswith('s:') or not symbol.endswith('vp') or not entry or
++                proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry) or
++                not proof.get('call', '').startswith('$s')):
++            raise ValueError('Missing Metal getter evidence for ' + key)
++        checks.append((key, '$s' + symbol[2:-1] + 'g', proof))
++    if checks:
++        signatures = signatures_for({symbol for _, expected, proof in checks for symbol in (expected, proof['call'])})
++        for key, expected, proof in checks:
++            if signatures[expected] != signatures[proof['call']] or proof.get('signature') != signatures[expected]:
++                raise ValueError('Wrong Metal getter dispatch for ' + key)
++
++
 +def verify_modifiers(records, declarations):
 +    for key, record in records.items():
 +        if not key.startswith('SwiftUI:') or not modifier_audit.modifier(record['name'], record['status']):
@@ -30622,6 +30803,7 @@ index 0000000000000000000000000000000000000000..cfd9d5bb71d95c89f07b0c1ada5c2001
 +            verify_component_calls(records, coverage.get('boundDeclarations', {}))
 +            verify_event_calls(records, coverage.get('boundDeclarations', {}))
 +            verify_provider_calls(records, coverage.get('boundDeclarations', {}), metadata['imports'])
++            verify_metal(records, coverage.get('boundDeclarations', {}))
 +            verify_modifiers(records, coverage.get('boundDeclarations', {}))
 +            verify_search(records, coverage.get('boundDeclarations', {}))
 +            verify_dialogs(records, coverage.get('boundDeclarations', {}))
@@ -31269,10 +31451,10 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ef9b0933b78b1aea3e9d4e4a7f3f3354cdf27853
+index 0000000000000000000000000000000000000000..7354f093ededbd15ff7e84a7d692d1ca7736fa9b
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,463 @@
+@@ -0,0 +1,480 @@
 +import json
 +import unittest
 +from pathlib import Path
@@ -31618,6 +31800,23 @@ index 0000000000000000000000000000000000000000..ef9b0933b78b1aea3e9d4e4a7f3f3354
 +            bad = {**proof, field: '$sUnrelated'}
 +            with self.assertRaisesRegex(ValueError, 'mismatched ARKit'):
 +                verify_provider_calls({key: record}, {key: dict(declaration, providerStreamCall=bad)}, imports)
++
++    def test_metal_getter_must_match_native_signature_and_managed_entry(self):
++        from swift_audit import verify_metal
++        key = 'ARKit:s:5ARKit14GeometrySourceV6bufferSo9MTLBuffer_pvp'
++        records = {key: dict(name='GeometrySource.buffer', imports=dict(get=dict(entryPoint='$sBridge')))}
++        proof = dict(entryPoint='$sBridge', body='$sBridge', call='$s5ARKit14GeometrySourceV6bufferSo9MTLBuffer_pvg',
++                     signature='ARKit.GeometrySource.buffer.getter : __C.MTLBuffer')
++        def verify(get):
++            verify_metal(records, {key: dict(declaration='var buffer: any MTLBuffer { get }',
++                                              metalCalls=dict(get=get))})
++        verify(proof)
++        for change in (dict(body='$sWrong'), dict(entryPoint=''), dict(signature=''),
++                       dict(call='$s5ARKit15GeometryElementV6bufferSo9MTLBuffer_pvg')):
++            with self.assertRaises(ValueError):
++                verify({**proof, **change})
++        with self.assertRaises(ValueError):
++            verify({})
 +
 +    def test_all_other_modifiers_require_their_own_call_and_abi_spelling(self):
 +        from swift_audit import verify_modifiers
