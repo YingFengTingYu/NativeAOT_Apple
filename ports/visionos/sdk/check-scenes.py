@@ -38,7 +38,7 @@ def probe(device, identifier, folder, mode):
         markers = ['SwiftUI volume geometry PASS', 'SwiftUI volume viewpoint mounting and values PASS']
     elif mode == 'window-only':
         markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI cross-module hosting PASS', 'SwiftUI window PASS',
-                   'SwiftUI captured view environment PASS', 'SwiftUI managed refresh PASS', 'SwiftUI refresh returned PASS',
+                   'SwiftUI captured view environment PASS', 'SwiftUI closed size ranges PASS', 'SwiftUI managed refresh PASS', 'SwiftUI refresh returned PASS',
                    'SwiftUI scroll geometry PASS', 'SwiftUI scroll phases and context release PASS']
     else:
         markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI space Opened',
