@@ -406,6 +406,86 @@ using var surface = await mesh;
 
 当前清单使用的两个 visionOS SDK 都能读取 `Entity.anchor`。同一套 SDK 的符号图还列出了 `Scene.AnchorCollection` 成员，但 Swift 编译器将 `Scene.anchors` 标为 visionOS 不可用，该集合也没有公开初始化器。请从实体层级查找锚点。清单继续保留未映射的集合成员，不能从一个实体的锚点推断出场景中的所有锚点。
 
+### 用 C# 数组生成三叶结网格
+
+用 `MeshBuffers` 提供的强类型键读写 `MeshDescriptor` 和 `MeshResourcePart`。每次写入时 Swift 保存一份值，赋 `null` 可以删除相应属性。键、读出的缓冲区、`Buffers` 字典快照及其 `Keys` 数组里的各个键均需独立释放。快照不会跟随源网格变化。包含对象的 `Elements` 数组也需要逐项释放。
+
+下面的示例沿三叶结曲线放置 192 个圆环。每个环用 24 个顶点表示，相邻圆环组成三角形带。示例把位置、外法线和三角形索引交给 RealityKit 生成模型。
+
+在项目的 `PropertyGroup` 中设置 SwiftUI 宿主和立体窗口角色，确保系统请求的首个场景与应用声明一致。
+
+```xml
+<VisionOSAppHost>SwiftUI</VisionOSAppHost>
+<VisionOSDefaultSceneRole>Volumetric</VisionOSDefaultSceneRole>
+```
+
+<!-- visionos-guide MeshKnotGuide Volumetric -->
+```csharp
+using System.Numerics;
+using SwiftBindings.RealityKit;
+using SwiftBindings.SwiftUI;
+using UIKit;
+
+static Vector3 Center(float t)
+{
+    float r = 0.22f + 0.096f * MathF.Cos(3 * t);
+    return new(r * MathF.Cos(2 * t), r * MathF.Sin(2 * t), 0.105f * MathF.Sin(3 * t));
+}
+
+using var scene = new RealityView(content =>
+{
+    const int rings = 192, sides = 24;
+    var positions = new Vector3[rings * sides];
+    var normals = new Vector3[positions.Length];
+    var triangles = new uint[positions.Length * 6];
+    for (int i = 0; i < rings; i++)
+    {
+        float t = MathF.Tau * i / rings;
+        var tangent = Vector3.Normalize(Center(t + .001f) - Center(t - .001f));
+        var x = Vector3.Normalize(Vector3.Cross(tangent, Vector3.UnitZ));
+        var y = Vector3.Cross(tangent, x);
+        for (int j = 0; j < sides; j++)
+        {
+            int v = i * sides + j;
+            float angle = MathF.Tau * j / sides;
+            normals[v] = x * MathF.Cos(angle) + y * MathF.Sin(angle);
+            positions[v] = Center(t) + normals[v] * 0.043f;
+            int next = i * sides + (j + 1) % sides;
+            uint a = (uint)v, b = (uint)next;
+            uint c = (uint)((v + sides) % positions.Length);
+            uint d = (uint)((next + sides) % positions.Length);
+            int p = 6 * v;
+            triangles[p] = a; triangles[p + 1] = b; triangles[p + 2] = c;
+            triangles[p + 3] = b; triangles[p + 4] = d; triangles[p + 5] = c;
+        }
+    }
+    using var descriptor = MeshDescriptor.CreateName("Trefoil");
+    using var position = MeshBuffers.Positions;
+    using var normal = MeshBuffers.Normals;
+    using var vertices = MeshBuffersPositions.Create(positions);
+    using var directions = MeshBuffersNormals.Create(normals);
+    using var faces = MeshDescriptorPrimitives.Triangles(triangles);
+    descriptor[position] = vertices;
+    descriptor[normal] = directions;
+    descriptor.Primitives = faces;
+    using var mesh = MeshResource.Generate([descriptor]);
+    using var teal = UIColor.FromRGBA(0.065f, 0.77f, 0.78f, 1);
+    using var finish = SimpleMaterial.Create(teal, 0.24f);
+    using var model = ModelEntity.Create(mesh, finish);
+    using var entity = model.AsEntity();
+    content.Add(entity);
+    Console.WriteLine($"Trefoil mesh ready, {vertices.Count} vertices, {triangles.Length / 3} triangles");
+});
+using var configuration = new SceneConfiguration();
+using var style = VolumetricWindowStyle.Volumetric;
+using var volume = configuration.WindowStyle(style);
+using var cm = UnitLength.Centimeters;
+using var sized = volume.DefaultSize(84, 80, 46, cm);
+return VisionApplication.Main(sized, scene);
+```
+
+目前提供内置语义的类型化下标，尚未投射自定义 `MeshBufferSemantic` 协议。附加 UV 集合要求 visionOS 27 或更高版本，具名变形偏移要求 visionOS 2 或更高版本。构造关节权重时，单个顶点的权重数量必须为正，且缓冲区内的元素数应是该数量的整数倍。
+
 ### 在场景中查询实体并播放移动动画
 
 [Component Wave](../macios/ComponentWave/Program.cs) 展示如何用 `EntityQueryPredicate.Has` 按组件类型筛选实体。用 `EntityQuery.CreateWhere` 构造查询，在主线程调用 `Scene.PerformQuery`，再用 `MakeIterator()` 遍历结果。迭代器可以独立于查询和结果对象继续工作。`Next()` 在末尾返回 `null`，每次得到的实体都需要单独释放。当前谓词支持检查一种组件，尚未提供任意 Swift 表达式。

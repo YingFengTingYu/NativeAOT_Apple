@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from xml.etree import ElementTree
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 HERE = Path(__file__).resolve().parent
@@ -12,21 +13,40 @@ README = HERE.parent / 'swift/README.md'
 MARKER = '<!-- visionos-guide '
 
 
-def examples(text):
+def guide_projects(text):
     # Only standalone programs have a marker. Other snippets can rely on
     # earlier declarations or describe one part of an application.
     snippets = {}
     for section in text.split(MARKER)[1:]:
-        match = re.match(r'([A-Z][a-zA-Z0-9]*) -->\n```csharp\n(.+?\n)```(?:\n|$)', section, re.S)
-        if not match or '\n```' in match[2]:
+        match = re.match(r'([A-Z][a-zA-Z0-9]*)(?: (Volumetric))? -->\n```csharp\n(.+?\n)```(?:\n|$)', section, re.S)
+        if not match or '\n```' in match[3]:
             raise ValueError('Expected a named, fenced C# program after ' + MARKER)
-        name, code = match.groups()
+        name, role, code = match.groups()
         if name.casefold() in {n.casefold() for n in snippets}:
             raise ValueError('Duplicate guide name: ' + name)
-        snippets[name] = code
+        snippets[name] = (code, role)
     if not snippets:
         raise ValueError('No standalone Swift projection guides found')
     return snippets
+
+
+def examples(text):
+    return {name: code for name, (code, _) in guide_projects(text).items()}
+
+
+def configure_project(path, role):
+    if not role:
+        return
+    tree = ElementTree.parse(path)
+    group = tree.getroot().find('PropertyGroup')
+    if role != 'Volumetric' or group is None:
+        raise ValueError(f'Unexpected guide project or role: {path} ({role})')
+    for key, value in [('VisionOSAppHost', 'SwiftUI'), ('VisionOSDefaultSceneRole', role)]:
+        if tree.find('.//' + key) is not None:
+            raise ValueError(f'Conflicting template property: {key}')
+        ElementTree.SubElement(group, key).text = value
+    ElementTree.indent(tree, space='  ')
+    tree.write(path, encoding='utf-8')
 
 
 def archive_guides(root, snippets, destination, tfm, targets):
@@ -72,10 +92,11 @@ def check(macios, archive=False):
 
     with tempfile.TemporaryDirectory(prefix='Swift guides ') as work:
         root = Path(work)
-        snippets = examples(README.read_text())
-        for name, code in snippets.items():
+        projects = guide_projects(README.read_text())
+        for name, (code, role) in projects.items():
             project = root / name
             subprocess.run(['dotnet', 'new', 'visionos', '-n', name], cwd=root, check=True)
+            configure_project(project / (name + '.csproj'), role)
             (project / 'Program.cs').write_text(code)
             # An unqualified build also runs platform compatibility checks on
             # escaping callbacks that may be skipped in RID-specific publishing.
@@ -91,6 +112,7 @@ def check(macios, archive=False):
                 print(name, rid, 'README compile PASS', flush=True)
         if archive:
             destination = OBJ / f'SwiftExamples-{PACK_VERSION}.zip'
+            snippets = {name: code for name, (code, _) in projects.items()}
             archive_guides(root, snippets, destination, FRAMEWORK + '-visionos', TARGETS)
             print('Swift guide sources', destination)
 

@@ -3,7 +3,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from check_guides import archive_guides, examples
+from check_guides import archive_guides, configure_project, examples, guide_projects
 from check_toolbar import verify_press, verify_scroll
 
 
@@ -23,6 +23,25 @@ class GuideTests(unittest.TestCase):
         self.assertTrue(verify_scroll(start + start + end))
         for invalid in (start, end, end + start, start + start, start + 'Visible IDs 海松 · 朱砂'):
             self.assertFalse(verify_scroll(invalid))
+
+    def test_volumetric_guide_configures_swiftui_host_and_launch_role(self):
+        code = 'return 0;\n'
+        marker = '<!-- visionos-guide Knot Volumetric -->\n```csharp\n' + code + '```\n'
+        self.assertEqual(examples(marker), {'Knot': code})
+        _, role = guide_projects(marker)['Knot']
+        with TemporaryDirectory() as work:
+            project = Path(work) / 'Knot.csproj'
+            source = '<Project><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>'
+            project.write_text(source)
+            configure_project(project, None)
+            self.assertEqual(project.read_text(), source)
+            configure_project(project, role)
+            self.assertIn('<VisionOSAppHost>SwiftUI</VisionOSAppHost>', project.read_text())
+            self.assertIn('<VisionOSDefaultSceneRole>Volumetric</VisionOSDefaultSceneRole>', project.read_text())
+            with self.assertRaisesRegex(ValueError, 'Conflicting'):
+                configure_project(project, role)
+        with self.assertRaises(ValueError):
+            examples(marker.replace('Volumetric', 'Unknown'))
 
     def test_only_marked_programs_publish(self):
         code = '```csharp\nConsole.WriteLine("示例");\n```\n'

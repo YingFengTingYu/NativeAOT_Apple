@@ -55,7 +55,7 @@ python3 ports/visionos/macios/check_toolbar.py ../macios-visionos --device "$VIS
 python3 ports/visionos/macios/check_toolbar.py ../macios-visionos --device "$VISION_SIM" --scroll --screenshot ScrollGuide.png
 ```
 
-在可独立编译的 C# 代码块上方紧接一行 `<!-- visionos-guide ReadingGuide -->` 就可以添加示例。每段示例使用不同的项目名。
+在可独立编译的 C# 代码块上方紧接一行 `<!-- visionos-guide ReadingGuide -->` 就可以添加示例。每段示例使用不同的项目名。立体窗口使用 `<!-- visionos-guide MeshKnotGuide Volumetric -->`，生成的项目会把 `VisionOSAppHost` 设为 `SwiftUI`，把 `VisionOSDefaultSceneRole` 设为 `Volumetric`。
 
 ## 组装离线 SDK
 
