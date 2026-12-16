@@ -111,6 +111,14 @@ if (!Functions.RotatedPoints(points).SequenceEqual([new Vector3(2, -3, 1), new V
     Functions.RotatedPoints([]).Length != 0)
     throw new Exception("SIMD3 padding or component order changed");
 var translation = Matrix4x4.CreateTranslation(17, 13, -2);
+if (Functions.TransformedPoint(null, null) != null ||
+    Functions.TransformedPoint(null, translation) != null ||
+    Functions.TransformedPoint(Vector3.Zero, null) != Vector3.Zero ||
+    Functions.TransformedPoint(points[1], null) != points[1] ||
+    Functions.TransformedPoint(points[1], new Matrix4x4()) != Vector3.Zero ||
+    Functions.TransformedPoint(points[1], translation) != Vector3.Transform(points[1], translation))
+    throw new Exception("Lost a nullable SIMD or matrix argument");
+Console.WriteLine("Swift nullable SIMD input and output PASS");
 if (!Functions.TransformRows([translation, Matrix4x4.Identity]).SequenceEqual([new Vector4(17, 13, -2, 1), Vector4.UnitW]))
     throw new Exception("Matrix translation did not reach column 3");
 var matrix = new Float3x3(new(1, 2, 3), new(4, 5, 6), new(7, 8, 9));

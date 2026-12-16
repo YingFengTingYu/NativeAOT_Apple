@@ -13,6 +13,13 @@ public func rotatedPoints(_ values: [SIMD3<Float>]) -> [SIMD3<Float>] {
     values.map { SIMD3($0.y, -$0.z, $0.x) }
 }
 
+public func transformedPoint(_ point: SIMD3<Float>?, by transform: simd_float4x4?) -> SIMD3<Float>? {
+    guard let point else { return nil }
+    guard let transform else { return point }
+    let projected = transform * SIMD4(point, 1)
+    return SIMD3(projected.x, projected.y, projected.z)
+}
+
 public func transformRows(_ values: [simd_float4x4]) -> [simd_float4] {
     values.map { $0.columns.3 }
 }

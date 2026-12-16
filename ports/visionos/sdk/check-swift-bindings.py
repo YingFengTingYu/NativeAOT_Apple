@@ -32,6 +32,7 @@ def check(folder, device):
                     'greet(_:)': 'swift-wrapper', 'echo(_:fail:)': 'swift-async', 'Meter.copy(if:)': 'swift-wrapper',
                     'Meter.Sample.Unit.meters': 'swift-wrapper', 'Meter.Sample.unit': 'swift-wrapper',
                     'orderedIDs(_:)': 'swift-wrapper', 'rotatedPoints(_:)': 'swift-wrapper',
+                    'transformedPoint(_:by:)': 'swift-wrapper',
                     'transformRows(_:)': 'swift-wrapper', 'swapColumns(_:)': 'swift-wrapper',
                     'TupleValues.next()': 'swift-wrapper', 'TupleValues.limits': 'swift-wrapper',
                     'orderedIndices(_:)': 'swift-wrapper', 'delayedSamples(_:)': 'swift-async',
@@ -61,6 +62,7 @@ def check(folder, device):
             if result.returncode or any(marker not in result.stdout for marker in
                                         ('Swift bindings PASS', 'Swift tuple evaluation and ownership PASS',
                                          'Swift dictionary key equality and ownership PASS',
+                                         'Swift nullable SIMD input and output PASS',
                                          'Swift asynchronous array snapshots PASS')):
                 raise RuntimeError(result.stdout)
             print(result.stdout)
