@@ -2163,10 +2163,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..6584ea694147db2e537678505d6b7265c85137cb
+index 0000000000000000000000000000000000000000..480648d4d8d7839ed1913b79820b27ce669ead5e
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,272 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -2395,6 +2395,8 @@ index 0000000000000000000000000000000000000000..6584ea694147db2e537678505d6b7265
 +## 符号与缺口
 +
 +`check.py` 在编译后运行 [audit.py](audit.py)。`visionos/obj/inventory.json` 逐目标记录绑定清单中各框架公开头文件的 Clang 符号 ID、所属框架、声明种类、可用性和部署下限。可用声明只有在入选清单并在最终 DLL 元数据中找到对应的公开 Register 类型或 Export 方法后才有 `exports` 字段。类和实例分开匹配，可写属性要求同时匹配 getter 和 setter。协议还要求 bgen 接口和模型类的公开导出一致。验收对两个 RID 分别检查测试应用生成的原生选择器和托管回调入口。缺少绑定的声明保留在清单中，稍后引入、已弃用、不可用的声明分别统计。未经核对的枚举、辅助包装、默认构造方法等不额外计数。这里度量导出面，不表示每个签名、内存语义或运行行为都经过了验证，也不包含 Swift API。
++
++[签名分组报告](gaps.py) 输出 `visionos/obj/host/signature-gaps.md`。先按公开符号 ID 合并两个平台的缺口，再按框架、诊断、输入和返回类型、泛型约束及执行条件分组。表中重复出现的类型可帮助确定下一批适配工作。类型出现频率不能直接换算为能新增的绑定数。若更新了符号图结构，请先运行 `python3 visionos/swift_audit.py` 再运行 `python3 visionos/host.py`。
 +
 +[Swift 审计](swift_audit.py) 从两个 SDK 分别读取公开符号图，生成 `visionos/obj/<rid>/swift-inventory.json`。对每个自动投影的重载或属性访问器，[元数据检查](SwiftExports.cs) 读取最终 DLL 的公开方法和 IL，核对它调用的 P/Invoke、真实入口名及相应静态库的导出。需要更高系统版本的调用还要在每个入口前找到版本检查，检查的三个版本参数须与该符号记录的最低版本一致。重载之间以及属性的读写方法之间不能共用检查结果。若访问器引入版本不同，按各自的最低版本生成检查。以 ViewAttachmentEntity.Attachment 为例，初始部署版本可以读取，较新的系统才能写入。审计还会核对每个入口对应的 SupportedOSPlatform 元数据。独立临时项目测试 Swift 属性、可写环境值和异步方法的 CA1416 诊断。Swift 的错误释放函数与 SDK 的 libswiftCore 声明核对。手写适配器只核对公开成员和全局导入，多个 Swift 符号可能对应一个公开 C# 包装。它们单独标为 `adapter`，无法据此推断所有参数行为均已验证。缺失的成员保留在 `notGenerated`。可在平台编译后运行 `python3 visionos/swift_audit.py` 重查。
 +
@@ -19109,6 +19111,91 @@ index 0000000000000000000000000000000000000000..bf1b1c17e4583f3f06d74ad8eed747fa
 +    "WebKit.IWKURLSchemeTask.get_Request"
 +  ]
 +}
+diff --git a/visionos/gaps.py b/visionos/gaps.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145162860d3
+--- /dev/null
++++ b/visionos/gaps.py
+@@ -0,0 +1,79 @@
++"""Group unresolved signatures from the host audit, never from selector names."""
++from collections import Counter, defaultdict
++import re
++
++
++def signature(source):
++    # Group by public types and effects. Include generic restrictions and
++    # the original spelling for declarations without a function signature.
++    declaration = source['declaration'].strip()
++    if source['kind'] in ('enum.case', 'var', 'subscript', 'type.subscript'):
++        return declaration
++    effects = [word for word in ('@MainActor', 'mutating', 'async', 'throws', 'rethrows', 'inout', '@escaping')
++               if re.search(r'(?<!\w)' + re.escape(word) + r'(?!\w)', declaration)]
++    if source['generic']:
++        effects.append('generic')
++    label = ' '.join([*effects, source['kind']])
++    if source['kind'].endswith('property'):
++        return label + ' ' + source['result'] + (' { get set }' if 'get set' in declaration else ' { get }')
++    params = ', '.join(source['parameters'])
++    where = declaration.partition(' where ')[2]
++    return f"{label} ({params}) -> {source['result']}" + (' where ' + where if where else '')
++
++
++def group_gaps(doc, swift):
++    groups = defaultdict(list)
++    types = defaultdict(set)
++    reasons = Counter()
++    for key, row in sorted(doc['members'].items()):
++        pending = {rid: target for rid, target in row['targets'].items() if target['status'] == 'pending'}
++        if not pending:
++            continue
++        # Do not double count a symbol shared across SDKs. Different overloads
++        # still have separate precise IDs, even with the same selector.
++        forms, failures = set(), set()
++        for rid, target in pending.items():
++            failures.add(target['detail'])
++            src = swift[rid]['notGenerated'].get(key)
++            if src is None:
++                forms.add(target['declaration'].strip())
++                continue
++            if not {'kind', 'parameters', 'result', 'generic'} <= src.keys():
++                raise ValueError('Refresh Swift signature data for ' + key)
++            forms.add(signature(src))
++            for typ in [*src['parameters'], src['result']]:
++                # A generic placeholder such as T is local to its declaration.
++                if src['generic'] and re.fullmatch(r'[A-Z](?:[?]|[.]Type)?', typ):
++                    continue
++                if typ not in ('()', 'Void', 'some View', 'some Scene'):
++                    types[typ].add(key)
++        reason = ' / '.join(sorted(failures))
++        reasons[reason] += 1
++        groups[(row['module'], reason, tuple(sorted(forms)))].append((key, row['name'], tuple(sorted(pending))))
++    if sum(map(len, groups.values())) != doc['pending']:
++        raise ValueError('Signature report does not cover every pending symbol')
++    return reasons, types, groups
++
++
++def report(doc, swift):
++    reasons, types, groups = group_gaps(doc, swift)
++    lines = ['# 待绑定签名', '',
++             f"共 {doc['pending']} 个待绑定符号，按框架、诊断、输入输出类型和约束归为 {len(groups)} 组。",
++             '两个平台共用的符号只计一次。分组用于寻找可复用的转换规则，不代表重载具有相同语义或调用约定。',
++             '原始完整声明和各目标的引入版本见[缺口清单](pending.md)。', '',
++             '## 生成器诊断', '', '| 诊断 | 符号数 |', '|---|---:|']
++    for why, count in reasons.most_common():
++        lines.append(f'| {why} | {count} |')
++    lines += ['', '## 重复出现的 Swift 类型', '',
++              '同一符号可出现多种类型，每种类型只统计一次。出现并不意味着该类型本身阻止了生成。', '',
++              '| 参数或返回类型 | 涉及符号数 |', '|---|---:|']
++    for typ, keys in sorted(types.items(), key=lambda item: (-len(item[1]), item[0])):
++        if len(keys) > 1:
++            lines.append(f'| `{typ}` | {len(keys)} |')
++    lines += ['', '## 按签名分组', '']
++    for (module, why, forms), members in sorted(groups.items(), key=lambda item: (-len(item[1]), item[0])):
++        lines += [f'### {module} · {why} · {len(members)}', '', '```', *forms, '```', '']
++        for key, name, targets in members:
++            lines.append(f"- `{name}` · {', '.join(targets)} · `` {key} ``")
++        lines.append('')
++    return '\n'.join(lines)
 diff --git a/visionos/generate.py b/visionos/generate.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..ed0b229f5507e3b5ae046904184bd4d3698928c7
@@ -24223,10 +24310,10 @@ index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a
 +}
 diff --git a/visionos/host.py b/visionos/host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b31e9e288d9eecc86d4b674729b5fda2f8267bab
+index 0000000000000000000000000000000000000000..65b4123d9dc84d542d62d3c30643541905e5fbd3
 --- /dev/null
 +++ b/visionos/host.py
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,278 @@
 +"""Join verified macios projections using the same priority list as NativeAOT_Apple."""
 +import argparse
 +from hashlib import sha256
@@ -24240,6 +24327,7 @@ index 0000000000000000000000000000000000000000..b31e9e288d9eecc86d4b674729b5fda2
 +SHARED = RUNTIME / 'ports/visionos'
 +sys.path.insert(1, str(SHARED))
 +from compositor import audit_compositor
++from gaps import report as signature_report
 +from host_coverage import MEMBERS, check_baseline, pending_report, read, snapshot
 +
 +PIN = HERE / 'host-baseline.json'
@@ -24400,6 +24488,8 @@ index 0000000000000000000000000000000000000000..b31e9e288d9eecc86d4b674729b5fda2
 +        native = {row['id']: row for row in headers[rid]['symbols'] if 'id' in row and 'exports' in row}
 +        for key, row in swift[rid]['notGenerated'].items():
 +            info = dict(status='pending', detail=row['reason'], declaration=row['declaration'], introduced=row['introduced'])
++            if 'diagnostic' in row:
++                info['diagnostic'] = row['diagnostic']
 +            if mapped := hosting_override(row, native, hosting):
 +                info.update(mapped)
 +            add(row['framework'], key.partition(':')[2], row['name'], rid, info)
@@ -24443,6 +24533,7 @@ index 0000000000000000000000000000000000000000..b31e9e288d9eecc86d4b674729b5fda2
 +             "按两个 SDK 的符号 ID 去重。任一适用目标缺失即列为待绑定。仅有类型声明的项单列，未计入成员数。",
 +             "数字反映公开接口映射，行为测试单独记录。可查看[待绑定声明](pending.md)和[逐符号结果](coverage.json)。", "",
 +             "泛型成员只计入已实现的映射。可查阅[Swift 泛型和扩展约束](swift-generics.md)中的原始声明与 C# 入口。", "",
++             "查看[按签名分组的缺口](signature-gaps.md)，了解重复出现的类型、约束和生成器诊断。", "",
 +             "另见 [CompositorServices 原生引用](compositor-usage.md)。这些引用不计入 C# 映射。", "",
 +             "| 框架 | 已映射 | 待绑定 | 合计 |", "|---|---:|---:|---:|"]
 +    for module in sorted({k.partition('.')[0] for k in doc['owners']}):
@@ -24482,6 +24573,7 @@ index 0000000000000000000000000000000000000000..b31e9e288d9eecc86d4b674729b5fda2
 +    (REPORT / 'pending.md').write_text(pending_report(doc))
 +    (REPORT / 'coverage.md').write_text(summary(doc))
 +    (REPORT / 'swift-generics.md').write_text(generic_report(doc))
++    (REPORT / 'signature-gaps.md').write_text(signature_report(doc, swift))
 +    (REPORT / 'migration.md').write_text(migration(doc, read(SHARED / 'host-baseline.json')))
 +    print(f"macios host projection {doc['total'] - doc['pending']}/{doc['total']}, {doc['pending']} pending")
 +    if doc['unindexed']:
@@ -28274,10 +28366,10 @@ index 0000000000000000000000000000000000000000..b0a1cd81cdab67ea572101fb41665195
 +        check(before, snapshot({'sim': inspect([row], {'$sXvg', '$sXvs'})}))
 diff --git a/visionos/test_host.py b/visionos/test_host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..232e2d97201efce2874774d56fd50c37f1c02ea0
+index 0000000000000000000000000000000000000000..47cfd08dff9f6033bcb88892615cc113db9e49ef
 --- /dev/null
 +++ b/visionos/test_host.py
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,147 @@
 +import unittest
 +
 +from build import TARGETS, XCODE_SDK, MINIMUM
@@ -28293,6 +28385,37 @@ index 0000000000000000000000000000000000000000..232e2d97201efce2874774d56fd50c37
 +
 +    def load(self):
 +        return collect(self.selected, self.headers, self.swift)
++
++    def test_signature_groups_keep_overloads_and_do_not_double_count_targets(self):
++        from gaps import group_gaps, report
++        for rid, graph in self.swift.items():
++            for index, parameter in enumerate(('Binding<String>', 'Binding<String>', 'Binding<Bool>')):
++                if rid == self.targets[1] and index == 2:
++                    continue
++                graph['notGenerated']['Example:' + str(index)] = dict(
++                    name='Widget.load(_:)', reason='generic', framework='Example',
++                    kind='method', parameters=[parameter], generic=True, result='some View',
++                    introduced='1.0.0', declaration=f'func load(_ x: {parameter}) -> some View')
++        doc = self.load()
++        reasons, types, groups = group_gaps(doc, self.swift)
++        self.assertEqual(reasons, {'generic': 3})
++        self.assertEqual(len(types['Binding<String>']), 2)
++        self.assertEqual(sorted(map(len, groups.values())), [1, 2])
++        output = report(doc, self.swift)
++        for index in range(3):
++            self.assertEqual(output.count('Example:' + str(index)), 1)
++        doc['pending'] += 1
++        with self.assertRaisesRegex(ValueError, 'every pending symbol'):
++            group_gaps(doc, self.swift)
++
++    def test_signature_groups_split_effects_and_conformances(self):
++        from gaps import signature
++        row = dict(kind='method', generic=True, result='T', parameters=['T'],
++                   declaration='func add<T>(_ x: T) -> T where T : View')
++        for other in ('func add<T>(_ x: T) -> T where T : Scene',
++                      'func add<T>(_ x: T) async -> T where T : View',
++                      '@MainActor func add<T>(_ x: T) -> T where T : View'):
++            self.assertNotEqual(signature(row), signature(dict(row, declaration=other)))
 +
 +    def test_one_missing_accessor_keeps_the_member_pending(self):
 +        first, second = self.targets

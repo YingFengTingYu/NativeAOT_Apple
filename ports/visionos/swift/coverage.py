@@ -61,7 +61,8 @@ def audit(target, output, spec):
                 owner = owners.get(owner_name(row))
                 why = gap_reason(row, owner, types, statuses.get(key))
                 missing[key] = dict(framework=name, name=row['name'], declaration=row['declaration'],
-                                    kind=row['kind'], status=state, reason=why, introduced=row['introduced'])
+                                    kind=row['kind'], status=state, reason=why, introduced=row['introduced'],
+                                    parameters=row['parameters'], result=row['result'], generic=row['generic'])
                 if key in diagnostics:
                     missing[key]['diagnostic'] = diagnostics[key]
                 if row.get('overrides'):
