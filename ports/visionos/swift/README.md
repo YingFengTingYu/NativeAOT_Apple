@@ -959,3 +959,7 @@ python3 ports/visionos/host_coverage.py --record
 对同名同参数的构造器，`mapped-symbol` 表示编译器调用了已登记的 Swift 符号，`pending-symbol` 表示调用了仍在缺口清单中的符号。`unresolved` 表示没有找到唯一的匹配。报告只标明调用目标，不会把同名声明合并，也不会改变覆盖率。将另一个声明计作等价封装前，还需要单独验证其行为。
 
 另一个仅供审计的编译步骤使用公开的 Spatial 头文件，在临时目录生成 Swift SIL，检查同名的底层构造器。它不会产生可链接的对象文件或替换 SDK 模块。报告中的 `storageProbe.symbol` 指明被检查的精确符号。只有编译器直接按参数顺序构造并返回结构体时，结果才记作 `memberwise`。只有能追踪到零值写入同一块存储并原样返回时，结果才记作 `zero-initialized`。无法证实的情形保留为 `unresolved`。零初始化不能直接当作恒等变换。
+
+在与当前 Xcode 匹配的 visionOS 模拟器上运行 `python3 ports/visionos/swift/check_storage.py --device "$VISION_SIM"`，可比较单精度和双精度构造结果。这个独立测试只使用当前 SDK 的公开头文件和 Swift 模块。省略 `--device` 可只编译两个平台的探针。
+
+`Ray3D` 的 Swift 构造器会把非单位方向向量归一化，底层结构体初始化保留原向量。例如 `(2, 3, -5)` 经过 Swift 构造后约为 `(0.324, 0.487, -0.811)`。`Rotation3D`、`AffineTransform3D` 和 `ProjectiveTransform3D` 的 Swift 默认值为恒等变换，底层零值不等价。检查器也会比较角度的符号位、矩形的有符号尺寸和位姿各分量。探针不会增加 SDK 覆盖率。
