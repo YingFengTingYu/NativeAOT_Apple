@@ -22,6 +22,24 @@ def validate(doc):
             if target['status'] not in {'bgen', 'bgen-override', 'swift-wrapper', 'swift-async',
                                        'direct', 'adapter', 'pending'} or not target.get('detail'):
                 raise ValueError('Unknown binding status or missing member evidence')
+    for key, member in members.items():
+        for rid, target in member['targets'].items():
+            if 'spatialCall' not in target:
+                continue
+            proof = target['spatialCall']
+            peer = members.get(proof.get('peer'), {})
+            partner = peer.get('targets', {}).get(rid, {})
+            other = partner.get('spatialCall', {})
+            stored = proof.get('origin') == 'storage'
+            if (member['module'] != 'Spatial' or member['name'] != peer.get('name') or
+                    target['status'] != 'swift-wrapper' or target['detail'] == partner.get('detail') or
+                    not proof.get('entryPoint') or not proof.get('target') or other.get('peer') != key or
+                    proof.get('entryPoint') == other.get('entryPoint') or
+                    proof.get('origin') not in {'storage', 'clang', 'overlay'} or
+                    stored == (other.get('origin') == 'storage') or
+                    (stored and (proof.get('storage', {}).get('symbol') != key or
+                                 proof['storage'].get('outcome') not in {'zero-initialized', 'memberwise'}))):
+                raise ValueError('Inconsistent Spatial initializer pair for ' + key)
     if doc['total'] != len(members) or doc['pending'] != sum(map(pending, members.values())):
         raise ValueError('Inventory summary disagrees with its individual symbols')
 

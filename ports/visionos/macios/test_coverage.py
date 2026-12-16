@@ -30,16 +30,25 @@ class CoverageTests(unittest.TestCase):
         new = dict(deepcopy(old), pending=0)
         new['members'][raw]['targets']['device'].update(
             detail='SwiftBindings.Spatial.Ray3D.CreateStored',
-            spatialCall=dict(origin='storage', peer=peer, storage=dict(symbol=raw, outcome='memberwise')))
+            spatialCall=dict(origin='storage', peer=peer, entryPoint='$sStorageBridge', target='$sStored',
+                             storage=dict(symbol=raw, outcome='memberwise')))
         new['members'][peer]['targets']['device'] = dict(
-            original, spatialCall=dict(origin='overlay', peer=raw, target='$s' + peer.split(':', 2)[2][:-1] + 'C'))
+            original, spatialCall=dict(origin='overlay', peer=raw, entryPoint='$sOverlayBridge',
+                                       target='$s' + peer.split(':', 2)[2][:-1] + 'C'))
         self.assertEqual(compare(old, new), {'Spatial': 1})
         for key in (raw, peer):
             for change in (dict(detail='renamed'), dict(spatialCall={}), dict(requires='2.0')):
                 broken = deepcopy(new)
                 broken['members'][key]['targets']['device'].update(change)
-                with self.assertRaisesRegex(ValueError, 'regressions'):
+                reason = 'initializer pair' if 'spatialCall' in change else 'regressions'
+                with self.assertRaisesRegex(ValueError, reason):
                     compare(old, broken)
+        for change in (dict(entryPoint='$sOverlayBridge'), dict(peer=raw), dict(origin='overlay'),
+                       dict(storage=dict(symbol=peer, outcome='memberwise'))):
+            broken = deepcopy(new)
+            broken['members'][raw]['targets']['device']['spatialCall'].update(change)
+            with self.assertRaisesRegex(ValueError, 'initializer pair'):
+                compare(old, broken)
 
     def test_allow_only_whole_new_header_frameworks(self):
         from catalog import render
