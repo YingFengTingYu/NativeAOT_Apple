@@ -2551,10 +2551,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..1ec2253b34896a62fb5073f07bb3bff759092803
+index 0000000000000000000000000000000000000000..5e8620a27f31f205acc29bfffc7d368fddaa98fb
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,300 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -2652,7 +2652,9 @@ index 0000000000000000000000000000000000000000..1ec2253b34896a62fb5073f07bb3bff7
 +
 +[内容构建器测试](WindowProbe/Builders.cs) 从 C# 传入同步的 `Func<View>`。每次调用返回一个新建的包装对象，SDK 复制内容并释放这个包装对象。工厂本身只在调用期间有效。测试覆盖背景、遮罩、叠层、空间装饰、菜单、辅助功能、工具栏和安全区，核对组合后的布局尺寸，检查空结果、异常及弱引用。另有可见窗口中的叠层出现和消失测试。这里验证了构建和生命周期，未模拟全部手势或辅助功能交互。
 +
-+[ARKit 测试](WindowProbe/ARKitValues.cs) 比较原生枚举的相等性、说明和哈希，释放提供器后继续访问平面方向与场景重建模式数组。世界锚点流在未启动追踪时等待，测试并发读取拒绝、取消、释放和相机区域的预取消，未请求传感器权限。真机上接收实际更新仍需单独验证。
++[元组测试](WindowProbe/DiscoveredTypes.cs) 通过物理组件验证轴锁、质心位置与朝向的读写，并验证可空关节角度与矩阵列的生命周期。调用 `Insert` 后应独立释放结果的 `MemberAfterInsert`，包括集合已经有该成员的情况。
++
++[ARKit 测试](WindowProbe/ARKitValues.cs) 比较原生枚举的相等性、说明和哈希，释放提供器后继续访问平面方向与场景重建模式数组。世界锚点流在未启动追踪时等待，测试并发读取拒绝、取消、释放和相机区域的预取消，未请求传感器权限。它还用泛型约束读取提供器的静态能力，检查空闲手部提供器返回的左右锚点以及系统列出的相机格式。模拟器可能未提供任何相机格式。真机上接收实际更新仍需单独验证。
 +
 +## QuartzCore 图层
 +
@@ -7386,10 +7388,10 @@ index 0000000000000000000000000000000000000000..d66e00155a97a067ba1dd215207c14ae
 +}
 diff --git a/visionos/WindowProbe/ARKitValues.cs b/visionos/WindowProbe/ARKitValues.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..fdf6abfbd5a4c9de45fb910c7732deb92080196b
+index 0000000000000000000000000000000000000000..7a6fc84f94a28e08d847a17bf2f37d7bd75c0b64
 --- /dev/null
 +++ b/visionos/WindowProbe/ARKitValues.cs
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,157 @@
 +using SwiftBindings;
 +using SwiftBindings.ARKit;
 +
@@ -7442,7 +7444,44 @@ index 0000000000000000000000000000000000000000..fdf6abfbd5a4c9de45fb910c7732deb9
 +        } catch (Exception error) { Console.Error.WriteLine (error); }
 +    }
 +
++    static void CheckProvider<T> (T provider, bool supported, ARKitSession.AuthorizationType[] permissions)
++        where T : IDataProvider<T> {
++        using var state = provider.State;
++        if (T.IsSupported != supported || !T.RequiredAuthorizations.SequenceEqual (permissions) ||
++            state.Kind != ProviderState.Initialized)
++            throw new Exception ("ARKit protocol did not dispatch to the provider requirements");
++    }
++
++    static void CheckHands () {
++        using var hands = HandTrackingProvider.Create ();
++        CheckProvider (hands, HandTrackingProvider.IsSupported, HandTrackingProvider.RequiredAuthorizations);
++        using var world = WorldTrackingProvider.Create ();
++        CheckProvider (world, WorldTrackingProvider.IsSupported, WorldTrackingProvider.RequiredAuthorizations);
++        static void ExpectIdle ((HandAnchor? LeftHand, HandAnchor? RightHand) pair) {
++            using var left = pair.LeftHand;
++            using var right = pair.RightHand;
++            if (left != null || right != null) throw new Exception ("Unexpected anchors on an idle provider");
++        }
++        ExpectIdle (hands.LatestAnchors);
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            ExpectIdle (hands.HandAnchors (0));
++            using var camera = CameraFrameProviderCameraType.Main;
++            using var position = CameraFrameProviderCameraPosition.Left;
++            var formats = CameraVideoFormat.SupportedVideoFormats (camera, [position]);
++            try {
++                foreach (var format in formats) {
++                    if (format.PixelFormat == 0) throw new Exception ("Missing camera pixel format");
++                }
++                Console.WriteLine ($"ARKit advertised {formats.Length} camera formats");
++            } finally {
++                foreach (var format in formats) format.Dispose ();
++            }
++        }
++        Console.WriteLine ("macios ARKit protocol and optional hand anchors PASS");
++    }
++
 +    public static void Check () {
++        CheckHands ();
 +        using var horizontal = PlaneAnchorAlignment.Horizontal;
 +        using var vertical = PlaneAnchorAlignment.Vertical;
 +        using var classification = SceneReconstructionProviderMode.Classification;
@@ -7919,10 +7958,10 @@ index 0000000000000000000000000000000000000000..aef6003ee3146f54650a3e6a15cd70fd
 +}
 diff --git a/visionos/WindowProbe/DiscoveredTypes.cs b/visionos/WindowProbe/DiscoveredTypes.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e18ae4bacfc45a884f3c0f09bf87e46af07da942
+index 0000000000000000000000000000000000000000..adbb7c2c1d52dfc8bbd37d2e484cf772c81a75d4
 --- /dev/null
 +++ b/visionos/WindowProbe/DiscoveredTypes.cs
-@@ -0,0 +1,385 @@
+@@ -0,0 +1,462 @@
 +using System.Numerics;
 +using CoreGraphics;
 +using SwiftBindings.ARKit;
@@ -7974,6 +8013,82 @@ index 0000000000000000000000000000000000000000..e18ae4bacfc45a884f3c0f09bf87e46a
 +            if (first.FloatingPointValue != 0.5) throw new Exception ("Missing reflected Float");
 +        }
 +        Console.WriteLine ("macios Swift Mirror metadata and ownership PASS");
++    }
++
++    static void CheckTupleValues () {
++        using var radians = Angle2D.CreateDegrees (37);
++        using var axis = RotationAxis3D.UnitZ;
++        using var rotation = Rotation3D.CreateAngleAxis (radians, axis);
++        var split = rotation.SwingTwist (axis);
++        using var swing = split.Swing;
++        using var twist = split.Twist;
++        using var independent = rotation.Twist (axis);
++        rotation.Dispose ();
++        using var swingAngle = swing.Angle;
++        if (!Rotation3D.AreEqual (twist, independent) || Math.Abs (swingAngle.Radians) > 1e-6)
++            throw new Exception ("Named rotation components exchanged or not retained");
++
++        using var body = PhysicsBodyComponent.Create ();
++        body.IsRotationLocked = (true, false, true);
++        body.IsTranslationLocked = (false, true, false);
++        if (body.IsRotationLocked != (true, false, true) || body.IsTranslationLocked != (false, true, false))
++            throw new Exception ("Axis locks did not round trip");
++        using var mass = PhysicsMassProperties.Create ();
++        var position = new Vector3 (0.125f, -0.25f, 0.5f);
++        var orientation = new Quaternion (0, 1, 0, 0);
++        mass.CenterOfMass = (position, orientation);
++        var centroid = mass.CenterOfMass;
++        if (centroid.Position != position || centroid.Orientation != orientation)
++            throw new Exception ("Physics SIMD tuple changed position or orientation");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            using var first = GeometricPin.CreateNamedOffsetPositionOffsetOrientation ("A", Vector3.Zero, Quaternion.Identity);
++            using var second = GeometricPin.CreateNamedOffsetPositionOffsetOrientation ("B", Vector3.UnitX, Quaternion.Identity);
++            using var joint = PhysicsSphericalJoint.CreatePin0Pin1AngularLimitInYZChecksForInternalCollisions (first, second, (0.25f, 0.5f), false);
++            if (joint.AngularLimitInYZ != (0.25f, 0.5f)) throw new Exception ("Missing joint limits");
++            joint.AngularLimitInYZ = null;
++            if (joint.AngularLimitInYZ != null) throw new Exception ("Clearing joint limits failed");
++            joint.AngularLimitInYZ = (0.625f, 0.375f);
++            if (joint.AngularLimitInYZ != (0.625f, 0.375f)) throw new Exception ("Joint limit writeback failed");
++        }
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++            using var translation = Vector3D.CreateXYZ (3, 4, -5);
++            using var move = AffineTransform3D.CreateTranslation (translation);
++            using var single = AffineTransform3DFloat.Create (move);
++            var columns = move.Columns;
++            var floats = single.Columns;
++            move.Dispose ();
++            single.Dispose ();
++            try {
++                if (columns.Item1.X != 1 || columns.Item2.Y != 1 || columns.Item3.Z != 1 ||
++                    !Vector3D.AreEqual (columns.Item4, translation) || floats.Item4.Vector != new Vector3 (3, 4, -5))
++                    throw new Exception ("Matrix columns lost their order or lifetime");
++            } finally {
++                columns.Item1.Dispose (); columns.Item2.Dispose (); columns.Item3.Dispose (); columns.Item4.Dispose ();
++                floats.Item1.Dispose (); floats.Item2.Dispose (); floats.Item3.Dispose (); floats.Item4.Dispose ();
++            }
++        }
++
++        using var traits = AccessibilityTraits.Create ();
++        using var button = AccessibilityTraits.IsButton;
++        var added = traits.Insert (button);
++        var repeated = traits.Insert (button);
++        using var member = added.MemberAfterInsert;
++        using var again = repeated.MemberAfterInsert;
++        if (!added.Inserted || repeated.Inserted || !traits.Contains (member) || !traits.Contains (again))
++            throw new Exception ("SwiftUI insertion did not return the existing member");
++        using var options = TableColumnCustomizationBehavior.Create ();
++        using var visible = TableColumnCustomizationBehavior.Visibility;
++        var inserted = options.Insert (visible);
++        using var actual = inserted.MemberAfterInsert;
++        if (!inserted.Inserted || !options.Contains (actual)) throw new Exception ("Table option alias changed");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) {
++            using var layers = RenderLayerSet.Create ();
++            using var layer = RenderLayer.DefaultLayer;
++            var change = layers.Insert (layer);
++            using var retained = change.MemberAfterInsert;
++            if (!change.Inserted || !layers.Contains (retained)) throw new Exception ("Missing render layer");
++        }
++        Console.WriteLine ("macios Swift tuple ownership and physics writeback PASS");
 +    }
 +
 +    static void CheckValueArrays () {
@@ -8293,6 +8408,7 @@ index 0000000000000000000000000000000000000000..e18ae4bacfc45a884f3c0f09bf87e46a
 +        using var text = Text.CreateVerbatim ("Notes");
 +        using var source = text.AsAnyView ();
 +        CheckMirrors ();
++        CheckTupleValues ();
 +        CheckValueArrays ();
 +        CheckGeometry (source);
 +        CheckSpatialReferences (source);
@@ -11552,7 +11668,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..caa9c0fea9086d1e082992dc367dec95674637d5
+index 0000000000000000000000000000000000000000..76b5e59a220c2cb024aa3328ac7844ca9724811d
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -11877,7 +11993,7 @@ index 0000000000000000000000000000000000000000..caa9c0fea9086d1e082992dc367dec95
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -12126,7 +12242,7 @@ index 0000000000000000000000000000000000000000..caa9c0fea9086d1e082992dc367dec95
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..25c49f8cb517827d1e341b0d29edd5f1e0a20373
+index 0000000000000000000000000000000000000000..9d4c140c75ad7f4a52746f04549128f0313b310a
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,360 @@
@@ -12453,7 +12569,7 @@ index 0000000000000000000000000000000000000000..25c49f8cb517827d1e341b0d29edd5f1
 +                run(app, identifier, device, markers, 'workload-hosted')
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
-+                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
++                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
 +                           'presentation layer copy and release', 'ARKit native cases and provider arrays',
 +                           'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
@@ -20954,10 +21070,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3c241c9ce80ef9ff3987d1161d8ca2e7d8445633
+index 0000000000000000000000000000000000000000..d3e8558b661631220a3c1e8ddf610c4ab5f3695b
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4724 @@
+@@ -0,0 +1,4718 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -21246,6 +21362,7 @@ index 0000000000000000000000000000000000000000..3c241c9ce80ef9ff3987d1161d8ca2e7
 +        "ARKit:s:5ARKit20CameraRegionProviderC12removeAnchoryyAA0bcF0VYaKF",
 +        "ARKit:s:5ARKit20CameraRegionProviderC13anchorUpdates5forIDAA20AnchorUpdateSequenceVyAA0bcI0VG10Foundation4UUIDV_tF",
 +        "ARKit:s:5ARKit20CameraRegionProviderC22requiredAuthorizationsSayAA0A7SessionC17AuthorizationTypeOGvpZ",
++        "ARKit:s:5ARKit20CameraRegionProviderC5ErrorV04dataD0AA04DataD0_pSgvp",
 +        "ARKit:s:5ARKit20CameraRegionProviderC5ErrorV11descriptionSSvp",
 +        "ARKit:s:5ARKit20CameraRegionProviderC5ErrorV13failureReasonSSSgvp",
 +        "ARKit:s:5ARKit20CameraRegionProviderC5ErrorV16errorDescriptionSSSgvp",
@@ -21261,15 +21378,13 @@ index 0000000000000000000000000000000000000000..3c241c9ce80ef9ff3987d1161d8ca2e7
 +        "ARKit:s:5ARKit20CameraRegionProviderC5stateAA04DataD5StateOvp",
 +        "ARKit:s:5ARKit20CameraRegionProviderC9addAnchoryyAA0bcF0VYaKF",
 +        "ARKit:s:5ARKit20CameraRegionProviderCACycfc"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit20CameraRegionProviderC5ErrorV04dataD0AA04DataD0_pSgvp"
 +      ]
 +    }
 +  },
 +  "ARKit.CameraVideoFormat": {
 +    "visionos-arm64,visionossimulator-arm64": {
 +      "bound": [
++        "ARKit:s:5ARKit17CameraVideoFormatV05pixelD0s6UInt32Vvp",
 +        "ARKit:s:5ARKit17CameraVideoFormatV09supportedC7Formats3for15cameraPositionsSayACGAA0B13FrameProviderC0B4TypeO_SayAI0B8PositionOGtFZ",
 +        "ARKit:s:5ARKit17CameraVideoFormatV10cameraTypeAA0B13FrameProviderC0bF0Ovp",
 +        "ARKit:s:5ARKit17CameraVideoFormatV11descriptionSSvp",
@@ -21281,15 +21396,12 @@ index 0000000000000000000000000000000000000000..3c241c9ce80ef9ff3987d1161d8ca2e7
 +        "ARKit:s:5ARKit17CameraVideoFormatV4hash4intoys6HasherVz_tF",
 +        "ARKit:s:5ARKit17CameraVideoFormatV9frameSizeSo6CGSizeVvp",
 +        "ARKit:s:5ARKit17CameraVideoFormatV9hashValueSivp"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit17CameraVideoFormatV05pixelD0s6UInt32Vvp"
 +      ]
 +    }
 +  },
 +  "ARKit.DataProvider": {
 +    "visionos-arm64,visionossimulator-arm64": {
-+      "pending": [
++      "bound": [
 +        "ARKit:s:5ARKit12DataProviderP11isSupportedSbvpZ",
 +        "ARKit:s:5ARKit12DataProviderP22requiredAuthorizationsSayAA0A7SessionC17AuthorizationTypeOGvpZ",
 +        "ARKit:s:5ARKit12DataProviderP5stateAA0bC5StateOvp"
@@ -21507,15 +21619,13 @@ index 0000000000000000000000000000000000000000..3c241c9ce80ef9ff3987d1161d8ca2e7
 +    "visionos-arm64,visionossimulator-arm64": {
 +      "bound": [
 +        "ARKit:s:5ARKit20HandTrackingProviderC11descriptionSSvp",
++        "ARKit:s:5ARKit20HandTrackingProviderC11handAnchors2atAA0B6AnchorVSg04leftB0_AH05rightB0tSd_tF",
 +        "ARKit:s:5ARKit20HandTrackingProviderC11isSupportedSbvpZ",
 +        "ARKit:s:5ARKit20HandTrackingProviderC13anchorUpdatesAA20AnchorUpdateSequenceVyAA0bG0VGvp",
++        "ARKit:s:5ARKit20HandTrackingProviderC13latestAnchorsAA0B6AnchorVSg04leftB0_AG05rightB0tvp",
 +        "ARKit:s:5ARKit20HandTrackingProviderC22requiredAuthorizationsSayAA0A7SessionC17AuthorizationTypeOGvpZ",
 +        "ARKit:s:5ARKit20HandTrackingProviderC5stateAA04DataD5StateOvp",
 +        "ARKit:s:5ARKit20HandTrackingProviderCACycfc"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit20HandTrackingProviderC11handAnchors2atAA0B6AnchorVSg04leftB0_AH05rightB0tSd_tF",
-+        "ARKit:s:5ARKit20HandTrackingProviderC13latestAnchorsAA0B6AnchorVSg04leftB0_AG05rightB0tvp"
 +      ]
 +    }
 +  },
@@ -23036,6 +23146,7 @@ index 0000000000000000000000000000000000000000..3c241c9ce80ef9ff3987d1161d8ca2e7
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE5scale8rotation11translationABSo8SPSize3Da_So12SPRotation3DaSo10SPVector3Datcfc",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE5shearAbC15AxisWithFactorsO_tcfc",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE6encode2toys7Encoder_p_tKF",
++        "Spatial:s:So19SPAffineTransform3Da7SpatialE7columnsSo10SPVector3Da_A3Ftvp",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE7flipped5alongABSo6SPAxisa_tF",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE7inverseABSgvp",
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialE7shearedyAbC15AxisWithFactorsOF",
@@ -23048,7 +23159,6 @@ index 0000000000000000000000000000000000000000..3c241c9ce80ef9ff3987d1161d8ca2e7
 +        "Spatial:s:So19SPAffineTransform3Da7SpatialEyABSo13simd_float4x3acfc"
 +      ],
 +      "pending": [
-+        "Spatial:s:So19SPAffineTransform3Da7SpatialE7columnsSo10SPVector3Da_A3Ftvp",
 +        "Spatial:s:So19SPAffineTransform3DaABycfc"
 +      ]
 +    }
@@ -23429,6 +23539,7 @@ index 0000000000000000000000000000000000000000..3c241c9ce80ef9ff3987d1161d8ca2e7
 +        "Spatial:c:@SPRotation3DIdentity",
 +        "Spatial:c:@UA@SPRotation3D@FI@quaternion",
 +        "Spatial:c:@UA@SPRotation3D@vector",
++        "Spatial:s:So12SPRotation3Da7SpatialE10swingTwist9twistAxisAB0C0_AB0E0tSo16SPRotationAxis3Da_tF",
 +        "Spatial:s:So12SPRotation3Da7SpatialE11descriptionSSvp",
 +        "Spatial:s:So12SPRotation3Da7SpatialE12customMirrors0D0Vvp",
 +        "Spatial:s:So12SPRotation3Da7SpatialE1moiyA2B_ABtFZ",
@@ -23465,7 +23576,6 @@ index 0000000000000000000000000000000000000000..3c241c9ce80ef9ff3987d1161d8ca2e7
 +      "pending": [
 +        "Spatial:c:@F@SPRotation3DGetEulerAngles#$@UA@SPRotation3D#$@EA@SPEulerAngleOrder#",
 +        "Spatial:s:So12SPRotation3Da10quaternionABSo10simd_quatda_tcfc",
-+        "Spatial:s:So12SPRotation3Da7SpatialE10swingTwist9twistAxisAB0C0_AB0E0tSo16SPRotationAxis3Da_tF",
 +        "Spatial:s:So12SPRotation3DaABycfc"
 +      ]
 +    }
@@ -25968,13 +26078,13 @@ index 0000000000000000000000000000000000000000..b362ccac14de9a02781355f6668cbfa5
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..deaef32f005cfde9be5f8389d0af03322054021e
+index 0000000000000000000000000000000000000000..95ee2682ddf054d67502d4904b6f30a5823926fd
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 30
++  "packRevision": 31
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
