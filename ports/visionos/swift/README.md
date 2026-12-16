@@ -206,11 +206,15 @@ using var overlay = panel.Overlay(corner, () => Text.CreateVerbatim("3"));
 using var host = new UIHostingController(overlay);
 ```
 
-两个构建器的 contextMenu 允许菜单和预览分别返回内容。需要选择数据、异步结果或 ToolbarContent 的泛型重载另行跟踪。属性和方法的系统版本要求按每个 Swift 精确符号生成。
+两个构建器的 contextMenu 允许菜单和预览分别返回内容。需要选择数据或异步结果的泛型重载另行跟踪。属性和方法的系统版本要求按每个 Swift 精确符号生成。
 
 ## 工具栏和尺寸范围
 
 `Toolbar`、`ToolbarBackground`、`ToolbarColorScheme` 等修饰符接受 `params ToolbarPlacement[]`。可以省略位置，或将多个位置同时传给 SwiftUI。参数个数上限取自该目标 SDK 的公开位置数量，当前为五个。超过上限会抛出 `ArgumentOutOfRangeException`。生成器为每种参数个数生成一次对应的 Swift 调用，并用编译器生成的 SIL 核对重载。
+
+在导航栈内使用 `Toolbar(ToolbarItemPlacement, AnyView)` 添加一个工具项。需要保留自定义布局时，使用附带工具栏 ID 和工具项 ID 的重载。`ContentToolbar` 可为特定区域设置一个工具项。场景配置支持用 `Commands` 添加一个菜单，用 `CommandsReplaced` 替换已有菜单。这些重载会在 Swift 中构造单个 ToolbarItem 或 CommandMenu，菜单是否可见由系统环境决定。
+
+`Button.Create` 直接显示字符串。`CreateLocalized` 和 `CreateResource` 分别接收本地化键和资源。按钮由 SwiftUI 持有时，绑定会保持 C# 操作的引用，直到最后一个持有该按钮的视图或场景释放。按钮操作在主线程执行。
 
 <!-- visionos-guide ToolbarGuide -->
 ```csharp
@@ -221,7 +225,12 @@ using var view = title.AsAnyView();
 using var nav = ToolbarPlacement.NavigationBar;
 using var tabs = ToolbarPlacement.TabBar;
 using var shown = Visibility.Visible;
-using var bar = view.Toolbar(shown, nav, tabs);
+using var action = Button.Create("Archive", () => Console.WriteLine("Archive requested"));
+using var position = ToolbarItemPlacement.PrimaryAction;
+using var item = view.Toolbar(position, action);
+using var bar = item.Toolbar(shown, nav, tabs);
+using var defaults = new SceneConfiguration();
+using var menu = defaults.Commands("Reading", action);
 using var color = Color.Indigo;
 using var style = AnyShapeStyle.Create(color);
 using var tinted = bar.ToolbarBackground(style, nav);
@@ -233,9 +242,11 @@ if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
     using var regular = ControlSize.Regular;
     using var maximum = ControlSize.Large;
     using var sized = range.ControlSize(regular, maximum);
-    return VisionApplication.Main(sized);
+    using var navigation = NavigationStack.Create(sized);
+    return VisionApplication.Main(menu, navigation);
 }
-return VisionApplication.Main(range);
+using var stack = NavigationStack.Create(range);
+return VisionApplication.Main(menu, stack);
 ```
 
 尺寸范围包含两个端点。SwiftUI 根据继承的环境值和范围确定实际尺寸。两个端点相同时可固定尺寸，上限小于下限会在进入 Swift 范围构造前抛出异常。工具栏是否显示取决于视图所在的导航或标签容器。需要 visionOS 2 的 `ToolbarVisibility`、`ToolbarBackgroundVisibility` 和 visionOS 27 的三个 `ToolbarMinimization` 方法都带有版本检查。
@@ -520,7 +531,7 @@ return VisionApplication.Main(app);
 
 ### 验证重载
 
-运行 `python3 ports/visionos/swift/coverage.py` 时，每个目标都会用当前 Xcode 的 swiftc 从实际桥接源码生成优化前的 Swift 中间表示（SIL）。对于 WindowGroup、ImmersiveSpace 和 Text 构造器，检查器要求静态库导出对应包装函数，并在该函数的 SIL 中查到与公开符号 ID 一致的初始化调用。这样即使优化阶段内联了构造器，也能发现同名重载选择错误。结果在每个目标的 `coverage.json` 中，路径为 `boundDeclarations[符号 ID].constructorCall`。
+运行 `python3 ports/visionos/swift/coverage.py` 时，每个目标都会用当前 Xcode 的 swiftc 从实际桥接源码生成优化前的 Swift 中间表示（SIL）。对于 WindowGroup、ImmersiveSpace、Button、TextField、NavigationStack 和 Text 构造器，检查器要求静态库导出对应包装函数，并在该函数的 SIL 中查到与公开符号 ID 一致的初始化调用。这样即使优化阶段内联了构造器，也能发现同名重载选择错误。结果在每个目标的 `coverage.json` 中，路径为 `boundDeclarations[符号 ID].constructorCall`。
 
 对 `View.alert` 和 `View.confirmationDialog`，调用发生在 SwiftUI 计算视图内容时。检查器会沿包装函数引用的闭包查找对应重载，并将入口、闭包和调用的公开符号写入 `boundDeclarations[符号 ID].dialogCall`。
 

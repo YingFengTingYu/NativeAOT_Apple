@@ -31,7 +31,7 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
             raise ValueError('Only SwiftUI has supported scene factories')
         import focus
         focus.append(emitter)
-        for adapter in ('Scenes', 'LayerFrames', 'TextState', 'SearchTokens', 'Rotors', 'Geometry', 'ViewQuery', 'Triggers', 'Preferences', 'ViewTasks', 'Drag', 'FocusedText', 'EnvironmentText'):
+        for adapter in ('Scenes', 'LayerFrames', 'TextState', 'Button', 'SearchTokens', 'Rotors', 'Geometry', 'ViewQuery', 'Triggers', 'Preferences', 'ViewTasks', 'Drag', 'FocusedText', 'EnvironmentText'):
             source += '\n' + (HERE / (adapter + '.swift')).read_text()
             managed += '\n' + (HERE / (adapter + '.cs.in')).read_text()
     # A single wrapper may use several declarations at different SDK floors.
@@ -52,7 +52,8 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
         entry = dict(module=name, name=selector, id=row['id'], status='adapter',
                      managed=f'SwiftBindings.{name}.{method}')
         factories = {'NavigationStack.Create': 'vsbnavstack', 'NavigationStack.CreateTextPath': 'vsbtextnavstack',
-                     'TextField.Create': 'vsbtextfield',
+                     'Button.Create': 'vsbbutton', 'Button.CreateLocalized': 'vsbbuttonkey',
+                     'Button.CreateResource': 'vsbbuttonresource', 'TextField.Create': 'vsbtextfield',
                      'GeometryReader.Create': 'vsbgeometryreader', 'GeometryReader3D.Create': 'vsbgeometryreader3d'}
         if name == 'SwiftUI' and method in factories:
             symbol = factories[method]

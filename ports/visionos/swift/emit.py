@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 import numerics
+import menu_builders
 import focus
 import triggers
 import environment
@@ -37,6 +38,8 @@ def pascal(value):
 
 
 def labels(row):
+    if row.get('menu_builder'):
+        return ['_'] * len(row['parameters'])
     if row.get('destination_type'):
         return ['destination']
     if 'preview_fields' in row or row.get('focus_value'):
@@ -1568,6 +1571,8 @@ class Emitter:
                 row = view_tasks.lower(triggers.lower(row))
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'SceneConfiguration', 'Text'):
                 row = preferences.lower(environment.lower(row))
+            if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'SceneConfiguration'):
+                row = menu_builders.lower(row, types)
             if name == 'SwiftUI' and owner == 'SceneConfiguration' and row['name'] in projection:
                 if (row['kind'] != 'method' or row['path'][0] != 'Scene' or row['result'] != 'some Scene'
                         or 'async' in row['declaration'].split() or 'throws' in row['declaration'].split()):
@@ -2590,7 +2595,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if asynchronous:
                         copies.append(f'let input{i} = {sw}')
                         sw = f'input{i}'
-                if 'preview_fields' in row and typ == 'String':
+                if row.get('menu_builder') or ('preview_fields' in row and typ == 'String'):
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                 if row.get('writable_text') and i == 1:
                     sw = f'({sw}).map(VSBTextDocument.init)'
@@ -2611,7 +2616,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     # Swift value can survive into subsequent body evaluations.
                     copies.append(f'let content{i} = vsbBuildView(context{i}, make{i})')
                     sw = f'{{ content{i} }}'
-                elif row.get('scene_modifier') or (binding_index is not None and i not in bindings and i not in (factory, token_factory) and i not in data_factories):
+                elif row.get('scene_modifier') or row.get('menu_builder') or (binding_index is not None and i not in bindings and i not in (factory, token_factory) and i not in data_factories):
                     # Copy the Swift values while native arguments are pinned.
                     copies.append(f'let input{i} = {sw}')
                     sw = f'input{i}'
@@ -2643,6 +2648,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     # Missing @EnvironmentObject values trap on access. Only
                     # mount the object reader below an actual injection.
                     code += '(' + expr[0] + r').environment(\.vsbHasStringObject, true)'
+                elif row.get('menu_builder'):
+                    code += row['menu_builder']
                 elif row.get('destination_type'):
                     code += '(for: ' + row['destination_type'] + '.self, ' + expr[0] + ')'
                 elif 'preview_fields' in row:
@@ -2744,7 +2751,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         suffix = '' if index == binding_index else str(index)
                         body = f'SwiftUI.AnyView(VSBBoundContent(state: state{suffix}) {{ binding{suffix} in {body} }})'
                     code = '; '.join([*copies, f'return vsbRetain({body})'])
-                elif row.get('rotor') == 'AccessibilityRotorContent' or row.get('drag_text') or row.get('destination_type'):
+                elif (row.get('rotor') == 'AccessibilityRotorContent' or row.get('drag_text')
+                      or row.get('destination_type') or row.get('menu_builder')):
                     code = '; '.join([*copies, f'return vsbRetain(SwiftUI.AnyView({code}))'])
                 elif row.get('color_tint'):
                     # An unconstrained method reference selects the non-generic
