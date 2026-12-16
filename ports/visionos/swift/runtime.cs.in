@@ -130,6 +130,89 @@ namespace SwiftBindings.@BRIDGE@
             }
         }
 
+        [DllImport("__Internal", EntryPoint = "@vsbnewmap@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint NewMap();
+
+        [DllImport("__Internal", EntryPoint = "@vsbmapstring@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint MapString([In] byte[] bytes, nint count);
+
+        [DllImport("__Internal", EntryPoint = "@vsbmapadd@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte AddMap(SwiftHandle map, [In] byte[] key, nint count, SwiftHandle value);
+
+        [DllImport("__Internal", EntryPoint = "@vsbmapcount@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint MapCount(SwiftHandle map);
+
+        [DllImport("__Internal", EntryPoint = "@vsbmapkey@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint MapKey(SwiftHandle map, nint index);
+
+        [DllImport("__Internal", EntryPoint = "@vsbmapvalue@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint MapValue(SwiftHandle map, nint index);
+
+        [DllImport("__Internal", EntryPoint = "@vsbmaptext@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint MapText(SwiftHandle map, nint index);
+
+        // Swift dictionary equality uses the decoded strings. Reject malformed
+        // UTF-16 rather than replacing a key or value with U+FFFD.
+        private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+        internal static SwiftHandle PackMap<T>(global::System.Collections.Generic.IReadOnlyDictionary<string,T> values,
+                                              Func<T,SwiftHandle>? handle = null) where T : class
+        {
+            ArgumentNullException.ThrowIfNull(values);
+            var map = new SwiftHandle(NewMap());
+            try
+            {
+                foreach (var pair in values)
+                {
+                    ArgumentNullException.ThrowIfNull(pair.Key);
+                    ArgumentNullException.ThrowIfNull(pair.Value);
+                    var key = StrictUtf8.GetBytes(pair.Key);
+                    SwiftHandle? owned = null;
+                    if (handle == null)
+                    {
+                        var bytes = StrictUtf8.GetBytes((string)(object)pair.Value);
+                        owned = new SwiftHandle(MapString(bytes, bytes.Length));
+                    }
+                    using (owned)
+                        if (AddMap(map, key, key.Length, owned ?? handle!(pair.Value)) == 0)
+                            throw new ArgumentException("Duplicate Swift dictionary key.", nameof(values));
+                }
+                return map;
+            }
+            catch { map.Dispose(); throw; }
+        }
+
+        internal static global::System.Collections.Generic.Dictionary<string,T> UnpackMap<T>(
+            nint raw, Func<nint,T>? wrap = null) where T : class
+        {
+            using var map = new SwiftHandle(raw);
+            int count = checked((int)MapCount(map));
+            var result = new global::System.Collections.Generic.Dictionary<string,T>(count, StringComparer.Ordinal);
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    string key = Read(MapKey(map, i));
+                    T value = wrap == null ? (T)(object)Read(MapText(map, i)) : wrap(MapValue(map, i));
+                    try { result.Add(key, value); }
+                    catch { (value as IDisposable)?.Dispose(); throw; }
+                }
+                return result;
+            }
+            catch
+            {
+                foreach (T item in result.Values) (item as IDisposable)?.Dispose();
+                throw;
+            }
+        }
+
         [DllImport("__Internal", EntryPoint = "swift_errorRelease")]
         private static extern void ReleaseError(nint error);
 

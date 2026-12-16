@@ -304,6 +304,14 @@ using var copy = set.Get<SwiftBindings.RealityKit.OpacityComponent>();
 
 集合索引只适用于生成它的集合，改变集合后应重新取得索引和迭代器。`FormIndexAfter` 原地更新索引。遍历可用 `MakeIterator().Next()`，每个元素和迭代器都需要释放。构建审计分别检查下标读写和两个 `set` 重载实际调用的 Swift 符号。
 
+### 字符串键字典
+
+Swift 的 `[String: String]` 和 `[String: T]` 可以映射为 C# 的 `IReadOnlyDictionary<string, string>` 和 `IReadOnlyDictionary<string, T>`。这里的 `T` 必须是已有包装类型的具体 Swift 值或对象。支持可选字典、属性读写、同步方法和异步方法。其他键类型、可选元素与嵌套容器仍保留在缺口清单中。
+
+字典在调用时复制，传入 `null` 和传入空字典有不同的含义。例如 `Entity.CreateFromConfigurationsAsync(catalog, null)` 使用配置目录中的默认选项。也可以传入按配置组 ID 指定选项 ID 的字典。调用返回任务后即可释放传入的包装对象。读取 `catalog.ConfigurationSets` 或 `group.Configurations` 返回的每个值都有独立句柄，使用完后逐个调用 `Dispose()`。
+
+传入的字符串使用严格 UTF-8 编码。Swift 会把某些 Unicode 表示不同的键视为同一个键，例如预组合的 é 和 e 加组合重音。遇到重复键会抛出 `ArgumentException`。返回的 C# 字典按 `StringComparer.Ordinal` 查找，保留 Swift 返回的键拼写。参见 [Swift 示例](../SwiftBindings/Dictionaries.swift) 和 [C# 所有权测试](../SwiftBindings/Program.cs)。
+
 ## RealityKit 事件和视图附件
 
 可用 `RealityView.CreateWithPlaceholderAndAttachments` 同时提供占位视图和多个 `Attachment.Create(id, view)`。视图创建时会复制附件值，ID 以 Swift 字符串的相等规则去重。只在同步的 make 和 update 中使用传入的 `RealityViewContent`、`RealityViewAttachments`。按 ID 调用 `attachments.Entity(id)`，未找到时返回 null。可用 `AsEntity()` 取得独立句柄，并通过 `content.Add(entity)` 挂到场景。读取 `ViewAttachmentEntity.Attachment` 不需要新版系统，写入时检查生成的可用性标注。

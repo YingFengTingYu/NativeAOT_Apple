@@ -949,6 +949,28 @@ class DiscoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'modifier overload mismatch'):
             check_calls(body('$sTint', generic) + body('$sTintUnreachable', color), {'$sTint'}, [row])
 
+    def test_string_keyed_map_shapes_and_ownership(self):
+        from emit import map_value, boxed, cs_type
+        self.assertEqual(map_value('[String : String]'), 'String')
+        self.assertTrue(boxed('[String: Entity.Config]?', {'Entity.Config'}))
+        self.assertTrue(boxed('[String: String]', set()))
+        self.assertTrue(cs_type('[String : Entity.Config]?').endswith('IReadOnlyDictionary<string, EntityConfig>?'))
+        for typ in ('[Int: String]', '[String: Int]', '[String: Missing]', '[String: Entity.Config?]',
+                    '[String: [Entity.Config]]', '[String: any Component]', '[String: (Int, Int)]'):
+            self.assertFalse(boxed(typ, {'Entity.Config'}))
+        typ = '[String : String]?'
+        row = item(['lookup(_:)'], 'func', 'func lookup(_ values: [String : String]?) async -> [String : String]?',
+                   typ, [typ])
+        emitter = Emitter('SampleBridge', set())
+        emitter.module('Sample', [row])
+        swift = ''.join(emitter.swift)
+        cs = ''.join(emitter.managed)
+        self.assertIn('let map0 = a0.map { vsbUnpackMap($0, String.self) }', swift)
+        self.assertLess(swift.index('let map0 ='), swift.rindex('Task {'))
+        self.assertIn('vsbPackMap', swift[swift.rindex('Task {'):])
+        self.assertIn('SwiftHandle.UnpackMap<string>(data)', cs)
+        self.assertIn('using var map0 = arg0 == null ? null : SwiftHandle.PackMap(arg0)', cs)
+
     def test_geometry_and_array_conversion_preserve_components(self):
         import numerics
         from emit import value_array, write_array

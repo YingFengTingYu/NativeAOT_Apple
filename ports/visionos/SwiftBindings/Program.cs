@@ -3,6 +3,59 @@ using SwiftBindings.Simd;
 using SwiftBindings.VisionDemo;
 using SwiftBindings.SwiftUI;
 
+var labels = new Dictionary<string, string> { [""] = "empty", ["key\0suffix"] = "héllo\0\U0001FA90", ["茶"] = "" };
+var restoredLabels = Functions.Translations(labels);
+if (restoredLabels.Count != labels.Count || labels.Any(pair => restoredLabels[pair.Key] != pair.Value))
+    throw new Exception("String map lost UTF-8 data or embedded nulls");
+if (Functions.Translations(new Dictionary<string, string>()).Count != 0)
+    throw new Exception("Empty dictionary changed");
+try
+{
+    Functions.Translations(new Dictionary<string, string> { ["\u00e9"] = "a", ["e\u0301"] = "b" });
+    throw new Exception("Swift-equivalent keys accepted");
+}
+catch (ArgumentException e) when (e.ParamName == "values") { }
+try
+{
+    Functions.Translations(new Dictionary<string, string> { ["\uD800"] = "invalid" });
+    throw new Exception("Invalid UTF-16 key accepted");
+}
+catch (System.Text.EncoderFallbackException) { }
+try
+{
+    Functions.Translations(new Dictionary<string, string> { ["valid"] = "ok", ["invalid"] = null! });
+    throw new Exception("Null string accepted");
+}
+catch (ArgumentNullException) { }
+
+Task<IReadOnlyDictionary<string, DelayedMeter>?> pendingMap;
+using (var source = DelayedMeter.CreateValue(314))
+{
+    var values = new Dictionary<string, DelayedMeter> { ["left"] = source, ["right"] = source };
+    pendingMap = Functions.DelayedMapAsync(values);
+    values.Clear();
+    source.Dispose();
+    try
+    {
+        await Functions.DelayedMapAsync(new Dictionary<string, DelayedMeter> { ["disposed"] = source });
+        throw new Exception("Released dictionary input accepted");
+    }
+    catch (ObjectDisposedException) { }
+}
+GC.Collect();
+var returnedMap = await pendingMap ?? throw new Exception("Missing async result");
+using (var left = returnedMap["left"])
+using (var right = returnedMap["right"])
+{
+    if (left.Value != 314) throw new Exception("Lost dictionary input");
+    left.Dispose();
+    if (right.Value != 314) throw new Exception("Aliased dictionary wrappers share a release");
+}
+if (await Functions.DelayedMapAsync(null) != null ||
+    (await Functions.DelayedMapAsync(new Dictionary<string, DelayedMeter>()))?.Count != 0)
+    throw new Exception("Empty and absent maps confused");
+Console.WriteLine("Swift dictionary key equality and ownership PASS");
+
 using (var sourcePairs = TupleValues.Create())
 {
     if (sourcePairs.Limits != null) throw new Exception("Expected absent tuple");

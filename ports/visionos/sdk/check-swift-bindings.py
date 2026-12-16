@@ -32,6 +32,7 @@ def check(folder, device):
                     'orderedIDs(_:)': 'swift-wrapper', 'rotatedPoints(_:)': 'swift-wrapper',
                     'transformRows(_:)': 'swift-wrapper', 'swapColumns(_:)': 'swift-wrapper',
                     'TupleValues.next()': 'swift-wrapper', 'TupleValues.limits': 'swift-wrapper',
+                    'translations(_:)': 'swift-wrapper', 'delayedMap(_:)': 'swift-async',
                     'Meter.readings(_:)': 'swift-async'}
         if any(statuses.get(name) != value for name, value in expected.items()):
             raise RuntimeError(statuses)
@@ -54,7 +55,8 @@ def check(folder, device):
             result = subprocess.run(['xcrun', 'simctl', 'spawn', device, binary],
                                     stderr=subprocess.STDOUT, stdout=subprocess.PIPE, timeout=60, text=True)
             if result.returncode or any(marker not in result.stdout for marker in
-                                        ('Swift bindings PASS', 'Swift tuple evaluation and ownership PASS')):
+                                        ('Swift bindings PASS', 'Swift tuple evaluation and ownership PASS',
+                                         'Swift dictionary key equality and ownership PASS')):
                 raise RuntimeError(result.stdout)
             print(result.stdout)
     # A no-op build must reuse the generated sources, including after switching RIDs.

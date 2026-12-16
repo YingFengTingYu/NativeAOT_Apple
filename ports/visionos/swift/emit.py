@@ -105,7 +105,21 @@ def array_element(typ):
     return match[1] if match else None
 
 
+def map_value(typ):
+    match = re.fullmatch(r'\[String\s*:\s*([A-Za-z]\w*(?:\.[A-Za-z]\w*)*)\]\??', typ)
+    return match[1] if match else None
+
+
+def read_map(typ):
+    element = map_value(typ)
+    if element == 'String':
+        return 'SwiftHandle.UnpackMap<string>(data)'
+    return f'SwiftHandle.UnpackMap(data, static item => new {managed_name(element)}(item))'
+
+
 def boxed(typ, types):
+    if element := map_value(typ):
+        return element == 'String' or element in types
     return array_element(typ) in types or typ.removesuffix('?') in types
 
 
@@ -876,6 +890,9 @@ def cs_type(typ):
     if typ in RANGES:
         kind, scalar = RANGES[typ]
         return f'global::SwiftBindings.SwiftUI.{kind}<{SCALARS[scalar]}>'
+    if element := map_value(typ):
+        value = 'string' if element == 'String' else managed_name(element)
+        return f'global::System.Collections.Generic.IReadOnlyDictionary<string, {value}>' + ('?' if typ.endswith('?') else '')
     if array_element(typ):
         return managed_name(array_element(typ)) + '[]' + ('?' if typ.endswith('?') else '')
     if typ in OPTIONAL_SCALARS:
@@ -1587,6 +1604,21 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'nint n{i}')
                     call.extend([f'buffer{i}', f'{variable}.Length'])
                     sw = value
+                elif element := map_value(typ):
+                    accessor = '' if element == 'String' else ', static item => item.Handle'
+                    create = f'SwiftHandle.PackMap({variable}{accessor})'
+                    if nullable:
+                        create = f'{variable} == null ? null : ' + create
+                    steps.append(f'using var map{i} = {create};')
+                    swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    call.append(f'map{i}' + (' ?? SwiftHandle.Nil' if nullable else ''))
+                    base_type = 'String.self' if element == 'String' else f'{module}.{element}.self'
+                    sw = (f'{sw}.map {{ vsbUnpackMap($0, {base_type}) }}' if nullable else
+                          f'vsbUnpackMap({sw}, {base_type})')
+                    if asynchronous:
+                        copies.append(f'let map{i} = {sw}')
+                        sw = f'map{i}'
                 elif array_element(typ):
                     element = array_element(typ)
                     elements = f'global::System.Linq.Enumerable.ToArray({variable})' if row.get('entity_sequence') else variable
@@ -1752,6 +1784,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'vsbPackArray(Array({code}))'
                 elif element := value_array(ret):
                     code = write_array(element, code)
+                elif map_value(ret):
+                    code = f'({code}).map {{ vsbPackMap($0) }}' if ret.endswith('?') else f'vsbPackMap({code})'
                 elif array_element(ret):
                     code = f'({code}).map {{ vsbPackArray($0) }}' if ret.endswith('?') else f'vsbPackArray({code})'
                 elif ret in OPTIONAL_SCALARS:
@@ -1839,6 +1873,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif element := value_array(ret):
                     value = ('SwiftHandle.ReadIdentifiers(data)' if element == 'UUID'
                              else f'SwiftHandle.ReadValues<{cs_type(element)}>(data)')
+                elif map_value(ret):
+                    value = ('data == 0 ? null : ' if ret.endswith('?') else '') + read_map(ret)
                 elif array_element(ret):
                     value = f'SwiftHandle.Unpack(data, static item => new {managed_name(array_element(ret))}(item))'
                     if ret.endswith('?'):
@@ -1891,7 +1927,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if ret.removesuffix('?') in OBJC_OBJECTS:
             value = retain_object(ret, 'result')
         elif pointer:
-            pack = 'vsbCopy' if ret == 'String' else 'vsbPackArray' if array_element(ret) else 'vsbRetain'
+            pack = ('vsbCopy' if ret == 'String' else 'vsbPackMap' if map_value(ret)
+                    else 'vsbPackArray' if array_element(ret) else 'vsbRetain')
             value = f'result.map {{ {pack}($0) }}' if ret.endswith('?') else f'{pack}(result)'
         else:
             value = '0' if void else 'result ? 1 : 0' if ret == 'Bool' else 'result'
@@ -1912,6 +1949,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         result = 'true' if void else {'String': 'SwiftHandle.Read(data)', 'Bool': 'data != 0'}.get(ret, 'data')
         if ret.removesuffix('?') in OBJC_OBJECTS:
             result = adopt_object(ret)
+        elif map_value(ret):
+            result = ('data == 0 ? null : ' if ret.endswith('?') else '') + read_map(ret)
         elif pointer and ret != 'String':
             element = array_element(ret)
             result = (f'SwiftHandle.Unpack(data, static item => new {managed_name(element)}(item))' if element

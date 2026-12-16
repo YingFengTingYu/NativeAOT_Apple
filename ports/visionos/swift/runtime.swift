@@ -90,3 +90,51 @@ private func vsbIdentifiers(_ bytes: UnsafeRawPointer?, _ count: Int) -> [Founda
 private func vsbCopyIdentifiers(_ values: [Foundation.UUID]) -> UnsafeMutableRawPointer {
     vsbCopyValues(values, 16) { value, output in output.storeBytes(of: value.uuid, as: uuid_t.self) }
 }
+
+// Take a snapshot of a dictionary. String key equality must be checked in
+// Swift because distinct C# keys may be canonically equivalent here.
+private struct VSBMap {
+    var keys = Set<String>()
+    var pairs: [(String, AnyObject)] = []
+}
+
+private func vsbPackMap<V>(_ values: [String: V]) -> UnsafeMutableRawPointer {
+    vsbRetain(VSBMap(pairs: values.map { ($0.key, VSBStorage($0.value) as AnyObject) }))
+}
+
+private func vsbUnpackMap<V>(_ raw: UnsafeMutableRawPointer, _: V.Type) -> [String: V] {
+    Dictionary(uniqueKeysWithValues: vsbBorrow(raw, VSBMap.self).value.pairs.map {
+        ($0.0, ($0.1 as! VSBStorage<V>).value)
+    })
+}
+
+public func vsbnewmap() -> UnsafeMutableRawPointer { vsbRetain(VSBMap()) }
+
+public func vsbmapstring(_ bytes: UnsafeRawPointer?, _ count: Int) -> UnsafeMutableRawPointer {
+    vsbRetain(vsbString(bytes, count))
+}
+
+public func vsbmapadd(_ raw: UnsafeMutableRawPointer, _ bytes: UnsafeRawPointer?, _ count: Int,
+                      _ value: UnsafeMutableRawPointer) -> UInt8 {
+    let box = vsbBorrow(raw, VSBMap.self)
+    let key = vsbString(bytes, count)
+    guard box.value.keys.insert(key).inserted else { return 0 }
+    box.value.pairs.append((key, Unmanaged<AnyObject>.fromOpaque(value).takeUnretainedValue()))
+    return 1
+}
+
+public func vsbmapcount(_ raw: UnsafeMutableRawPointer) -> Int {
+    vsbBorrow(raw, VSBMap.self).value.pairs.count
+}
+
+public func vsbmapkey(_ raw: UnsafeMutableRawPointer, _ index: Int) -> UnsafeMutableRawPointer {
+    vsbCopy(vsbBorrow(raw, VSBMap.self).value.pairs[index].0)
+}
+
+public func vsbmapvalue(_ raw: UnsafeMutableRawPointer, _ index: Int) -> UnsafeMutableRawPointer {
+    Unmanaged.passRetained(vsbBorrow(raw, VSBMap.self).value.pairs[index].1).toOpaque()
+}
+
+public func vsbmaptext(_ raw: UnsafeMutableRawPointer, _ index: Int) -> UnsafeMutableRawPointer {
+    vsbCopy((vsbBorrow(raw, VSBMap.self).value.pairs[index].1 as! VSBStorage<String>).value)
+}
