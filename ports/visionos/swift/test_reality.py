@@ -6,6 +6,38 @@ from reality_components import component_types, event_components
 from reality_events import PATHS, emit_path, tokens
 
 
+class MetalTests(unittest.TestCase):
+    def test_only_read_only_results_use_a_retained_protocol_object(self):
+        from emit import qualify_platform_types, cs_type, abi_type, adopt_object, retain_object
+        row = dict(kind='property', parameters=[], result='(any MTLTexture)?',
+                   declaration='var environmentTexture: (any MTLTexture)? { get }')
+        result = qualify_platform_types(row, 'ARKit')['result']
+        self.assertEqual('global::Metal.IMTLTexture?', cs_type(result))
+        self.assertEqual('(value).map { Unmanaged.passRetained($0 as AnyObject).toOpaque() }',
+                         retain_object(result, 'value'))
+        self.assertEqual('data == 0 ? null : global::Foundation.SwiftFoundation.AdoptMetalTexture(data)',
+                         adopt_object(result))
+        for change in [dict(parameters=['any MTLBuffer']), dict(kind='method'),
+                       dict(declaration='var texture: (any MTLTexture)? { get set }')]:
+            self.assertNotIn('metal_result', qualify_platform_types({**row, **change}, 'ARKit'))
+        self.assertNotIn('metal_result', qualify_platform_types(row, 'AppSwift'))
+        fmt = dict(row, result='MTLVertexFormat', declaration='var format: MTLVertexFormat { get }')
+        self.assertEqual(('UInt64', 'ulong'), abi_type(qualify_platform_types(fmt, 'ARKit')['result']))
+
+    def test_getter_must_be_unique_and_linked(self):
+        from mesh_audit import mesh_calls
+        from unittest.mock import patch
+        row = dict(module='ARKit', name='GeometrySource.buffer', metalResult='any MTLBuffer',
+                   id='s:5ARKitSourcevp', status='swift-wrapper', imports={'get': dict(entryPoint='$sBridge')})
+        call = '%0 = function_ref @$s5ARKitSourcevg : impl'
+        with patch('mesh_audit.signatures_for', lambda names: {n: n for n in names}):
+            for body in ('', call.replace('Source', 'Element'), call + chr(10) + call):
+                with self.assertRaisesRegex(ValueError, 'Unexpected Metal dispatch'):
+                    mesh_calls({'$sBridge': body, '$sOther': call}, {'$sBridge'}, [row])
+            with self.assertRaisesRegex(ValueError, 'Missing compiled'):
+                mesh_calls({'$sBridge': call}, set(), [row])
+
+
 class MeshTests(unittest.TestCase):
     def test_mesh_types_are_qualified_only_for_the_consumer(self):
         from emit import qualify_platform_types, cs_type

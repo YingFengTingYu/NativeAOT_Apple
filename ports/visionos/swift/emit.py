@@ -931,7 +931,19 @@ def concrete_aliases(rows, types):
 
 # Keep platform values distinct from app-defined Swift types with the same
 # spelling. Only SDK declarations pass through this qualification step.
+# Swift protocol existentials have no stable pointer ABI. Only project
+# read-only results, retaining the underlying Objective-C object once.
+METAL_RESULTS = {
+    'any MTLBuffer': 'Metal.MTLBuffer',
+    '(any MTLTexture)?': 'Metal.MTLTexture?',
+    'any MTLTexture': 'Metal.MTLTexture',
+    '(any MTLCommandQueue)?': 'Metal.MTLCommandQueue?',
+    'MTLVertexFormat': 'Metal.MTLVertexFormat',
+}
 OBJC_OBJECTS = {
+    'Metal.MTLBuffer': ('global::Metal.IMTLBuffer', 'AnyObject', 'AdoptMetalBuffer'),
+    'Metal.MTLTexture': ('global::Metal.IMTLTexture', 'AnyObject', 'AdoptMetalTexture'),
+    'Metal.MTLCommandQueue': ('global::Metal.IMTLCommandQueue', 'AnyObject', 'AdoptMetalCommandQueue'),
     'UIKit.UIColor': ('global::UIKit.UIColor', 'UIKit.UIColor', 'AdoptColor'),
     'Foundation.Locale': ('global::Foundation.NSLocale', 'Foundation.NSLocale', 'AdoptLocale'),
     'Foundation.TimeZone': ('global::Foundation.NSTimeZone', 'Foundation.NSTimeZone', 'AdoptTimeZone'),
@@ -969,11 +981,15 @@ def qualify_platform_types(row, module):
             return 'UniformTypeIdentifiers.' + t
         return t
 
+    if (module in ('ARKit', 'RealityKit') and row.get('kind') == 'property'
+            and not row['parameters'] and row['result'] in METAL_RESULTS
+            and row['declaration'].endswith(': ' + row['result'] + ' { get }')):
+        row = dict(row, metal_result=row['result'], result=METAL_RESULTS[row['result']])
     return dict(row, sdk_projection=True, parameters=[qualify(t) for t in row['parameters']], result=qualify(row['result']))
 
 
 def external_value(t):
-    return t.removesuffix('?') in OBJC_OBJECTS or t == FILE_TYPE or t.removesuffix('?') in MESH_BOXES
+    return t.removesuffix('?') in OBJC_OBJECTS or t in (FILE_TYPE, 'Metal.MTLVertexFormat') or t.removesuffix('?') in MESH_BOXES
 
 
 def retain_object(t, code):
@@ -996,7 +1012,7 @@ def cs_type(typ):
         return '(float, float)?'
     if typ in ROTOR_TYPES:
         return ROTOR_TYPES[typ]
-    if typ in LINE_ENUMS:
+    if typ in LINE_ENUMS or typ == 'Metal.MTLVertexFormat':
         return 'global::' + typ
     if element := value_array(typ):
         return cs_type(element) + '[]'
@@ -1030,6 +1046,8 @@ def cs_type(typ):
 
 
 def abi_type(typ):
+    if typ == 'Metal.MTLVertexFormat':
+        return 'UInt64', 'ulong'
     if typ in LINE_ENUMS:
         return 'Int32', 'int'
     if typ == 'Bool':
@@ -1531,6 +1549,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                       and all(p in SCALARS for p in args) and result in (*SCALARS, '()', 'Void'))
         entry.update(status='direct' if can_import else 'swift-wrapper',
                      managed=f'SwiftBindings.{module}.{managed_name(owner)}.{member}')
+        if row.get('metal_result'):
+            entry['metalResult'] = row['metal_result']
         if row.get('provider_element'):
             entry['providerElement'] = row['provider_element']
         if row.get('binary_float'):
@@ -2126,6 +2146,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'({code}).map {{ vsbPackMap($0) }}' if ret.endswith('?') else f'vsbPackMap({code})'
                 elif array_element(ret):
                     code = f'({code}).map {{ vsbPackArray($0) }}' if ret.endswith('?') else f'vsbPackArray({code})'
+                elif ret == 'Metal.MTLVertexFormat':
+                    code = f'UInt64(({code}).rawValue)'
                 elif ret in LINE_ENUMS:
                     code = f'({code}).rawValue'
                 elif ret in OPTIONAL_SCALARS:
@@ -2237,7 +2259,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = f'SwiftHandle.Unpack(data, static item => new {managed_name(array_element(ret))}(item))'
                     if ret.endswith('?'):
                         value = 'data == 0 ? null : ' + value
-                elif ret in LINE_ENUMS:
+                elif ret in LINE_ENUMS or ret == 'Metal.MTLVertexFormat':
                     value = f'({cs_type(ret)})data'
                 elif ret in OPTIONAL_SCALARS:
                     value = 'data == 0 ? null : ' + ('scalar != 0' if ret == 'Bool?' else 'scalar')

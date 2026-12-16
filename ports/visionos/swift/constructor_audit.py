@@ -149,6 +149,7 @@ def audit_overloads(target, output, rows):
     components = sum('componentCalls' in row for row in result.values())
     streams = sum('providerCall' in row for row in result.values())
     meshes = sum('meshCalls' in row for row in result.values())
-    events = len(result) - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
-    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {meshes} mesh members and {events} RealityKit event calls in compiler SIL')
+    metal = sum('metalCalls' in row for row in result.values())
+    events = len(result) - metal - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
+    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {meshes} mesh members, {metal} Metal getters and {events} RealityKit event calls in compiler SIL')
     return result

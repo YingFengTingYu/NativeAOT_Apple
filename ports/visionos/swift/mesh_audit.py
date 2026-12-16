@@ -1,4 +1,4 @@
-"""Verify cross-framework RealityKit mesh dispatch against Swift's emitted calls."""
+"""Verify cross-framework mesh and Metal dispatch against Swift's emitted calls."""
 import re
 import subprocess
 
@@ -12,24 +12,37 @@ def canonical(name):
                 .replace('.__allocating_init(', '.init('))
 
 
+def signatures_for(symbols):
+    symbols = sorted(symbols)
+    demangled = subprocess.check_output(['xcrun', 'swift-demangle', '--compact', *symbols], text=True).splitlines()
+    if len(symbols) != len(demangled) or any(n.startswith('$s') for n in demangled):
+        raise ValueError('Could not resolve Swift dispatch signatures')
+    return dict(zip(symbols, map(canonical, demangled)))
+
+
 def mesh_calls(functions, linked, rows):
     checks, symbols = [], set()
     for row in rows:
-        if row['module'] != 'RealityKit' or row['status'] not in ('swift-wrapper', 'swift-async'):
+        if row['status'] not in ('swift-wrapper', 'swift-async'):
+            continue
+        metal = row.get('metalResult')
+        if row['module'] != 'RealityKit' and not (metal and row['module'] == 'ARKit'):
             continue
         name = row['name']
-        if name not in ('MeshResource.ShapeExtrusionOptions.chamferProfile',
+        if not metal and name not in ('MeshResource.ShapeExtrusionOptions.chamferProfile',
                         'MeshResource.init(extruding:extrusionOptions:)') and not (
                 name in ('MeshResource.init(from:)', 'ShapeResource.generateStaticMesh(from:)') and 'ARKit' in row['id']):
             continue
-        key = 'RealityKit:' + row['id']
+        key = row['module'] + ':' + row['id']
         roles = {'get', 'set'} if name.endswith('.chamferProfile') else {'call'}
+        if metal:
+            roles = {'get'}
         if not row['id'].startswith('s:') or set(row.get('imports', {})) != roles:
-            raise ValueError('Missing mesh entry for ' + key)
+            raise ValueError('Missing mesh or Metal entry for ' + key)
         for role, link in row['imports'].items():
             entry = link['entryPoint']
             if entry not in functions or entry not in linked:
-                raise ValueError('Missing compiled mesh wrapper for ' + key)
+                raise ValueError('Missing compiled mesh or Metal wrapper for ' + key)
             pending, visited, candidates = [entry], set(), []
             while pending:
                 body = pending.pop()
@@ -39,29 +52,26 @@ def mesh_calls(functions, linked, rows):
                 for target in re.findall(r' = function_ref @(\$s\S+) : ', functions[body]):
                     if target.startswith(entry) and target in functions:
                         pending.append(target)
-                    elif target.startswith(('$s17RealityFoundation', '$s10RealityKit')):
+                    elif target.startswith(('$s17RealityFoundation', '$s10RealityKit', '$s5ARKit')):
                         candidates.append((body, target))
             expected = '$s' + row['id'][2:]
             if role != 'call':
                 if not expected.endswith('vp'):
-                    raise ValueError('Unexpected mesh property ID ' + key)
+                    raise ValueError('Unexpected mesh or Metal property ID ' + key)
                 expected = expected[:-1] + ('g' if role == 'get' else 's')
-            checks.append((key, role, entry, expected, candidates))
+            checks.append((key, role, entry, expected, candidates, 'metalCalls' if metal else 'meshCalls'))
             symbols.add(expected)
             symbols.update(target for _, target in candidates)
     if not checks:
         return {}
-    symbols = sorted(symbols)
-    demangled = subprocess.check_output(['xcrun', 'swift-demangle', '--compact', *symbols], text=True).splitlines()
-    if len(symbols) != len(demangled) or any(n.startswith('$s') for n in demangled):
-        raise ValueError('Could not resolve RealityKit mesh signatures')
-    signatures = dict(zip(symbols, map(canonical, demangled)))
+    signatures = signatures_for(symbols)
     verified = {}
-    for key, role, entry, expected, candidates in checks:
+    for key, role, entry, expected, candidates, field in checks:
         matches = [(body, call) for body, call in candidates if signatures[expected] == signatures[call]]
         if len(matches) != 1:
-            raise ValueError(f'Unexpected mesh dispatch for {key} {role} in {entry}: {matches}')
+            kind = 'Metal' if field == 'metalCalls' else 'mesh'
+            raise ValueError(f'Unexpected {kind} dispatch for {key} {role} in {entry}: {matches}')
         body, call = matches[0]
-        verified.setdefault(key, {'meshCalls': {}})['meshCalls'][role] = dict(
+        verified.setdefault(key, {field: {}})[field][role] = dict(
             entryPoint=entry, body=body, call=call, signature=signatures[call])
     return verified
