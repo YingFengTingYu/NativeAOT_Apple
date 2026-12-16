@@ -36,6 +36,8 @@ def pascal(value):
 
 
 def labels(row):
+    if row.get('drag_item'):
+        return ['_', '_']
     if row.get('preference'):
         return ['_'] * len(row['parameters'])
     if row.get('size_range'):
@@ -286,6 +288,46 @@ ROTOR_TYPES = {
     'RotorEntries': 'AccessibilityRotorEntry[]',
     'RotorRanges': 'AccessibilityTextRanges',
 }
+
+
+def lower_drag_item(row):
+    if row['kind'] != 'method' or row['path'][0] != 'View' or row['result'] != 'some View':
+        return row
+    decl = row['declaration'].strip()
+    if not decl.startswith('nonisolated func draggable<Item'):
+        return row
+    keyed = 'KeyPath<Item, ItemID>' in row['parameters']
+    auto = '@autoclosure' in decl
+    prefix = ('nonisolated func draggable<Item, ItemID>(_ itemType: Item.Type = Item.self, id: KeyPath<Item, ItemID>, '
+              if keyed else 'nonisolated func draggable<Item>(_ itemType: Item.Type = Item.self, ')
+    constraints = ('ItemID : Hashable, ItemID : Sendable' if keyed else 'Item : Identifiable, Item.ID : Sendable')
+    scope = 'containerNamespace: Namespace.ID? = nil'
+    value = ('item: @autoclosure @escaping () -> Item?, ' + scope if auto else
+             scope + ', _ ' + ('payload' if keyed else 'item') + ': @escaping () -> Item?')
+    expected = prefix + value + ') -> some View where Item : Transferable, ' + constraints
+    selector = ('View.draggable(_:' + ('id:' if keyed else '') +
+                ('item:containerNamespace:)' if auto else 'containerNamespace:_:)'))
+    args = ['Item.Type'] + (['KeyPath<Item, ItemID>'] if keyed else [])
+    args += (['() -> Item?', 'Namespace.ID?'] if auto else ['Namespace.ID?', '() -> Item?'])
+    if decl != expected or row['name'] != selector or row['parameters'] != args:
+        return row
+    item = 'TextDragItem?' if auto else 'TextDragSource'
+    member = ('DraggableTextItem' if auto else 'DraggableTextSource') + ('ByText' if keyed else '')
+    return dict(row, parameters=[item, 'Namespace.ID?'], generic=False, drag_item=member, drag_keyed=keyed)
+
+
+def drag_item_call(row, callee, expr):
+    keyed = r'id: \.text, ' if row['drag_keyed'] else ''
+    scope = 'containerNamespace: ' + expr[1]
+    if row['parameters'][0] == 'TextDragSource':
+        # Capture the bound method, never the borrowed Swift storage pointer.
+        capture = 'let factory = ' + expr[0]
+        arguments = scope + ', factory'
+    else:
+        capture = 'let value = ' + expr[0]
+        arguments = 'item: value, ' + scope
+    applied = f'{callee}(VSBTextDragItem.self, {keyed}{arguments})'
+    return f'{capture}; return vsbRetain(SwiftUI.AnyView({applied}))'
 
 
 def lower_drag_text(row):
@@ -788,6 +830,7 @@ def reason(row, owner, types):
     if any(p in FILE_ACTIONS for p in row['parameters']) and not row.get('file_modifier'):
         return 'unsupported-parameter'
     if any(not (row.get('view_action') and (p in VIEW_ACTIONS or p in row.get('payloads', {})))
+           and not (row.get('drag_item') and p in ('TextDragItem?', 'TextDragSource'))
            and not (row.get('preference') and p == row['preference'])
            and not (row.get('environment_setting') and p == 'EnvironmentSetting')
            and not (row.get('transform_environment') and p == 'EnvironmentTransform')
@@ -1276,7 +1319,7 @@ class Emitter:
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'AnyShapeStyle'):
                 if owner == 'AnyView':
                     row = lower_geometry_change(row)
-                    row = lower_drag_text(lower_namespace(row))
+                    row = lower_drag_item(lower_drag_text(lower_namespace(row)))
                     row = lower_rotor(row)
                 row = ui.lower(lower_styles(row), view_protocols)
                 row = lower_toolbar(lower_size_range(row), toolbar_arity)
@@ -1423,6 +1466,8 @@ class Emitter:
                 member = 'OnSizeChange3D' if '3D' in api else 'OnSizeChange'
             if row.get('rotor'):
                 member = row['rotor']
+            if row.get('drag_item'):
+                member = row['drag_item']
             if row.get('drag_text'):
                 member = 'DraggableText'
             if row.get('tracking') == 'image':
@@ -1834,6 +1879,18 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     sw = f'{{ [handler = vsbBorrow({sw}, VSBViewTask.self).value] in await handler.run() }}'
+                elif row.get('drag_item') and i == 0:
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    if typ == 'TextDragItem?':
+                        steps.append(f'using var item = {variable} == null ? null : new SwiftHandle({variable}.Export());')
+                        call.append('item ?? SwiftHandle.Nil')
+                        swift_params.append(f'_ {sw}: UnsafeMutableRawPointer?')
+                        sw = f'{sw}.map {{ vsbBorrow($0, VSBTextDragItem.self).value }}'
+                    else:
+                        steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                        call.append(variable + '.Handle')
+                        swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                        sw = f'vsbBorrow({sw}, VSBTrigger.self).value.dragItem'
                 elif row.get('trigger') and typ in triggers.CALLBACKS:
                     steps.append(f'using var trigger{i} = ViewTrigger.Retain({variable});')
                     call.append(f'trigger{i}')
@@ -2287,6 +2344,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'({code}).map {{ vsbRetain($0 as RealityKit.Entity) }}'
                 elif ret.endswith('?'):
                     code = f'({code}).map {{ vsbRetain($0) }}'
+                elif row.get('drag_item'):
+                    code = drag_item_call(row, callee, expr)
                 elif row.get('preference'):
                     code = preferences.apply(callee, expr, row['preference'])
                 elif row.get('environment_setting'):

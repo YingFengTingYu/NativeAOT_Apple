@@ -1,0 +1,55 @@
+namespace SwiftBindings.SwiftUI
+{
+    /// <summary>A local item identifier and the plain text exported by Core Transferable.</summary>
+    public sealed record TextDragItem(string Id, string Text)
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbtextdragitem@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New([In] byte[] identifier, nint count, [In] byte[] text, nint length);
+
+        internal nint Export()
+        {
+            var id = Encoding.UTF8.GetBytes(Id);
+            var text = Encoding.UTF8.GetBytes(Text);
+            return New(id, id.Length, text, text.Length);
+        }
+    }
+
+    /// <summary>Supplies optional drag items on demand. SwiftUI retains the callback while a modifier needs it.</summary>
+    public sealed class TextDragSource : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        public TextDragSource(Func<TextDragItem?> provider) => Handle = ViewTrigger.Retain(provider);
+        public void Dispose() => Handle.Dispose();
+
+        [DllImport("__Internal", EntryPoint = "@vsbloadtextdrag@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe void Load(SwiftHandle source, nint token,
+            delegate* unmanaged<nint, nint, nint, void> done);
+
+        [UnmanagedCallersOnly]
+        private static void Done(nint token, nint value, nint error)
+        {
+            var handle = GCHandle.FromIntPtr(token);
+            var result = (TaskCompletionSource<string?>)handle.Target!;
+            handle.Free();
+            try
+            {
+                if (error != 0) result.TrySetException(new InvalidOperationException(SwiftHandle.Read(error)));
+                else result.TrySetResult(value == 0 ? null : SwiftHandle.Read(value));
+            }
+            catch (Exception ex) { result.TrySetException(ex); }
+        }
+
+        /// <summary>Ask a native item provider to load a snapshot of the current transfer as text.</summary>
+        public unsafe Task<string?> LoadTextAsync()
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            var result = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var handle = GCHandle.Alloc(result);
+            try { Load(Handle, GCHandle.ToIntPtr(handle), &Done); }
+            catch { handle.Free(); throw; }
+            return result.Task;
+        }
+    }
+}

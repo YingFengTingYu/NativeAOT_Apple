@@ -44,6 +44,41 @@ class TextDragTests(unittest.TestCase):
                 self.assertNotIn('a1', call)
             self.assertIn('DraggableText(string arg0', chr(10).join(emitter.managed))
 
+    def test_text_drag_item_exact_constraints_and_escaping_factory(self):
+        from emit import lower_drag_item
+        for keyed in (True, False):
+            for auto in (True, False):
+                signature = 'draggable(_:' + ('id:' if keyed else '') + (
+                    'item:containerNamespace:)' if auto else 'containerNamespace:_:)')
+                params = ['Item.Type'] + (['KeyPath<Item, ItemID>'] if keyed else [])
+                params += ['() -> Item?', 'Namespace.ID?'] if auto else ['Namespace.ID?', '() -> Item?']
+                key = 'id: KeyPath<Item, ItemID>, ' if keyed else ''
+                start = 'Item, ItemID' if keyed else 'Item'
+                namespace = 'containerNamespace: Namespace.ID? = nil'
+                source = ('item: @autoclosure @escaping () -> Item?, ' + namespace if auto else
+                          namespace + ', _ ' + ('payload' if keyed else 'item') + ': @escaping () -> Item?')
+                decl = (f'nonisolated func draggable<{start}>(_ itemType: Item.Type = Item.self, {key}{source})'
+                        ' -> some View where Item : Transferable, ' +
+                        ('ItemID : Hashable, ItemID : Sendable' if keyed else 'Item : Identifiable, Item.ID : Sendable'))
+                row = dict(item(['View', signature], 'method', decl, 'some View', params, minimum='27.0.0'),
+                           generic=True)
+                for invalid in (dict(row, parameters=params[:-1]), dict(row, declaration=decl.replace('Item?', 'Item')),
+                                dict(row, declaration=decl.replace('Sendable', 'Codable'))):
+                    self.assertIs(lower_drag_item(invalid), invalid)
+                view = item(['AnyView'], 'struct', 'struct AnyView')
+                owner = item(['Namespace'], 'struct', 'struct Namespace')
+                scope = item(['Namespace', 'ID'], 'struct', 'struct ID')
+                emitter = Emitter('Bridge', set())
+                emitter.module('SwiftUI', [view, owner, scope, row], ['AnyView', 'Namespace', 'Namespace.ID'], modifiers={'View': 'AnyView'})
+                wrapper, = [s for s in emitter.swift if 'VSBTextDragItem.self,' in s]
+                capture, call = wrapper.split('return vsbRetain(')
+                self.assertNotIn('a0', call)
+                self.assertIn('let value = a0.map' if auto else 'VSBTrigger.self).value.dragItem', capture)
+                self.assertIn('item: value' if auto else ', factory)', call)
+                self.assertEqual(r'id: \.text' in call, keyed)
+                name = ('DraggableTextItem' if auto else 'DraggableTextSource') + ('ByText' if keyed else '')
+                self.assertIn(name + '(', chr(10).join(emitter.managed))
+
 
 class TrackingTests(unittest.TestCase):
     def test_only_discovered_input_signatures_are_specialized(self):
