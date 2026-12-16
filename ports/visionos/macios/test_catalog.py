@@ -107,6 +107,22 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Core Video getter evidence'):
                 catalog.swift_inventory({'device': doc})
 
+    def test_mesh_indexer_requires_distinct_complete_typed_pairs(self):
+        name = 'MeshResource.Part.subscript(_:)'
+        value = dict(status='swift-wrapper', managed='SwiftBindings.RealityKit.MeshResourcePart.Item')
+        imports = {}
+        for suffix in ('Positions', 'Normals', 'Tangents', 'TriangleIndices', 'TextureCoordinates',
+                       'UVs', 'BlendShapeOffsets', 'JointInfluences'):
+            for role in ('get', 'set'):
+                method = 'vsbmesh0' + role + suffix.lower()
+                imports[role + suffix] = dict(method=method, entryPoint='$sBridge' + method)
+        self.assertTrue(catalog.valid_imports('RealityKit', name, value, imports))
+        self.assertFalse(catalog.valid_imports('RealityKit', 'MeshDescriptor.subscript(_:)', value, imports))
+        self.assertFalse(catalog.valid_imports('RealityKit', name, value, dict(imports, setUVs=imports['getUVs'])))
+        self.assertFalse(catalog.valid_imports('RealityKit', name, value, {'get': imports['getUVs']}))
+        del imports['setNormals']
+        self.assertFalse(catalog.valid_imports('RealityKit', name, value, imports))
+
     def test_scene_proof_is_scoped_to_the_same_method_and_entry(self):
         key = 'RealityKit:s:iterator'
         proof = dict(entryPoint='$sBridge', body='$sBridge', call='$sNext',

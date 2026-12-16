@@ -56,6 +56,26 @@ def validate(doc):
         raise ValueError('Inventory summary disagrees with its individual symbols')
 
 
+def valid_imports(module, name, value, imports):
+    if value['status'] == 'adapter':
+        return not imports
+    if any(not link.get('entryPoint') or not link.get('method') for link in imports.values()):
+        return False
+    if module == 'RealityKit' and name in ('MeshResource.Part.subscript(_:)', 'MeshDescriptor.subscript(_:)'):
+        sys.path.insert(0, str(HERE.parent / 'swift'))
+        try:
+            from reality_buffers import ALIASES, CONTAINERS
+        finally:
+            sys.path.pop(0)
+        index = CONTAINERS.index(name.split('.subscript')[0])
+        expected = {role + alias for role in ('get', 'set') for alias in ALIASES}
+        return (value['status'] == 'swift-wrapper' and value['managed'].endswith('.Item')
+                and set(imports) == expected and len({s['entryPoint'] for s in imports.values()}) == len(expected)
+                and all(link['method'] == f'vsbmesh{index}{role.lower()}' and link['method'] in link['entryPoint']
+                        for role, link in imports.items()))
+    return set(imports) in ({'call'}, {'get'}, {'get', 'set'})
+
+
 def swift_inventory(inventories):
     """Merge verified per-target reports without counting missing declarations on unrelated targets."""
     members = {}
@@ -81,9 +101,7 @@ def swift_inventory(inventories):
                         or value.get('requires') != doc['requires'].get(key)):
                     raise ValueError('Inconsistent Swift binding for ' + key)
                 imports = value.get('imports', {})
-                if (value['status'] == 'adapter' and imports) or (value['status'] != 'adapter' and (
-                        set(imports) not in ({'call'}, {'get'}, {'get', 'set'}) or
-                        any(not link.get('entryPoint') or not link.get('method') for link in imports.values()))):
+                if not valid_imports(module, name, value, imports):
                     raise ValueError('Incomplete Swift import evidence for ' + key)
                 target.update(status=value['status'], detail=value['managed'], requires=value.get('requires'))
                 if imports:
