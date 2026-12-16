@@ -258,6 +258,10 @@ using var volume = GeometryReader3D.Create(proxy => {
 
 [编译器重载检查](constructor_audit.py) 核对每个自动生成的 SwiftUI View 和 Scene 方法。只接受当前包装函数或它可以到达的内部闭包中的唯一调用。普通修饰器用 `modifierCall` 记录实际链接入口、函数体和原生方法名，弹窗和搜索继续使用各自的证据字段。SDK 的精确符号 ID 与 ABI 名有差异时，仅允许 [已核实的别名](modifier_audit.py)，保留原始 ID。更换 Xcode 后如果名称再次改变，验证会失败。
 
+Swift 同步方法和属性的固定元组可直接解构。桥接按声明顺序逐项传递，源表达式只求值一次。命名成员保留首字母大写的 C# 名称。例如读取 `HandTrackingProvider.LatestAnchors` 时，`LeftHand` 和 `RightHand` 分别可空，每个非空对象都要独立释放。标量元组额外支持整体可空，空值与全部为零的值可以区分。嵌套元组、含闭包的元组和异步元组仍列为缺口。参见[应用端例子](../SwiftBindings/Program.cs)。
+
+`IDataProvider<TSelf>` 继承 `IDataProvider`。在 `where T : IDataProvider<T>` 的约束下，可在创建实例前读取 `T.IsSupported` 和 `T.RequiredAuthorizations`。用实例的 `State` 获取当前状态。
+
 Swift UUID 数组对应 `Guid[]`，按大端序逐个传递 16 字节。SIMD 数组按标量分量连续排列，忽略 Swift 的向量对齐填充。`Float3x3` 等矩阵以列为单位，`System.Numerics.Matrix4x4` 的行对应 Swift 的列。示例 [ValueArrays.swift](../SwiftBindings/ValueArrays.swift) 和 [Program.cs](../SwiftBindings/Program.cs) 检查非对称变换、排序、空数组和 UUID 字节序。
 
 ## 在 SwiftUI 中接收链接和文件

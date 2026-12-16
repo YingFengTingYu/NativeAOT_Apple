@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 import numerics
+import tuple_result
 from symbols import KINDS, MEMBERS, identifier, version
 
 HERE = Path(__file__).resolve().parent
@@ -650,6 +651,7 @@ def reason(row, owner, types):
     if any(not (row.get('view_action') and p in VIEW_ACTIONS)
            and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'))
            and not (row.get('rotor') and p in ROTOR_TYPES)
+           and not (row.get('optional_pair') and p == '(Float, Float)?')
            and p not in row.get('spatial_types', ())
            and not (row.get('custom_content') and p == 'AXCustomContent.Importance')
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
@@ -662,7 +664,7 @@ def reason(row, owner, types):
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if row.get('custom_mirror'):
+    if row.get('custom_mirror') or row.get('tuple_fields') or row.get('optional_provider'):
         return None
     if (not row.get('component_type') and not row.get('anchor_type') and not row.get('spatial_result') and not external_value(result) and not value_array(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
             and result not in SCALARS and result not in SPECIAL):
@@ -781,6 +783,8 @@ def adopt_foundation(t):
 
 
 def cs_type(typ):
+    if typ == '(Float, Float)?':
+        return '(float, float)?'
     if typ in ROTOR_TYPES:
         return ROTOR_TYPES[typ]
     if element := value_array(typ):
@@ -901,6 +905,8 @@ class Emitter:
         properties = {(projection.get(r['name'], owner_name(r)), pascal(r['path'][-1]))
                       for r in rows if r['kind'].endswith('property') and (selection is None or r['name'] in required or r['id'] in automatic)}
         primitives = scalar_aliases(rows, types) if selection is not None else {}
+        self_aliases = {owner_name(r) for r in rows if r['kind'] == 'typealias' and r['status'] == 'available'
+                        and r['declaration'].strip() == 'typealias Element = ' + owner_name(r)}
         by_owner = defaultdict(list)
         seen = set()
         for row in rows:
@@ -1011,6 +1017,15 @@ class Emitter:
                 row = dict(row, requires='.'.join(map(str, minimum)))
             if selection is not None:
                 row = lower_foundation(row, name)
+                if owner in self_aliases:
+                    row = tuple_result.element_alias(row, owner)
+                if name == 'RealityKit' and row['parameters'].count('(Float, Float)?') == 1:
+                    row = dict(row, optional_pair=True)
+                if (name == 'ARKit' and row['kind'] == 'property' and row['result'] == '(any DataProvider)?'
+                        and row['declaration'].startswith('let ') and 'DataProvider.state' in (adapters or {})):
+                    row = dict(row, optional_provider=True)
+                if name == 'ARKit' and row['name'] == 'CameraVideoFormat.pixelFormat' and row['result'] == 'OSType':
+                    row = dict(row, result='UInt32')
                 if (name in ('Spatial', 'SwiftUI') and row['kind'] == 'property' and row['result'] == 'Mirror'
                         and row['path'][-1] == 'customMirror' and not row['parameters']
                         and row['declaration'].strip() == 'var customMirror: Mirror { get }'):
@@ -1020,6 +1035,7 @@ class Emitter:
                 if 'import CoreGraphics' not in self.swift and any(
                         t in numerics.GEOMETRY for t in [*row['parameters'], row['result']]):
                     self.swift.append('import CoreGraphics')
+            row = tuple_result.lower(row, types)
             skip = reason(row, owners.get(owner), types)
             entry = dict(module=name, name=row['name'], id=row['id'], status=skip)
             self.report.append(entry)
@@ -1083,7 +1099,7 @@ class Emitter:
                 view = owners[owner]['view']
                 base = 'global::SwiftBindings.SwiftUI.View' if view else 'IDisposable'
                 if name == 'ARKit' and owners[owner]['provider']:
-                    base = 'IDataProvider'
+                    base = f'IDataProvider<{alias}>' if 'DataProvider.state' in (adapters or {}) else 'IDataProvider'
                 override = 'override ' if view else ''
                 self.managed.append(f'''public sealed partial class {alias} : {base} {{
     internal SwiftHandle Handle {{ get; }}
@@ -1178,6 +1194,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         managed_type = 'ARKitSession.AuthorizationType[]' if row.get('permissions') else cs_type(result)
         if row.get('component_type'):
             managed_type = 'ComponentType'
+        if row.get('optional_provider'):
+            managed_type = 'IDataProvider?'
+        fields = row.get('tuple_fields')
+        if fields:
+            managed_type = tuple_result.signature(fields, result.endswith('?'))
         if row.get('custom_mirror'):
             managed_type = 'global::SwiftBindings.SwiftMirror'
         if row.get('spatial_result'):
@@ -1264,7 +1285,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 variable = 'value' if setter else f'arg{i}'
                 sw = f'a{i}'
                 nullable = typ.endswith('?')
-                if i in bindings:
+                if setter and fields:
+                    sw = tuple_result.setter(fields, nullable, module, swift_params, pinvoke_params, call, steps)
+                elif row.get('optional_pair') and typ == '(Float, Float)?':
+                    sw = tuple_result.setter(tuple_result.FLOAT_PAIR, True, module, swift_params,
+                                             pinvoke_params, call, steps, variable)
+                elif i in bindings:
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     call.append(variable + '.Handle')
                     pinvoke_params.append(f'SwiftHandle {sw}')
@@ -1612,10 +1638,16 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     return
                 if throws:
                     code = 'try ' + code
-                if row.get('permissions'):
+                if fields and not setter:
+                    optional = ret.endswith('?')
+                    native_ret, pinvoke_ret = ('UInt8', 'byte') if optional else ('Void', 'void')
+                    code, tuple_value = tuple_result.getter(fields, optional, code, swift_params, pinvoke_params, call)
+                elif row.get('permissions'):
                     code = f'vsbRequiredPermissions({code})'
                 elif row.get('component_type'):
                     code = f'vsbRetain({code} as any RealityKit.Component.Type)'
+                elif row.get('optional_provider'):
+                    code = f'({code}).map {{ vsbRetain([$0] as [any ARKit.DataProvider]) }}'
                 elif row.get('anchor_type'):
                     code = f'vsbRetain(VSBAnchorStream({code}))'
                 elif row.get('tracking_set') and not setter:
@@ -1691,12 +1723,16 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             steps.append(('var data = ' if pinvoke_ret != 'void' else '') + f'{symbol}({", ".join(call)});')
             if throws:
                 steps.append(f'SwiftHandle.Check(error, "{member}");')
-            if ret in numerics.TYPES:
+            if fields and not setter:
+                steps.append('return ' + tuple_value + ';')
+            elif ret in numerics.TYPES:
                 steps.append('return data;')
             elif pinvoke_ret != 'void':
                 value = 'data'
                 if row.get('permissions'):
                     value = 'ARKitSession.ReadRequired(data)'
+                elif row.get('optional_provider'):
+                    value = 'data == 0 ? null : ARKitSession.ReadProviders(data)[0]'
                 elif anchor := row.get('anchor_type'):
                     value = f'new AnchorUpdateSequence<{anchor}>(data, static item => new {anchor}(item))'
                 elif element := value_array(ret):

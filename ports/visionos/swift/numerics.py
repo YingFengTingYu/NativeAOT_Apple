@@ -52,7 +52,7 @@ def read(typ, pointer):
     return typ + '(vector: ' + vector + ')' if name.startswith('Quaternion') else vector
 
 
-def write(typ, expression):
+def write(typ, expression, output='output'):
     name, count = TYPES[typ]
     values = []
     for i in range(count):
@@ -65,5 +65,5 @@ def write(typ, expression):
             field = f'value.columns.{i // height}[{i % height}]'
         else:
             field = ('value.vector' if name.startswith('Quaternion') else 'value') + f'[{i}]'
-        values.append(f'output[{i}] = {field}')
+        values.append(f'{output}[{i}] = {field}')
     return 'let value = ' + expression + '; ' + '; '.join(values)

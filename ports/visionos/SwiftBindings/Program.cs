@@ -3,6 +3,29 @@ using SwiftBindings.Simd;
 using SwiftBindings.VisionDemo;
 using SwiftBindings.SwiftUI;
 
+using (var sourcePairs = TupleValues.Create())
+{
+    if (sourcePairs.Limits != null) throw new Exception("Expected absent tuple");
+    sourcePairs.Limits = (0, 0);
+    if (sourcePairs.Limits != (0, 0)) throw new Exception("Zero tuple treated as missing");
+    sourcePairs.Limits = null;
+    if (sourcePairs.Limits != null) throw new Exception("Failed to clear tuple");
+
+    var first = sourcePairs.Next();
+    using var left = first.Left;
+    if (left?.Value != 1 || first.Right != null) throw new Exception("Optional element order changed");
+    var second = sourcePairs.Next();
+    using var a = second.Left;
+    using var b = second.Right;
+    if (sourcePairs.Count != 2 || a?.Value != 2 || b?.Value != 2)
+        throw new Exception("Tuple source evaluated more than once");
+    sourcePairs.Dispose();
+    a.Value = 8;
+    a.Dispose();
+    if (b.Value != 8) throw new Exception("Aliased objects did not retain independent owners");
+}
+Console.WriteLine("Swift tuple evaluation and ownership PASS");
+
 var identifier = Guid.Parse("AABBCCDD-1032-5476-98BA-DCFE01234567");
 var sentinel = Guid.Parse("12345678-ABCD-1122-3344-5566778899AA");
 if (!Functions.OrderedIDs([identifier, Guid.Empty]).SequenceEqual([Guid.Empty, identifier, sentinel]) ||

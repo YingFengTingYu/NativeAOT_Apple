@@ -31,6 +31,7 @@ def check(folder, device):
                     'Meter.Sample.Unit.meters': 'swift-wrapper', 'Meter.Sample.unit': 'swift-wrapper',
                     'orderedIDs(_:)': 'swift-wrapper', 'rotatedPoints(_:)': 'swift-wrapper',
                     'transformRows(_:)': 'swift-wrapper', 'swapColumns(_:)': 'swift-wrapper',
+                    'TupleValues.next()': 'swift-wrapper', 'TupleValues.limits': 'swift-wrapper',
                     'Meter.readings(_:)': 'swift-async'}
         if any(statuses.get(name) != value for name, value in expected.items()):
             raise RuntimeError(statuses)
@@ -52,7 +53,8 @@ def check(folder, device):
         if device and rid == 'visionossimulator-arm64':
             result = subprocess.run(['xcrun', 'simctl', 'spawn', device, binary],
                                     stderr=subprocess.STDOUT, stdout=subprocess.PIPE, timeout=60, text=True)
-            if result.returncode or 'Swift bindings PASS' not in result.stdout:
+            if result.returncode or any(marker not in result.stdout for marker in
+                                        ('Swift bindings PASS', 'Swift tuple evaluation and ownership PASS')):
                 raise RuntimeError(result.stdout)
             print(result.stdout)
     # A no-op build must reuse the generated sources, including after switching RIDs.

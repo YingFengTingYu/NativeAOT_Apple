@@ -686,6 +686,45 @@ class HasherTests(unittest.TestCase):
         self.assertNotIn('SwiftHasher', '\n'.join(emitter.managed))
 
 
+class TupleTests(unittest.TestCase):
+    def test_single_read_and_independent_nullable_handles(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['Thing'], 'struct', 'struct Thing'), item(['Part'], 'class', 'class Part'),
+            item(['Thing', 'pair'], 'property', 'var pair: (left: Part?, right: Part?) { get }',
+                 '(left: Part?, right: Part?)'),
+        ])
+        code = '\n'.join(emitter.swift)
+        self.assertEqual(code.count('value.`pair`'), 1)
+        managed = '\n'.join(emitter.managed)
+        self.assertIn('public (Part? Left, Part? Right) Pair', managed)
+        for i in range(2):
+            self.assertIn(f'field{i}.pointee = parts.{i}.map {{ vsbRetain($0) }}', code)
+            self.assertIn(f'part{i} == 0 ? null : new Part(part{i})', managed)
+
+    def test_optional_scalars_do_not_use_a_sentinel_value(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['Thing'], 'struct', 'struct Thing'),
+            item(['Thing', 'pair'], 'property', 'var pair: (Float, Bool)? { get set }', '(Float, Bool)?'),
+        ])
+        code = '\n'.join(emitter.swift)
+        self.assertIn('guard let parts = ', code)
+        self.assertIn('present == 0 ? nil : (field0, field1 != 0)', code)
+        self.assertIn('data == 0 ? null : (part0, part1 != 0)', '\n'.join(emitter.managed))
+
+    def test_unsupported_shapes_stay_in_the_gap_report(self):
+        for result in ['(Part, Part)?', '(Bool, (Float, Float))', '(item2: Bool, x: Float)',
+                       '(x: Float, x: Float)', '(a: Float, b: () -> Bool)', '(Bool, Unknown)']:
+            with self.subTest(result=result):
+                emitter = Emitter('Bridge', set())
+                emitter.module('Example', [
+                    item(['Thing'], 'struct', 'struct Thing'), item(['Part'], 'class', 'class Part'),
+                    item(['Thing', 'bad'], 'property', 'var bad: ' + result + ' { get }', result),
+                ])
+                self.assertEqual(emitter.report[-1]['status'], 'unsupported-result')
+
+
 class DiscoveryTests(unittest.TestCase):
     def test_spatial_values_need_a_selected_platform_owner(self):
         from emit import spatial_references
