@@ -20,7 +20,9 @@ xcrun simctl install "$VISION_SIM" out/simulator/TextTransfer.app
 xcrun simctl launch "$VISION_SIM" org.nativeaot.texttransfer
 ```
 
-拖动上方卡片到输入框，检查预览和文本。也可以点按“读取卡片文本”，通过系统的 `NSItemProvider` 异步加载 UTF-8 文本并写回绑定。再次点按可以清空输入框。
+拖动上方卡片到输入框，检查按钮是否显示“松开以填入”，松开后确认文本。visionOS 27 起卡片通过拖动容器按本地标识符查询文本，早期版本使用带预览的文本拖动。接收端可把多段文本按顺序合并。
+
+也可以点按“读取卡片文本”。按钮通过 `TryDropAsync` 让系统的 `NSItemProvider` 导出文本，再由 `Transferable` 导入并调用同一个接收函数。再次点按可以清空输入框。
 
 加上 `--verify` 后，应用首次激活时会发送原生按钮的主操作事件，等待 C# 读取文本，核对 SwiftUI 绑定并打印 `Native button to Swift text binding PASS`。这一检查不模拟拖动手势。
 

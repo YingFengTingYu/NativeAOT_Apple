@@ -9,7 +9,8 @@ sealed class TransferWindow : IDisposable
 {
     const string Message = "星港 07  ·  Ocean Terminal";
     readonly bool verify = Environment.GetCommandLineArgs().Contains("--verify");
-    readonly TextDragSource source = new(() => new TextDragItem("terminal-07", Message));
+    const string Key = "terminal-07";
+    readonly TextDragSource source = new(() => new TextDragItem(Key, Message));
     readonly List<UIHostingController> hosts = [];
     readonly List<NSLayoutConstraint> constraints = [];
     UIWindow? window;
@@ -38,9 +39,20 @@ sealed class TransferWindow : IDisposable
         using var padded = body.Padding(22);
         using var display = GlassBackgroundDisplayMode.Always;
         using var panel = padded.GlassBackgroundEffect(display);
-        using var preview = label.AsAnyView();
-        using var card = panel.DraggableText(Message, preview);
-        Place(card, -66, 100);
+        if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27))
+        {
+            using var container = new TextDragContainer(ids =>
+                ids.Where(id => id == Key).Select(id => new TextDragItem(id, Message)).ToArray());
+            using var sourceView = panel.Draggable(Key, null);
+            using var card = sourceView.DragTextContainer(container, null);
+            Place(card, -66, 100);
+        }
+        else
+        {
+            using var preview = label.AsAnyView();
+            using var card = panel.DraggableText(Message, preview);
+            Place(card, -66, 100);
+        }
 
         destination = new StringBinding("", value => UpdateButton(value));
         using var field = TextField.Create("把卡片拖到这里", destination);
@@ -49,7 +61,9 @@ sealed class TransferWindow : IDisposable
         using var center = TextAlignment.Center;
         using var aligned = rounded.MultilineTextAlignment(center);
         using var input = aligned.Font(headingFont);
-        Place(input, 44, 80);
+        using var target = input.DropTextDestination(Receive, targeted =>
+            UpdateButton(targeted ? null : destination?.Value ?? ""));
+        Place(target, 44, 80);
 
         button = UIButton.FromType(UIButtonType.System);
         button.BackgroundColor = UIColor.SystemBlue;
@@ -102,8 +116,17 @@ sealed class TransferWindow : IDisposable
         if (verify) button?.SendActionForControlEvents(UIControlEvent.PrimaryActionTriggered);
     }
 
-    void UpdateButton(string value) =>
-        button?.SetTitle(value == Message ? "清空输入框" : "读取卡片文本", UIControlState.Normal);
+    void UpdateButton(string? value) =>
+        button?.SetTitle(value == null ? "松开以填入" : value == Message ? "清空输入框" : "读取卡片文本",
+            UIControlState.Normal);
+
+    bool Receive(string[] texts, CGPoint location)
+    {
+        if (destination == null || texts.Length == 0) return false;
+        destination.Value = string.Join(" · ", texts);
+        UpdateButton(destination.Value);
+        return true;
+    }
 
     async void Read(object? sender, EventArgs args)
     {
@@ -119,13 +142,14 @@ sealed class TransferWindow : IDisposable
         current.Enabled = false;
         try
         {
-            var text = await source.LoadTextAsync().WaitAsync(TimeSpan.FromSeconds(6));
+            var accepted = await source.TryDropAsync(default,
+                (texts, point) => current == button && Receive(texts, point)).WaitAsync(TimeSpan.FromSeconds(6));
             await MainThread.InvokeAsync(() =>
             {
                 if (current != button || destination == null) return;
-                destination.Value = text ?? "";
-                if (destination.Value != Message) throw new InvalidOperationException("Text did not round-trip");
-                UpdateButton(destination.Value);
+                if (!accepted || destination.Value != Message)
+                    throw new InvalidOperationException("Text did not round-trip");
+                Console.WriteLine("Core Transferable text destination accepted PASS");
                 Console.WriteLine("Native button to Swift text binding PASS");
             });
         }
@@ -152,11 +176,13 @@ sealed class TransferWindow : IDisposable
         if (button != null) button.PrimaryActionTriggered -= Read;
         button?.Dispose();
         button = null;
+        button = null;
         foreach (var constraint in constraints) constraint.Dispose();
         constraints.Clear();
         foreach (var host in hosts) host.Dispose();
         hosts.Clear();
         destination?.Dispose();
+        destination = null;
         window?.Dispose();
         root?.Dispose();
     }
