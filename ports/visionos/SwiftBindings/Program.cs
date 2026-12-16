@@ -1,5 +1,31 @@
+using System.Numerics;
+using SwiftBindings.Simd;
 using SwiftBindings.VisionDemo;
 using SwiftBindings.SwiftUI;
+
+var identifier = Guid.Parse("AABBCCDD-1032-5476-98BA-DCFE01234567");
+var sentinel = Guid.Parse("12345678-ABCD-1122-3344-5566778899AA");
+if (!Functions.OrderedIDs([identifier, Guid.Empty]).SequenceEqual([Guid.Empty, identifier, sentinel]) ||
+    !Functions.OrderedIDs([]).SequenceEqual([sentinel]) || Functions.FirstID([]) != null ||
+    Functions.FirstID([identifier]) != identifier.ToString("D").ToUpperInvariant())
+    throw new Exception("UUID array byte order or count changed");
+var points = new Vector3[] { new(1, 2, 3), new(-4.5f, 5, 7) };
+if (!Functions.RotatedPoints(points).SequenceEqual([new Vector3(2, -3, 1), new Vector3(5, -7, -4.5f)]) ||
+    Functions.RotatedPoints([]).Length != 0)
+    throw new Exception("SIMD3 padding or component order changed");
+var translation = Matrix4x4.CreateTranslation(17, 13, -2);
+if (!Functions.TransformRows([translation, Matrix4x4.Identity]).SequenceEqual([new Vector4(17, 13, -2, 1), Vector4.UnitW]))
+    throw new Exception("Matrix translation did not reach column 3");
+var matrix = new Float3x3(new(1, 2, 3), new(4, 5, 6), new(7, 8, 9));
+if (Functions.SwapColumns(matrix) != new Float3x3(matrix.C2, matrix.C0, matrix.C1))
+    throw new Exception("Matrix columns failed to rotate");
+try
+{
+    Functions.RotatedPoints(null!);
+    throw new Exception("Null SIMD array accepted");
+}
+catch (ArgumentNullException) { }
+Console.WriteLine("Swift UUID arrays, SIMD lanes and matrix columns PASS");
 
 if (Functions.Add(12, 3) != 15 || Functions.Zoom(1.5) != 3 || Functions.Ratio(10, 2) != 5)
     throw new Exception("Swift ABI scalar calls failed");

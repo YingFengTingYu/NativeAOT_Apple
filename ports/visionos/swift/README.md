@@ -216,6 +216,16 @@ return VisionApplication.Main(window, space, styles);
 
 较新的渐进范围构造、宽高比和沉浸变化回调需要先检查引入版本。范围使用 `ClosedRange<double>`、`PartialRangeFrom<double>` 或 `PartialRangeThrough<double>`，分别保留两个端点、下限或上限。AnyView.OnImmersionChange 的两个上下文只在回调期间有效，需跨回调使用时应复制 Amount 的可空数值。运行 `sdk/check-scenes.py` 可验证窗口、默认空间及带样式的空间。模拟器通过回调确认初始量、超出渐进区间、回到混合模式三步，不要求全沉浸时数值精确为 1。
 
+## 几何、样式和数组
+
+SwiftUI 视图的点和尺寸参数直接使用 `CoreGraphics.CGPoint`、`CGSize`，不需要把宽高拼成字符串。矩形按原点和原始宽高传递。位置、缩放和辅助功能激活点都由平台程序集提供。
+
+用 `AnyShapeStyle.Create(color)` 将颜色包装为样式，再传给 `ForegroundStyle`、`Background`、`Border` 等修饰器。颜色版 `Tint(Color?)` 使用独立方法引用，使编译器选择 SwiftUI 的非泛型入口。`TintStyle(AnyShapeStyle?)` 调用泛型样式重载。两者都能传入空值，名称分开以便直接调用 `Tint(null)`。当前生成器仅特化每个泛型参数分别对应一个样式值的签名。需要其他协议的组合约束仍单独统计。
+
+[编译器重载检查](constructor_audit.py) 核对每个自动生成的 SwiftUI View 和 Scene 方法。只接受当前包装函数或它可以到达的内部闭包中的唯一调用。普通修饰器用 `modifierCall` 记录实际链接入口、函数体和原生方法名，弹窗和搜索继续使用各自的证据字段。SDK 的精确符号 ID 与 ABI 名有差异时，仅允许 [已核实的别名](modifier_audit.py)，保留原始 ID。更换 Xcode 后如果名称再次改变，验证会失败。
+
+Swift UUID 数组对应 `Guid[]`，按大端序逐个传递 16 字节。SIMD 数组按标量分量连续排列，忽略 Swift 的向量对齐填充。`Float3x3` 等矩阵以列为单位，`System.Numerics.Matrix4x4` 的行对应 Swift 的列。示例 [ValueArrays.swift](../SwiftBindings/ValueArrays.swift) 和 [Program.cs](../SwiftBindings/Program.cs) 检查非对称变换、排序、空数组和 UUID 字节序。
+
 ## 在 SwiftUI 中接收链接和文件
 
 `AnyView.OnOpenURL` 接收系统送达的 URL。使用自定义 scheme 时，应用还需通过 Info.plist 注册。此回调与设置打开偏好的布尔重载分开。传入 `BoolBinding` 控制 `FileImporter` 和 `FileMover` 的呈现。单选完成回调接收 `NSUrl?` 和 `NSError?`，多选回调接收 `NSUrl[]?` 和 `NSError?`。成功时错误为空，失败时文件结果为空。支持取消回调的重载将取消作为单独事件传递。

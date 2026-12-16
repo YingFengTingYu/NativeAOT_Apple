@@ -1,28 +1,42 @@
 """Pass unpadded scalar lanes. Swift SIMD3 uses four lanes of storage."""
+# On both supported ARM64 targets each CGFloat occupies one Double.
+# Read the actual stored origin and size so negative extents are preserved.
+GEOMETRY = {
+    'CoreGraphics.CGPoint': ('x', 'y'),
+    'CoreGraphics.CGSize': ('width', 'height'),
+    'CoreGraphics.CGRect': ('origin.x', 'origin.y', 'size.width', 'size.height'),
+}
 TYPES = {
+    **{key: (key, len(components)) for key, components in GEOMETRY.items()},
     'SIMD2<Float>': ('Vector2', 2), 'SIMD3<Float>': ('Vector3', 3), 'SIMD4<Float>': ('Vector4', 4),
     'simd_float2': ('Vector2', 2), 'simd_float3': ('Vector3', 3), 'simd_float4': ('Vector4', 4),
     'simd_quatf': ('Quaternion', 4), 'float4x4': ('Matrix4x4', 16), 'simd_float4x4': ('Matrix4x4', 16),
     'simd_double3': ('Double3', 3), 'simd_double4': ('Double4', 4), 'simd_packed_double4': ('Double4', 4),
     'SIMD3<Double>': ('Double3', 3), 'SIMD4<Double>': ('Double4', 4), 'simd_quatd': ('QuaternionD', 4),
     'simd_double3x3': ('Double3x3', 9), 'simd_double4x3': ('Double4x3', 12),
+    'simd_float3x3': ('Float3x3', 9),
     'simd_float4x3': ('Float4x3', 12), 'simd_double4x4': ('Double4x4', 16),
 }
 
 
 def managed(typ):
+    if typ in GEOMETRY:
+        return 'global::' + typ
     name = TYPES[typ][0]
     package = 'SwiftBindings.Simd' if name.startswith(('Double', 'Float')) or name == 'QuaternionD' else 'System.Numerics'
     return f'global::{package}.{name}'
 
 
 def scalar(typ):
-    return 'Double' if 'double' in typ or 'Double' in typ or typ == 'simd_quatd' else 'Float'
+    return 'Double' if typ in GEOMETRY or 'double' in typ or 'Double' in typ or typ == 'simd_quatd' else 'Float'
 
 
 def read(typ, pointer):
     name, count = TYPES[typ]
     values = [f'{pointer}[{i}]' for i in range(count)]
+    if typ in GEOMETRY:
+        args = ', '.join(f'{k.split(".")[-1]}: {v}' for k, v in zip(GEOMETRY[typ], values))
+        return f'{typ}({args})'
     if count > 4:
         # .NET Matrix4x4 uses row vectors. Its rows become Swift columns.
         height = int(name[-1])
@@ -38,7 +52,9 @@ def write(typ, expression):
     name, count = TYPES[typ]
     values = []
     for i in range(count):
-        if count > 4:
+        if typ in GEOMETRY:
+            field = 'value.' + GEOMETRY[typ][i]
+        elif count > 4:
             height = int(name[-1])
             field = f'value.columns.{i // height}[{i % height}]'
         else:

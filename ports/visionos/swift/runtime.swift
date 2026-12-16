@@ -66,3 +66,27 @@ public func vsbarraycount(_ list: UnsafeMutableRawPointer) -> Int {
 public func vsbarrayat(_ list: UnsafeMutableRawPointer, _ index: Int) -> UnsafeMutableRawPointer {
     Unmanaged.passRetained(vsbBorrow(list, [AnyObject].self).value[index]).toOpaque()
 }
+
+// Native arrays are copied while the arguments are pinned. The header counts
+// elements, not bytes. Release the resulting allocation with vsbfree.
+private func vsbCopyValues<T>(_ values: [T], _ stride: Int,
+                              _ write: (T, UnsafeMutableRawPointer) -> Void) -> UnsafeMutableRawPointer {
+    let header = MemoryLayout<Int>.stride
+    let data = UnsafeMutableRawPointer.allocate(byteCount: header + values.count * stride,
+                                               alignment: MemoryLayout<Double>.alignment)
+    data.storeBytes(of: values.count, as: Int.self)
+    for (index, value) in values.enumerated() {
+        write(value, data + header + index * stride)
+    }
+    return data
+}
+
+private func vsbIdentifiers(_ bytes: UnsafeRawPointer?, _ count: Int) -> [Foundation.UUID] {
+    (0..<count).map { i in
+        Foundation.UUID(uuid: bytes!.loadUnaligned(fromByteOffset: i * 16, as: uuid_t.self))
+    }
+}
+
+private func vsbCopyIdentifiers(_ values: [Foundation.UUID]) -> UnsafeMutableRawPointer {
+    vsbCopyValues(values, 16) { value, output in output.storeBytes(of: value.uuid, as: uuid_t.self) }
+}

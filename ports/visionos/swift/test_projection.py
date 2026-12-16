@@ -687,6 +687,51 @@ class HasherTests(unittest.TestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_only_single_use_shape_style_parameters_are_erased(self):
+        from emit import lower_styles
+        method = dict(item(['View', 'foregroundStyle(_:_:)'], 'method',
+                           'nonisolated func foregroundStyle<S1, S2>(_ primary: S1, _ secondary: S2) '
+                           '-> some View where S1 : ShapeStyle, S2 : ShapeStyle',
+                           'some View', ['S1', 'S2']), generic=True)
+        result = lower_styles(method)
+        self.assertEqual(result['parameters'], ['AnyShapeStyle', 'AnyShapeStyle'])
+        self.assertFalse(result['generic'])
+        bad = method['declaration'].replace('S2 : ShapeStyle', 'S2 : View')
+        self.assertTrue(lower_styles(dict(method, declaration=bad))['generic'])
+        self.assertTrue(lower_styles(dict(method, parameters=['S1', 'S1']))['generic'])
+
+    def test_unrelated_modifier_references_cannot_prove_a_color_tint_call(self):
+        from constructor_audit import check_calls
+        color = '$s7SwiftUI4ViewPAAE4tintyQrAA5ColorVSgF'
+        generic = '$s7SwiftUI4ViewPAAE4tintyQrqd__SgAA10ShapeStyleRd__lF'
+        row = dict(module='SwiftUI', name='View.tint(_:)', status='swift-wrapper',
+                   id='s:' + color[2:], imports={'call': {'entryPoint': '$sTint'}})
+
+        def body(entry, target):
+            return (f'sil [ossa] @{entry} : $@convention(thin) () -> () {{\n'
+                    f'  %1 = function_ref @{target} : $@convention(method) () -> ()\n'
+                    f"}} // end sil function '{entry}'\n")
+
+        sil = body('$sTint', '$sTintClosure') + body('$sTintClosure', color)
+        proof = check_calls(sil, {'$sTint'}, [row])
+        self.assertEqual(proof['SwiftUI:' + row['id']]['swiftModifier'], color)
+        with self.assertRaisesRegex(ValueError, 'modifier overload mismatch'):
+            check_calls(body('$sTint', generic) + body('$sTintUnreachable', color), {'$sTint'}, [row])
+
+    def test_geometry_and_array_conversion_preserve_components(self):
+        import numerics
+        from emit import value_array, write_array
+        rect = numerics.write('CoreGraphics.CGRect', 'frame')
+        self.assertIn('output[0] = value.origin.x', rect)
+        self.assertIn('output[3] = value.size.height', rect)
+        self.assertEqual(numerics.read('CoreGraphics.CGSize', 'p'),
+                         'CoreGraphics.CGSize(width: p[0], height: p[1])')
+        self.assertIn('vsbCopyValues(points, 12)', write_array('SIMD3<Float>', 'points'))
+        self.assertEqual(value_array('[simd_float4x4]'), 'simd_float4x4')
+        self.assertEqual(value_array('[UUID]'), 'UUID')
+        for unsupported in ('[[UUID]]', '[UUID?]', '[UUID]?', '[Unknown]'):
+            self.assertIsNone(value_array(unsupported))
+
     def test_file_modifiers_keep_typed_results_and_reject_unverified_collections(self):
         owner = item(['AnyView'], 'struct', 'struct AnyView')
         result = '(Result<[URL], any Error>) -> Void'

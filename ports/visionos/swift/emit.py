@@ -65,9 +65,34 @@ def lower_case(row, owner):
     if not spelling[1]:
         return dict(row, kind='type.property', result=owner)
     params = spelling[2].removesuffix(')').split(', ')
+    if len(params) == 1:
+        label, _, payload = params[0].rpartition(': ')
+        if value_array(payload) and (not label or re.fullmatch(r'[A-Za-z]\w*', label)):
+            return dict(row, kind='type.method', result=owner, parameters=[payload])
     if all(re.fullmatch(r'[A-Za-z]\w*: [A-Za-z]\w*', arg) for arg in params):
         return dict(row, kind='type.method', result=owner, parameters=[p.split(': ')[1] for p in params])
     return row
+
+
+def value_array(t):
+    # Arrays of scalar lanes are never passed through the retained-object list.
+    if not t.startswith('[') or not t.endswith(']'):
+        return None
+    element = t[1:-1]
+    if element == 'UUID' or element in numerics.TYPES:
+        return element
+    return None
+
+
+def write_array(element, code):
+    if element == 'UUID':
+        return f'vsbCopyIdentifiers({code})'
+    scalar = numerics.scalar(element)
+    count = numerics.TYPES[element][1]
+    size = count * (8 if scalar == 'Double' else 4)
+    return (f'vsbCopyValues({code}, {size}) {{ item, p in '
+            f'let output = p.bindMemory(to: {scalar}.self, capacity: {count}); '
+            + numerics.write(element, 'item') + ' }')
 
 
 def array_element(typ):
@@ -157,6 +182,34 @@ def coding_body(kind, base):
     let data = Data(UnsafeRawBufferPointer(start: a0, count: n0))
     return vsbRetain(try JSONDecoder().decode(Payload.self, from: data).value)
 '''
+
+
+def lower_styles(row):
+    # Do not pass a Color to the generic tint overload: SwiftUI makes the
+    # Color overload less preferred. Erase ShapeStyle in Swift first.
+    decl = row['declaration'].strip()
+    params = list(row['parameters'])
+    if row['name'] == 'AnyShapeStyle.init(_:)' and decl == 'init<S>(_ style: S) where S : ShapeStyle' and params == ['S']:
+        return dict(row, generic=False, parameters=['Color'])
+    if row['kind'] != 'method' or row['path'][0] != 'View' or row['result'] != 'some View':
+        return row
+    if row['name'] == 'View.tint(_:)' and not row['generic'] and params == ['Color?']:
+        return dict(row, color_tint=True)
+    if not row['generic']:
+        return row
+    match = re.fullmatch(r'nonisolated func \w+<(\w+(?:, \w+)*)>\(.*\) -> some View where (.*)', decl)
+    if not match:
+        return row
+    names = match[1].split(', ')
+    if match[2].split(', ') != [name + ' : ShapeStyle' for name in names]:
+        return row
+    for name in names:
+        matching = [i for i, p in enumerate(params) if p in (name, name + '?')]
+        if len(matching) != 1:
+            return row
+        index, = matching
+        params[index] = 'AnyShapeStyle' + params[index][len(name):]
+    return dict(row, generic=False, parameters=params, shape_style=True)
 
 
 def lower_text(row):
@@ -471,17 +524,18 @@ def reason(row, owner, types):
         return 'unsupported-parameter'
     if any(not (row.get('view_action') and p in VIEW_ACTIONS)
            and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'))
+           and not (row.get('custom_content') and p == 'AXCustomContent.Importance')
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
            and not ('observed_binding' in row and p in OBSERVED)
            and not (row.get('token_completion') and p == 'SearchToken')
            and not (row.get('scene_modifier') and p in SCENE_TYPES)
            and not (row.get('metric_conversion') and p in METRIC_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
-           and not external_value(p) and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
+           and not external_value(p) and not value_array(p) and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if (not row.get('component_type') and not row.get('anchor_type') and not row.get('spatial_result') and not external_value(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
+    if (not row.get('component_type') and not row.get('anchor_type') and not row.get('spatial_result') and not external_value(result) and not value_array(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
             and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
     return None
@@ -569,6 +623,8 @@ FILE_TYPE = 'UniformTypeIdentifiers.UTType'
 def lower_foundation(row, module):
     def qualify(t):
         name = t.removesuffix('?')
+        if 'CoreGraphics.' + t in numerics.GEOMETRY and not row.get('scene_modifier'):
+            return 'CoreGraphics.' + t
         if 'Foundation.' + name in FOUNDATION_OBJECTS:
             return 'Foundation.' + t
         if name == 'UTType' and module != 'UniformTypeIdentifiers':
@@ -596,6 +652,8 @@ def adopt_foundation(t):
 
 
 def cs_type(typ):
+    if element := value_array(typ):
+        return cs_type(element) + '[]'
     if typ.removesuffix('?') in FOUNDATION_OBJECTS:
         return FOUNDATION_OBJECTS[typ.removesuffix('?')][0] + ('?' if typ.endswith('?') else '')
     if typ == FILE_TYPE:
@@ -604,6 +662,8 @@ def cs_type(typ):
         return 'global::SwiftBindings.UniformTypeIdentifiers.UTType[]'
     if typ == '[Foundation.URL]':
         return 'SwiftFoundationUrl[]'
+    if typ == 'AXCustomContent.Importance':
+        return 'AccessibilityCustomContentImportance'
     if typ == '[String]':
         return 'string[]'
     if typ in OBSERVED:
@@ -742,9 +802,14 @@ class Emitter:
                     row = dict(row, spatial_result=True)
                 if row['name'] == 'EnvironmentValues.worldTrackingLimitations' and row['result'] == 'Set<WorldTrackingLimitation>':
                     row = dict(row, result='[WorldTrackingLimitation]', tracking_set=True)
+            if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'AnyShapeStyle'):
+                row = lower_styles(row)
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'Text'):
                 # Keep the entire generic signature intact until binding specialization.
                 row = dict(row, swiftui_text=True) if "Binding<String>" in row["parameters"] else lower_text(row)
+                if (owner == 'AnyView' and row['name'] == 'View.accessibilityCustomContent(_:_:importance:)'
+                        and len(row['parameters']) == 3 and row['parameters'][-1] == 'AXCustomContent.Importance'):
+                    row = dict(row, custom_content=True)
             if name == 'SwiftUI' and selection is not None and any(t in RANGES for t in row['parameters']):
                 row = dict(row, swiftui_ranges=True)
             if selection is not None and owner in types and hash_method(row):
@@ -805,6 +870,9 @@ class Emitter:
                 row = dict(row, requires='.'.join(map(str, minimum)))
             if selection is not None:
                 row = lower_foundation(row, name)
+                if 'import CoreGraphics' not in self.swift and any(
+                        t in numerics.GEOMETRY for t in [*row['parameters'], row['result']]):
+                    self.swift.append('import CoreGraphics')
             skip = reason(row, owners.get(owner), types)
             entry = dict(module=name, name=row['name'], id=row['id'], status=skip)
             self.report.append(entry)
@@ -818,6 +886,8 @@ class Emitter:
                 member += 'Sequence'
             if row.get('coding'):
                 member = row['coding']
+            if row.get('shape_style') and member == 'Tint':
+                member = 'TintStyle'
             if row.get('editable_tokens'):
                 member += 'Editable'
             if row.get('dialog_error'):
@@ -1146,6 +1216,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append('hasher.Handle')
                     sw = f'&vsbBorrow({sw}, Swift.Hasher.self).value'
+                elif row.get('custom_content') and typ == 'AXCustomContent.Importance':
+                    steps.append(f'if ({variable} is not (AccessibilityCustomContentImportance.Default or AccessibilityCustomContentImportance.High)) throw new ArgumentOutOfRangeException(nameof({variable}));')
+                    swift_params.append(f'_ {sw}: UInt8')
+                    pinvoke_params.append(f'byte {sw}')
+                    call.append(f'(byte){variable}')
+                    sw = f'{sw} == 0 ? .default : .high'
                 elif row.get('swiftui_text') and typ == '[String]':
                     steps.append(f'using var list{i} = StringLabels.Pack({variable});')
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
@@ -1173,6 +1249,28 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         convert = 'item.Handle'
                         sw = f'vsbUnpackArray({sw}, UniformTypeIdentifiers.UTType.self)'
                     steps.append(f'using var list{i} = SwiftHandle.Pack({variable}, static item => {convert});')
+                elif element := value_array(typ):
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    if element == 'UUID':
+                        swift_params.append(f'_ {sw}: UnsafeRawPointer?')
+                        pinvoke_params.append(f'[In] byte[] {sw}')
+                        steps.append(f'var buffer{i} = SwiftHandle.Identifiers({variable});')
+                        value = f'vsbIdentifiers({sw}, n{i})'
+                    else:
+                        if 'import simd' not in self.swift:
+                            self.swift.append('import simd')
+                        scalar = numerics.scalar(element)
+                        count = numerics.TYPES[element][1]
+                        st = SCALARS[scalar]
+                        swift_params.append(f'_ {sw}: UnsafePointer<{scalar}>?')
+                        pinvoke_params.append(f'[In] {st}[] {sw}')
+                        steps.append(f'var buffer{i} = MemoryMarshal.Cast<{cs_type(element)}, {st}>({variable}.AsSpan()).ToArray();')
+                        read = numerics.read(element, f'({sw}! + index * {count})')
+                        value = f'(0..<n{i}).map {{ index in {read} }}'
+                    swift_params.append(f'_ n{i}: Int')
+                    pinvoke_params.append(f'nint n{i}')
+                    call.extend([f'buffer{i}', f'{variable}.Length'])
+                    sw = value
                 elif array_element(typ):
                     element = array_element(typ)
                     elements = f'global::System.Linq.Enumerable.ToArray({variable})' if row.get('entity_sequence') else variable
@@ -1329,6 +1427,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'vsbRetain(VSBAnchorStream({code}))'
                 elif row.get('tracking_set') and not setter:
                     code = f'vsbPackArray(Array({code}))'
+                elif element := value_array(ret):
+                    code = write_array(element, code)
                 elif array_element(ret):
                     code = f'({code}).map {{ vsbPackArray($0) }}' if ret.endswith('?') else f'vsbPackArray({code})'
                 elif ret in OPTIONAL_SCALARS:
@@ -1368,6 +1468,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         suffix = '' if index == binding_index else str(index)
                         body = f'SwiftUI.AnyView(VSBBoundContent(state: state{suffix}) {{ binding{suffix} in {body} }})'
                     code = '; '.join([*copies, f'return vsbRetain({body})'])
+                elif row.get('color_tint'):
+                    # An unconstrained method reference selects the non-generic
+                    # method. A direct invocation implicitly picks ShapeStyle.
+                    code = f'let tint = {callee}; return vsbRetain(SwiftUI.AnyView(tint({expr[0]})))'
                 elif row.get('erase_view'):
                     code = f'vsbRetain(SwiftUI.AnyView({code}))'
                 elif ret not in SCALARS and ret not in SPECIAL:
@@ -1398,6 +1502,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = 'ARKitSession.ReadRequired(data)'
                 elif anchor := row.get('anchor_type'):
                     value = f'new AnchorUpdateSequence<{anchor}>(data, static item => new {anchor}(item))'
+                elif element := value_array(ret):
+                    value = ('SwiftHandle.ReadIdentifiers(data)' if element == 'UUID'
+                             else f'SwiftHandle.ReadValues<{cs_type(element)}>(data)')
                 elif array_element(ret):
                     value = f'SwiftHandle.Unpack(data, static item => new {managed_name(array_element(ret))}(item))'
                     if ret.endswith('?'):

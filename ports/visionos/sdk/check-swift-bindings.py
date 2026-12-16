@@ -29,6 +29,8 @@ def check(folder, device):
         expected = {'add(_:to:)': 'direct', 'ratio(_:_:)': 'direct', 'identity(_:)': 'generic',
                     'greet(_:)': 'swift-wrapper', 'echo(_:fail:)': 'swift-async', 'Meter.copy(if:)': 'swift-wrapper',
                     'Meter.Sample.Unit.meters': 'swift-wrapper', 'Meter.Sample.unit': 'swift-wrapper',
+                    'orderedIDs(_:)': 'swift-wrapper', 'rotatedPoints(_:)': 'swift-wrapper',
+                    'transformRows(_:)': 'swift-wrapper', 'swapColumns(_:)': 'swift-wrapper',
                     'Meter.readings(_:)': 'swift-async'}
         if any(statuses.get(name) != value for name, value in expected.items()):
             raise RuntimeError(statuses)

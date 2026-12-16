@@ -9,6 +9,7 @@ from generate import exported
 from event_audit import event_calls
 from coding_audit import coding_calls
 from scenes import scene_symbol
+import modifier_audit
 
 
 def check_calls(sil, linked, rows):
@@ -38,7 +39,7 @@ def check_calls(sil, linked, rows):
         if row['module'] != 'SwiftUI' or row['status'] not in ('swift-wrapper', 'adapter'):
             continue
         key = row['module'] + ':' + row['id']
-        if row['name'].startswith(('View.alert(', 'View.confirmationDialog(')):
+        if row['name'].startswith(modifier_audit.DIALOGS):
             # SwiftUI evaluates the modifier in the observed content closure.
             # An overload used elsewhere in the same compilation is unrelated.
             entry = row['imports']['call']['entryPoint']
@@ -51,8 +52,7 @@ def check_calls(sil, linked, rows):
                 raise ValueError('SwiftUI dialog overload mismatch for ' + key + ' in ' + entry)
             verified[key] = dict(entryPoint=entry, body=bodies[0], modifier=expected)
             continue
-        if row['name'].startswith(('View.searchable(', 'View.searchScopes(', 'View.searchCompletion(',
-                                    'View.navigationTitle(', 'View.tag(')):
+        if row['name'].startswith(modifier_audit.SEARCH):
             entry = row['imports']['call']['entryPoint']
             expected = '$s' + row['id'][2:]
             if not row['id'].startswith('s:') or entry not in linked or entry not in functions:
@@ -61,6 +61,17 @@ def check_calls(sil, linked, rows):
             if len(bodies) != 1:
                 raise ValueError('SwiftUI search overload mismatch for ' + key + ' in ' + entry)
             verified[key] = dict(entryPoint=entry, body=bodies[0], searchModifier=expected)
+            continue
+        if modifier_audit.modifier(row['name'], row['status']):
+            entry = row['imports']['call']['entryPoint']
+            if entry not in linked or entry not in functions:
+                raise ValueError('Missing compiled SwiftUI modifier wrapper for ' + key)
+            matches = [(target, body) for target in modifier_audit.targets(row['id'], row['name'])
+                       for body in matching_bodies(entry, target)]
+            if len(matches) != 1:
+                raise ValueError(f"SwiftUI modifier overload mismatch for {key} in {entry}: {matches}")
+            target, body = matches[0]
+            verified[key] = dict(entryPoint=entry, body=body, swiftModifier=target)
             continue
         if not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
                                        'TextField.init(', 'NavigationStack.init(')):
@@ -99,7 +110,8 @@ def audit_overloads(target, output, rows):
     constructors = sum('constructor' in row for row in result.values())
     dialogs = sum('modifier' in row for row in result.values())
     searches = sum('searchModifier' in row for row in result.values())
+    modifiers = sum('swiftModifier' in row for row in result.values())
     coding = sum('requirement' in row for row in result.values())
-    events = len(result) - constructors - dialogs - searches - coding
-    print(f'{target.rid} checked {constructors} SwiftUI constructors, {dialogs} dialogs, {searches} search modifiers, {coding} coding requirements and {events} RealityKit event calls in compiler SIL')
+    events = len(result) - constructors - dialogs - searches - modifiers - coding
+    print(f'{target.rid} checked {constructors} SwiftUI constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements and {events} RealityKit event calls in compiler SIL')
     return result
