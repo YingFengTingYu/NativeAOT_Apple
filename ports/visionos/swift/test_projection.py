@@ -687,6 +687,46 @@ class HasherTests(unittest.TestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_foundation_objects_are_retained_once_and_captured_before_suspension(self):
+        owner = item(['Source'], 'struct', 'struct Source')
+        rows = [owner,
+                item(['Source', 'url'], 'property', 'var url: URL? { get }', 'URL?'),
+                item(['Source', 'bundle'], 'property', 'var bundle: Bundle { get }', 'Bundle'),
+                item(['Source', 'load(_:in:named:)'], 'method',
+                     'func load(_ url: URL, in bundle: Bundle?, named name: String?) async throws -> Data?',
+                     'Data?', ['URL', 'Bundle?', 'String?'])]
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', rows, ['Source'])
+        swift, managed = '\n'.join(emitter.swift), '\n'.join(emitter.managed)
+        self.assertEqual(sum('Unmanaged.passRetained' in line and ' as Foundation.' in line
+                             for line in swift.splitlines()), 3)
+        for suffix in ('Url', 'Bundle', 'Data'):
+            self.assertIn('SwiftFoundation.Adopt' + suffix + '(data)', managed)
+        self.assertIn('SwiftFoundationUrl?', managed)
+        self.assertIn('global::Foundation.NSBundle?', managed)
+        self.assertIn('Task<global::Foundation.NSData?>', managed)
+        self.assertIn('(result).map { Unmanaged.passRetained($0 as Foundation.NSData)', swift)
+        before, after = swift.split('Task {')
+        self.assertIn('let object0 = Unmanaged<Foundation.NSURL>', before)
+        self.assertIn('let object1 = a1.map { Unmanaged<Foundation.Bundle>', before)
+        self.assertIn('let text2 = n2 < 0 ? nil', before)
+        self.assertIn('try await receiver.`load`(object0, in: object1, named: text2)', after)
+        self.assertNotIn('fromOpaque', after)
+
+    def test_app_types_do_not_borrow_internal_platform_handles(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['URL'], 'struct', 'struct URL'),
+            item(['URL', 'link'], 'property', 'var link: URL { get }', 'URL'),
+            item(['URL', 'external'], 'property', 'var external: Foundation.URL { get }', 'Foundation.URL'),
+            item(['URL', 'load(_:)'], 'method', 'func load(_ data: Foundation.Data)', args=['Foundation.Data']),
+        ])
+        report = {entry['name']: entry['status'] for entry in emitter.report}
+        self.assertEqual(report['URL.link'], 'swift-wrapper')
+        self.assertEqual(report['URL.external'], 'unsupported-result')
+        self.assertEqual(report['URL.load(_:)'], 'unsupported-parameter')
+        self.assertNotIn('SwiftFoundation', '\n'.join(emitter.managed))
+
     def test_lists_discover_overloads_but_leave_dependencies_and_adapters_out(self):
         owner = item(['Widget'], 'struct', 'struct Widget')
         prop = item(['Widget', 'width'], 'property', 'var width: Int { get }', 'Int')

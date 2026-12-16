@@ -400,6 +400,12 @@ def reason(row, owner, types):
         return 'unsupported-owner'
     if owner and len(row['path']) != len(owner['path']) + 1:
         return 'unsupported-declaration'
+    if not row.get('sdk_projection'):
+        # App modules cannot use the platform's internal NSObject adapters.
+        if any(external_value(p) for p in row['parameters']):
+            return 'unsupported-parameter'
+        if external_value(row['result']):
+            return 'unsupported-result'
     if row['generic'] or (owner and owner['generic']):
         return 'generic'
     if not re.fullmatch(r'[A-Za-z]\w*', row['path'][-1].split('(')[0], re.ASCII):
@@ -407,8 +413,8 @@ def reason(row, owner, types):
     if 'async' in row['declaration'].split():
         result = row['result']
         if ('mutating' in row['declaration'].split() or
-                (result not in (*SCALARS, 'Bool', 'String', 'Void', '()') and not boxed(result, types)) or
-                any(p not in (*SCALARS, 'String', 'Bool', 'UUID') and not boxed(p, types) for p in row['parameters'])):
+                (result not in (*SCALARS, 'Bool', 'String', 'Void', '()') and not boxed(result, types) and result.removesuffix('?') not in FOUNDATION_OBJECTS) or
+                any(p not in (*SCALARS, 'String', 'String?', 'Bool', 'UUID') and not external_value(p) and not boxed(p, types) for p in row['parameters'])):
             return 'unsupported-async-signature'
     if row.get('hash_into') and hash_method(row):
         return None
@@ -423,11 +429,11 @@ def reason(row, owner, types):
            and not (row.get('scene_modifier') and p in SCENE_TYPES)
            and not (row.get('metric_conversion') and p in METRIC_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
-           and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
+           and not external_value(p) and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if (not row.get('component_type') and not row.get('anchor_type') and not row.get('spatial_result') and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
+    if (not row.get('component_type') and not row.get('anchor_type') and not row.get('spatial_result') and not external_value(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
             and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
     return None
@@ -502,7 +508,50 @@ def scalar_aliases(rows, types):
     return aliases
 
 
+# Keep platform values distinct from app-defined Swift types with the same
+# spelling. Only SDK declarations pass through this qualification step.
+FOUNDATION_OBJECTS = {
+    'Foundation.URL': ('SwiftFoundationUrl', 'NSURL', 'AdoptUrl'),
+    'Foundation.Bundle': ('global::Foundation.NSBundle', 'Bundle', 'AdoptBundle'),
+    'Foundation.Data': ('global::Foundation.NSData', 'NSData', 'AdoptData'),
+}
+FILE_TYPE = 'UniformTypeIdentifiers.UTType'
+
+
+def lower_foundation(row, module):
+    def qualify(t):
+        name = t.removesuffix('?')
+        if 'Foundation.' + name in FOUNDATION_OBJECTS:
+            return 'Foundation.' + t
+        if name == 'UTType' and module != 'UniformTypeIdentifiers':
+            return 'UniformTypeIdentifiers.' + t
+        return t
+
+    return dict(row, sdk_projection=True, parameters=[qualify(t) for t in row['parameters']], result=qualify(row['result']))
+
+
+def external_value(t):
+    return t.removesuffix('?') in FOUNDATION_OBJECTS or t == FILE_TYPE
+
+
+def retain_foundation(t, code):
+    native = FOUNDATION_OBJECTS[t.removesuffix('?')][1]
+    def retain(value):
+        return f'Unmanaged.passRetained({value} as Foundation.{native}).toOpaque()'
+    return f'({code}).map {{ {retain("$0")} }}' if t.endswith('?') else retain(code)
+
+
+def adopt_foundation(t):
+    adopt = FOUNDATION_OBJECTS[t.removesuffix('?')][2]
+    result = f'global::Foundation.SwiftFoundation.{adopt}(data)'
+    return 'data == 0 ? null : ' + result if t.endswith('?') else result
+
+
 def cs_type(typ):
+    if typ.removesuffix('?') in FOUNDATION_OBJECTS:
+        return FOUNDATION_OBJECTS[typ.removesuffix('?')][0] + ('?' if typ.endswith('?') else '')
+    if typ == FILE_TYPE:
+        return 'global::SwiftBindings.' + typ
     if typ == '[String]':
         return 'string[]'
     if typ in OBSERVED:
@@ -700,6 +749,8 @@ class Emitter:
             if owner in owners and owners[owner]['status'] == 'introduced-later' and row['status'] == 'available':
                 minimum = max(version(owners[owner]['introduced']), version(row.get('requires', '0.0')))
                 row = dict(row, requires='.'.join(map(str, minimum)))
+            if selection is not None:
+                row = lower_foundation(row, name)
             skip = reason(row, owners.get(owner), types)
             entry = dict(module=name, name=row['name'], id=row['id'], status=skip)
             self.report.append(entry)
@@ -1079,6 +1130,34 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if asynchronous:
                         copies.append(f'let array{i} = {sw}')
                         sw = f'array{i}'
+                elif typ.removesuffix('?') in FOUNDATION_OBJECTS:
+                    swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
+                    pinvoke_params.append(f'global::Foundation.ObjCHandle {sw}')
+                    if not nullable:
+                        steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    call.append(f'global::Foundation.SwiftFoundation.Borrow({variable})')
+                    target = typ.removesuffix('?')
+                    native = FOUNDATION_OBJECTS[target][1]
+                    raw = '$0' if nullable else sw
+                    imported = f'Unmanaged<Foundation.{native}>.fromOpaque({raw}).takeUnretainedValue()'
+                    if target != 'Foundation.Bundle':
+                        imported += f' as {target}'
+                    sw = f'{sw}.map {{ {imported} }}' if nullable else imported
+                    if asynchronous:
+                        copies.append(f'let object{i} = {sw}')
+                        sw = f'object{i}'
+                        if (row.get('sdk_projection') and module == 'ARKit' and owner == 'ReferenceObject'
+                                and row['kind'] == 'init' and i == 0 and typ == 'Foundation.URL' and throws):
+                            sw = f'vsbReferenceURL({sw})'
+                elif typ == FILE_TYPE:
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    call.append(variable + '.Handle')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    sw = f'vsbBorrow({sw}, {typ}.self).value'
+                    if asynchronous:
+                        copies.append(f'let contentType{i} = {sw}')
+                        sw = f'contentType{i}'
                 elif typ == 'UUID':
                     steps.append(f'var utf{i} = Encoding.ASCII.GetBytes({variable}.ToString("D"));')
                     swift_params.append(f'_ {sw}: UnsafeRawPointer')
@@ -1199,6 +1278,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     call.append('out var data')
                     code = numerics.write(ret, code)
                     native_ret, pinvoke_ret = 'Void', 'void'
+                elif ret.removesuffix('?') in FOUNDATION_OBJECTS:
+                    code = retain_foundation(ret, code)
+                elif ret == FILE_TYPE:
+                    code = f'vsbRetain({code} as {ret})'
                 elif ret == 'UUID':
                     code = f'vsbCopy(({code}).uuidString)'
                 elif ret == 'String':
@@ -1254,6 +1337,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         value = 'data == 0 ? null : ' + value
                 elif ret in OPTIONAL_SCALARS:
                     value = 'data == 0 ? null : ' + ('scalar != 0' if ret == 'Bool?' else 'scalar')
+                elif ret.removesuffix('?') in FOUNDATION_OBJECTS:
+                    value = adopt_foundation(ret)
+                elif ret == FILE_TYPE:
+                    value = f'new {managed_type}(data)'
                 elif ret == 'UUID':
                     value = 'global::System.Guid.Parse(SwiftHandle.Read(data))'
                 elif ret == 'String':
@@ -1292,7 +1379,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         swift_params.extend(['_ context: Int', f'_ reply: @escaping @convention(c) (Int, UnsafeMutableRawPointer?, {st}) -> Void'])
         expression = ('try ' if throws else '') + 'await ' + code
         success = expression if void else 'let result = ' + expression
-        if pointer:
+        if ret.removesuffix('?') in FOUNDATION_OBJECTS:
+            value = retain_foundation(ret, 'result')
+        elif pointer:
             pack = 'vsbCopy' if ret == 'String' else 'vsbPackArray' if array_element(ret) else 'vsbRetain'
             value = f'result.map {{ {pack}($0) }}' if ret.endswith('?') else f'{pack}(result)'
         else:
@@ -1312,7 +1401,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         pinvoke_params.extend(['nint context', f'delegate* unmanaged<nint, nint, {ct}, void> reply'])
         call.extend(['GCHandle.ToIntPtr(handle)', '&' + symbol + 'Done'])
         result = 'true' if void else {'String': 'SwiftHandle.Read(data)', 'Bool': 'data != 0'}.get(ret, 'data')
-        if pointer and ret != 'String':
+        if ret.removesuffix('?') in FOUNDATION_OBJECTS:
+            result = adopt_foundation(ret)
+        elif pointer and ret != 'String':
             element = array_element(ret)
             result = (f'SwiftHandle.Unpack(data, static item => new {managed_name(element)}(item))' if element
                       else f'new {managed_name(ret.rstrip("?"))}(data)')

@@ -1,3 +1,16 @@
+// On the simulator ARKit can trap instead of throwing when a reference
+// file is missing. Run this check inside the task so the regular Swift
+// error handoff also reports unreadable file URLs to the managed caller.
+private func vsbReferenceURL(_ url: Foundation.URL) throws -> Foundation.URL {
+    guard url.isFileURL, Foundation.FileManager.default.fileExists(atPath: url.path) else {
+        throw Foundation.CocoaError(.fileReadNoSuchFile, userInfo: [NSURLErrorKey: url])
+    }
+    guard Foundation.FileManager.default.isReadableFile(atPath: url.path) else {
+        throw Foundation.CocoaError(.fileReadNoPermission, userInfo: [NSURLErrorKey: url])
+    }
+    return url
+}
+
 // The collection owns strong references until ARKit.run has captured the Swift array.
 private protocol VSBProviderBox {
     var provider: any ARKit.DataProvider { get }
