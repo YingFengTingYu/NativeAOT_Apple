@@ -32,13 +32,16 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
         for adapter in ('Scenes', 'LayerFrames', 'TextState', 'SearchTokens', 'Rotors', 'Geometry', 'ViewQuery'):
             source += '\n' + (HERE / (adapter + '.swift')).read_text()
             managed += '\n' + (HERE / (adapter + '.cs.in')).read_text()
+    # A single wrapper may use several declarations at different SDK floors.
+    introduction = re.compile(r'@introduced\(([^@\n]+)\)@')
+    guarded = {item for group in introduction.findall(source) for item in group.split('|')}
     for selector, method in mapping.items():
         selector, _, signature = selector.partition('|')
         matches = [r for r in by_name.get(selector, []) if signature in r['declaration']]
         if len(matches) != 1:
             raise ValueError(f'Expected one public {name}.{selector}, got {len(matches)}')
         row = matches[0]
-        if row['status'] == 'introduced-later' and '@introduced(' + selector + ')@' not in source:
+        if row['status'] == 'introduced-later' and selector not in guarded:
             raise ValueError(f'Missing runtime availability guard for {selector}')
         member = method.removesuffix('..ctor').split('.')[-1]
         token = r'public\s+' + re.escape(member) + r'\s*\(' if method.endswith('..ctor') else r'\b' + re.escape(member) + r'\b'
@@ -54,10 +57,14 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
         emitter.report.append(entry)
 
     def version(match):
-        row, = by_name[match[1]]
-        return row['introduced']
+        from symbols import version as parse_version
+        versions = []
+        for name in match[1].split('|'):
+            row, = by_name[name]
+            versions.append(row['introduced'])
+        return max(versions, key=parse_version)
 
-    emitter.swift.append(re.sub(r'@introduced\(([^)]+)\)@', version, source))
+    emitter.swift.append(introduction.sub(version, source))
     emitter.managed.append(managed)
     if scene_settings:
         import scenes

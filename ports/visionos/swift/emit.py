@@ -717,7 +717,8 @@ def reason(row, owner, types):
     result = row['result']
     if row.get('custom_mirror') or row.get('tuple_fields') or row.get('optional_provider'):
         return None
-    if (not row.get('component_type') and not row.get('anchor_type') and not row.get('spatial_result') and not external_value(result) and not value_array(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
+    if (not row.get('component_type') and not row.get('anchor_type') and not row.get('provider_element')
+            and not row.get('spatial_result') and not external_value(result) and not value_array(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
             and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
     return None
@@ -1107,6 +1108,11 @@ class Emitter:
                 row = dict(row, parameters=['Double' if t == 'TimeInterval' else t for t in row['parameters']],
                            result='Double' if row['result'] == 'TimeInterval' else row['result'])
             if name == 'ARKit' and selection is not None and owners.get(owner, {}).get('provider'):
+                # Only a concrete, nonthrowing stream can share the provider iterator ABI.
+                updates = re.fullmatch(r'some AsyncSequence<([A-Za-z]\w*(?:\.[A-Za-z]\w*)*), Never>', row['result'])
+                if (updates and updates[1] in types and row['kind'] == 'property'
+                        and not row['parameters'] and row['declaration'].strip().endswith('{ get }')):
+                    row = dict(row, provider_element=updates[1])
                 # Only the two concrete provider signatures have an iterator adapter.
                 match = re.fullmatch(r'AnchorUpdateSequence<([A-Za-z]\w*)>', row['result'])
                 if match and match[1] in types and (
@@ -1360,6 +1366,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         managed_type = 'ARKitSession.AuthorizationType[]' if row.get('permissions') else cs_type(result)
         if row.get('component_type'):
             managed_type = 'ComponentType'
+        if element := row.get('provider_element'):
+            managed_type = f'ProviderUpdates<{managed_name(element)}>'
         if row.get('optional_provider'):
             managed_type = 'IDataProvider?'
         fields = row.get('tuple_fields')
@@ -1376,6 +1384,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                       and all(p in SCALARS for p in args) and result in (*SCALARS, '()', 'Void'))
         entry.update(status='direct' if can_import else 'swift-wrapper',
                      managed=f'SwiftBindings.{module}.{managed_name(owner)}.{member}')
+        if row.get('provider_element'):
+            entry['providerElement'] = row['provider_element']
         if row.get('binary_float'):
             entry['binaryFloat'] = row['binary_float']
         if row.get('coding'):
@@ -1865,8 +1875,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'vsbRetain({code} as any RealityKit.Component.Type)'
                 elif row.get('optional_provider'):
                     code = f'({code}).map {{ vsbRetain([$0] as [any ARKit.DataProvider]) }}'
+                elif row.get('provider_element'):
+                    code = (f'let sequence = {code}; return vsbRetain(VSBUpdateStream {{ '
+                            'var iterator = sequence.makeAsyncIterator(); '
+                            'return VSBIterator { await iterator.next(isolation: nil).map { vsbRetain($0) } } })')
                 elif row.get('anchor_type'):
-                    code = f'vsbRetain(VSBAnchorStream({code}))'
+                    code = f'vsbRetain(VSBUpdateStream({code}))'
                 elif row.get('tracking_set') and not setter:
                     code = f'vsbPackArray(Array({code}))'
                 elif element := value_array(ret):
@@ -1957,6 +1971,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = 'ARKitSession.ReadRequired(data)'
                 elif row.get('optional_provider'):
                     value = 'data == 0 ? null : ARKitSession.ReadProviders(data)[0]'
+                elif element := row.get('provider_element'):
+                    value = f'new {managed_type}(data, static item => new {managed_name(element)}(item))'
                 elif anchor := row.get('anchor_type'):
                     value = f'new AnchorUpdateSequence<{anchor}>(data, static item => new {anchor}(item))'
                 elif element := value_array(ret):

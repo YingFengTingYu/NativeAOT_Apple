@@ -177,8 +177,10 @@ private struct VSBAnchorSample {
 
 // The public sequence owns a concrete ARKit sequence. Each enumerator
 // gets a separate Swift iterator and retains it independently.
-private final class VSBAnchorStream {
+private final class VSBUpdateStream {
     let make: () -> VSBIterator
+
+    init(_ make: @escaping () -> VSBIterator) { self.make = make }
 
     init<A: ARKit.Anchor>(_ sequence: ARKit.AnchorUpdateSequence<A>) {
         make = {
@@ -191,8 +193,19 @@ private final class VSBAnchorStream {
     }
 }
 
+// A CameraFrameUpdates value is supplied only by a running camera provider.
+// Use the later of the two selectors' deployment versions.
+public func vsbcameraiterator(_ sequence: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    guard #available(visionOS @introduced(CameraFrameProvider.CameraFrameUpdates.makeAsyncIterator()|CameraFrameProvider.CameraFrameUpdates.Iterator.next())@, *) else { return nil }
+    var iterator = vsbBorrow(sequence, ARKit.CameraFrameProvider.CameraFrameUpdates.self).value.makeAsyncIterator()
+    return vsbRetain(VSBIterator {
+        guard let frame: ARKit.CameraFrame = await iterator.next() else { return nil }
+        return vsbRetain(frame)
+    })
+}
+
 public func vsbanchoriterator(_ sequence: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
-    vsbRetain(vsbBorrow(sequence, VSBAnchorStream.self).value.make())
+    vsbRetain(vsbBorrow(sequence, VSBUpdateStream.self).value.make())
 }
 
 public func vsbanchorvalue(_ handle: UnsafeMutableRawPointer, _ kind: UnsafeMutablePointer<UInt8>,

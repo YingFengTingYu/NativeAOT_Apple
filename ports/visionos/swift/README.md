@@ -32,6 +32,21 @@ ARKit 会话的 `Events.makeAsyncIterator()` 和 `Events.Iterator.next()` 通过
 
 ARKit 的平面方向、重建模式、会话授权类型、授权状态和错误码均可通过 Swift 原生值包装器读取说明、比较、计算哈希。PlaneDetectionProvider.Alignments 和 SceneReconstructionProvider.Modes 返回的数组各元素独立持有 Swift 值，调用者应释放它们。会话和提供器构造所用的 C# 枚举与标志位保持可用。覆盖率使用 12 个枚举项的直接 Swift 入口，每个符号只统计一次。
 
+ARKit 提供器返回的只读 `some AsyncSequence<Element, Never>` 映射为 `ProviderUpdates<T>`，支持 `await foreach`、`WithCancellation` 和独立释放。包括世界锚点共享状态、共享坐标空间事件和视觉保真度数据。下例的 `provider` 是已加入 ARKit 会话的 `WorldTrackingProvider`，`token` 控制取消。
+
+```csharp
+if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+{
+    using var updates = provider.WorldAnchorSharingAvailability;
+    await foreach (var value in updates.WithCancellation(token))
+    {
+        using (value) Console.WriteLine(value.Description);
+    }
+}
+```
+
+如果 `CameraFrameUpdates(format)` 返回非空对象，也可以直接异步枚举。每一项是独立持有的 `CameraFrame`，用完后释放。实际帧依赖受支持的设备、格式和授权。模拟器没有报告可用格式时，只能检查链接与 Swift 编译器的调用记录。
+
 12 个 ARKit 提供器的 `AnchorUpdates` 返回 `AnchorUpdateSequence<T>`。CameraRegionProvider 通过 `AnchorUpdates(Guid)` 指定区域。每次枚举都会创建自己的 Swift 迭代器，同一个迭代器只允许一个挂起的读取。取消令牌或释放迭代器时，会取消 Swift Task 并等它归还回调句柄。释放序列不影响已创建的迭代器。每条更新独立持有锚点，读取后应释放。
 
 ```csharp

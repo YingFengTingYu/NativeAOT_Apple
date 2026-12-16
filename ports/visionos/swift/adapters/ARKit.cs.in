@@ -382,6 +382,20 @@ namespace SwiftBindings.ARKit
         }
     }
 
+    public sealed partial class CameraFrameProviderCameraFrameUpdates : IAsyncEnumerable<CameraFrame>
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbcameraiterator@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint NewFrameIterator(SwiftHandle sequence);
+
+        public IAsyncEnumerator<CameraFrame> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+        {
+            var iterator = NewFrameIterator(Handle);
+            if (iterator == 0) throw new PlatformNotSupportedException("Camera frame iteration is unavailable.");
+            return new ProviderUpdateIterator<CameraFrame>(iterator, static item => new CameraFrame(item), cancellationToken);
+        }
+    }
+
     public enum AnchorUpdateEvent : byte { Unknown, Added, Updated, Removed }
 
     /// <summary>Each update owns its anchor. Dispose it once the anchor is no longer needed.</summary>
@@ -416,6 +430,42 @@ namespace SwiftBindings.ARKit
 
     public sealed class AnchorUpdateIterator<T> : IAsyncEnumerator<AnchorUpdate<T>> where T : class, IDisposable
     {
+        readonly ProviderUpdateIterator<AnchorUpdate<T>> inner;
+
+        internal AnchorUpdateIterator(nint value, Func<nint, T> wrap, CancellationToken token)
+        {
+            inner = new ProviderUpdateIterator<AnchorUpdate<T>>(value, data => {
+                using var sample = new SwiftHandle(data);
+                var anchor = wrap(UpdateBridge.ReadAnchor(sample, out var kind, out var timestamp));
+                return new AnchorUpdate<T>(anchor, (AnchorUpdateEvent)kind, timestamp);
+            }, token);
+        }
+
+        public AnchorUpdate<T> Current => inner.Current;
+        public ValueTask<bool> MoveNextAsync() => inner.MoveNextAsync();
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
+    /// <summary>Each enumerator owns a separate Swift iterator. Dispose every delivered value.</summary>
+    public sealed class ProviderUpdates<T> : IAsyncEnumerable<T>, IDisposable where T : class, IDisposable
+    {
+        readonly SwiftHandle sequence;
+        readonly Func<nint, T> wrap;
+
+        internal ProviderUpdates(nint value, Func<nint, T> wrap)
+        {
+            sequence = new SwiftHandle(value);
+            this.wrap = wrap;
+        }
+
+        public IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default) =>
+            new ProviderUpdateIterator<T>(UpdateBridge.NewIterator(sequence), wrap, cancellationToken);
+
+        public void Dispose() => sequence.Dispose();
+    }
+
+    public sealed class ProviderUpdateIterator<T> : IAsyncEnumerator<T> where T : class, IDisposable
+    {
         private readonly SwiftHandle iterator;
         private readonly Func<nint, T> wrap;
         private readonly CancellationTokenSource lifetime;
@@ -423,16 +473,16 @@ namespace SwiftBindings.ARKit
         private Task<bool>? pending;
         private bool disposed;
         private bool finished;
-        private AnchorUpdate<T>? current;
+        private T? current;
 
-        internal AnchorUpdateIterator(nint value, Func<nint, T> wrap, CancellationToken token)
+        internal ProviderUpdateIterator(nint value, Func<nint, T> wrap, CancellationToken token)
         {
             iterator = new SwiftHandle(value);
             this.wrap = wrap;
             lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
         }
 
-        public AnchorUpdate<T> Current => current ?? throw new InvalidOperationException("No current anchor update.");
+        public T Current => current ?? throw new InvalidOperationException("No current update.");
 
         public ValueTask<bool> MoveNextAsync()
         {
@@ -440,7 +490,7 @@ namespace SwiftBindings.ARKit
             {
                 ObjectDisposedException.ThrowIf(disposed, this);
                 if (pending is { IsCompleted: false })
-                    throw new InvalidOperationException("An anchor read is already pending.");
+                    throw new InvalidOperationException("An update read is already pending.");
                 if (finished) return ValueTask.FromResult(false);
                 pending = ReadAsync();
                 return new ValueTask<bool>(pending);
@@ -456,9 +506,7 @@ namespace SwiftBindings.ARKit
                 finished = true;
                 return false;
             }
-            using var sample = new SwiftHandle(data);
-            var anchor = wrap(UpdateBridge.ReadAnchor(sample, out var kind, out var timestamp));
-            current = new AnchorUpdate<T>(anchor, (AnchorUpdateEvent)kind, timestamp);
+            current = wrap(data);
             return true;
         }
 

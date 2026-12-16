@@ -82,6 +82,8 @@ def audit(target, output, spec):
             field = 'modifierCall'
         if 'searchModifier' in call:
             field = 'searchCall'
+        if 'providerCall' in call:
+            field = 'providerStreamCall'
         if 'requirement' in call:
             field = 'codingCall'
         declarations[key][field] = call

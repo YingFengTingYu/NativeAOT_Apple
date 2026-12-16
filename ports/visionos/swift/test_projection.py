@@ -160,6 +160,22 @@ class ConstrainedStyleTests(unittest.TestCase):
 
 
 class AnchorStreamTests(unittest.TestCase):
+    def test_provider_streams_reject_unknown_or_throwing_sequences(self):
+        owner = dict(item(['Provider'], 'class', 'final class Provider'), provider=True)
+        event = item(['Event'], 'struct', 'struct Event')
+        for result, mapped in [('some AsyncSequence<Event, Never>', True),
+                               ('some AsyncSequence<Event, Error>', False),
+                               ('some AsyncSequence<Unknown, Never>', False)]:
+            prop = item(['Provider', 'events'], 'property', f'var events: {result} {{ get }}',
+                        result, minimum='26.0.0')
+            emitter = Emitter('Bridge', set())
+            emitter.module('ARKit', [owner, prop, event], ['Provider', 'Event'])
+            managed = '\n'.join(emitter.managed)
+            self.assertEqual(mapped, 'ProviderUpdates<Event> Events' in managed)
+            self.assertEqual(mapped, 'iterator.next(isolation: nil)' in '\n'.join(emitter.swift))
+            if mapped:
+                self.assertEqual('26.0.0', next(iter(emitter.wrappers.values()))[2])
+
     def test_only_known_provider_streams_are_lowered(self):
         provider = dict(item(['ExampleProvider'], 'class', 'final class ExampleProvider'), provider=True)
         anchor = item(['ExampleAnchor'], 'struct', 'struct ExampleAnchor')
@@ -169,7 +185,7 @@ class AnchorStreamTests(unittest.TestCase):
         selection = {'ExampleProvider': ['anchorUpdates(forID:)'], 'ExampleAnchor': []}
         emitter = Emitter('Bridge', set())
         emitter.module('ARKit', [provider, anchor, method], selection)
-        self.assertIn('VSBAnchorStream(', '\n'.join(emitter.swift))
+        self.assertIn('VSBUpdateStream(', '\n'.join(emitter.swift))
         self.assertIn('AnchorUpdateSequence<ExampleAnchor> AnchorUpdates(global::System.Guid arg0)',
                       '\n'.join(emitter.managed))
         self.assertEqual('26.0.0', next(iter(emitter.wrappers.values()))[2])
