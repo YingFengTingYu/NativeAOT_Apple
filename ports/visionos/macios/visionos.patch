@@ -2551,10 +2551,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..ada04566004482bbda671cc49fc35fb89efbaaef
+index 0000000000000000000000000000000000000000..73d6328af647fda624dd33508ea5f20c30f2b89d
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,304 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -2653,6 +2653,8 @@ index 0000000000000000000000000000000000000000..ada04566004482bbda671cc49fc35fb8
 +[内容构建器测试](WindowProbe/Builders.cs) 从 C# 传入同步的 `Func<View>`。每次调用返回一个新建的包装对象，SDK 复制内容并释放这个包装对象。工厂本身只在调用期间有效。测试覆盖背景、遮罩、叠层、空间装饰、菜单、辅助功能、工具栏和安全区，核对组合后的布局尺寸，检查空结果、异常及弱引用。另有可见窗口中的叠层出现和消失测试。这里验证了构建和生命周期，未模拟全部手势或辅助功能交互。
 +
 +[输入回调测试](WindowProbe/ViewActions.cs) 将长按、辅助功能操作、重新定位和拖放事件挂到托管视图上。它检查原始 C# 包装对象释放后事件目标仍然存活，以及控制器移除后目标可回收。SwiftScenes 另用真实的滚动视图和立体窗口检查滚动阶段、几何变化、视角监听器挂载和标准视角值。静止的模拟器没有发送视角变化，纯 Swift 对照也未收到。视角变化、手写笔、设备铰链和系统辅助功能操作仍需在合适的设备环境下触发。
++
++[材质测试](WindowProbe/DiscoveredTypes.cs) 将 UIKit 颜色传给简单材质、无光照材质和基于物理的材质。释放输入后，分别校验独立颜色的 sRGB 分量、材质读回的线性 sRGB 分量和保持不变的透明度。测试还检查透明混合、正反面剔除、线框填充以及两组 UV 变换。测试也用物理材质创建球形模型。
 +
 +[元组测试](WindowProbe/DiscoveredTypes.cs) 通过物理组件验证轴锁、质心位置与朝向的读写，并验证可空关节角度与矩阵列的生命周期。调用 `Insert` 后应独立释放结果的 `MemberAfterInsert`，包括集合已经有该成员的情况。
 +
@@ -6998,10 +7000,10 @@ index 0000000000000000000000000000000000000000..24dca7a97374b8596d39842dd62670d9
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..70248cb3cddad7529e2e097be745f8cc84b4722c
+index 0000000000000000000000000000000000000000..331e1f7bb30173f3ac4d9a44afaa0056a4753323
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,108 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
@@ -7015,6 +7017,7 @@ index 0000000000000000000000000000000000000000..70248cb3cddad7529e2e097be745f8cc
 +        internal static NSUrl AdoptUrl (nint retained) => Runtime.GetNSObject<NSUrl> (retained, owns: true)!;
 +        internal static NSBundle AdoptBundle (nint retained) => Runtime.GetNSObject<NSBundle> (retained, owns: true)!;
 +        internal static NSError AdoptError (nint retained) => Runtime.GetNSObject<NSError> (retained, owns: true)!;
++        internal static UIColor AdoptColor (nint retained) => Runtime.GetNSObject<UIColor> (retained, owns: true)!;
 +        internal static NSData AdoptData (nint retained) => Runtime.GetNSObject<NSData> (retained, owns: true)!;
 +    }
 +
@@ -7960,10 +7963,10 @@ index 0000000000000000000000000000000000000000..aef6003ee3146f54650a3e6a15cd70fd
 +}
 diff --git a/visionos/WindowProbe/DiscoveredTypes.cs b/visionos/WindowProbe/DiscoveredTypes.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..adbb7c2c1d52dfc8bbd37d2e484cf772c81a75d4
+index 0000000000000000000000000000000000000000..b0af0f21d87eae8cd44c545431e6e25570a5649c
 --- /dev/null
 +++ b/visionos/WindowProbe/DiscoveredTypes.cs
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,568 @@
 +using System.Numerics;
 +using CoreGraphics;
 +using SwiftBindings.ARKit;
@@ -8015,6 +8018,111 @@ index 0000000000000000000000000000000000000000..adbb7c2c1d52dfc8bbd37d2e484cf772
 +            if (first.FloatingPointValue != 0.5) throw new Exception ("Missing reflected Float");
 +        }
 +        Console.WriteLine ("macios Swift Mirror metadata and ownership PASS");
++    }
++
++    static void CheckMaterialAliases () {
++        using var tint = UIKit.UIColor.FromRGBA (0.25f, 0.5f, 0.75f, 0.625f);
++        using var other = UIKit.UIColor.FromRGBA (0.625f, 0.25f, 0.125f, 1);
++        using var source = PhysicallyBasedMaterialBaseColor.CreateTintTexture (other, null);
++        source.Tint = tint;
++        using var simple = SimpleMaterial.Create ();
++        using var unlit = UnlitMaterial.CreateColorApplyPostProcessToneMap (other, false);
++        using var pbr = PhysicallyBasedMaterial.Create ();
++        simple.Color = source;
++        unlit.Color = source;
++        pbr.BaseColor = source;
++        tint.Dispose ();
++        CheckTint (source, false);
++        source.Dispose ();
++        other.Dispose ();
++        GC.Collect ();
++        static void CheckTint (PhysicallyBasedMaterialBaseColor copy, bool linear = true) {
++            using var color = copy.Tint;
++            using var components = color.CGColor;
++            var values = components.Components;
++            // A standalone tint keeps its sRGB components. RealityKit returns
++            // linear sRGB from material storage, including for unlit materials.
++            static double Linear (double c) => c <= 0.04045 ? c / 12.92 : Math.Pow ((c + 0.055) / 1.055, 2.4);
++            double[] expected = [0.25, 0.5, 0.75, 0.625];
++            if (values.Length != expected.Length) throw new Exception ("Expected RGBA material color");
++            for (int i = 0; i < expected.Length; i++) {
++                double channel = linear && i < 3 ? Linear (expected[i]) : expected[i];
++                if (!double.IsFinite (values[i]) || Math.Abs (values[i] - channel) > 0.0001)
++                    throw new Exception ($"Material color component {i} expected {channel}, got {values[i]}");
++            }
++        }
++        using var color1 = simple.Color;
++        using var color2 = unlit.Color;
++        using var color3 = pbr.BaseColor;
++        CheckTint (color1);
++        CheckTint (color2);
++        CheckTint (color3);
++        try {
++            color1.Tint = tint;
++            throw new Exception ("Disposed UIColor accepted");
++        } catch (ObjectDisposedException) { }
++        using var wire = MaterialParameterTypesTriangleFillMode.Lines;
++        simple.TriangleFillMode = wire;
++        unlit.TriangleFillMode = wire;
++        using var simpleMode = simple.TriangleFillMode;
++        using var unlitMode = unlit.TriangleFillMode;
++        if (!MaterialParameterTypesTriangleFillMode.AreEqual (wire, simpleMode) ||
++            !MaterialParameterTypesTriangleFillMode.AreEqual (wire, unlitMode))
++            throw new Exception ("Triangle fill mode alias changed");
++        using var opacity = PhysicallyBasedMaterialOpacity.CreateScaleTexture (0.375f, null);
++        using var blend = PhysicallyBasedMaterialBlending.Transparent (opacity);
++        unlit.Blending = blend;
++        using var copiedBlend = unlit.Blending;
++        if (!PhysicallyBasedMaterialBlending.AreEqual (copiedBlend, blend))
++            throw new Exception ("Transparency writeback failed");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            using var cull = MaterialParameterTypesFaceCulling.Front;
++            simple.FaceCulling = cull;
++            unlit.FaceCulling = cull;
++            using var simpleCull = simple.FaceCulling;
++            using var unlitCull = unlit.FaceCulling;
++            if (!MaterialParameterTypesFaceCulling.AreEqual (cull, simpleCull) ||
++                !MaterialParameterTypesFaceCulling.AreEqual (cull, unlitCull))
++                throw new Exception ("Face culling alias changed");
++            var offset = new Vector2 (0.25f, -0.25f);
++            var scale = new Vector2 (0.75f, 1.5f);
++            using var uv = MaterialParameterTypesTextureCoordinateTransform.CreateOffsetScaleRotation (offset, scale, 0.5f);
++            unlit.TextureCoordinateTransform = uv;
++            uv.Rotation = -0.5f;
++            unlit.SecondaryTextureCoordinateTransform = uv;
++            using var first = unlit.TextureCoordinateTransform;
++            using var second = unlit.SecondaryTextureCoordinateTransform;
++            if (first.Offset != offset || second.Scale != scale || first.Rotation != 0.5f || second.Rotation != -0.5f)
++                throw new Exception ("UV transforms did not keep independent values");
++        }
++        using var mesh = MeshResource.GenerateSphere (0.08f);
++        try {
++            using var invalid = ModelComponent.CreateMeshMaterials (mesh, [simple, null!]);
++            throw new Exception ("Null material accepted after a valid element");
++        } catch (ArgumentNullException) { }
++        using var released = SimpleMaterial.Create ();
++        released.Dispose ();
++        try {
++            using var invalid = ModelComponent.CreateMeshMaterials (mesh, [simple, released]);
++            throw new Exception ("Released material accepted after a valid element");
++        } catch (ObjectDisposedException) { }
++        using var component = ModelComponent.CreateMeshMaterials (mesh, [simple]);
++        using var collider = ShapeResource.GenerateSphere (0.08f);
++        using var one = ModelEntity.CreateMeshMaterialsCollisionShapeMass (mesh, [unlit], collider, 1);
++        using var many = ModelEntity.CreateMeshMaterialsCollisionShapesMass (mesh, [pbr], [collider], 2);
++        using var model = ModelEntity.Create (mesh, pbr);
++        collider.Dispose ();
++        mesh.Dispose ();
++        using var firstEntity = one.AsEntity ();
++        using var secondEntity = many.AsEntity ();
++        using var retainedMesh = component.Mesh;
++        if (firstEntity.Id == secondEntity.Id || retainedMesh.ExpectedMaterialCount != 1)
++            throw new Exception ("Entity or mesh lost after material array conversion");
++        pbr.Dispose ();
++        using var entity = model.AsEntity ();
++        entity.Name = "Material test";
++        if (entity.Name != "Material test") throw new Exception ("Lost the model using the material");
++        Console.WriteLine ("macios RealityKit material aliases and color ownership PASS");
 +    }
 +
 +    static void CheckTupleValues () {
@@ -8410,6 +8518,7 @@ index 0000000000000000000000000000000000000000..adbb7c2c1d52dfc8bbd37d2e484cf772
 +        using var text = Text.CreateVerbatim ("Notes");
 +        using var source = text.AsAnyView ();
 +        CheckMirrors ();
++        CheckMaterialAliases ();
 +        CheckTupleValues ();
 +        CheckValueArrays ();
 +        CheckGeometry (source);
@@ -11718,7 +11827,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8fa3e9cd4f396e8b3e0f0e1136391291fc0ea39f
+index 0000000000000000000000000000000000000000..d6d1042029f0e6eb8d4a9b778b30054ca376c45d
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -12043,7 +12152,7 @@ index 0000000000000000000000000000000000000000..8fa3e9cd4f396e8b3e0f0e1136391291
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI input callback retention and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI input callback retention and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -12292,7 +12401,7 @@ index 0000000000000000000000000000000000000000..8fa3e9cd4f396e8b3e0f0e1136391291
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..731037e6f80d50ed594de8e7d81427583eb89ff6
+index 0000000000000000000000000000000000000000..4c98c0008509f9504f8e302d0ab36d95e3bdac2d
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,362 @@
@@ -12621,7 +12730,7 @@ index 0000000000000000000000000000000000000000..731037e6f80d50ed594de8e7d8142758
 +                run(app, identifier, device, markers, 'workload-hosted')
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
-+                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
++                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
 +                           'presentation layer copy and release', 'ARKit native cases and provider arrays',
 +                           'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
@@ -21122,10 +21231,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..d01bca0312be96bd8ec653fdff8f3cbcef2b35e4
+index 0000000000000000000000000000000000000000..edef1076eaad6b248fa4a191909b118e35369252
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4718 @@
+@@ -0,0 +1,4712 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -22622,7 +22731,12 @@ index 0000000000000000000000000000000000000000..d01bca0312be96bd8ec653fdff8f3cbc
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV5index5afterAE5IndexVAI_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV5index6beforeAE5IndexVAI_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV6entityACvp",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV10startIndexAE0H0Vvp",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV5index5afterAE5IndexVAK_tF",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV5index6beforeAE5IndexVAK_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV7indicesAGvp",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV8distance4from2toSiAE5IndexV_ALtF",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV8endIndexAE0H0Vvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7indicesAE7IndicesVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7isEmptySbvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV8distance4from2toSiAE5IndexV_AJtF",
@@ -22644,6 +22758,7 @@ index 0000000000000000000000000000000000000000..d01bca0312be96bd8ec653fdff8f3cbc
 +        "RealityKit:s:17RealityFoundation6EntityC12prepareAudioyAA0E18PlaybackControllerCAA0E8ResourceCF",
 +        "RealityKit:s:17RealityFoundation6EntityC12spatialAudioAA07SpatialE9ComponentVSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12stopAllAudioyyF",
++        "RealityKit:s:17RealityFoundation6EntityC13ancestorSpaceAA5SceneCSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration12startsPausedAA0E18PlaybackControllerCAA0E8ResourceC_SdSbtF",
 +        "RealityKit:s:17RealityFoundation6EntityC14bindableValuesAA08BindableE9ReferenceVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC15ChildCollectionV10replaceAll_25preservingWorldTransformsySayACG_SbtF",
@@ -22746,11 +22861,6 @@ index 0000000000000000000000000000000000000000..d01bca0312be96bd8ec653fdff8f3cbc
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV3setyyxAA028_ImplicitlyAnimatableBuiltinD0RzlF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV3setyyxAA0D0RzlF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV6removeyyAA0D0_pXpF",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV10startIndexAE0H0Vvp",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV5index5afterAE5IndexVAK_tF",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV5index6beforeAE5IndexVAK_tF",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV8distance4from2toSiAE5IndexV_ALtF",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV8endIndexAE0H0Vvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV9formIndex5afteryAE0H0Vz_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesVyAE5IndexVAIcip",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesVyAGSnyAE5IndexVGcip",
@@ -22765,7 +22875,6 @@ index 0000000000000000000000000000000000000000..d01bca0312be96bd8ec653fdff8f3cbc
 +        "RealityKit:s:17RealityFoundation6EntityC12ParameterSetVyAA13BindableValueVyxGSgSS_xmtcAA0F4DataRzluip",
 +        "RealityKit:s:17RealityFoundation6EntityC12WriteOptionsV12arrayLiteralA2Ed_tcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC12prepareAudio13configuration_AA0E19GeneratorControllerCAA0eG13ConfigurationV_s5Int32VSpy10ObjectiveC8ObjCBoolVG_SPySo0E9TimeStampVGs6UInt32VSpySo0E10BufferListVGtctKF",
-+        "RealityKit:s:17RealityFoundation6EntityC13ancestorSpaceAA5SceneCSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC13moveCharacter2by9deltaTime10relativeTo16collisionHandlerAA0E19ControllerComponentV14CollisionFlagsVs5SIMD3VySfG_SfACSgyAJ0O0VcSgtF",
 +        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clock11handoffTypeAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgAA0e7HandoffR0VtF",
 +        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clockAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgtF",
@@ -22929,12 +23038,10 @@ index 0000000000000000000000000000000000000000..d01bca0312be96bd8ec653fdff8f3cbc
 +  "RealityKit.ModelEntity": {
 +    "visionos-arm64,visionossimulator-arm64": {
 +      "bound": [
++        "RealityKit:s:17RealityFoundation11ModelEntityC4mesh9materials14collisionShape4massAcA12MeshResourceC_SayAA8Material_pGAA0hK0CSftcfc",
++        "RealityKit:s:17RealityFoundation11ModelEntityC4mesh9materials15collisionShapes4massAcA12MeshResourceC_SayAA8Material_pGSayAA05ShapeK0CGSftcfc",
 +        "RealityKit:s:17RealityFoundation11ModelEntityC4mesh9materialsAcA12MeshResourceC_SayAA8Material_pGtcfc",
 +        "RealityKit:s:17RealityFoundation11ModelEntityCACycfc"
-+      ],
-+      "pending": [
-+        "RealityKit:s:17RealityFoundation11ModelEntityC4mesh9materials14collisionShape4massAcA12MeshResourceC_SayAA8Material_pGAA0hK0CSftcfc",
-+        "RealityKit:s:17RealityFoundation11ModelEntityC4mesh9materials15collisionShapes4massAcA12MeshResourceC_SayAA8Material_pGSayAA05ShapeK0CGSftcfc"
 +      ]
 +    }
 +  },
@@ -23084,15 +23191,13 @@ index 0000000000000000000000000000000000000000..d01bca0312be96bd8ec653fdff8f3cbc
 +      "bound": [
 +        "RealityKit:s:17RealityFoundation14SimpleMaterialV0A3KitE5color9roughness10isMetallicACSo7UIColorC_AA0D15ScalarParameterOSbtcfc",
 +        "RealityKit:s:17RealityFoundation14SimpleMaterialV10readsDepthSbvp",
++        "RealityKit:s:17RealityFoundation14SimpleMaterialV11faceCullingAA0D14ParameterTypesV04FaceF0Ovp",
 +        "RealityKit:s:17RealityFoundation14SimpleMaterialV11writesDepthSbvp",
++        "RealityKit:s:17RealityFoundation14SimpleMaterialV16triangleFillModeAA0D14ParameterTypesV08TrianglefG0Ovp",
++        "RealityKit:s:17RealityFoundation14SimpleMaterialV5colorAA015PhysicallyBasedD0V9BaseColorVvp",
 +        "RealityKit:s:17RealityFoundation14SimpleMaterialV8metallicAA0D15ScalarParameterOvp",
 +        "RealityKit:s:17RealityFoundation14SimpleMaterialV9roughnessAA0D15ScalarParameterOvp",
 +        "RealityKit:s:17RealityFoundation14SimpleMaterialVACycfc"
-+      ],
-+      "pending": [
-+        "RealityKit:s:17RealityFoundation14SimpleMaterialV11faceCullingAA0D14ParameterTypesV04FaceF0Ovp",
-+        "RealityKit:s:17RealityFoundation14SimpleMaterialV16triangleFillModeAA0D14ParameterTypesV08TrianglefG0Ovp",
-+        "RealityKit:s:17RealityFoundation14SimpleMaterialV5colorAA015PhysicallyBasedD0V9BaseColorVvp"
 +      ]
 +    }
 +  },
@@ -23123,11 +23228,17 @@ index 0000000000000000000000000000000000000000..d01bca0312be96bd8ec653fdff8f3cbc
 +  "RealityKit.UnlitMaterial": {
 +    "visionos-arm64,visionossimulator-arm64": {
 +      "bound": [
++        "RealityKit:s:17RealityFoundation13UnlitMaterialV0A3KitE5color23applyPostProcessToneMapACSo7UIColorC_Sbtcfc",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV0A3KitE5colorACSo7UIColorC_tcfc",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV10readsDepthSbvp",
++        "RealityKit:s:17RealityFoundation13UnlitMaterialV11faceCullingAA0D14ParameterTypesV04FaceF0Ovp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV11writesDepthSbvp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV16opacityThresholdSfSgvp",
++        "RealityKit:s:17RealityFoundation13UnlitMaterialV16triangleFillModeAA0D14ParameterTypesV08TrianglefG0Ovp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV23applyPostProcessToneMapACSb_tcfc",
++        "RealityKit:s:17RealityFoundation13UnlitMaterialV26textureCoordinateTransformAA0D14ParameterTypesV07TexturefG0Vvp",
++        "RealityKit:s:17RealityFoundation13UnlitMaterialV35secondaryTextureCoordinateTransformAA0D14ParameterTypesV0fgH0Vvp",
++        "RealityKit:s:17RealityFoundation13UnlitMaterialV5colorAA015PhysicallyBasedD0V9BaseColorVvp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7ProgramC10DescriptorV23applyPostProcessToneMapSbvp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7ProgramC10DescriptorV2eeoiySbAG_AGtFZ",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7ProgramC10DescriptorV4hash4intoys6HasherVz_tF",
@@ -23142,16 +23253,8 @@ index 0000000000000000000000000000000000000000..d01bca0312be96bd8ec653fdff8f3cbc
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7programA2C7ProgramC_tcfc",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7programAC7ProgramCvp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialV7textureAcA15TextureResourceC_tcfc",
++        "RealityKit:s:17RealityFoundation13UnlitMaterialV8blendingAA015PhysicallyBasedD0V8BlendingOvp",
 +        "RealityKit:s:17RealityFoundation13UnlitMaterialVACycfc"
-+      ],
-+      "pending": [
-+        "RealityKit:s:17RealityFoundation13UnlitMaterialV0A3KitE5color23applyPostProcessToneMapACSo7UIColorC_Sbtcfc",
-+        "RealityKit:s:17RealityFoundation13UnlitMaterialV11faceCullingAA0D14ParameterTypesV04FaceF0Ovp",
-+        "RealityKit:s:17RealityFoundation13UnlitMaterialV16triangleFillModeAA0D14ParameterTypesV08TrianglefG0Ovp",
-+        "RealityKit:s:17RealityFoundation13UnlitMaterialV26textureCoordinateTransformAA0D14ParameterTypesV07TexturefG0Vvp",
-+        "RealityKit:s:17RealityFoundation13UnlitMaterialV35secondaryTextureCoordinateTransformAA0D14ParameterTypesV0fgH0Vvp",
-+        "RealityKit:s:17RealityFoundation13UnlitMaterialV5colorAA015PhysicallyBasedD0V9BaseColorVvp",
-+        "RealityKit:s:17RealityFoundation13UnlitMaterialV8blendingAA015PhysicallyBasedD0V8BlendingOvp"
 +      ]
 +    }
 +  },
@@ -26130,13 +26233,13 @@ index 0000000000000000000000000000000000000000..b362ccac14de9a02781355f6668cbfa5
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..7d59386a65bd701f1b6154d2c69fa70b7878d7b5
+index 0000000000000000000000000000000000000000..e108c259a86b707fcf54056f2ea585e82acf186f
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 32
++  "packRevision": 33
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -28878,10 +28981,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7e22aca5d2af13272a496db5221b597b85b8aaea
+index 0000000000000000000000000000000000000000..f04dd3a434627c0722326107f5f873f6f70c04af
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,220 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -28897,6 +29000,7 @@ index 0000000000000000000000000000000000000000..7e22aca5d2af13272a496db5221b597b
 +AUTO = {'direct', 'swift-wrapper', 'swift-async'}
 +sys.path.append(str(SWIFT))
 +import modifier_audit
++import reality_materials
 +
 +
 +def match_swift(rows, metadata, native):
@@ -29023,7 +29127,9 @@ index 0000000000000000000000000000000000000000..7e22aca5d2af13272a496db5221b597b
 +        swiftui = key.startswith('SwiftUI:') and record['name'].startswith(
 +            ('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(', 'TextField.init(', 'NavigationStack.init(',
 +             'GeometryReader.init(', 'GeometryReader3D.init('))
-+        if not spatial and not swiftui and 'binaryFloat' not in record:
++        material = (key.startswith('RealityKit:') and record['name'] in reality_materials.CONSTRUCTORS
++                    and record['status'] == 'swift-wrapper')
++        if not spatial and not swiftui and not material and 'binaryFloat' not in record:
 +            continue
 +        if spatial or 'binaryFloat' in record:
 +            owner = record['name'].partition('.')[0]
@@ -29034,8 +29140,9 @@ index 0000000000000000000000000000000000000000..7e22aca5d2af13272a496db5221b597b
 +        proof = declaration.get('constructorCall', {})
 +        entry = proof.get('entryPoint')
 +        swift_id = key.partition(':')[2]
++        expected = reality_materials.targets(record['name'], swift_id) if material else {'$s' + swift_id[2:-1] + 'C'}
 +        if (not swift_id.startswith('s:') or not swift_id.endswith('fc') or
-+                not entry or proof.get('constructor') != '$s' + swift_id[2:-1] + 'C'):
++                not entry or proof.get('constructor') not in expected):
 +            raise ValueError('Missing or mismatched constructor overload evidence for ' + key)
 +        if record['status'] == 'adapter':
 +            # These two IDs predate the scene factories. Their public name stays
@@ -29733,10 +29840,10 @@ index 0000000000000000000000000000000000000000..3382e004ef9eea272b9880b819973ac4
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..11a582d3c2c392fee2d5e5f71ec1cd6b227d7735
+index 0000000000000000000000000000000000000000..fcf4c84f27e38ca1303e9a975cd139cbffed0d4e
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,430 @@
 +import json
 +import unittest
 +from pathlib import Path
@@ -30075,6 +30182,19 @@ index 0000000000000000000000000000000000000000..11a582d3c2c392fee2d5e5f71ec1cd6b
 +            verify_constructors({key: record}, {key: dict(declaration, constructorCall={})}, {}, set())
 +        with self.assertRaisesRegex(ValueError, 'precision'):
 +            verify_constructors({key: dict(record, binaryFloat='Double')}, {key: declaration}, {}, set())
++
++    def test_material_constructors_keep_their_overload_across_the_abi_module_move(self):
++        from swift_audit import verify_constructors
++        key = 'RealityKit:s:17RealityFoundation11ModelEntityC14collisionShapefc'
++        record = dict(name='ModelEntity.init(mesh:materials:collisionShape:mass:)', status='swift-wrapper',
++                      imports={'call': {'entryPoint': '$smodel'}})
++        proof = dict(entryPoint='$smodel', constructor='$s10RealityKit11ModelEntityC14collisionShapefC')
++        verify_constructors({key: record}, {key: dict(constructorCall=proof)}, {}, set())
++        for other in [{}, dict(proof, constructor='$s10RealityKit11ModelEntityC15collisionShapesfC'),
++                      dict(proof, constructor='$s10RealityKit11ModelEntityC14collisionShapefc'),
++                      dict(proof, entryPoint='$sother')]:
++            with self.assertRaises(ValueError):
++                verify_constructors({key: record}, {key: dict(constructorCall=other)}, {}, set())
 +
 +    def test_geometry_readers_require_their_own_initializer_proof(self):
 +        from swift_audit import verify_constructors
