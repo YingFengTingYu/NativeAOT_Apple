@@ -13,6 +13,13 @@ def lower(row):
             decl == ('nonisolated func environment<V>(_ keyPath: WritableKeyPath<EnvironmentValues, V>, '
                      '_ value: V) -> some ' + parent)):
         return dict(row, generic=False, parameters=['EnvironmentSetting'], environment_setting=True)
+    if (parent in ('Scene', 'View') and selector == 'transformEnvironment(_:transform:)' and
+            args == ['WritableKeyPath<EnvironmentValues, V>', '(inout V) -> Void'] and
+            row['result'] == 'some ' + parent and decl == (
+                'nonisolated func transformEnvironment<V>(_ keyPath: WritableKeyPath<EnvironmentValues, V>, '
+                'transform: @escaping (inout V) -> Void) -> some ' + parent)):
+        return dict(row, generic=False, parameters=['EnvironmentTransform'], environment_setting=True,
+                    transform_environment=True)
     if (parent in ('Text', 'View') and selector == 'typesettingLanguage(_:isEnabled:)' and
             args == ['Locale.Language', 'Bool'] and row['result'] == ('Text' if parent == 'Text' else 'some View') and
             decl == (('' if parent == 'Text' else 'nonisolated ') +
@@ -21,14 +28,18 @@ def lower(row):
     return row
 
 
-def apply(callee, scene):
+def apply(callee, scene, transform=False):
     # Open the existential once. The value and key path always have the
     # same associated type, even for optional Swift values.
     call = callee + '(item.key, item.value)'
+    if transform:
+        call = callee + '(item.key, transform: { value in callback.changeEnvironment(item.key, &value) })'
     result = 'any SwiftUI.Scene' if scene else 'SwiftUI.AnyView'
     body = call if scene else f'SwiftUI.AnyView({call})'
     helper = f'@MainActor func applying<Entry: VSBEnvironmentEntry>(_ item: Entry) -> {result} {{ {body} }}; '
     load = 'let setting = vsbBorrow(a0, VSBEnvironmentSetting.self).value; '
+    if transform:
+        load += 'let callback = vsbBorrow(handler, VSBTrigger.self).value; '
     if scene:
         return (load + 'return vsbRetain(vsbBorrow(me, VSBSceneConfiguration.self).value.appending { scene in '
                 + helper + 'return applying(setting.entry) })')
@@ -56,6 +67,13 @@ private struct VSBEnvironmentSetting {
 def captures(emitter):
     """Expose properties which still have both accessors after availability filtering."""
     swift = []
+    transforms = ['''public sealed class EnvironmentTransform {
+    internal Func<EnvironmentValues, EnvironmentSetting> Key { get; }
+    internal Action<EnvironmentValues> Apply { get; }
+    private EnvironmentTransform(Func<EnvironmentValues, EnvironmentSetting> key, Action<EnvironmentValues> apply) {
+        Key = key;
+        Apply = apply;
+    }''']
     managed = ['''namespace SwiftBindings.SwiftUI {
 public sealed class EnvironmentSetting : IDisposable {
     internal SwiftHandle Handle { get; }
@@ -79,6 +97,11 @@ public sealed partial class EnvironmentValues {''']
         attribute = (f'[global::System.Runtime.Versioning.SupportedOSPlatform("visionos{minimum.removesuffix(".0")}")]\n    '
                      if minimum else '')
         guard = ('global::VisionOS.Platform.Require(' + minimum.replace('.', ', ') + '); ' if minimum else '')
+        value = row['environmentType']
+        transforms.append(f'''    {attribute}public static EnvironmentTransform For{name}(Func<{value}, {value}> transform) {{
+        {guard}ArgumentNullException.ThrowIfNull(transform);
+        return new EnvironmentTransform(static values => values.Capture{name}(), values => values.{name} = transform(values.{name}));
+    }}''')
         swift.append(annotation + '@MainActor public func ' + symbol +
                      '(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer { '
                      + 'return vsbRetain(VSBEnvironmentSetting(\\.' + key + ', raw)) }')
@@ -89,6 +112,8 @@ public sealed partial class EnvironmentValues {''']
         {guard}global::UIKit.MainThread.VerifyAccess();
         return new EnvironmentSetting({symbol}(Handle));
     }}''')
+    managed.append('}')
+    managed.extend(transforms)
     managed.append('}\n}')
     emitter.managed.append('\n'.join(managed))
     return '\n'.join(swift) + '\n'

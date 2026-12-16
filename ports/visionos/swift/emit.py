@@ -7,6 +7,7 @@ import re
 import numerics
 import triggers
 import environment
+import preferences
 import view_tasks
 import tuple_result
 import view_protocols as ui
@@ -35,6 +36,8 @@ def pascal(value):
 
 
 def labels(row):
+    if row.get('preference'):
+        return ['_'] * len(row['parameters'])
     if row.get('size_range'):
         return ['_', '_']
     if row.get('size_change') or row.get('scroll_geometry') or row.get('environment_setting'):
@@ -755,6 +758,10 @@ def reason(row, owner, types):
             return 'unsupported-async-signature'
     if row.get('hash_into') and hash_method(row):
         return None
+    if row.get('transform_environment'):
+        row = dict(row, declaration=row['declaration'].replace('(inout V)', '(V)'))
+    if row.get('preference') in ('AnchorEdit', 'PreferenceEdit'):
+        row = dict(row, declaration=row['declaration'].replace('(inout K.Value', '(K.Value'))
     if row.get('trigger') and 'TriggerTransaction' in row['parameters']:
         # Only the inner Transaction parameter uses inout.
         row = dict(row, declaration=row['declaration'].replace('(inout Transaction) -> Void', '(Transaction) -> Void'))
@@ -765,7 +772,9 @@ def reason(row, owner, types):
     if any(p in FILE_ACTIONS for p in row['parameters']) and not row.get('file_modifier'):
         return 'unsupported-parameter'
     if any(not (row.get('view_action') and (p in VIEW_ACTIONS or p in row.get('payloads', {})))
+           and not (row.get('preference') and p == row['preference'])
            and not (row.get('environment_setting') and p == 'EnvironmentSetting')
+           and not (row.get('transform_environment') and p == 'EnvironmentTransform')
            and not (row.get('view_task') and p in view_tasks.PARAMETERS)
            and not (row.get('trigger') and p in triggers.CALLBACKS)
            and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'))
@@ -1176,7 +1185,7 @@ class Emitter:
             if name == 'SwiftUI' and owner in ('AnyView', 'SceneConfiguration') and row['name'] in projection:
                 row = view_tasks.lower(triggers.lower(row))
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'SceneConfiguration', 'Text'):
-                row = environment.lower(row)
+                row = preferences.lower(environment.lower(row))
             if name == 'SwiftUI' and owner == 'SceneConfiguration' and row['name'] in projection:
                 if (row['kind'] != 'method' or row['path'][0] != 'Scene' or row['result'] != 'some Scene'
                         or 'async' in row['declaration'].split() or 'throws' in row['declaration'].split()):
@@ -1513,6 +1522,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             managed_type = 'global::SwiftBindings.SwiftMirror'
         if row.get('spatial_result'):
             managed_type = 'global::SwiftBindings.Spatial.' + result
+        if module == 'SwiftUI' and owner == 'EnvironmentValues' and prop:
+            entry['environmentType'] = managed_type
         prefix = 'public ' + ('' if instance else 'static ') + managed_type + ' ' + member
         swift_name = row['path'][-1].split('(')[0]
         direct = '$s' + row['id'][2:]
@@ -1532,6 +1543,13 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             prefix_swift = 'receiver' if asynchronous else f'vsbBorrow(me, {base}.self).value'
         callee = base if kind == 'init' else prefix_swift + '.`' + swift_name + '`'
         formals = ', '.join(f'{cs_type(p)} arg{i}' for i, p in enumerate(args))
+        if row.get('preference'):
+            role = row['preference']
+            if role == 'PreferenceBuilder':
+                formals = ', '.join(f'Func<ViewPreferences, View> arg{i}' if t == role else f'{cs_type(t)} arg{i}'
+                                   for i, t in enumerate(args))
+            elif role in preferences.CALLBACKS:
+                formals = preferences.CALLBACKS[role][0] + ' arg0'
         if row.get('toolbar_arity'):
             entry['toolbarArity'] = row['toolbar_arity']
             formals = f'{cs_type(args[0])} arg0, params ToolbarPlacement[] arg1'
@@ -1667,6 +1685,30 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_params.extend([f'_ context{i}: Int',
                                          f'_ make{i}: @convention(c) (Int) -> UnsafeMutableRawPointer?'])
                     sw = f'{{ vsbBuildView(context{i}, make{i}) }}'
+                elif row.get('preference') and typ == row['preference']:
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    if typ == 'ViewPreferences':
+                        steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                        call.append(variable + '.Handle')
+                        sw = f'vsbBorrow({sw}, VSBPreferences.self).value'
+                    elif typ == 'PreferenceBuilder':
+                        steps.append(f'using var builder = PresentationFactory.RetainFactory({variable}, raw => {{ '
+                                     f'using var values = new ViewPreferences(raw); return {variable}(values); }});')
+                        call.append('builder')
+                        sw = f'{{ [factory = vsbBorrow({sw}, VSBPresentationFactory.self).value] in factory.buildGeometry($0) }}'
+                    else:
+                        steps.append(f'using var trigger = ViewTrigger.Retain({variable});')
+                        call.append('trigger')
+                        sw = f'vsbBorrow({sw}, VSBTrigger.self).value.{preferences.CALLBACKS[typ][1]}'
+                elif row.get('transform_environment'):
+                    steps.extend((f'ArgumentNullException.ThrowIfNull({variable});',
+                                  'using var values = EnvironmentValues.Create();',
+                                  f'using var setting = {variable}.Key(values);',
+                                  f'using var handler = ViewTrigger.Retain({variable}.Apply);'))
+                    pinvoke_params.extend((f'SwiftHandle {sw}', 'SwiftHandle handler'))
+                    swift_params.extend((f'_ {sw}: UnsafeMutableRawPointer', '_ handler: UnsafeMutableRawPointer'))
+                    call.extend(('setting.Handle', 'handler'))
                 elif row.get('environment_setting'):
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     pinvoke_params.append(f'SwiftHandle {sw}')
@@ -2117,8 +2159,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'({code}).map {{ vsbRetain($0 as RealityKit.Entity) }}'
                 elif ret.endswith('?'):
                     code = f'({code}).map {{ vsbRetain($0) }}'
+                elif row.get('preference'):
+                    code = preferences.apply(callee, expr, row['preference'])
                 elif row.get('environment_setting'):
-                    code = environment.apply(callee, row.get('scene_modifier'))
+                    code = environment.apply(callee, row.get('scene_modifier'), row.get('transform_environment'))
                 elif row.get('scene_modifier'):
                     config = 'vsbBorrow(me, VSBSceneConfiguration.self).value'
                     code = '; '.join([*copies, f'return vsbRetain({config}.appending {{ scene in {code} }})'])

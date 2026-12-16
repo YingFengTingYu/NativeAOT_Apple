@@ -103,7 +103,46 @@ class TaskTests(unittest.TestCase):
             self.assertIs(lower(bad), bad)
 
 
+class PreferenceTests(unittest.TestCase):
+    def test_preference_specializations_preserve_roles_and_constraints(self):
+        from preferences import MODIFIERS, lower
+        for selector, (types, declaration, role) in MODIFIERS.items():
+            row = dict(item(['View', selector], 'method', 'nonisolated func ' + declaration, 'some View', types),
+                       generic=True)
+            self.assertEqual(lower(row)['preference'], role)
+            for malformed in (dict(row, result='Void'), dict(row, parameters=types[:-1]),
+                              dict(row, declaration=row['declaration'].replace(' : PreferenceKey', ' : Equatable')),
+                              dict(row, path=['Scene', selector])):
+                self.assertIs(lower(malformed), malformed)
+            if 'inout' in declaration:
+                copy = dict(row, declaration=row['declaration'].replace('inout ', ''))
+                self.assertIs(lower(copy), copy)
+
+    def test_preference_builders_force_the_unaligned_overload(self):
+        from preferences import apply
+        for name in ('backgroundPreferenceValue', 'overlayPreferenceValue'):
+            implicit = apply('view.' + name, ['builder'], 'PreferenceBuilder')
+            explicit = apply('view.' + name, ['center', 'builder'], 'PreferenceBuilder')
+            self.assertIn(name + '(_:_:)(VSBPreferences.self, builder)', implicit)
+            self.assertIn(name + '(VSBPreferences.self, alignment: center, builder)', explicit)
+
+
 class EnvironmentTests(unittest.TestCase):
+    def test_environment_transform_requires_exact_inout_signature(self):
+        from environment import lower
+        for parent in ('Scene', 'View'):
+            types = ['WritableKeyPath<EnvironmentValues, V>', '(inout V) -> Void']
+            decl = ('nonisolated func transformEnvironment<V>(_ keyPath: WritableKeyPath<EnvironmentValues, V>, '
+                    'transform: @escaping (inout V) -> Void) -> some ' + parent)
+            row = dict(item([parent, 'transformEnvironment(_:transform:)'], 'method', decl, 'some ' + parent, types),
+                       generic=True)
+            self.assertEqual(lower(row)['parameters'], ['EnvironmentTransform'])
+            for bad in (dict(row, parameters=types[:1]), dict(row, result='Void'),
+                        dict(row, declaration=decl.replace('inout ', '')),
+                        dict(row, declaration=decl.replace('@escaping ', '')),
+                        dict(row, declaration=decl.replace('WritableKeyPath', 'KeyPath'))):
+                self.assertIs(lower(bad), bad)
+
     def test_setting_requires_writable_key_path_and_matching_value(self):
         from environment import lower
         for parent in ['View', 'Scene']:
@@ -124,11 +163,12 @@ class EnvironmentTests(unittest.TestCase):
             if setter:
                 imports['set'] = {'method': 'write'}
             return dict(module='SwiftUI', name='EnvironmentValues.lineLimit', status=status,
-                        managed='SwiftBindings.SwiftUI.EnvironmentValues.LineLimit', imports=imports, requires=minimum)
+                        managed='SwiftBindings.SwiftUI.EnvironmentValues.LineLimit', environmentType='nint?', imports=imports, requires=minimum)
         for row in (entry('compiler-deprecated'), entry(setter=False)):
             emitter = SimpleNamespace(report=[row], managed=[])
             self.assertNotIn('writecapture', environment.captures(emitter))
             self.assertNotIn('CaptureLineLimit', ''.join(emitter.managed))
+            self.assertNotIn('ForLineLimit', ''.join(emitter.managed))
         emitter = SimpleNamespace(report=[entry(minimum='26.4.0')], managed=[])
         swift = environment.captures(emitter)
         code = ''.join(emitter.managed)
@@ -137,6 +177,8 @@ class EnvironmentTests(unittest.TestCase):
         self.assertIn('SupportedOSPlatform("visionos26.4")', code)
         self.assertIn('Require(26, 4, 0)', code)
         self.assertIn('CaptureLineLimit()', code)
+        self.assertIn('ForLineLimit(Func<nint?, nint?> transform)', code)
+        self.assertEqual(code.count('Require(26, 4, 0)'), 2)
 
     def test_activity_overloads_require_the_original_payload(self):
         from triggers import lower

@@ -44,6 +44,18 @@ private final class VSBTrigger {
     deinit { _ = invoke(context, 0, nil, nil) }
 }
 
+private extension VSBTrigger {
+    func changeEnvironment<Value>(_ key: WritableKeyPath<SwiftUI.EnvironmentValues, Value>, _ value: inout Value) {
+        // Only the selected value crosses the callback boundary. Keep the input
+        // unchanged if managed code fails before completing the assignment.
+        let storage = VSBStorage(SwiftUI.EnvironmentValues())
+        storage.value[keyPath: key] = value
+        if invoke(context, 9, Unmanaged.passRetained(storage).toOpaque(), nil) != 0 {
+            value = storage.value[keyPath: key]
+        }
+    }
+}
+
 public func vsbnewtrigger(_ context: Int, _ invoke: @escaping @convention(c)
         (Int, UInt8, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Int) -> UnsafeMutableRawPointer {
     vsbRetain(VSBTrigger(context, invoke))
