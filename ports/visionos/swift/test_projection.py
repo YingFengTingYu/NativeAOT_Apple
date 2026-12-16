@@ -209,6 +209,32 @@ class NestedTypeTests(unittest.TestCase):
         self.assertIn('vsbRetain(Example.Mode.`mirror` as Example.Mode)', code)
         self.assertIn('vsbRetain(Example.Mode.`mirror`(in: a0) as Example.Mode)', code)
 
+    def test_refined_alias_requires_public_unambiguous_selection(self):
+        parent = item(['Angles'], 'struct', 'struct Angles')
+        alias = item(['Angles', 'Order'], 'typealias', 'typealias Order = __Order')
+        value = item(['Angles', 'order'], 'property', 'var order: __Order { get set }', '__Order')
+        method = item(['Angles', 'apply(order:)'], 'method', 'func apply(order: __Order)', 'Void', ['__Order'])
+        rows = [parent, alias, value, method]
+        selected = ['Angles', 'Angles.Order']
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', rows, selected)
+        self.assertIn('AnglesOrder Order', chr(10).join(emitter.managed))
+        self.assertIn('Apply(AnglesOrder arg0)', chr(10).join(emitter.managed))
+        self.assertNotIn('__Order', chr(10).join(emitter.swift))
+        self.assertEqual('__Order', value['result'])
+        self.assertEqual(['__Order'], method['parameters'])
+        unselected = Emitter('Bridge', set())
+        unselected.module('Example', rows, ['Angles'])
+        self.assertFalse(any(entry.get('managed') for entry in unselected.report))
+        for invalid in (dict(alias, status='unavailable'), dict(alias, generic=True),
+                        dict(alias, declaration='typealias Other = __Order'),
+                        dict(alias, declaration='typealias Order = _Private')):
+            with self.assertRaisesRegex(ValueError, 'missing or unsupported'):
+                Emitter('Bridge', set()).module('Example', [parent, invalid], selected)
+        conflict = item(['Angles', 'Other'], 'typealias', 'typealias Other = __Order')
+        with self.assertRaisesRegex(ValueError, 'Ambiguous refined'):
+            Emitter('Bridge', set()).module('Example', [*rows, conflict], [*selected, 'Angles.Other'])
+
     def test_distinguish_types_with_the_same_leaf_name(self):
         emitter = Emitter('Bridge', set())
         rows = []

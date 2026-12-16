@@ -969,6 +969,21 @@ class Emitter:
             if row['status'] == 'available' or (selection is not None and (not row['view'] or view_protocols)
                                                  and row['status'] == 'introduced-later'):
                 owners[row['name']] = row
+        # Clang's refined types can appear in signatures under a hidden
+        # spelling. Only use a public alias chosen by the platform manifest.
+        refined = {}
+        for alias in rows:
+            if (alias['kind'] != 'typealias' or alias['generic'] or alias['name'] not in (selection or ())
+                    or alias['status'] not in ('available', 'introduced-later')
+                    or len(alias['path']) != 2 or owner_name(alias) not in owners):
+                continue
+            target = re.fullmatch(r'typealias (\w+) = (__\w+)', alias['declaration'].strip())
+            if not target or target[1] != alias['path'][-1]:
+                continue
+            if target[2] in refined or alias['name'] in owners:
+                raise ValueError('Ambiguous refined Swift type ' + alias['name'])
+            refined[target[2]] = alias['name']
+            owners[alias['name']] = alias
         types = set(owners) if selection is None else set(selection) & set(owners)
         if selection is not None and types != set(selection):
             raise ValueError(f'{name}: missing or unsupported types {sorted(set(selection) - types)}')
@@ -1101,6 +1116,9 @@ class Emitter:
                 row = lower_operator(row)
             if row['kind'] == 'enum.case' and owner in types:
                 row = lower_case(row, owner)
+            if refined:
+                row = dict(row, parameters=[refined.get(p, p) for p in row['parameters']],
+                           result=refined.get(row['result'], row['result']))
             if row['result'] in primitives or any(p in primitives for p in row['parameters']):
                 row = dict(row, parameters=[primitives.get(p, p) for p in row['parameters']],
                            result=primitives.get(row['result'], row['result']))
@@ -1286,6 +1304,20 @@ class Emitter:
                     self.discovered[name, row['id']] = range(start, len(self.managed))
             self.managed.append('}')
         self.managed.append('}')
+
+        if name == 'Spatial' and 'EulerAngles.Order' in types:
+            # The SDK declares these public constants on the refined type, which
+            # has no public path in the graph. Obtain them from Swift and keep
+            # these helpers separate from the graph's coverage counts.
+            self.managed.append('namespace SwiftBindings.Spatial { public sealed partial class EulerAnglesOrder {')
+            for order in ('xyz', 'zxy'):
+                symbol = 'vsbeulerorder' + order
+                self.swift.append(f'public func {symbol}() -> UnsafeMutableRawPointer {{ vsbRetain(Spatial.EulerAngles.Order.{order}) }}')
+                self.managed.append(f"""    [DllImport("__Internal", EntryPoint = "@{symbol}@")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    private static extern nint {symbol}();
+    public static EulerAnglesOrder {order.title()} => new EulerAnglesOrder({symbol}());""")
+            self.managed.append('} }')
 
         if not self.mirror_emitted and any(row.get('custom_mirror') for members in by_owner.values()
                                            for row, _, _ in members):

@@ -287,6 +287,21 @@ using var ranges = new AccessibilityTextRanges(sample, 0..1, 1..3, 3..^1);
 using var rotor = view.AccessibilityRotor("字符", ranges);
 ```
 
+Spatial 的欧拉角通过公开别名 `EulerAngles.Order` 指定旋转顺序。只有清单中明确选择且对应关系唯一的公开别名才参与解析。C# 的 `EulerAnglesOrder.Xyz` 和 `Zxy` 读取 Swift 的同名常量，每次读取都独立持有值。下面用弧度构造旋转，再按相同顺序分解。
+
+```csharp
+using SwiftBindings.Simd;
+using SwiftBindings.Spatial;
+
+using var order = EulerAnglesOrder.Xyz;
+using var angles = EulerAngles.CreateAnglesOrder(new Double3(0.125, 0.25, -0.5), order);
+using var rotation = Rotation3D.CreateEulerAngles(angles);
+using var result = rotation.EulerAngles(order);
+Console.WriteLine(result.Angles);
+```
+
+单精度的 `EulerAnglesFloat` 和 `Rotation3DFloat` 使用相同的顺序类型，调用前检查系统可用性。角度分解可能有舍入误差，测试用非奇异旋转和数值误差范围核对结果。顺序常量是独立的辅助入口，未给公开符号清单额外增加条目。
+
 Spatial 的平台结构体由同一个 Swift 模块提供。生成器先读取当前目标的 Spatial 声明，再解析 SwiftUI、RealityKit 和 ARKit 的参数、返回值及可写属性。公开成员和所需结构体的系统版本要求取较高者。Swift 类型检查也会携带版本信息，避免误选只在旧系统上出现的重载。
 
 例如，可把 `AffineTransform3D.CreateTranslation(offset)` 的结果同时传给 SwiftUI 的 `view.Transform3DEffect(move)` 和 RealityKit 的 `Transform.Create(move)`。带名称的三元轴参数使用 `SwiftBindings.Simd.Double3`。对 `BinaryFloatingPoint` 泛型构造函数暴露相反精度的输入，例如 `Point3D.CreateXYZFromFloat(x, y, z)` 和 `Point3DFloat.CreateXYZFromDouble(x, y, z)`。构造函数的审计检查编译器调用的实际 Swift 泛型标识符。
