@@ -590,6 +590,28 @@ using var reader = NamespaceReader.Create(scope =>
 });
 ```
 
+### 让 SwiftUI 管理文本框焦点
+
+单个控件使用 `FocusReader.Create` 和布尔状态。要在多个目标之间选择，用 `CreateSelection` 和可空字符串标识。`Focused` 和 `DefaultFocus` 要使用同一个读取器传入的绑定。下面的代码构造一个视图，挂到 `UIHostingController` 或 SwiftUI 场景后，SwiftUI 才会创建焦点状态。
+
+<!-- visionos-guide FocusGuide -->
+```csharp
+using SwiftBindings.SwiftUI;
+
+using var text = new StringBinding("Station");
+using var reader = FocusReader.CreateSelection(binding =>
+{
+    using var field = TextField.Create("Name", text);
+    using var focused = field.Focused(binding, "name");
+    using var priority = DefaultFocusEvaluationPriority.Automatic;
+    return focused.DefaultFocus(binding, "name", priority);
+});
+```
+
+读取器借出的绑定在构建回调返回后失效。要在按钮操作中使用它，先在回调内调用 `binding.Copy()`，在视图移除时释放副本。请保留示例中的 `text` 直到读取器不再使用它。在主线程设置副本的 `Value` 会向 SwiftUI 请求焦点，下一次视图更新后再检查结果。字符串状态设为 `null` 可清除焦点。搜索框使用 `SearchFocused`，需要 visionOS 2 或更高版本。
+
+辅助功能使用独立的 `AccessibilityFocusReader`，配合 `AccessibilityFocused` 和 visionOS 26 引入的 `AccessibilityDefaultFocus`。请求是否生效取决于系统和正在运行的辅助技术。模拟器已验证文本框的普通焦点读写、辅助功能接口调用和绑定释放，尚未验证 VoiceOver 实际移动焦点。
+
 ### 在 SwiftUI 视图之间拖放文本
 
 `DraggableText` 把 SwiftUI 的 `Transferable` 参数具体化为字符串。第二个重载接受一个 `AnyView` 作为预览。Swift 在调用返回前复制数据，拖动开始时不再访问 C# 传入的缓冲区。下面的独立程序只构造视图。放入应用时，把需要显示的视图传给 `UIHostingController` 并将控制器挂到窗口。
