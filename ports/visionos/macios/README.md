@@ -29,6 +29,10 @@ python3 visionos/workload.py
 
 在还原的 `visionos/README.md` 中可以找到私有 CLI 的安装命令、独立项目的双目标发布和 WindEngine 回归步骤。构建产物和测试截图留在本地。
 
+## 独立 C# 示例
+
+[Component Wave](ComponentWave) 在体积窗口中每帧写回 RealityKit 组件，并从实体读回变换进行验证。[Material Gallery](MaterialGallery) 在相同网格和颜色上展示三种材质。两者都使用 SwiftUI 附件，可以在仓库外直接发布。
+
 ## 维护
 
 [source.json](source.json) 由脚本读取 macios 已提交的构建配置生成，记录上游基线、实验源码提交、完整 Git 文件树和补丁校验值。源仓库的增量提交历史仍保存在本地分支。只要已有仓库包含基线对象，即可用独立的临时索引检查还原结果，无需切换分支。

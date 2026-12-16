@@ -1,0 +1,21 @@
+# Component Wave
+
+这个纯 C# 示例在体积窗口中绘制一排随时间起伏的彩色柱体。点击下方的 SwiftUI 标签可以暂停或继续。
+
+在 Apple Silicon Mac 上激活配套的 visionOS workload，将本目录复制到独立目录。项目从 SDK 读取目标框架并自动引用平台程序集。在复制出的项目目录中执行以下命令。
+
+```sh
+dotnet publish -c Release -r visionossimulator-arm64 -o output/simulator
+dotnet publish -c Release -r visionos-arm64 -o output/device
+```
+
+将 `VISION_SIM` 设置为已启动的 Apple Vision Pro 模拟器 UDID，运行以下命令。
+
+```sh
+xcrun simctl install "$VISION_SIM" output/simulator/ComponentWave.app
+xcrun simctl launch --console "$VISION_SIM" org.nativeaot.componentwave
+```
+
+每根柱体由一个空实体和两个组件组成。首次调用 `Set(model, pose)` 一次写入网格材质和变换。每帧只修改变换并调用 `Set(pose)` 写回。第 30 次更新时，示例通过实体重新取得组件集合，读取模型、缩放和位移，核对成功后输出 `Component wave verified after 30 updates`。这项检查不依赖显示器刷新率。
+
+场景重建时先释放帧订阅，再释放保存的变换、集合和实体句柄。网格和材质在创建时由 RealityKit 保留，因此初始包装对象可以提前释放。真机安装还需要适用的签名身份和描述文件。
