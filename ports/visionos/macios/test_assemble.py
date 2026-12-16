@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from assemble import read_files, sources, write_archive
+from assemble import check_links, read_files, sources, write_archive
 
 
 class BundleTests(unittest.TestCase):
@@ -51,6 +51,27 @@ class BundleTests(unittest.TestCase):
             self.assertEqual([expected[name] + '  ' + name for name in sorted(files)], lines)
             for name, data in files.items():
                 self.assertEqual(archive.read('bundle/' + name), data)
+
+    def test_every_local_markdown_link_resolves_in_archive(self):
+        files = {'api/host/report.md': b'[link](../index.html#coverage) [local](#notes) [web](https://example.org)',
+                 'api/index.html': b'index'}
+        check_links(files)
+        del files['api/index.html']
+        with self.assertRaisesRegex(ValueError, 'report.md'):
+            check_links(files)
+
+    def test_failed_install_keeps_previous_bundle(self):
+        self.path.write_bytes(b'old package')
+
+        def failed_install(path):
+            with ZipFile(path) as package:
+                self.assertEqual(package.read('bundle/test'), b'data')
+            raise ValueError('Installation failed')
+
+        with self.assertRaisesRegex(ValueError, 'Installation failed'):
+            write_archive(self.path, {'test': b'data'}, failed_install)
+        self.assertEqual(self.path.read_bytes(), b'old package')
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_unsafe_path_keeps_previous_archive(self):
         self.path.write_bytes(b'original')

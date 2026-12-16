@@ -61,6 +61,8 @@ python3 ports/visionos/macios/assemble.py ../macios-visionos
 
 默认输出为 macios 目录下的 `visionos/obj/visionOS-<版本>-osx-arm64.zip`，可以用 `--output` 指定其他目录。脚本核对工作负载、平台 DLL、两个目标的运行时文件和示例源码。它还会生成可离线搜索的宿主、Swift 和头文件索引。传入 `--previous <上一版解压目录>/api` 可在同一 SDK 和部署目标下检查导出回退并标记新增映射。
 
+加上 `--verify`，脚本会把新包解压到路径含空格的临时目录，校验文件并安装独立的 CLI。它会构建 Text Transfer、Component Wave、Hosted 和 EnvironmentTextGuide，向两个目标发布并检查签名、平台和实际引用的程序集。任一步失败都会保留原有压缩包。
+
 在解压后的版本目录运行 `shasum -a 256 -c SHA256SUMS` 校验文件。按照根目录的 `README.md` 安装并发布示例。整个组装过程只写本地文件。
 
 ## 维护

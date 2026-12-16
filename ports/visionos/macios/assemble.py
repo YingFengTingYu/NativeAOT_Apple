@@ -4,7 +4,11 @@ import argparse
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
 from pathlib import Path
+import posixpath
+import re
+import subprocess
 import sys
 import tempfile
 from xml.etree import ElementTree
@@ -90,7 +94,61 @@ def api_files(obj, previous, version, sdk, targets):
     return files, host
 
 
-def write_archive(destination, files):
+def check_links(files):
+    for name, data in files.items():
+        if not name.endswith('.md'):
+            continue
+        for target in re.findall(r'\]\(([^)]+)\)', data.decode()):
+            path = target.split('#')[0]
+            if not path or '://' in path or path.startswith('mailto:'):
+                continue
+            if posixpath.normpath(posixpath.join(posixpath.dirname(name), path)) not in files:
+                raise ValueError(f'Broken link in {name}: {target}')
+
+
+def verify_install(archive, obj, tfm, targets):
+    """Exercise the just-built bundle outside either checkout before it replaces the last one."""
+    from probe import verify_bundle
+
+    with tempfile.TemporaryDirectory(prefix='visionOS SDK ') as work:
+        folder = Path(work)
+        with ZipFile(archive) as package:
+            package.extractall(folder)
+        root = folder / archive.stem
+        env = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT='1', DOTNET_NOLOGO='1',
+                   DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE='true', MSBUILDDISABLENODEREUSE='1',
+                   UseSharedCompilation='false', NUGET_PACKAGES=str(folder / 'packages'))
+        for key in ('DOTNETSDK_WORKLOAD_MANIFEST_ROOTS', 'DOTNETSDK_WORKLOAD_PACK_ROOTS'):
+            env.pop(key, None)
+
+        def run(*args):
+            subprocess.run(args, check=True, cwd=root, env=env, timeout=300)
+
+        def dotnet(*args):
+            run('bash', '-ec', """
+                source "$PWD/cli/activate.sh"
+                test "$(command -v dotnet)" = "$PWD/cli/dotnet"
+                test "$DOTNET_CLI_HOME" = "$PWD/cli/cli-home"
+                exec dotnet "$@"
+            """, 'verify-bundle', *args)
+
+        run('shasum', '-a', '256', '-c', 'SHA256SUMS')
+        run(sys.executable, 'visionos-macios/bootstrap.py', '--output', root / 'cli')
+        dotnet('workload', 'install', 'visionos', '--source', root / 'cli/feed', '--skip-manifest-update')
+        expected = (obj / 'Microsoft.visionOS.dll').read_bytes()
+        for sample in (*SAMPLES, 'Apps/Hosted', 'Swift/EnvironmentTextGuide'):
+            project = root / 'examples' / sample
+            dotnet('build', project, '-c', 'Release', '-p:NuGetAudit=false')
+            for rid in targets:
+                output = root / 'out' / project.name / rid
+                dotnet('publish', project, '-c', 'Release', '-r', rid, '-o', output, '-p:NuGetAudit=false')
+                verify_bundle(project, output, project.name, tfm, rid)
+                if (project / 'bin/Release' / tfm / rid / 'Microsoft.visionOS.dll').read_bytes() != expected:
+                    raise ValueError(f'Unexpected platform assembly for {sample} on {rid}')
+                print(f'{sample} {rid} bundle verification PASS', flush=True)
+
+
+def write_archive(destination, files, verify=None):
     checksums = []
     for name, data in sorted(files.items()):
         if (not name or name.startswith('/') or '\\' in name or any(c in name for c in '\r\n\0')
@@ -109,10 +167,12 @@ def write_archive(destination, files):
             failed = archive.testzip()
             if failed:
                 raise ValueError('Corrupt bundle entry: ' + failed)
+        if verify:
+            verify(tmp)
         tmp.replace(destination)
 
 
-def assemble(macios, output, previous):
+def assemble(macios, output, previous, verify=False):
     sys.path.insert(0, str(macios.resolve() / 'visionos'))
     from build import FRAMEWORK, OBJ, PACK_VERSION, RUNTIME, SDK, TARGETS, XCODE_SDK
     from check_workload import guide_projects
@@ -141,7 +201,8 @@ def assemble(macios, output, previous):
             f'dotnet publish examples/TextTransfer -c Release -r {rid} -o "$PWD/out/{rid}"' for rid in TARGETS))
     files['README.md'] = intro.encode()
     result = (output or OBJ) / f'visionOS-{PACK_VERSION}-osx-arm64.zip'
-    write_archive(result, files)
+    check_links(files)
+    write_archive(result, files, (lambda path: verify_install(path, OBJ, tfm, TARGETS)) if verify else None)
     print(sha256(result.read_bytes()).hexdigest(), result)
 
 
@@ -150,5 +211,7 @@ if __name__ == '__main__':
     parser.add_argument('macios', type=Path, help='Restored macios checkout with verified builds')
     parser.add_argument('--previous', type=Path, help='An earlier bundle’s api folder for comparison')
     parser.add_argument('--output', type=Path, help='Destination directory, defaults to visionos/obj')
+    parser.add_argument('--verify', action='store_true',
+                        help='Test private CLI installation and publish sample apps before replacing the bundle')
     args = parser.parse_args()
-    assemble(args.macios, args.output, args.previous)
+    assemble(args.macios, args.output, args.previous, args.verify)
