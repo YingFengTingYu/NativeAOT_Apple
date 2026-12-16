@@ -38,3 +38,15 @@ python3 ports/visionos/macios/source.py verify ../macios
 ```
 
 在 macios 分支完成修改、提交和验证后，执行 `python3 ports/visionos/macios/source.py export ../macios` 更新源码差异、校验值和许可证。导出只读取指定仓库的 HEAD。提交更新前应核对改动范围。
+
+## 离线检索应用宿主 API
+
+在 NativeAOT_Apple 根目录执行以下命令，以 macios 宿主检查生成的清单构建一个可在浏览器本地打开的 HTML 文件。
+
+```sh
+python3 ports/visionos/macios/catalog.py ../macios-visionos/visionos/obj/host/coverage.json ./visionos-api.html
+```
+
+用原生名称、精确标识符或 C# 方法名搜索。展开一项可查看适用目标的原始声明、绑定要求和缺口原因。页首的比例始终针对清单中所有宿主成员。任何适用目标尚未映射时，该成员仍计入缺口。平台中未选入宿主范围的 API 不计入分母。
+
+加上 `--previous 旧版清单路径` 可以筛选新增映射。两份清单需要来自同一版 Apple SDK，并使用相同的部署下限、成员标识符和适用目标。对比工具会拒绝范围不同的清单。泛型特化按清单记录的声明显示，具体支持范围请查阅 [Swift 绑定说明](../swift/README.md)。
