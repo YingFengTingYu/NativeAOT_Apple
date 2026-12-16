@@ -61,6 +61,15 @@ private func vsbBoxComponent(_ value: any RealityKit.Component) -> UnsafeMutable
     insert(vsbUnboxComponent(item))
 }
 
+@MainActor public func vsbcompsetanimated(_ raw: UnsafeMutableRawPointer, _ item: UnsafeMutableRawPointer) -> UInt8 {
+    func insert<C: RealityKit._ImplicitlyAnimatableBuiltinComponent>(_ component: C) {
+        vsbBorrow(raw, Entity.ComponentSet.self).value.set(component)
+    }
+    guard let component = vsbUnboxComponent(item) as? any RealityKit._ImplicitlyAnimatableBuiltinComponent else { return 0 }
+    insert(component)
+    return 1
+}
+
 @MainActor public func vsbcompsetlist(_ raw: UnsafeMutableRawPointer, _ list: UnsafeMutableRawPointer) {
     vsbBorrow(raw, Entity.ComponentSet.self).value.set(vsbBorrow(list, [any RealityKit.Component].self).value)
 }

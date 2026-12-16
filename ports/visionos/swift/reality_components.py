@@ -3,6 +3,7 @@ import re
 
 from emit import HERE, managed_name
 from symbols import Target, TARGETS
+from typed_components import ACTOR, ANIMATED, append_typed
 
 
 def component_types(rows):
@@ -33,8 +34,9 @@ def common_components(target, rows, spec):
 
 # The graph may contain several generic subscripts and several variants of set.
 # Match the full declaration, then require SIL evidence for that same overload.
-ACTOR = '@MainActor @preconcurrency '
 MEMBERS = [
+    ('set(_:)', ACTOR + 'func set<T>(_ component: T) where T : ' + ANIMATED,
+     'SetAnimated', {'call': ('setanimated', 'byte', 2)}),
     ('has(_:)', ACTOR + 'func has(_ componentType: any Component.Type) -> Bool',
      'Has', {'call': ('has', 'byte', 2)}),
     ('remove(_:)', ACTOR + 'func remove(_ componentType: any Component.Type)',
@@ -103,6 +105,7 @@ def append_components(emitter, rows, components):
     [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
     private static extern {result} {token}({params});
 }}''')
+    append_typed(emitter, rows, entries)
     if native:
         raise ValueError('Unmapped component wrappers ' + str(sorted(native)))
     emitter.managed.append('}')

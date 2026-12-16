@@ -3,10 +3,12 @@ import re
 
 from event_audit import demangle
 from reality_components import MEMBERS
+from typed_components import TYPED, abi_signature
 
 
 def component_calls(functions, linked, rows):
     names = {'Entity.ComponentSet.' + suffix for suffix, _, _, _ in MEMBERS}
+    names.update('Entity.ComponentSet.' + item.suffix for item in TYPED.values())
     paths = {}
     symbols = set()
     for row in rows:
@@ -37,13 +39,14 @@ def component_calls(functions, linked, rows):
                         calls.append((body, callee))
                         symbols.add(callee)
             symbols.add(target)
-            paths[key, role] = entry, target, calls
+            paths[key, role] = entry, target, calls, row.get('managed', '').split('.')[-1]
     if not paths:
         return {}
     signatures = {k: v.replace('(extension in RealityFoundation):', '') for k, v in demangle(sorted(symbols)).items()}
     verified = {}
-    for (key, role), (entry, target, calls) in paths.items():
-        matches = [(body, callee) for body, callee in calls if signatures[callee] == signatures[target]]
+    for (key, role), (entry, target, calls, member) in paths.items():
+        expected = abi_signature(member, signatures[target])
+        matches = [(body, callee) for body, callee in calls if signatures[callee] == expected]
         if len(matches) != 1:
             raise ValueError(f'Component overload mismatch for {key} {role} in {entry}: {calls}')
         body, callee = matches[0]

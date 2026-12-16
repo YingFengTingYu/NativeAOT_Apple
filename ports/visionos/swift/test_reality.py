@@ -153,6 +153,41 @@ class RealityEventTests(unittest.TestCase):
 
 
 class ComponentAuditTests(unittest.TestCase):
+    def test_component_abi_renames_are_scoped_to_exact_subscript(self):
+        from typed_components import abi_signature, TYPED
+        for role in ('getter', 'setter'):
+            for key, item in TYPED.items():
+                head = f'RealityKit.Entity.ComponentSet.subscript.{role} : <A where A: RealityKit.{item.constraint}>'
+                original = head + '(A.Type) -> A?'
+                if item.abi == 'optimized':
+                    optimized = head + '(optimized: A.Type) -> A?'
+                    self.assertEqual(abi_signature(key, original), optimized)
+                    with self.assertRaises(ValueError):
+                        abi_signature(key, optimized)
+                elif item.abi == 'componentType':
+                    labeled = head + '(componentType: A.Type) -> A?'
+                    self.assertEqual(abi_signature(key, labeled), original)
+                    with self.assertRaises(ValueError):
+                        abi_signature(key, original)
+                else:
+                    self.assertEqual(abi_signature(key, original), original)
+
+    def test_component_optimized_wrapper_rejects_older_unlabeled_dispatch(self):
+        from typed_components import OWNER
+        from component_audit import component_calls
+        from unittest.mock import patch
+        entry = '$sWrapper'
+        row = dict(module='RealityKit', name='Entity.ComponentSet.subscript(_:)', status='swift-wrapper',
+                   id='s:Genericip', imports={'get': {'entryPoint': entry}}, managed=OWNER + 'GetOptimized')
+        functions = {entry: ' %0 = function_ref @$sRealityComponentSet : '}
+        head = 'RealityKit.Entity.ComponentSet.subscript.getter : <A where A: RealityKit.Component>'
+        names = {'$sGenericig': head + '(A.Type) -> A?', '$sRealityComponentSet': head + '(optimized: A.Type) -> A?'}
+        with patch('component_audit.demangle', return_value=names):
+            component_calls(functions, {entry}, [row])
+            names['$sRealityComponentSet'] = names['$sGenericig']
+            with self.assertRaisesRegex(ValueError, 'overload mismatch'):
+                component_calls(functions, {entry}, [row])
+
     def test_same_name_does_not_identify_an_overload(self):
         from reality_components import component_member, ACTOR
         declaration = ACTOR + 'func set<T>(_ component: T) where T : Component'
