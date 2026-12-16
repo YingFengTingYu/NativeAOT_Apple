@@ -67,6 +67,8 @@ def emit(inventories, classes, known, imports, managed, *, swift_enums=()):
         for field in sorted(members[name]):
             suffix = field.removeprefix('k' + name if name == 'CGImagePropertyOrientation' else name)
             member = suffix if suffix and suffix[0].isupper() and suffix != name and suffix not in members[name] else field
+            if name == 'UIKeyboardType':
+                member = {'URL': 'Url', 'ASCIICapableNumberPad': 'AsciiCapableNumberPad'}.get(member, member)
             if name == 'MTLVertexFormat':
                 member = {'UChar4Normalized_BGRA': 'UChar4NormalizedBgra',
                           'FloatRGB9E5': 'FloatRgb9E5'}.get(member, member)
