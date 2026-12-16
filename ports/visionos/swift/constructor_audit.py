@@ -77,7 +77,7 @@ def check_calls(sil, linked, rows):
             verified[key] = dict(entryPoint=entry, body=body, swiftModifier=target)
             continue
         if not spatial and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
-                                       'TextField.init(', 'NavigationStack.init(')):
+                                       'TextField.init(', 'NavigationStack.init(', 'GeometryReader.init(', 'GeometryReader3D.init(')):
             continue
         if not row['id'].startswith('s:') or not row['id'].endswith('fc'):
             raise ValueError('Unexpected constructor ID ' + key)

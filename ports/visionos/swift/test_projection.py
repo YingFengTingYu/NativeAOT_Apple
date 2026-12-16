@@ -712,6 +712,35 @@ class DiscoveryTests(unittest.TestCase):
         self.assertTrue(lower_binary_float(dict(method, declaration=decl.replace('Binary', '')), 'Point3D')['generic'])
         self.assertTrue(lower_binary_float(dict(method, parameters=['T', 'T', 'Float']), 'Point3D')['generic'])
 
+    def test_size_change_requires_the_sdk_transform_and_sendable_constraint(self):
+        from emit import lower_geometry_change
+        decl = ('@preconcurrency nonisolated func onGeometryChange<T>(for type: T.Type, '
+                'of transform: @escaping @Sendable (GeometryProxy) -> T, '
+                'action: @escaping (T, T) -> Void) -> some View where T : Equatable, T : Sendable')
+        row = dict(item(['View', 'onGeometryChange(for:of:action:)'], 'method', decl, 'some View',
+                        ['T.Type', '@Sendable (GeometryProxy) -> T', '(T, T) -> Void']), generic=True)
+        self.assertEqual(lower_geometry_change(row)['parameters'], ['SizeTransition'])
+        for old, new in [('@Sendable ', ''), ('@escaping ', ''), ('T : Sendable', 'T : Hashable')]:
+            self.assertTrue(lower_geometry_change(dict(row, declaration=decl.replace(old, new)))['generic'])
+        self.assertTrue(lower_geometry_change(dict(row, parameters=row['parameters'][:-1]))['generic'])
+        self.assertTrue(lower_geometry_change(dict(row, name='Widget.onGeometryChange(for:of:action:)'))['generic'])
+
+    def test_mirror_imports_are_shared_and_not_injected_into_app_modules(self):
+        rows = [item(['Value'], 'struct', 'struct Value'),
+                item(['Value', 'customMirror'], 'property', 'var customMirror: Mirror { get }', 'Mirror')]
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', rows)
+        self.assertNotIn('vsbmirrorchild', '\n'.join(emitter.swift))
+        for module in ('SwiftUI', 'Spatial'):
+            emitter.module(module, rows, ['Value'])
+        self.assertEqual('\n'.join(emitter.swift).count('public func vsbmirrorchild('), 1)
+        managed = '\n'.join(emitter.managed)
+        self.assertEqual(managed.count('public sealed class SwiftMirror :'), 1)
+        self.assertEqual(managed.count('public global::SwiftBindings.SwiftMirror CustomMirror'), 2)
+        other = Emitter('Bridge', set())
+        other.module('Spatial', [rows[0], dict(rows[1], declaration='var customMirror: Mirror { get set }')], ['Value'])
+        self.assertNotIn('vsbmirrorchild', '\n'.join(other.swift))
+
     def test_rotor_models_require_identifiable_or_explicit_key_paths(self):
         from emit import lower_rotor, labels
         method = dict(item(['View', 'accessibilityRotor(_:entries:entryID:entryLabel:)'], 'method',

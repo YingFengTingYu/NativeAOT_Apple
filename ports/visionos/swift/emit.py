@@ -29,6 +29,8 @@ def pascal(value):
 
 
 def labels(row):
+    if row.get('size_change'):
+        return ['_']
     if row.get('rotor'):
         return ['_', 'textRanges' if row['parameters'][1] == 'RotorRanges' else 'entries']
     if row.get('coding') == 'EncodeJson':
@@ -112,7 +114,39 @@ FILE_ACTIONS = {
     '(Result<URL, any Error>) -> Void': ('Action<SwiftFoundationUrl?, global::Foundation.NSError?>', 'fileResult'),
     '(Result<[URL], any Error>) -> Void': ('Action<SwiftFoundationUrl[]?, global::Foundation.NSError?>', 'fileResults'),
 }
-VIEW_ACTIONS = {**{key: value[0] for key, value in FILE_ACTIONS.items()},
+SIZE_ACTIONS = {
+    'SizeChange': ('CGSize', 'sizeChanged', 'Action<global::CoreGraphics.CGSize>'),
+    'SizeTransition': ('CGSize', 'sizeChanged', 'Action<global::CoreGraphics.CGSize, global::CoreGraphics.CGSize>'),
+    'VolumeChange': ('Spatial.Size3D', 'volumeChanged', 'Action<global::SwiftBindings.Spatial.Size3D>'),
+    'VolumeTransition': ('Spatial.Size3D', 'volumeChanged',
+                         'Action<global::SwiftBindings.Spatial.Size3D, global::SwiftBindings.Spatial.Size3D>'),
+}
+
+
+def lower_geometry_change(row):
+    if not row['generic'] or row['kind'] != 'method' or row['result'] != 'some View':
+        return row
+    if row['name'] == 'View.onGeometryChange(for:of:action:)':
+        signature = '@preconcurrency nonisolated func onGeometryChange<T>'
+        transform = '@Sendable (GeometryProxy) -> T'
+        constraints, category = 'T : Equatable, T : Sendable', 'Size'
+    elif row['name'] == 'View.onGeometryChange3D(for:of:action:)':
+        signature = '@MainActor @preconcurrency func onGeometryChange3D<T>'
+        transform = '(GeometryProxy3D) -> T'
+        constraints, category = 'T : Equatable', 'Volume'
+    else:
+        return row
+    for action, suffix in [('(T) -> Void', 'Change'), ('(T, T) -> Void', 'Transition')]:
+        expected = (signature + '(for type: T.Type, of transform: @escaping ' + transform +
+                    ', action: @escaping ' + action + ') -> some View where ' + constraints)
+        if (row['parameters'] == ['T.Type', transform, action] and
+                row['declaration'].strip().removeprefix('@export(implementation) ') == expected):
+            return dict(row, parameters=[category + suffix], generic=False, size_change=True)
+    return row
+
+
+VIEW_ACTIONS = {**{key: value[2] for key, value in SIZE_ACTIONS.items()},
+                **{key: value[0] for key, value in FILE_ACTIONS.items()},
                 '() -> Void': 'Action', '@MainActor () -> Void': 'Action',
                 '(() -> Void)?': 'Action?', '(Bool) -> Void': 'Action<bool>',
                 '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'Action<ImmersionChangeContext, ImmersionChangeContext>'}
@@ -628,6 +662,8 @@ def reason(row, owner, types):
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
+    if row.get('custom_mirror'):
+        return None
     if (not row.get('component_type') and not row.get('anchor_type') and not row.get('spatial_result') and not external_value(result) and not value_array(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
             and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
@@ -791,6 +827,7 @@ class Emitter:
         self.swift = [(HERE / 'runtime.swift').read_text()]
         self.managed = [(HERE / 'runtime.cs.in').read_text().replace('@BRIDGE@', bridge)]
         self.hasher_emitted = False
+        self.mirror_emitted = False
         self.report = []
         self.wrappers = {}
         self.discovered = {}
@@ -905,6 +942,7 @@ class Emitter:
                     row = dict(row, result='[WorldTrackingLimitation]', tracking_set=True)
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'AnyShapeStyle'):
                 if owner == 'AnyView':
+                    row = lower_geometry_change(row)
                     row = lower_rotor(row)
                 row = lower_styles(row)
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'Text'):
@@ -973,6 +1011,10 @@ class Emitter:
                 row = dict(row, requires='.'.join(map(str, minimum)))
             if selection is not None:
                 row = lower_foundation(row, name)
+                if (name in ('Spatial', 'SwiftUI') and row['kind'] == 'property' and row['result'] == 'Mirror'
+                        and row['path'][-1] == 'customMirror' and not row['parameters']
+                        and row['declaration'].strip() == 'var customMirror: Mirror { get }'):
+                    row = dict(row, custom_mirror=True)
                 if name in ('SwiftUI', 'RealityKit', 'ARKit'):
                     row = spatial_references(row, self.spatial, owners)
                 if 'import CoreGraphics' not in self.swift and any(
@@ -987,6 +1029,8 @@ class Emitter:
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
             member = 'HashInto' if row.get('hash_into') else pascal(api)
+            if row.get('size_change'):
+                member = 'OnSizeChange3D' if '3D' in api else 'OnSizeChange'
             if row.get('rotor'):
                 member = row['rotor']
             if row.get('binary_float'):
@@ -1056,6 +1100,12 @@ class Emitter:
                     self.discovered[name, row['id']] = range(start, len(self.managed))
             self.managed.append('}')
         self.managed.append('}')
+
+        if not self.mirror_emitted and any(row.get('custom_mirror') for members in by_owner.values()
+                                           for row, _, _ in members):
+            self.mirror_emitted = True
+            self.swift.append((HERE / 'adapters/Mirror.swift').read_text())
+            self.managed.append((HERE / 'adapters/Mirror.cs.in').read_text())
 
         if not self.hasher_emitted and any(row.get('hash_into') for members in by_owner.values()
                                            for row, _, _ in members):
@@ -1128,6 +1178,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         managed_type = 'ARKitSession.AuthorizationType[]' if row.get('permissions') else cs_type(result)
         if row.get('component_type'):
             managed_type = 'ComponentType'
+        if row.get('custom_mirror'):
+            managed_type = 'global::SwiftBindings.SwiftMirror'
         if row.get('spatial_result'):
             managed_type = 'global::SwiftBindings.Spatial.' + result
         prefix = 'public ' + ('' if instance else 'static ') + managed_type + ' ' + member
@@ -1274,7 +1326,14 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                                   '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'immersionChanged'}.get(typ, 'perform')
                         if typ in FILE_ACTIONS:
                             method = FILE_ACTIONS[typ][1]
-                        sw = f'vsbBorrow({sw}, VSBViewAction.self).value.{method}'
+                        if row.get('size_change'):
+                            size, action, _ = SIZE_ACTIONS[typ]
+                            count = 2 if typ.endswith('Transition') else 1
+                            signature = ', '.join([size] * count)
+                            sw = (f'for: {size}.self, of: {{ $0.size }}, action: '
+                                  f'vsbBorrow({sw}, VSBViewAction.self).value.{action} as ({signature}) -> Void')
+                        else:
+                            sw = f'vsbBorrow({sw}, VSBViewAction.self).value.{method}'
                 elif row.get('scene_modifier') and typ == 'WindowStyle':
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     swift_params.extend([f'_ {sw}: UnsafeMutableRawPointer', f'_ kind{i}: UInt8'])
@@ -1608,6 +1667,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     # An unconstrained method reference selects the non-generic
                     # method. A direct invocation implicitly picks ShapeStyle.
                     code = f'let tint = {callee}; return vsbRetain(SwiftUI.AnyView(tint({expr[0]})))'
+                elif row.get('custom_mirror'):
+                    code = f'vsbRetain({code} as Swift.Mirror)'
                 elif row.get('erase_view'):
                     code = f'vsbRetain(SwiftUI.AnyView({code}))'
                 elif ret not in SCALARS and ret not in SPECIAL:
@@ -1660,7 +1721,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif ret == 'Bool':
                     value = 'data != 0'
                 elif ret not in SCALARS:
-                    wrapper = managed_type.rstrip('?') if row.get('spatial_result') or row.get('component_type') else managed_name(ret.rstrip("?"))
+                    qualified = row.get('spatial_result') or row.get('component_type') or row.get('custom_mirror')
+                    wrapper = managed_type.rstrip('?') if qualified else managed_name(ret.rstrip("?"))
                     value = f'new {wrapper}(data)'
                     if ret.endswith('?'):
                         value = 'data == 0 ? null : ' + value
