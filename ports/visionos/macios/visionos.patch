@@ -1519,10 +1519,10 @@ index 0000000000000000000000000000000000000000..24f9cf416b0f2122c6e789b7cc8ef3fb
 +</Project>
 diff --git a/visionos/EventProbe/Program.cs b/visionos/EventProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2f3358ba8b97270f89d35e64cfa02adf6c5271ff
+index 0000000000000000000000000000000000000000..79244b312398a6e3dc435d5e514e9dc8d4d28104
 --- /dev/null
 +++ b/visionos/EventProbe/Program.cs
-@@ -0,0 +1,413 @@
+@@ -0,0 +1,473 @@
 +using System.Numerics;
 +using System.Runtime.CompilerServices;
 +using SwiftBindings.RealityKit;
@@ -1856,6 +1856,65 @@ index 0000000000000000000000000000000000000000..2f3358ba8b97270f89d35e64cfa02adf
 +        throw new Exception (reason);
 +    }
 +
++    static EntityQueryIterator OpenQuery (Scene scene, ComponentType component) {
++        using var filter = EntityQueryPredicate.Has (component);
++        using var query = EntityQuery.CreateWhere (filter);
++        using var result = scene.PerformQuery (query);
++        return result.MakeIterator ();
++    }
++
++    HashSet<ulong> ReadScene (ComponentType type) {
++        using var cursor = OpenQuery (scene!, type);
++        var found = new HashSet<ulong> ();
++        while (true) {
++            using var current = cursor.Next ();
++            if (current == null) break;
++            if (!found.Add (current.Id)) throw new Exception ("Duplicate query entity");
++        }
++        return found;
++    }
++
++    async Task CheckQueryAndMotion () {
++        await MainThread.InvokeAsync (() => {
++            var transforms = ReadScene (transform);
++            using var model = ComponentType.ModelComponent;
++            var models = ReadScene (model);
++            if (!transforms.Contains (root.Id) || !transforms.Contains (alternate.Id) ||
++                models.Contains (root.Id) || models.Contains (alternate.Id))
++                throw new Exception ("Scene entity query did not honor the component filter");
++            using var expired = OpenQuery (scene!, transform);
++            expired.Dispose ();
++            try { _ = expired.Next (); throw new Exception ("Disposed query iterator remained readable"); }
++            catch (ObjectDisposedException) { }
++            Console.WriteLine ("macios RealityKit component queries and iterator ownership PASS");
++        });
++        foreach (bool matrix in new [] { false, true }) {
++            var target = matrix ? new Vector3 (0.04f, -0.02f, 0.01f) : new Vector3 (-0.025f, 0.005f, -0.01f);
++            AnimationPlaybackController playback = null!;
++            await MainThread.InvokeAsync (() => {
++                using var curve = matrix
++                    ? AnimationTimingFunction.CubicBezier (new Vector2 (0.25f, 0.12f), new Vector2 (0.6f, 1))
++                    : AnimationTimingFunction.Linear;
++                using var pose = Transform.CreateScaleRotationTranslation (Vector3.One, Quaternion.Identity, target);
++                playback = matrix ? root.Move (Matrix4x4.CreateTranslation (target), null, 0.2, curve)
++                                  : root.Move (pose, null, 0.2, curve);
++            });
++            try {
++                await MainThread.InvokeAsync (() => {
++                    using var animated = playback.Entity;
++                    if (animated?.Id != root.Id || Math.Abs (playback.Duration - 0.2) > 0.001)
++                        throw new Exception ($"Motion target or duration mismatch {animated?.Id}, {playback.Duration}");
++                });
++                // A nil reference in move(to:relativeTo:) selects world space.
++                await Until (() => !playback.IsPlaying && Vector3.Distance (root.PositionRelativeTo (null), target) < 1e-4f,
++                             $"Entity did not reach expected world target matrix={matrix}");
++            } finally {
++                await MainThread.InvokeAsync (playback.Dispose);
++            }
++        }
++        Console.WriteLine ("macios RealityKit timed transform and matrix motion PASS");
++    }
++
 +    async Task Check (RealityViewContent content, RealityViewAttachments items) {
 +        try {
 +            await Until (() => frames >= 3, "No RealityView frame events");
@@ -1889,6 +1948,7 @@ index 0000000000000000000000000000000000000000..2f3358ba8b97270f89d35e64cfa02adf
 +                Subscribe (scene);
 +                dropped = DropCycle (scene);
 +            });
++            await CheckQueryAndMotion ();
 +            await Until (() => animationBodies == completions, "Animations did not finish");
 +            await Until (() => direct >= 3 && published >= 3, "Direct or Combine delivery failed");
 +            await MainThread.InvokeAsync (() => {
@@ -14231,10 +14291,10 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..48a3faa490544a0eb6b9f717ebe61fcc5d6473e7
+index 0000000000000000000000000000000000000000..8dc610c470a48e5f806eb15d58b1fb76d6d13219
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,568 @@
+@@ -0,0 +1,570 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -14586,6 +14646,8 @@ index 0000000000000000000000000000000000000000..48a3faa490544a0eb6b9f717ebe61fcc
 +        if rid == 'visionossimulator-arm64':
 +            run(app, identifier, device, ['SwiftUI discovered animation and accessibility members',
 +                                          'RealityKit root and child collection mutation',
++                                          'RealityKit component queries and iterator ownership',
++                                          'RealityKit timed transform and matrix motion',
 +                                          'RealityKit attachments, placeholder and animation',
 +                                          'RealityKit event delivery, filters, publisher and release'], 'events')
 +
@@ -23860,10 +23922,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..2a0995b2aa78cdbf6efb9ddbb1b10cddc0fea19e
+index 0000000000000000000000000000000000000000..8582640c47fa32bbb092baa80d844d7065116ae6
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4670 @@
+@@ -0,0 +1,4668 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -25523,6 +25585,8 @@ index 0000000000000000000000000000000000000000..2a0995b2aa78cdbf6efb9ddbb1b10cdd
 +        "RealityKit:s:17RealityFoundation12HasTransformPAAE15transformMatrix10relativeToSo13simd_float4x4aAA6EntityCSg_tF",
 +        "RealityKit:s:17RealityFoundation12HasTransformPAAE4look2at4from8upVector10relativeTo7forwardys5SIMD3VySfG_A2lA6EntityCSgAN16ForwardDirectionOtF",
 +        "RealityKit:s:17RealityFoundation12HasTransformPAAE4look2at4from8upVector10relativeToys5SIMD3VySfG_A2kA6EntityCSgtF",
++        "RealityKit:s:17RealityFoundation12HasTransformPAAE4move2to10relativeTo8duration14timingFunctionAA27AnimationPlaybackControllerCAA0D0V_AA6EntityCSgSdAA0l6TimingK0VtF",
++        "RealityKit:s:17RealityFoundation12HasTransformPAAE4move2to10relativeTo8duration14timingFunctionAA27AnimationPlaybackControllerCSo13simd_float4x4a_AA6EntityCSgSdAA0l6TimingK0VtF",
 +        "RealityKit:s:17RealityFoundation12HasTransformPAAE4move2to10relativeToyAA0D0V_AA6EntityCSgtF",
 +        "RealityKit:s:17RealityFoundation12HasTransformPAAE4move2to10relativeToySo13simd_float4x4a_AA6EntityCSgtF",
 +        "RealityKit:s:17RealityFoundation12HasTransformPAAE5align_2toSo13simd_float4x4aSgAA12GeometricPinV_AJtF",
@@ -25540,10 +25604,6 @@ index 0000000000000000000000000000000000000000..2a0995b2aa78cdbf6efb9ddbb1b10cdd
 +        "RealityKit:s:17RealityFoundation12HasTransformPAAE8positions5SIMD3VySfGvp",
 +        "RealityKit:s:17RealityFoundation12HasTransformPAAE8setScale_10relativeToys5SIMD3VySfG_AA6EntityCSgtF",
 +        "RealityKit:s:17RealityFoundation12HasTransformPAAE9transformAA0D0Vvp"
-+      ],
-+      "pending": [
-+        "RealityKit:s:17RealityFoundation12HasTransformPAAE4move2to10relativeTo8duration14timingFunctionAA27AnimationPlaybackControllerCAA0D0V_AA6EntityCSgSdAA0l6TimingK0VtF",
-+        "RealityKit:s:17RealityFoundation12HasTransformPAAE4move2to10relativeTo8duration14timingFunctionAA27AnimationPlaybackControllerCSo13simd_float4x4a_AA6EntityCSgSdAA0l6TimingK0VtF"
 +      ]
 +    }
 +  },
@@ -25703,6 +25763,7 @@ index 0000000000000000000000000000000000000000..2a0995b2aa78cdbf6efb9ddbb1b10cdd
 +        "RealityKit:s:17RealityFoundation5SceneC10findEntity2idAA0E0CSgs6UInt64V_tF",
 +        "RealityKit:s:17RealityFoundation5SceneC10findEntity5namedAA0E0CSgSS_tF",
 +        "RealityKit:s:17RealityFoundation5SceneC12commandQueueSo010MTLCommandE0_pSgvp",
++        "RealityKit:s:17RealityFoundation5SceneC12performQueryyAA0E6ResultVyAA6EntityCGAA0gE0VF",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV10startIndexSivp",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV11descriptionSSvp",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV5index5afterS2i_tF",
@@ -25726,7 +25787,6 @@ index 0000000000000000000000000000000000000000..2a0995b2aa78cdbf6efb9ddbb1b10cdd
 +        "RealityKit:s:17RealityFoundation5SceneC9transform4fromSo23SPProjectiveTransform3DaAC_tKF"
 +      ],
 +      "pending": [
-+        "RealityKit:s:17RealityFoundation5SceneC12performQueryyAA0E6ResultVyAA6EntityCGAA0gE0VF",
 +        "RealityKit:s:17RealityFoundation5SceneC13ancestorSpaceQrSgvp",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV10replaceAllyySayAA12HasAnchoring_pGF",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV10replaceAllyyxSTRzAA12HasAnchoring7ElementRpzlF",
@@ -28536,7 +28596,7 @@ index 0000000000000000000000000000000000000000..2a0995b2aa78cdbf6efb9ddbb1b10cdd
 +}
 diff --git a/visionos/host.py b/visionos/host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f47f955242b152e3839a51c7c3b55ace606592dd
+index 0000000000000000000000000000000000000000..daf7c30d859115041dfc7d8eea4b5919dabc9646
 --- /dev/null
 +++ b/visionos/host.py
 @@ -0,0 +1,292 @@
@@ -28708,7 +28768,7 @@ index 0000000000000000000000000000000000000000..f47f955242b152e3839a51c7c3b55ace
 +                        introduced=source.get('introduced'), declaration=source['declaration'].strip(),
 +                        generic=source['generic'])
 +            for proof in ('spatialCall', 'constructorCall', 'dialogCall', 'searchCall', 'eventCall', 'codingCall',
-+                          'modifierCall', 'providerStreamCall', 'pixelBufferCall', 'trackingCall', 'componentCalls', 'meshCalls', 'metalCalls'):
++                          'modifierCall', 'providerStreamCall', 'pixelBufferCall', 'trackingCall', 'componentCalls', 'meshCalls', 'metalCalls', 'sceneCalls'):
 +                if proof in source:
 +                    info[proof] = source[proof]
 +            add(module, ident, row['name'], rid, info)
@@ -28834,13 +28894,13 @@ index 0000000000000000000000000000000000000000..f47f955242b152e3839a51c7c3b55ace
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..a4b93be8ef827b3cc5d13f329545051539b2f0ee
+index 0000000000000000000000000000000000000000..8c16d5dd2402f8c5f85c97f3c1bcd1479c1c4e20
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 59
++  "packRevision": 60
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -31699,10 +31759,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..fd8dc8aa17d5e7062f6b83e314b21852904532e6
+index 0000000000000000000000000000000000000000..105bf5bd14b00c5dd569145a898cedba55a61119
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,381 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -31844,8 +31904,33 @@ index 0000000000000000000000000000000000000000..fd8dc8aa17d5e7062f6b83e314b21852
 +            raise ValueError('Missing or mismatched SwiftUI search overload evidence for ' + key)
 +
 +
-+def verify_metal(records, declarations):
++def verify_dispatch(checks, kind):
++    if not checks:
++        return
 +    from mesh_audit import signatures_for
++    signatures = signatures_for({symbol for _, expected, proof in checks for symbol in (expected, proof['call'])})
++    for key, expected, proof in checks:
++        if signatures[expected] != signatures[proof['call']] or proof.get('signature') != signatures[expected]:
++            raise ValueError(f'Wrong {kind} dispatch for ' + key)
++
++
++def verify_scene(records, declarations):
++    from reality_queries import SCENE_CALLS
++    checks = []
++    for key, record in records.items():
++        if not key.startswith('RealityKit:') or record['name'] not in SCENE_CALLS:
++            continue
++        proof = declarations.get(key, {}).get('sceneCalls', {}).get('call', {})
++        entry = record.get('imports', {}).get('call', {}).get('entryPoint')
++        symbol = key.partition(':')[2]
++        if (not symbol.startswith('s:') or not entry or proof.get('entryPoint') != entry or
++                not proof.get('body', '').startswith(entry) or not proof.get('call', '').startswith('$s')):
++            raise ValueError('Missing RealityKit scene evidence for ' + key)
++        checks.append((key, '$s' + symbol[2:], proof))
++    verify_dispatch(checks, 'RealityKit scene')
++
++
++def verify_metal(records, declarations):
 +    checks = []
 +    for key, record in records.items():
 +        declaration = declarations.get(key, {})
@@ -31861,11 +31946,7 @@ index 0000000000000000000000000000000000000000..fd8dc8aa17d5e7062f6b83e314b21852
 +                not proof.get('call', '').startswith('$s')):
 +            raise ValueError('Missing Metal getter evidence for ' + key)
 +        checks.append((key, '$s' + symbol[2:-1] + 'g', proof))
-+    if checks:
-+        signatures = signatures_for({symbol for _, expected, proof in checks for symbol in (expected, proof['call'])})
-+        for key, expected, proof in checks:
-+            if signatures[expected] != signatures[proof['call']] or proof.get('signature') != signatures[expected]:
-+                raise ValueError('Wrong Metal getter dispatch for ' + key)
++    verify_dispatch(checks, 'Metal getter')
 +
 +
 +def verify_spatial(records, declarations):
@@ -32048,6 +32129,7 @@ index 0000000000000000000000000000000000000000..fd8dc8aa17d5e7062f6b83e314b21852
 +            verify_event_calls(records, coverage.get('boundDeclarations', {}))
 +            verify_provider_calls(records, coverage.get('boundDeclarations', {}), metadata['imports'])
 +            verify_tracking(records, coverage.get('boundDeclarations', {}))
++            verify_scene(records, coverage.get('boundDeclarations', {}))
 +            verify_metal(records, coverage.get('boundDeclarations', {}))
 +            verify_spatial(records, coverage.get('boundDeclarations', {}))
 +            verify_modifiers(records, coverage.get('boundDeclarations', {}))
@@ -32697,10 +32779,10 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e1c4f263b305b8fd3af4199af868a6964f6f3642
+index 0000000000000000000000000000000000000000..00f9c8a2dd50f8c54496933244deacfbb6797651
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,569 @@
+@@ -0,0 +1,587 @@
 +import json
 +import unittest
 +from pathlib import Path
@@ -33118,6 +33200,24 @@ index 0000000000000000000000000000000000000000..e1c4f263b305b8fd3af4199af868a696
 +                bad = {**proof, field: '$sUnrelated'}
 +                with self.assertRaisesRegex(ValueError, 'mismatched ARKit'):
 +                    verify_provider_calls({key: record}, {key: dict(decl, pixelBufferCall=bad)}, {})
++
++    def test_scene_query_requires_its_own_swift_call(self):
++        from swift_audit import verify_scene
++        symbol = '17RealityFoundation11QueryResultV8IteratorV4nextxSgyF'
++        key = 'RealityKit:s:' + symbol
++        records = {key: dict(name='QueryResult.Iterator.next()', imports=dict(call=dict(entryPoint='$sNext')))}
++        from mesh_audit import signatures_for
++        proof = dict(entryPoint='$sNext', body='$sNext', call='$s' + symbol,
++                     signature=signatures_for({'$s' + symbol})['$s' + symbol])
++        def verify(call):
++            verify_scene(records, {key: dict(sceneCalls=dict(call=call))})
++        verify(proof)
++        for change in (dict(body='$sOther'), dict(entryPoint=''), dict(signature=''),
++                       dict(call='$s17RealityFoundation11QueryResultV12makeIteratorAC0F0Vyx_GyF')):
++            with self.assertRaises(ValueError):
++                verify({**proof, **change})
++        with self.assertRaises(ValueError):
++            verify_scene(records, {})
 +
 +    def test_metal_getter_must_match_native_signature_and_managed_entry(self):
 +        from swift_audit import verify_metal
