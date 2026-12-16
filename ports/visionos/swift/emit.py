@@ -169,7 +169,15 @@ def lower_geometry_change(row):
     return row
 
 
-VIEW_ACTIONS = {'(CGPoint) -> Void': 'Action<global::CoreGraphics.CGPoint>',
+VIEW_QUERIES = {
+    '@Sendable (ViewDimensions) -> CGFloat': ('Func<ViewDimensions, double>', 'guide'),
+    '(ViewDimensions3D) -> CGFloat': ('Func<ViewDimensions3D, double>', 'depth'),
+    '(CGFloat, Axis) -> CGFloat': ('Func<double, Axis, double>', 'length'),
+    '() -> KeyPress.Result': ('Func<KeyPressResult>', 'key'),
+    '(KeyPress) -> KeyPress.Result': ('Func<KeyPress, KeyPressResult>', 'press'),
+}
+VIEW_ACTIONS = {**{key: value[0] for key, value in VIEW_QUERIES.items()},
+                '(CGPoint) -> Void': 'Action<global::CoreGraphics.CGPoint>',
                 **{key: value[2] for key, value in SIZE_ACTIONS.items()},
                 **{key: value[0] for key, value in FILE_ACTIONS.items()},
                 '() -> Void': 'Action', '@MainActor () -> Void': 'Action',
@@ -186,6 +194,14 @@ def lower_content_builders(row):
                 '@ContentBuilder content: () -> some View, onPresentationChanged: @escaping (Bool) -> Void) -> some View')):
         return dict(row, parameters=['HorizontalEdge', 'Bool', 'AnyView', '(Bool) -> Void'],
                     generic=False, content_builders=(2,))
+    # An opaque view result in a nonescaping builder isn't always marked generic.
+    if (row['kind'] == 'method' and row['path'][0] == 'View' and row['result'] == 'some View'
+            and row['parameters'][-1:] == ['() -> some View']
+            and row['declaration'].count('@ContentBuilder') == 1
+            and re.fullmatch(r'nonisolated func \w+\([^<>]*@ContentBuilder \w+: \(\) -> some View\) -> some View',
+                             row['declaration'].strip())):
+        return dict(row, parameters=row['parameters'][:-1] + ['AnyView'],
+                    generic=False, content_builders=(len(row['parameters']) - 1,))
     # A synchronous, nonescaping @ContentBuilder whose only constraint is
     # Content : View can be specialized to AnyView. Never lower ToolbarContent,
     # data-dependent builders, opaque results in parameters or escaping factories.
@@ -305,7 +321,8 @@ def lower_rotor(row):
                 parameters=['String' if label == 'L' else label, code])
 
 
-SPATIAL_MODIFIER = 'ModifiedContent<Self, _Rotation3DEffectAngleAxis>'
+VIEW_RESULTS = ('some View', 'ModifiedContent<Self, AccessibilityAttachmentModifier>',
+                'ModifiedContent<Self, _Rotation3DEffectAngleAxis>', 'ModifiedContent<Self, _UniformScaleEffect>')
 
 
 def lower_binary_float(row, owner):
@@ -691,7 +708,7 @@ def reason(row, owner, types):
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
            and not ('observed_binding' in row and p in OBSERVED)
            and not (row.get('token_completion') and p == 'SearchToken')
-           and not (row.get('scene_modifier') and p in SCENE_TYPES)
+           and not ((row.get('scene_modifier') or row.get('shared_settings')) and p in SCENE_TYPES)
            and not (row.get('metric_conversion') and p in METRIC_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
            and not external_value(p) and not value_array(p) and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
@@ -1002,7 +1019,7 @@ class Emitter:
                     factories[row['id']] = style_types[row['concrete_self']]
                     automatic.add(row['id'])
                 elif parent in (modifiers or {}) and row['kind'] == 'method':
-                    if row['result'] not in ('some ' + parent, 'ModifiedContent<Self, AccessibilityAttachmentModifier>', SPATIAL_MODIFIER):
+                    if row['result'] not in (VIEW_RESULTS if parent == 'View' else ('some ' + parent,)):
                         continue
                     if set(row['declaration'].split()) & {'async', 'throws', 'rethrows'}:
                         continue
@@ -1100,8 +1117,16 @@ class Emitter:
                     row = dict(row, anchor_type=match[1])
             if name == 'ARKit' and row['result'] == '[ARKitSession.AuthorizationType]' and row['kind'] == 'type.property':
                 row = dict(row, result='UInt32', permissions=True)
-            if (name == 'SwiftUI' and owner == 'AnyView' and row['result'] in
-                    ('some View', 'ModifiedContent<Self, AccessibilityAttachmentModifier>', SPATIAL_MODIFIER)):
+            if name == 'SwiftUI' and owner == 'AnyView' and row['result'] in VIEW_RESULTS:
+                if row['parameters'] in (['UserDefaults'], ['Set<String>', 'Set<String>']):
+                    row = dict(row, shared_settings=True)
+                # Pass boxes through the array ABI and deduplicate in Swift,
+                # using the platform type's Hashable implementation.
+                elements = {i: p[4:-1] for i, p in enumerate(row['parameters'])
+                            if p.startswith('Set<') and p.endswith('>') and p[4:-1] in types}
+                if elements and not row['generic']:
+                    params = [f'[{elements[i]}]' if i in elements else p for i, p in enumerate(row['parameters'])]
+                    row = dict(row, parameters=params, view_sets=tuple(elements))
                 # Keep opaque modifier result types inside Swift. Every returned handle stores
                 # exactly AnyView, even when the original view came from an app-specific module.
                 if selection is not None and row['path'][-1].partition('(')[0] in ('fileImporter', 'fileMover', 'onOpenURL'):
@@ -1363,6 +1388,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         formals = ', '.join(f'{cs_type(p)} arg{i}' for i, p in enumerate(args))
         if row.get('scene_modifier'):
             callee = 'scene.`' + swift_name + '`'
+        if row.get('scene_modifier') or row.get('shared_settings'):
             formals = ', '.join(f'{SCENE_TYPES.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
         if row.get('metric_conversion'):
             formals = ', '.join(f'{METRIC_TYPES.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
@@ -1495,6 +1521,15 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     call.append(f'action{i}!')
                     pinvoke_params.append(f'SwiftHandle a{i}')
                     swift_params.append(f'_ a{i}: UnsafeMutableRawPointer')
+                elif row.get('view_action') and typ in VIEW_QUERIES:
+                    steps.append(f'using var query{i} = ViewQuery.Retain({variable});')
+                    call.append(f'query{i}')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    method = VIEW_QUERIES[typ][1]
+                    sw = f'vsbBorrow({sw}, VSBViewQuery.self).value.{method}'
+                    if typ.startswith('@Sendable '):
+                        sw = f'{{ [query = vsbBorrow(a{i}, VSBViewQuery.self).value] in query.{method}($0) }}'
                 elif row.get('view_action') and typ in VIEW_ACTIONS:
                     if not nullable:
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
@@ -1524,14 +1559,14 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.extend([f'SwiftHandle {sw}', f'byte kind{i}'])
                     call.extend([f'{variable}.NativeValue', f'{variable}.Kind'])
                     sw = f'vsbWindowStyle({sw}, kind{i})'
-                elif row.get('scene_modifier') and typ == 'UserDefaults':
+                elif (row.get('scene_modifier') or row.get('shared_settings')) and typ == 'UserDefaults':
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     pinvoke_params.append(f'global::Foundation.ObjCHandle {sw}')
                     call.append(variable + '.NativeHandle')
                     sw = f'Unmanaged<Foundation.UserDefaults>.fromOpaque({sw}).takeUnretainedValue()'
-                elif row.get('scene_modifier') and typ == 'Set<String>':
-                    steps.append(f'using var conditions{i} = PackStrings({variable});')
+                elif (row.get('scene_modifier') or row.get('shared_settings')) and typ == 'Set<String>':
+                    steps.append(f'using var conditions{i} = SceneConfiguration.PackStrings({variable});')
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append(f'conditions{i}')
@@ -1680,6 +1715,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     base_type = f'{module}.{element}.self'
                     sw = (f'{sw}.map {{ vsbUnpackArray($0, {base_type}) }}' if nullable else
                           f'vsbUnpackArray({sw}, {base_type})')
+                    if i in row.get('view_sets', ()):
+                        sw = f'Set({sw})'
                     if row.get('entity_sequence'):
                         # A concrete Array would bind the separate array overload.
                         sw = f'AnySequence({sw})'

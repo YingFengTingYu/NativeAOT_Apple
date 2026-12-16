@@ -212,7 +212,7 @@ def append(emitter, rows, settings):
 
 
 def append_value_semantics(emitter, rows, settings):
-    # The two callback enums already have public C# values. Keep those names
+    # The callback enums already have public C# values. Keep those names
     # and marshal them by case, never by assuming a Swift enum's ABI layout.
     for owner, spec in settings.items():
         managed = spec['managed']

@@ -6,6 +6,9 @@ namespace CoreGraphics
     public readonly record struct CGPoint(double X, double Y);
 
     [StructLayout(LayoutKind.Sequential)]
+    public readonly record struct CGAffineTransform(double A, double B, double C, double D, double Tx, double Ty);
+
+    [StructLayout(LayoutKind.Sequential)]
     public readonly record struct CGSize(double Width, double Height);
 
     [StructLayout(LayoutKind.Sequential)]

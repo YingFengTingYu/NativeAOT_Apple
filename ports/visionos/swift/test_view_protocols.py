@@ -61,3 +61,39 @@ class ViewProtocolTests(unittest.TestCase):
         self.assertEqual(2, swift.count('@available(visionOS 3.0.0, *)'))
         with self.assertRaisesRegex(ValueError, 'missing public protocol'):
             ui.append(emitter, [protocol], set(), ['Shape'])
+
+    def test_opaque_builder_needs_nonescaping_content(self):
+        from emit import lower_content_builders
+        row = item(['View', 'safeAreaBar(edge:content:)'], 'method',
+                   'nonisolated func safeAreaBar(edge: Edge, @ContentBuilder content: () -> some View) -> some View',
+                   'some View', ['Edge', '() -> some View'])
+        self.assertEqual((1,), lower_content_builders(row)['content_builders'])
+        for declaration in (row['declaration'].replace('content: ', 'content: @escaping '),
+                            row['declaration'].replace('@ContentBuilder ', ''),
+                            row['declaration'].replace('some View)', 'some Scene)')):
+            changed = dict(row, declaration=declaration)
+            self.assertIs(lower_content_builders(changed), changed)
+
+    def test_view_query_and_key_set_keep_labels_and_native_dispatch(self):
+        types = ['AnyView', 'KeyPress', 'KeyEquivalent', 'KeyPress.Phases']
+        owners = [item(name.split('.'), 'struct', 'struct ' + name) for name in types]
+        callback = '(KeyPress) -> KeyPress.Result'
+        selector = item(['View', 'onKeyPress(keys:phases:action:)'], 'method',
+                        'nonisolated func onKeyPress(keys: Set<KeyEquivalent>, phases: KeyPress.Phases, '
+                        'action: @escaping (KeyPress) -> KeyPress.Result) -> some View',
+                        'some View', ['Set<KeyEquivalent>', 'KeyPress.Phases', callback])
+        emitter = Emitter('Test', set())
+        emitter.module('SwiftUI', owners + [selector], types, modifiers={'View': 'AnyView'})
+        swift = '\n'.join(emitter.swift)
+        cs = '\n'.join(emitter.managed)
+        self.assertIn('keys: Set(vsbUnpackArray(a0, SwiftUI.KeyEquivalent.self))', swift)
+        self.assertIn('action: vsbBorrow(a2, VSBViewQuery.self).value.press', swift)
+        self.assertIn('Func<KeyPress, KeyPressResult> arg2', cs)
+        self.assertIn('ViewQuery.Retain(arg2)', cs)
+
+    def test_affine_components_match_cgfloat_order(self):
+        import numerics
+        typ = 'CoreGraphics.CGAffineTransform'
+        self.assertEqual(numerics.read(typ, 'p'),
+                         'CoreGraphics.CGAffineTransform(a: p[0], b: p[1], c: p[2], d: p[3], tx: p[4], ty: p[5])')
+        self.assertIn('output[5] = value.ty', numerics.write(typ, 'transform'))

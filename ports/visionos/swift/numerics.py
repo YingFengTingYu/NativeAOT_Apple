@@ -2,6 +2,7 @@
 # On both supported ARM64 targets each CGFloat occupies one Double.
 # Read the actual stored origin and size so negative extents are preserved.
 GEOMETRY = {
+    'CoreGraphics.CGAffineTransform': ('a', 'b', 'c', 'd', 'tx', 'ty'),
     'CoreGraphics.CGPoint': ('x', 'y'),
     'CoreGraphics.CGSize': ('width', 'height'),
     'CoreGraphics.CGRect': ('origin.x', 'origin.y', 'size.width', 'size.height'),

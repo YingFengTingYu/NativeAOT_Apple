@@ -68,6 +68,25 @@ using var host = new UIHostingController(tapped);
 
 坐标回调接收复制出的 `CoreGraphics.CGPoint`。若同时导入 System.IO 和 SwiftBindings.SwiftUI，可用 `using Path = System.IO.Path;` 区分文件路径和 SwiftUI 图形。关联类型、额外泛型约束以及没有具体实现的协议签名仍在缺口清单中。
 
+## 布局与键盘回调
+
+`AlignmentGuide` 的委托会在 SwiftUI 计算对齐位置时收到 `ViewDimensions` 或 `ViewDimensions3D`。只测量宿主的理想尺寸可能不会触发布局。需要在回调里读取宽、高或深度，返回对齐坐标。SwiftUI 可以在非主线程计算布局，避免在这里操作 UIKit。下例同时注册了键盘事件。
+
+```csharp
+using var label = Text.CreateVerbatim("Open");
+using var view = label.AsAnyView();
+using var center = HorizontalAlignment.Center;
+using var aligned = view.AlignmentGuide(center, size => size.Width * 0.5);
+using var enter = KeyEquivalent.Return;
+using var phases = KeyPressPhases.Down;
+using var keyed = aligned.OnKeyPress(enter, phases, key => {
+    Console.WriteLine(key.Characters);
+    return KeyPressResult.Handled;
+});
+```
+
+回调收到的尺寸、坐标轴和按键对象只在调用期间有效。请复制需要保存的数值和字符串。键盘事件要求视图获得焦点，返回 `KeyPressResult.Ignored` 可继续交给其他处理程序。传给修饰符的呈现高度和按键集合使用 C# 数组表示，Swift 根据元素的原生相等性去重。
+
 ## SwiftUI 内容构建器
 
 当 SwiftUI 修饰符的 `@ContentBuilder` 同步返回符合 View 的内容且闭包不逃逸时，C# 接受 `Func<View>`。Swift 在需要内容时调用工厂，每次调用都应返回新创建的视图。SDK 复制其值后立即释放工厂返回的 C# 包装对象。要复用已有视图，请在工厂中返回 `existing.AsAnyView()`。工厂返回 null 会引发 InvalidOperationException，工厂抛出的异常会在调用返回到 C# 后重新抛出。工厂内创建的 onAppear 等回调仍由结果视图持有。
