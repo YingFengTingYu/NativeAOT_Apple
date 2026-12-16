@@ -33,6 +33,14 @@ python3 visionos/workload.py
 
 [Component Wave](ComponentWave) 在体积窗口中每帧写回 RealityKit 组件，并从实体读回变换进行验证。[Material Gallery](MaterialGallery) 在相同网格和颜色上展示三种材质。两者都使用 SwiftUI 附件，可以在仓库外直接发布。
 
+安装并激活私有 CLI 后，在 NativeAOT_Apple 根目录运行以下命令，检查 [Swift 绑定指南](../swift/README.md) 中的独立示例。脚本用已安装的模板逐个创建临时项目，对每个目标执行发布，并检查签名、平台标识和自动引用的程序集。
+
+```sh
+python3 ports/visionos/macios/check_guides.py ../macios-visionos
+```
+
+在可独立编译的 C# 代码块上方紧接一行 `<!-- visionos-guide ReadingGuide -->` 就可以添加示例。每段示例使用不同的项目名。
+
 ## 维护
 
 [source.json](source.json) 由脚本读取 macios 已提交的构建配置生成，记录上游基线、实验源码提交、完整 Git 文件树和补丁校验值。源仓库的增量提交历史仍保存在本地分支。只要已有仓库包含基线对象，即可用独立的临时索引检查还原结果，无需切换分支。

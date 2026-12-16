@@ -118,10 +118,43 @@ using var host = new UIHostingController(overlay);
 
 两个构建器的 contextMenu 允许菜单和预览分别返回内容。需要选择数据、异步结果或 ToolbarContent 的泛型重载另行跟踪。属性和方法的系统版本要求按每个 Swift 精确符号生成。
 
+## 工具栏和尺寸范围
+
+`Toolbar`、`ToolbarBackground`、`ToolbarColorScheme` 等修饰符接受 `params ToolbarPlacement[]`。可以省略位置，或将多个位置同时传给 SwiftUI。参数个数上限取自该目标 SDK 的公开位置数量，当前为五个。超过上限会抛出 `ArgumentOutOfRangeException`。生成器为每种参数个数生成一次对应的 Swift 调用，并用编译器生成的 SIL 核对重载。
+
+<!-- visionos-guide ToolbarGuide -->
+```csharp
+using SwiftBindings.SwiftUI;
+
+using var title = Text.CreateVerbatim("Reading");
+using var view = title.AsAnyView();
+using var nav = ToolbarPlacement.NavigationBar;
+using var tabs = ToolbarPlacement.TabBar;
+using var shown = Visibility.Visible;
+using var bar = view.Toolbar(shown, nav, tabs);
+using var color = Color.Indigo;
+using var style = AnyShapeStyle.Create(color);
+using var tinted = bar.ToolbarBackground(style, nav);
+using var small = DynamicTypeSize.Small;
+using var large = DynamicTypeSize.Accessibility2;
+using var range = tinted.DynamicTypeSize(small, large);
+if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+{
+    using var regular = ControlSize.Regular;
+    using var maximum = ControlSize.Large;
+    using var sized = range.ControlSize(regular, maximum);
+    return VisionApplication.Main(sized);
+}
+return VisionApplication.Main(range);
+```
+
+尺寸范围包含两个端点。SwiftUI 根据继承的环境值和范围确定实际尺寸。两个端点相同时可固定尺寸，上限小于下限会在进入 Swift 范围构造前抛出异常。工具栏是否显示取决于视图所在的导航或标签容器。需要 visionOS 2 的 `ToolbarVisibility`、`ToolbarBackgroundVisibility` 和 visionOS 27 的三个 `ToolbarMinimization` 方法都带有版本检查。
+
 ## SwiftUI 环境和用户活动
 
 在主线程设置 `EnvironmentValues`，再通过 `CaptureLocale()` 等方法取出指定键和当前值。之后修改或释放原环境不会改变已捕获的值。对于引用类型，快照保留对象引用。生成器只为当前目标有读写绑定的键生成捕获方法，并沿用该键的系统版本限制。`Text` 和视图的 `TypesettingLanguage("fr-FR", true)` 可以单独指定排版语言。
 
+<!-- visionos-guide RegionGuide -->
 ```csharp
 using Foundation;
 using SwiftBindings.SwiftUI;
@@ -151,6 +184,7 @@ return VisionApplication.Main(scene, registered);
 
 异步方法会在启动 Swift 任务之前复制数值数组，包含整数、浮点数、SIMD 向量和矩阵。C# 调用返回后可以重用输入缓冲区。返回的数组也可以独立修改。空数组与 `null` 的含义不同，非可选参数不接受 `null`。
 
+<!-- visionos-guide ShapeGuide -->
 ```csharp
 using System.Numerics;
 using SwiftBindings.RealityKit;
@@ -175,6 +209,7 @@ using var surface = await mesh;
 
 `AnyView.OnChange` 和 `SceneConfiguration.OnChange` 可以接收无参数回调或前后两个值。启用 `initial` 后，首次回调的两个值相同。这里和 `TaskWithId` 都用 Swift String 表示可比较的键。要让 SwiftUI 比较两次输入，需在同一个视图位置上更新键。相同的键不会重启任务。
 
+<!-- visionos-guide TaskGuide -->
 ```csharp
 using SwiftBindings.SwiftUI;
 
@@ -368,6 +403,7 @@ using var rotor = view.AccessibilityRotor("字符", ranges);
 
 在 SwiftUI 视图层级中用 `NamespaceReader.Create` 读取 `@Namespace`。构建回调接收的 `NamespaceID` 仅在回调中有效。每次返回新建的视图，桥接层会接管它的所有权。用同一个作用域内的字符串标识匹配几何、转场和无障碍元素。需要可选命名空间的拖放接口也支持传入 `null`。
 
+<!-- visionos-guide GeometryGuide -->
 ```csharp
 using SwiftBindings.SwiftUI;
 
@@ -383,6 +419,7 @@ using var reader = NamespaceReader.Create(scope =>
 
 Spatial 的欧拉角通过公开别名 `EulerAngles.Order` 指定旋转顺序。只有清单中明确选择且对应关系唯一的公开别名才参与解析。C# 的 `EulerAnglesOrder.Xyz` 和 `Zxy` 读取 Swift 的同名常量，每次读取都独立持有值。下面用弧度构造旋转，再按相同顺序分解。
 
+<!-- visionos-guide EulerGuide -->
 ```csharp
 using SwiftBindings.Simd;
 using SwiftBindings.Spatial;
@@ -426,6 +463,7 @@ SwiftUI 同步事件可以把一到三个具体 Swift 值传给 C# 委托。例�
 
 RealityKit 可以把 `SwiftBindings.SwiftUI.Path` 挤出成网格。调用 `MeshResource.CreateExtrudingExtrusionOptions` 需要主线程，异步版本会在启动任务前复制路径和选项。倒角轮廓 `ChamferProfile` 可以设为 `null`，读取的路径由调用方释放。
 
+<!-- visionos-guide MeshGuide -->
 ```csharp
 using CoreGraphics;
 using SwiftBindings.RealityKit;
