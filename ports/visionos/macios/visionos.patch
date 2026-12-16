@@ -7963,10 +7963,10 @@ index 0000000000000000000000000000000000000000..aef6003ee3146f54650a3e6a15cd70fd
 +}
 diff --git a/visionos/WindowProbe/DiscoveredTypes.cs b/visionos/WindowProbe/DiscoveredTypes.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b0af0f21d87eae8cd44c545431e6e25570a5649c
+index 0000000000000000000000000000000000000000..38483b9e4209497c3671ee1854adc9fa06e9c4a2
 --- /dev/null
 +++ b/visionos/WindowProbe/DiscoveredTypes.cs
-@@ -0,0 +1,568 @@
+@@ -0,0 +1,655 @@
 +using System.Numerics;
 +using CoreGraphics;
 +using SwiftBindings.ARKit;
@@ -8018,6 +8018,92 @@ index 0000000000000000000000000000000000000000..b0af0f21d87eae8cd44c545431e6e255
 +            if (first.FloatingPointValue != 0.5) throw new Exception ("Missing reflected Float");
 +        }
 +        Console.WriteLine ("macios Swift Mirror metadata and ownership PASS");
++    }
++
++    static void CheckComponentSets () {
++        using var entity = Entity.Create ();
++        using var set = entity.Components;
++        using var key = ComponentType.OpacityComponent;
++        using var original = OpacityComponent.CreateOpacity (0.625f);
++        set.Set (original);
++        original.Opacity = 0.25f;
++        using var saved = set [key] ?? throw new Exception ("Component lookup failed");
++        using var replacement = ComponentValue.From (original);
++        original.Dispose ();
++        using var kind = saved.ComponentType;
++        using var wrong = saved.As<Transform> ();
++        if (!kind.Matches (key) || wrong != null || !set.Has (key))
++            throw new Exception ("Component type identity was lost");
++        using var transformKey = ComponentType.Transform;
++        try {
++            set [transformKey] = replacement;
++            throw new Exception ("Mismatched component assignment accepted");
++        } catch (ArgumentException) { }
++        set [key] = replacement;
++        using var changed = set.Get<OpacityComponent> ();
++        if (changed?.Opacity != 0.25f) throw new Exception ("Wrong component replacement");
++        set [key] = null;
++        using var missing = set [key];
++        if (missing != null || set.Has (key)) throw new Exception ("Component was not removed");
++        using var identity = Transform.Identity;
++        try {
++            set.Set (saved, null!);
++            throw new Exception ("Null component accepted");
++        } catch (ArgumentNullException) { }
++        if (set.Has (key)) throw new Exception ("Invalid list changed the entity");
++        set.Set (saved, identity);
++        using var copy = set.Get<OpacityComponent> ();
++        if (copy?.Opacity != 0.625f || !set.Has (transformKey)) throw new Exception ("Component batch lost data");
++
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            using var indices = set.Indices;
++            using var start = set.StartIndex;
++            using var end = set.EndIndex;
++            using var slice = indices.Slice (start, end);
++            using var cursor = slice.StartIndex;
++            using var iterator = set.MakeIterator ();
++            int count = 0;
++            bool found = false;
++            while (!EntityComponentSetIndex.AreEqual (cursor, end)) {
++                using var index = slice [cursor];
++                using var item = set [index];
++                using var next = iterator.Next () ?? throw new Exception ("Truncated component iterator");
++                using var itemType = item.ComponentType;
++                using var nextType = next.ComponentType;
++                if (!itemType.Matches (nextType)) throw new Exception ("Component iteration order changed");
++                if (itemType.Matches (key)) {
++                    using var typed = next.As<OpacityComponent> ();
++                    found = typed?.Opacity == 0.625f;
++                }
++                slice.FormIndexAfter (cursor);
++                set.FormIndexAfter (index);
++                if (!EntityComponentSetIndex.AreEqual (cursor, index) || ++count > set.Count)
++                    throw new Exception ("Component index did not advance");
++            }
++            using var extra = iterator.Next ();
++            if (extra != null || count != set.Count || !found) throw new Exception ("Incomplete component iteration");
++            try { using var invalid = set [end]; throw new Exception ("Read end index"); }
++            catch (ArgumentOutOfRangeException) { }
++            try { set.FormIndexAfter (end); throw new Exception ("Advanced past end"); }
++            catch (ArgumentOutOfRangeException) { }
++            try { using var reversed = slice.Slice (end, start); throw new Exception ("Reversed slice accepted"); }
++            catch (ArgumentOutOfRangeException) { }
++            using var billboard = BillboardComponent.Create ();
++            set.Set (billboard);
++            using var loaded = set.Get<BillboardComponent> ();
++            if (loaded == null) throw new Exception ("Missing guarded component");
++        }
++        set.Remove (key);
++        if (set.Has (key)) throw new Exception ("Component survived removal");
++        set.Dispose ();
++        entity.Dispose ();
++        GC.Collect ();
++        using var retained = saved.As<OpacityComponent> ();
++        if (retained?.Opacity != 0.625f) throw new Exception ("Detached component lost its value");
++        saved.Dispose ();
++        try { using var stale = saved.As<OpacityComponent> (); throw new Exception ("Released component readable"); }
++        catch (ObjectDisposedException) { }
++        Console.WriteLine ("macios RealityKit component sets and ownership PASS");
 +    }
 +
 +    static void CheckMaterialAliases () {
@@ -8518,6 +8604,7 @@ index 0000000000000000000000000000000000000000..b0af0f21d87eae8cd44c545431e6e255
 +        using var text = Text.CreateVerbatim ("Notes");
 +        using var source = text.AsAnyView ();
 +        CheckMirrors ();
++        CheckComponentSets ();
 +        CheckMaterialAliases ();
 +        CheckTupleValues ();
 +        CheckValueArrays ();
@@ -11827,7 +11914,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d6d1042029f0e6eb8d4a9b778b30054ca376c45d
+index 0000000000000000000000000000000000000000..7576a5f219fb2b8dfe75bcdffae45cdff46d947a
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -12152,7 +12239,7 @@ index 0000000000000000000000000000000000000000..d6d1042029f0e6eb8d4a9b778b30054c
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI input callback retention and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI input callback retention and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -12401,7 +12488,7 @@ index 0000000000000000000000000000000000000000..d6d1042029f0e6eb8d4a9b778b30054c
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..4c98c0008509f9504f8e302d0ab36d95e3bdac2d
+index 0000000000000000000000000000000000000000..bbee0554ed3ce0c1c64b4e14abc7588f26ab64e7
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,362 @@
@@ -12730,7 +12817,7 @@ index 0000000000000000000000000000000000000000..4c98c0008509f9504f8e302d0ab36d95
 +                run(app, identifier, device, markers, 'workload-hosted')
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
-+                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
++                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
 +                           'presentation layer copy and release', 'ARKit native cases and provider arrays',
 +                           'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
@@ -21231,7 +21318,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..edef1076eaad6b248fa4a191909b118e35369252
+index 0000000000000000000000000000000000000000..f8e0a13b5307395550cbfe379c18937ad0fb4e69
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4712 @@
@@ -22725,23 +22812,34 @@ index 0000000000000000000000000000000000000000..edef1076eaad6b248fa4a191909b118e
 +        "RealityKit:s:17RealityFoundation6EntityC10parametersAC12ParameterSetVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV10startIndexAE0G0Vvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV12makeIteratorAE0G0VyF",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV3hasySbAA0D0_pXpF",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV3setyySayAA0D0_pGF",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV3setyyxAA0D0RzlF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV5IndexV1loiySbAG_AGtFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV5IndexV2eeoiySbAG_AGtFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV5countSivp",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV5index5afterAE5IndexVAI_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV5index6beforeAE5IndexVAI_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV6entityACvp",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV6removeyyAA0D0_pXpF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV10startIndexAE0H0Vvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV5index5afterAE5IndexVAK_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV5index6beforeAE5IndexVAK_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV7indicesAGvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV8distance4from2toSiAE5IndexV_ALtF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV8endIndexAE0H0Vvp",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV9formIndex5afteryAE0H0Vz_tF",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesVyAE5IndexVAIcip",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesVyAGSnyAE5IndexVGcip",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7indicesAE7IndicesVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7isEmptySbvp",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV8IteratorV4nextAA0D0_pSgyF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV8distance4from2toSiAE5IndexV_AJtF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV8endIndexAE0G0Vvp",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV9formIndex5afteryAE0G0Vz_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV9removeAllyyF",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetVyAA0D0_pAE5IndexVcip",
++        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetVyAA0D0_pSgAaF_pXpcip",
 +        "RealityKit:s:17RealityFoundation6EntityC12WriteOptionsV14TextureQualityV2eeoiySbAG_AGtFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC12WriteOptionsV14TextureQualityV3lowAGvpZ",
 +        "RealityKit:s:17RealityFoundation6EntityC12WriteOptionsV14TextureQualityV4hash4intoys6HasherVz_tF",
@@ -22855,19 +22953,8 @@ index 0000000000000000000000000000000000000000..edef1076eaad6b248fa4a191909b118e
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV13componentTypexSgxm_tcAA028_ImplicitlyAnimatableBuiltinD0Rzluip",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV13componentTypexSgxm_tcAA0D0Rzluip",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV16withoutAnimationxSgxm_tcAA0D0Rzluip",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV3hasySbAA0D0_pXpF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV3set09qualifiedD4Name14representationySS_xtKSERzlF",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV3setyySayAA0D0_pGF",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV3setyyxAA028_ImplicitlyAnimatableBuiltinD0RzlF",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV3setyyxAA0D0RzlF",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV6removeyyAA0D0_pXpF",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesV9formIndex5afteryAE0H0Vz_tF",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesVyAE5IndexVAIcip",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV7IndicesVyAGSnyAE5IndexVGcip",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV8IteratorV4nextAA0D0_pSgyF",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV9formIndex5afteryAE0G0Vz_tF",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetVyAA0D0_pAE5IndexVcip",
-+        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetVyAA0D0_pSgAaF_pXpcip",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetVyxSgxm_yttcAA028_ImplicitlyAnimatableBuiltinD0Rzluip",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetVyxSgxm_yttcAA0D0Rzluip",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetVyxSgxmcAA028_ImplicitlyAnimatableBuiltinD0Rzluip",
@@ -26233,13 +26320,13 @@ index 0000000000000000000000000000000000000000..b362ccac14de9a02781355f6668cbfa5
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e108c259a86b707fcf54056f2ea585e82acf186f
+index 0000000000000000000000000000000000000000..69735e724bb2a45789bddb8c41d34ffc08e295ff
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 33
++  "packRevision": 34
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -28981,10 +29068,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f04dd3a434627c0722326107f5f873f6f70c04af
+index 0000000000000000000000000000000000000000..ccb4588d71832fe55255b7468473b7008e2e421a
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,241 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -29067,6 +29154,26 @@ index 0000000000000000000000000000000000000000..f04dd3a434627c0722326107f5f873f6
 +                not proof.get('signature') or not proof.get('callee') or
 +                not proof.get('witness', '').startswith(entry) or not proof.get('body', '').startswith(entry)):
 +            raise ValueError('Missing Swift coding requirement evidence for ' + key)
++
++
++def verify_component_calls(records, declarations):
++    from reality_components import MEMBERS
++    names = {'Entity.ComponentSet.' + suffix for suffix, _, _, _ in MEMBERS}
++    for key, record in records.items():
++        if not key.startswith('RealityKit:') or record['name'] not in names:
++            continue
++        proofs = declarations.get(key, {}).get('componentCalls', {})
++        if not proofs or proofs.keys() != record['imports'].keys():
++            raise ValueError('Missing component dispatch evidence for ' + key)
++        for role, link in record['imports'].items():
++            proof = proofs[role]
++            entry = link['entryPoint']
++            target = '$s' + key.partition(':')[2].removeprefix('s:')
++            if '.subscript(' in record['name']:
++                target = target[:-1] + ('s' if role == 'set' else 'g')
++            if (proof.get('target') != target or proof.get('entryPoint') != entry or
++                    not proof.get('body', '').startswith(entry) or not proof.get('signature') or not proof.get('callee')):
++                raise ValueError('Wrong component dispatch evidence for ' + key + ' ' + role)
 +
 +
 +def verify_event_calls(records, declarations):
@@ -29192,6 +29299,7 @@ index 0000000000000000000000000000000000000000..f04dd3a434627c0722326107f5f873f6
 +            if coverage['bound'] != current or coverage['minimum'] != MINIMUM:
 +                raise ValueError('Inconsistent Swift symbol graph and macios projection')
 +            verify_coding(records, coverage.get('boundDeclarations', {}))
++            verify_component_calls(records, coverage.get('boundDeclarations', {}))
 +            verify_event_calls(records, coverage.get('boundDeclarations', {}))
 +            verify_modifiers(records, coverage.get('boundDeclarations', {}))
 +            verify_search(records, coverage.get('boundDeclarations', {}))
@@ -29840,10 +29948,10 @@ index 0000000000000000000000000000000000000000..3382e004ef9eea272b9880b819973ac4
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..fcf4c84f27e38ca1303e9a975cd139cbffed0d4e
+index 0000000000000000000000000000000000000000..d0060168756415ee6f1cdbbf5fbcf2d83995284c
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,443 @@
 +import json
 +import unittest
 +from pathlib import Path
@@ -30108,6 +30216,19 @@ index 0000000000000000000000000000000000000000..fcf4c84f27e38ca1303e9a975cd139cb
 +    def resolve(self):
 +        from swift_audit import match_swift
 +        return match_swift([self.row], self.metadata, self.native)
++
++    def test_component_getter_and_setter_require_their_own_dispatch_evidence(self):
++        from swift_audit import verify_component_calls
++        key = 'RealityKit:s:Lookupip'
++        links = {role: dict(entryPoint='$s' + role) for role in ('get', 'set')}
++        records = {key: dict(name='Entity.ComponentSet.subscript(_:)', imports=links)}
++        proofs = {role: dict(entryPoint='$s' + role, body='$s' + role, signature='component',
++                             callee='$s' + role, target='$sLookupi' + role[0]) for role in links}
++        verify_component_calls(records, {key: dict(componentCalls=proofs)})
++        for bad in [{}, {'get': proofs['get']}, dict(proofs, set=proofs['get']),
++                    dict(proofs, set=dict(proofs['set'], target='$sLookupig'))]:
++            with self.assertRaises(ValueError):
++                verify_component_calls(records, {key: dict(componentCalls=bad)})
 +
 +    def test_event_dispatch_evidence_belongs_to_the_same_entry_point(self):
 +        from swift_audit import verify_event_calls
