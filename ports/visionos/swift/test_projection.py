@@ -18,6 +18,33 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class TextDragTests(unittest.TestCase):
+    def test_escaping_string_and_preview_are_copied_while_pinned(self):
+        from emit import lower_drag_text
+        for selector, sig, args, prefix in (
+                ('draggable(_:)', '<T>(_ payload: @autoclosure @escaping () -> T)', ['() -> T'], ''),
+                ('draggable(_:preview:)', '<V, T>(_ payload: @autoclosure @escaping () -> T, @ContentBuilder preview: () -> V)',
+                 ['() -> T', '() -> V'], 'V : View, ')):
+            view = item(['AnyView'], 'struct', 'struct AnyView')
+            decl = 'nonisolated func draggable' + sig + ' -> some View where ' + prefix + 'T : Transferable'
+            row = dict(item(['View', selector], 'method', decl, 'some View', args), generic=True)
+            for invalid in (dict(row, parameters=['T']), dict(row, declaration=decl + ', T : Codable'),
+                            dict(row, declaration=decl.replace('@escaping ', ''))):
+                self.assertIs(lower_drag_text(invalid), invalid)
+            emitter = Emitter('Bridge', set())
+            emitter.module('SwiftUI', [view, row], ['AnyView'], modifiers={'View': 'AnyView'})
+            wrapper, = [s for s in emitter.swift if '`draggable`(' in s]
+            copies, call = wrapper.split('return vsbRetain(')
+            self.assertIn('let drag0 = vsbString(a0, n0)', copies)
+            self.assertNotIn('a0', call)
+            self.assertIn('`draggable`(drag0', call)
+            if len(args) == 2:
+                self.assertIn('let drag1 = vsbBorrow(a1, SwiftUI.AnyView.self).value', copies)
+                self.assertIn('preview: { drag1 }', call)
+                self.assertNotIn('a1', call)
+            self.assertIn('DraggableText(string arg0', chr(10).join(emitter.managed))
+
+
 class TrackingTests(unittest.TestCase):
     def test_only_discovered_input_signatures_are_specialized(self):
         from emit import tracking_inputs

@@ -288,6 +288,22 @@ ROTOR_TYPES = {
 }
 
 
+def lower_drag_text(row):
+    # String conforms to Transferable. Copy this value while the P/Invoke
+    # arguments are pinned, before SwiftUI takes the escaping autoclosure.
+    if row['kind'] != 'method' or row['path'][0] != 'View' or row['result'] != 'some View':
+        return row
+    decl = row['declaration'].strip()
+    if (row['name'] == 'View.draggable(_:)' and row['parameters'] == ['() -> T']
+            and decl == 'nonisolated func draggable<T>(_ payload: @autoclosure @escaping () -> T) -> some View where T : Transferable'):
+        return dict(row, generic=False, parameters=['String'], drag_text=True)
+    if (row['name'] == 'View.draggable(_:preview:)' and row['parameters'] == ['() -> T', '() -> V']
+            and decl == ('nonisolated func draggable<V, T>(_ payload: @autoclosure @escaping () -> T, '
+                         '@ContentBuilder preview: () -> V) -> some View where V : View, T : Transferable')):
+        return dict(row, generic=False, parameters=['String', 'AnyView'], drag_text=True)
+    return row
+
+
 def lower_namespace(row):
     """Use a string as the Hashable ID in SwiftUI namespace modifiers."""
     if row['kind'] != 'method' or row['path'][0] != 'View' or row['result'] != 'some View':
@@ -1260,7 +1276,7 @@ class Emitter:
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'AnyShapeStyle'):
                 if owner == 'AnyView':
                     row = lower_geometry_change(row)
-                    row = lower_namespace(row)
+                    row = lower_drag_text(lower_namespace(row))
                     row = lower_rotor(row)
                 row = ui.lower(lower_styles(row), view_protocols)
                 row = lower_toolbar(lower_size_range(row), toolbar_arity)
@@ -1407,6 +1423,8 @@ class Emitter:
                 member = 'OnSizeChange3D' if '3D' in api else 'OnSizeChange'
             if row.get('rotor'):
                 member = row['rotor']
+            if row.get('drag_text'):
+                member = 'DraggableText'
             if row.get('tracking') == 'image':
                 member = 'Create'
             if row.get('binary_float'):
@@ -2169,6 +2187,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if asynchronous:
                         copies.append(f'let input{i} = {sw}')
                         sw = f'input{i}'
+                if row.get('drag_text'):
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    copies.append(f'let drag{i} = {sw}')
+                    sw = 'drag0' if i == 0 else '{ drag1 }'
                 if row.get('locale_language') and i == 0:
                     sw = f'Foundation.Locale.Language(identifier: {sw})'
                 if error and typ == 'String?':
@@ -2278,7 +2300,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         suffix = '' if index == binding_index else str(index)
                         body = f'SwiftUI.AnyView(VSBBoundContent(state: state{suffix}) {{ binding{suffix} in {body} }})'
                     code = '; '.join([*copies, f'return vsbRetain({body})'])
-                elif row.get('rotor') == 'AccessibilityRotorContent':
+                elif row.get('rotor') == 'AccessibilityRotorContent' or row.get('drag_text'):
                     code = '; '.join([*copies, f'return vsbRetain(SwiftUI.AnyView({code}))'])
                 elif row.get('color_tint'):
                     # An unconstrained method reference selects the non-generic
