@@ -104,6 +104,8 @@ namespace SwiftBindings.SwiftUI
                     var text = current == 0 ? null : SwiftHandle.Read(current);
                     ((Action<string?>)token.Target!)(text);
                 }
+                else if (value == 5)
+                    ((Action<SearchToken[]>)token.Target!)(SearchTokensBinding.Snapshot(current));
                 else if (token.Target is Action action) action();
                 else ((Action<bool>)token.Target!)(value != 0);
             }
@@ -256,13 +258,22 @@ namespace SwiftBindings.SwiftUI
         [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
         private static extern unsafe nint New(nint context, delegate* unmanaged<nint, byte, nint, nint> invoke);
 
-        internal static SwiftHandle Retain(Func<View> create) => RetainFactory(create);
-        internal static SwiftHandle Retain(Func<string, View> create) => RetainFactory(create);
+        // Fix the payload decoder at the overload boundary. Testing the delegate
+        // at invocation time is unsafe because Func<object, View> can be passed
+        // for either a string or a token editor by contravariance.
+        internal static SwiftHandle Retain(Func<View> create) =>
+            RetainFactory(create, _ => create());
+        internal static SwiftHandle Retain(Func<string, View> create) =>
+            RetainFactory(create, data => create(SwiftHandle.Read(data)));
+        internal static SwiftHandle Retain(Func<SearchToken, View> create) =>
+            RetainFactory(create, data => create(SearchToken.Decode(data)));
+        internal static SwiftHandle Retain(Func<SearchTokenBinding, View> create) =>
+            RetainFactory(create, data => create(new SearchTokenBinding(data)));
 
-        private static unsafe SwiftHandle RetainFactory(Delegate create)
+        private static unsafe SwiftHandle RetainFactory(Delegate create, Func<nint, View> invoke)
         {
             ArgumentNullException.ThrowIfNull(create);
-            var token = GCHandle.Alloc(create);
+            var token = GCHandle.Alloc(invoke);
             try { return new SwiftHandle(New(GCHandle.ToIntPtr(token), &Invoke)); }
             catch { token.Free(); throw; }
         }
@@ -274,9 +285,8 @@ namespace SwiftBindings.SwiftUI
             if (release != 0) { token.Free(); return 0; }
             try
             {
-                var item = data == 0 ? null : SwiftHandle.Read(data);
                 global::UIKit.MainThread.VerifyAccess();
-                using var view = (item == null ? ((Func<View>)token.Target!)() : ((Func<string, View>)token.Target!)(item))
+                using var view = ((Func<nint, View>)token.Target!)(data)
                     ?? throw new InvalidOperationException("Missing presentation content.");
                 return view.Export();
             }

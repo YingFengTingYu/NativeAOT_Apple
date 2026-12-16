@@ -283,6 +283,37 @@ class ConstructorAuditTests(unittest.TestCase):
                         decl.replace('() ->', '@escaping () ->'), decl + ', S : Hashable'):
             self.assertNotIn(' Present(', '\n'.join(emit(invalid).managed))
 
+    def test_token_builder_keeps_generic_requirements_and_escape_semantics(self):
+        from emit import lower_search_tokens
+        method = item(['View', 'searchable(text:tokens:suggestedTokens:isPresented:placement:prompt:token:)'], 'method',
+                      ('nonisolated func searchable<C, T, S>(text: Binding<String>, tokens: Binding<C>, '
+                       'suggestedTokens: Binding<C>, isPresented: Binding<Bool>, placement: SearchFieldPlacement = .automatic, '
+                       'prompt: S, @ContentBuilder token: @escaping (C.Element) -> T) -> some View where C : MutableCollection, '
+                       'C : RandomAccessCollection, C : RangeReplaceableCollection, T : View, S : StringProtocol, '
+                       'C.Element : Identifiable'), 'some View', ['Binding<String>', 'Binding<C>', 'Binding<C>',
+                       'Binding<Bool>', 'SearchFieldPlacement', 'S', '(C.Element) -> T'])
+        method.update(generic=True)
+        lowered = lower_search_tokens(method)
+        self.assertEqual(lowered['observed_bindings'], (0, 1, 2, 3))
+        self.assertEqual(lowered['token_factory'], 6)
+        self.assertFalse(lowered['editable_tokens'])
+        view = item(['AnyView'], 'struct', 'struct AnyView')
+        placement = item(['SearchFieldPlacement'], 'struct', 'struct SearchFieldPlacement')
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', [view, placement, method], ['AnyView', 'SearchFieldPlacement'],
+                       modifiers={'View': 'AnyView'})
+        code = '\n'.join(emitter.swift)
+        managed = '\n'.join(emitter.managed)
+        self.assertEqual(code.count('VSBBoundContent('), 4)
+        self.assertIn('token: { value in factory6.buildToken(value) }', code)
+        self.assertIn('Func<SearchToken, View> arg6', managed)
+        self.assertIn('PresentationFactory.Retain(arg6)', managed)
+        self.assertNotIn('ContentFactory.Make', managed)
+        for old, new in (('Identifiable', 'Hashable'), ('RangeReplaceableCollection', 'Collection'),
+                         ('@escaping ', ''), ('T : View', 'T : Scene'), ('S : StringProtocol', 'S : Sendable')):
+            bad = dict(method, declaration=method['declaration'].replace(old, new))
+            self.assertTrue(lower_search_tokens(bad)['generic'])
+
     def test_nested_search_call_must_be_reachable_and_unique(self):
         from constructor_audit import check_calls
         row = dict(module='SwiftUI', name='View.searchable(text:)', status='swift-wrapper',

@@ -2173,10 +2173,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..97a017af3c9f0725fddd3799b4e50d9ba28410ca
+index 0000000000000000000000000000000000000000..ec74232bd3fd09523968bd9b2e1e19e1b6b19f1b
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,278 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -2319,6 +2319,8 @@ index 0000000000000000000000000000000000000000..97a017af3c9f0725fddd3799b4e50d9b
 +[SearchProbe](SearchProbe/Program.cs) 使用 C# 构建导航栈、文本框和搜索栏。测试辅助代码 [Input.swift](SearchProbe/Input.swift) 仅操作实际窗口中的 UIKit 控件。它检查 C# 写入后界面是否更新，发送编辑事件验证反向写入，并检查临时视图释放后回调能否回收。应用使用这些绑定无需添加 Swift 文件。
 +
 +用 `StringBinding` 绑定必填文本，`OptionalStringBinding` 的空值用于退出项目呈现。创建、读取、写入都在主线程执行。搜索重载的 `searchCall` 记录实际调用的方法和入口可达的闭包，检查器按公开符号 ID 核对 Swift 最终选择的重载。
++
++[搜索笔记](template/README.md#搜索笔记) 是使用搜索词和标签筛选笔记的纯 C# 示例。公开泛型重载使用可观察的字符串、带 GUID 的 `SearchToken` 集合和返回任意视图的工厂。测试用 UIKit 的 `UISearchTextField` 移除标签并核对集合回写，还会在重排后通过保存的编辑器修改标签。对 `SearchScopes` 和 `Tag`，作用域标识符使用字符串。
 +
 +弹窗重载的 `dialogCall` 记录静态库入口、SwiftUI 计算内容时运行的闭包和被调用的具体方法。检查器从入口沿闭包查找 Swift 编译器选择的公开符号，并将结果与 C# 导入配对。
 +
@@ -5373,10 +5375,10 @@ index 0000000000000000000000000000000000000000..6a1db6e1b0dd0b0cae6ad2d1af1f2697
 +}
 diff --git a/visionos/SearchProbe/Input.swift b/visionos/SearchProbe/Input.swift
 new file mode 100644
-index 0000000000000000000000000000000000000000..1623ee0915dc0682f4a902a6fb57959e8dfbf1d0
+index 0000000000000000000000000000000000000000..26eba594f90b6542bee870db817e5a650a700ea8
 --- /dev/null
 +++ b/visionos/SearchProbe/Input.swift
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,36 @@
 +import UIKit
 +
 +// Exercise only the public UIKit controls installed by the running SwiftUI scene.
@@ -5402,12 +5404,23 @@ index 0000000000000000000000000000000000000000..1623ee0915dc0682f4a902a6fb57959e
 +    input.sendActions(for: .editingChanged)
 +    return true
 +}
++
++@MainActor public func tokenCount() -> Int {
++    (field(true) as? UISearchTextField)?.tokens.count ?? -1
++}
++
++@MainActor public func removeFirstToken() -> Bool {
++    guard let input = field(true) as? UISearchTextField, !input.tokens.isEmpty else { return false }
++    input.removeToken(at: 0)
++    input.sendActions(for: .editingChanged)
++    return true
++}
 diff --git a/visionos/SearchProbe/Program.cs b/visionos/SearchProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8be5ada73d131b0252d5506a8c79de17d9e60017
+index 0000000000000000000000000000000000000000..a5a2de1ca47777e29b61cbfc3555a666759ee016
 --- /dev/null
 +++ b/visionos/SearchProbe/Program.cs
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,139 @@
 +using System.Runtime.CompilerServices;
 +using SwiftBindings.SwiftUI;
 +using UIKit;
@@ -5420,9 +5433,24 @@ index 0000000000000000000000000000000000000000..8be5ada73d131b0252d5506a8c79de17
 +sealed class SearchProbe {
 +    readonly List<string> edits = [], searches = [];
 +    readonly StringBinding text, query;
++    readonly SearchToken first = new (Guid.NewGuid (), "Inbox"), second = new (Guid.NewGuid (), "工作");
++    readonly List<SearchToken[]> snapshots = [];
++    readonly SearchTokensBinding tokens;
++    SearchTokenBinding? editor;
++    int calls;
++
++    SwiftBindings.SwiftUI.View Label (SearchTokenBinding item) {
++        MainThread.VerifyAccess ();
++        var token = item.Value;
++        calls++;
++        if (token.Id == first.Id && editor == null) editor = item;
++        else item.Dispose ();
++        return Text.CreateVerbatim (token.Text);
++    }
 +    WeakReference? observer;
 +
 +    public SearchProbe () {
++        tokens = new ([first, second], snapshots.Add);
 +        text = new ("Edit", edits.Add);
 +        query = new ("Find", searches.Add);
 +    }
@@ -5435,7 +5463,7 @@ index 0000000000000000000000000000000000000000..8be5ada73d131b0252d5506a8c79de17
 +        using var display = SearchFieldPlacementNavigationBarDrawerDisplayMode.Always;
 +        using var placement = SearchFieldPlacement.NavigationBarDrawerDisplayMode (display);
 +        using var active = new BoolBinding ();
-+        using var search = heading.Searchable (query, active, placement, "Filter");
++        using var search = heading.SearchableEditable (query, tokens, active, placement, "Filter", Label);
 +        var stack = NavigationStack.Create (search);
 +        _ = Task.Run (Check);
 +        return stack;
@@ -5453,6 +5481,20 @@ index 0000000000000000000000000000000000000000..8be5ada73d131b0252d5506a8c79de17
 +        using var placement = SearchFieldPlacement.Automatic;
 +        using var search = field.Searchable (value, placement, "Search");
 +        using var stack = NavigationStack.Create (search);
++        var sample = new SearchToken (Guid.NewGuid (), "\u0301中\0🦊");
++        using var state = new SearchTokensBinding ([sample]);
++        if (state.Value.Single () != sample) throw new Exception ("Token identity or encoding");
++        try { state.Value = [sample, sample]; throw new Exception ("Duplicate accepted"); }
++        catch (ArgumentException) { }
++        if (state.Value.Single () != sample) throw new Exception ("Nonatomic write");
++        using var suggestions = new SearchTokensBinding ([]);
++        using var chips = field.Searchable (value, state, suggestions, placement, "Filter", item => {
++            target.Add (item.Text);
++            return Text.CreateVerbatim (item.Text);
++        });
++        using var completion = chips.SearchCompletion (sample);
++        using var tagged = completion.Tag ("Inbox", true);
++        using var scope = tagged.SearchScopes (value, () => Text.CreateVerbatim ("Inbox"));
 +        return new WeakReference (target);
 +    }
 +
@@ -5463,7 +5505,7 @@ index 0000000000000000000000000000000000000000..8be5ada73d131b0252d5506a8c79de17
 +            await MainThread.InvokeAsync (() => done = check ());
 +            if (done) return;
 +        }
-+        await MainThread.InvokeAsync (() => Console.WriteLine ($"Native fields edit={Native.NativeText (false)}, search={Native.NativeText (true)}"));
++        await MainThread.InvokeAsync (() => Console.WriteLine ($"Native fields edit={Native.NativeText (false)}, search={Native.NativeText (true)}, tokens={Native.TokenCount ()}"));
 +        throw new Exception (reason);
 +    }
 +
@@ -5482,6 +5524,28 @@ index 0000000000000000000000000000000000000000..8be5ada73d131b0252d5506a8c79de17
 +                    throw new Exception ("UIKit controls missing");
 +            });
 +            await Until (() => text.Value == "Edited 🌍" && query.Value == "Filter 🌐", "Editing event not delivered");
++            await Until (() => Native.TokenCount () == 2 && editor != null, "Search tokens not mounted");
++            await MainThread.InvokeAsync (() => {
++                tokens.Value = [second, first];
++                editor!.Text = "已读📮";
++                if (!tokens.Value.SequenceEqual ([second, first with { Text = "已读📮" }]) || snapshots.Count != 2
++                    || !snapshots[0].SequenceEqual ([second, first]) || !snapshots[1].SequenceEqual (tokens.Value))
++                    throw new Exception ("Edit after reorder failed");
++            });
++            await Task.Delay (350);
++            await MainThread.InvokeAsync (() => {
++                if (!Native.RemoveFirstToken ()) throw new Exception ("No search field token");
++            });
++            await Until (() => tokens.Value.Length == 1 && snapshots.Count == 3, "Native token removal missing");
++            await MainThread.InvokeAsync (() => {
++                if (tokens.Value.Single () != editor!.Value || editor.Text != "已读📮") throw new Exception ("Wrong token removed");
++                tokens.Value = [];
++                try { editor.Text = "invalid"; throw new Exception ("Stale edit succeeded"); }
++                catch (InvalidOperationException) { }
++                editor.Dispose ();
++                Console.WriteLine ($"Token factories={calls}, snapshots={snapshots.Count}");
++            });
++            await Until (() => Native.TokenCount () == 0, "Stale tokens");
 +            await Until (() => {
 +                GC.Collect ();
 +                GC.WaitForPendingFinalizers ();
@@ -8098,10 +8162,10 @@ index 0000000000000000000000000000000000000000..688a5eb620e8fd129a5a2b24416d3aa9
 +}
 diff --git a/visionos/WindowProbe/Presentations.cs b/visionos/WindowProbe/Presentations.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..31c4c12b583da601f31640426c200df8de9cbcbc
+index 0000000000000000000000000000000000000000..991c5674f62f13537e68ad04973d224ade64b6b8
 --- /dev/null
 +++ b/visionos/WindowProbe/Presentations.cs
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,379 @@
 +using System.Runtime.CompilerServices;
 +using CoreGraphics;
 +using SwiftBindings.SwiftUI;
@@ -8305,8 +8369,11 @@ index 0000000000000000000000000000000000000000..31c4c12b583da601f31640426c200df8
 +        using var title = Text.CreateVerbatim ("Document");
 +        using var view = title.AsAnyView ();
 +        using var style = Visibility.Visible;
++        // A contravariant delegate also accepts token editors. The declared
++        // overload must determine how this native string is decoded.
++        Func<object, View> onDocument = value => action.Action ((string)value);
 +        using var dialog = mode switch {
-+            DialogMode.Item => view.Alert ("Open document", item, action.Action, message.Message),
++            DialogMode.Item => view.Alert ("Open document", item, onDocument, message.Message),
 +            DialogMode.Presenting => view.ConfirmationDialog (title, visible, style, Document, action.Action, message.Message),
 +            DialogMode.LocalizedError => view.AlertLocalizedError (item, action.Action, message.Message),
 +            DialogMode.Error when OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27) =>
@@ -10967,10 +11034,10 @@ index 0000000000000000000000000000000000000000..28b2aea779532f67aab63d1bc66a2067
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..51eb5f3aa72e1d4b7105d04d7e4faa12beb4675c
+index 0000000000000000000000000000000000000000..47c941ce6647c4b88ee14083e3f7903f5345c2c7
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,299 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -11000,6 +11067,7 @@ index 0000000000000000000000000000000000000000..51eb5f3aa72e1d4b7105d04d7e4faa12
 +    details, = [snippet for snippet in samples if 'new BoolBinding' in snippet]
 +    documents, = [snippet for snippet in samples if 'WindowGroup.ForValueWithId' in snippet]
 +    ocean, = [snippet for snippet in samples if 'ImmersiveSpace.CreateLayerWithId' in snippet]
++    library, = [snippet for snippet in samples if 'new SearchTokensBinding' in snippet]
 +    review, = [snippet for snippet in samples if 'new OptionalStringBinding' in snippet]
 +
 +    def with_handler(handler):
@@ -11013,7 +11081,7 @@ index 0000000000000000000000000000000000000000..51eb5f3aa72e1d4b7105d04d7e4faa12
 +    ordinary = '  ' + host + '\n  '
 +    return {'Volume': (volume, properties), 'Orbit': (orbit, properties),
 +            'Hosted': (hosted, ''), 'Details': with_handler(details),
-+            'Review': with_handler(review),
++            'Review': with_handler(review), 'Library': (library, ordinary),
 +            'Documents': (documents, ordinary), 'Ocean': (ocean, ordinary)}
 +
 +
@@ -11171,6 +11239,13 @@ index 0000000000000000000000000000000000000000..51eb5f3aa72e1d4b7105d04d7e4faa12
 +            Console.WriteLine ("macios installed SwiftUI documents PASS");
 +    });
 +}""")
++            elif simulator and name == 'Library':
++                code.write_text(original.replace('token => Text.CreateVerbatim(token.Text)', """
++    token => {
++        if (token == work && results.Value == "Design review    ·    Team lunch")
++            Console.WriteLine ("macios installed SwiftUI search PASS");
++        return Text.CreateVerbatim(token.Text);
++    }"""))
 +            elif simulator and name == 'Orbit':
 +                # Check actual entity movement in the installed app before the screenshot.
 +                code.write_text(original.replace('    float angle;', '''    float angle;
@@ -11212,6 +11287,8 @@ index 0000000000000000000000000000000000000000..51eb5f3aa72e1d4b7105d04d7e4faa12
 +            if simulator and name == 'Volume':
 +                # Wait for the system's volume opening animation to finish.
 +                run(app, identifier, device, ['installed SwiftUI volume'], 'workload-volume', screenshot_delay=4.5)
++            elif simulator and name == 'Library':
++                run(app, identifier, device, ['installed SwiftUI search'], 'workload-search')
 +            elif simulator and name == 'Orbit':
 +                run(app, identifier, device, ['installed RealityKit orbit'], 'workload-orbit', screenshot_delay=3)
 +            elif simulator and name == 'Ocean':
@@ -19724,7 +19801,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a949d82e8
+index 0000000000000000000000000000000000000000..b44b8b6cfde387b1babd91d0c3a391651f468224
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4748 @@
@@ -22835,6 +22912,41 @@ index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10imageScaleyQrAA5ImageV0E0OF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10monospacedyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10saturationyQrSdF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text11isPresented9placement6promptQrAA7BindingVySSG_AJySbGAA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text11isPresented9placement6promptQrAA7BindingVySSG_AJySbGAA20SearchFieldPlacementVAA18LocalizedStringKeyVtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text11isPresented9placement6promptQrAA7BindingVySSG_AJySbGAA20SearchFieldPlacementVAA4TextVSgtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text11isPresented9placement6promptQrAA7BindingVySSG_AJySbGAA20SearchFieldPlacementVqd__tSyRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVqd_0_ALy7ElementSTQyd__GctSkRd__SmRd__AaBRd_0_s12IdentifiableAVRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementVAA18LocalizedStringKeyVqd_0_ALy7ElementSTQyd__GctSkRd__SmRd__AaBRd_0_s12IdentifiableAURQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementVAA4TextVSgqd_0_ALy7ElementSTQyd__GctSkRd__SmRd__AaBRd_0_s12IdentifiableAVRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementVqd_0_qd_1_ALy7ElementSTQyd__GctSkRd__SmRd__SyRd_0_AaBRd_1_s12IdentifiableASRQr1_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVqd_0_AKy7ElementSTQyd__GctSkRd__SmRd__AaBRd_0_s12IdentifiableATRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementVAA18LocalizedStringKeyVqd_0_AKy7ElementSTQyd__GctSkRd__SmRd__AaBRd_0_s12IdentifiableASRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementVAA4TextVSgqd_0_AKy7ElementSTQyd__GctSkRd__SmRd__AaBRd_0_s12IdentifiableATRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementVqd_0_qd_1_AKy7ElementSTQyd__GctSkRd__SmRd__SyRd_0_AaBRd_1_s12IdentifiableAQRQr1_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableAVRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementVAA18LocalizedStringKeyVqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableAURQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementVAA4TextVSgqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableAVRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementVqd_1_qd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_SyRd_1_s12IdentifiableASRQr1_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_AMyqd__GAoMySbGAA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableAWRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_AMyqd__GAoMySbGAA20SearchFieldPlacementVAA18LocalizedStringKeyVqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableAVRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_AMyqd__GAoMySbGAA20SearchFieldPlacementVAA4TextVSgqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableAWRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_AMyqd__GAoMySbGAA20SearchFieldPlacementVqd_1_qd_0_7ElementSTQyd__ctSMRd__SkRd__SmRd__AaBRd_0_SyRd_1_s12IdentifiableATRQr1_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GAnA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVqd_0_7ElementSTQyd__ctSMRd__SkRd__SmRd__AaBRd_0_s12IdentifiableAURQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GAnA20SearchFieldPlacementVAA18LocalizedStringKeyVqd_0_7ElementSTQyd__ctSMRd__SkRd__SmRd__AaBRd_0_s12IdentifiableATRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GAnA20SearchFieldPlacementVAA4TextVSgqd_0_7ElementSTQyd__ctSMRd__SkRd__SmRd__AaBRd_0_s12IdentifiableAURQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GAnA20SearchFieldPlacementVqd_1_qd_0_7ElementSTQyd__ctSMRd__SkRd__SmRd__AaBRd_0_SyRd_1_s12IdentifiableARRQr1_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableATRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementVAA18LocalizedStringKeyVqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableASRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementVAA4TextVSgqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableATRQr0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementVqd_1_qd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_SyRd_1_s12IdentifiableAQRQr1_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6prompt11suggestionsQrAA7BindingVySSG_AA20SearchFieldPlacementVAA18LocalizedStringKeyVqd__yXEtAaBRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6prompt11suggestionsQrAA7BindingVySSG_AA20SearchFieldPlacementVAA4TextVSgqd__yXEtAaBRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6prompt11suggestionsQrAA7BindingVySSG_AA20SearchFieldPlacementVqd_0_qd__yXEtAaBRd__SyRd_0_r0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6promptQrAA7BindingVySSG_AA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6promptQrAA7BindingVySSG_AA20SearchFieldPlacementVAA18LocalizedStringKeyVtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6promptQrAA7BindingVySSG_AA20SearchFieldPlacementVAA4TextVSgtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6promptQrAA7BindingVySSG_AA20SearchFieldPlacementVqd__tSyRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10transitionyQrAA13AnyTransitionVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10unredactedQryF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11aspectRatio_11contentModeQr14CoreFoundation7CGFloatVSg_AA07ContentG0OtF",
@@ -22868,6 +22980,8 @@ index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12scaledToFillQryF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12scenePadding_5edgesQrAA05SceneE0V_AA4EdgeO3SetVtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12scenePaddingyQrAA4EdgeO3SetVF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE12searchScopes_10activation_QrAA7BindingVyqd__G_AA21SearchScopeActivationVqd_0_yXEtSHRd__AaBRd_0_r0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE12searchScopes_6scopesQrAA7BindingVyqd__G_qd_0_yXEtSHRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12swipeActions4edge15allowsFullSwipe7contentQrAA14HorizontalEdgeO_Sbqd__yXEtAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE13colorMultiplyyQrAA5ColorVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE13findNavigator11isPresentedQrAA7BindingVySbG_tF",
@@ -22907,6 +23021,7 @@ index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a
 +        "SwiftUI:s:7SwiftUI4ViewPAAE15navigationTitleyQr10Foundation23LocalizedStringResourceVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE15navigationTitleyQrAA18LocalizedStringKeyVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE15navigationTitleyQrAA4TextVF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE15navigationTitleyQrAA7BindingVySSGF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE15navigationTitleyQrqd__SyRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE15onWorldRecenter6actionQryyScMYcc_tF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE15replaceDisabledyQrSbF",
@@ -22930,6 +23045,7 @@ index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16projectionEffectyQrAA19ProjectionTransformVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16scrollIndicators_4axesQrAA25ScrollIndicatorVisibilityV_AA4AxisO3SetVtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16searchCompletionyQrSSF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE16searchCompletionyQrqd__s12IdentifiableRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16toolbarTitleMenu7contentQrqd__yXE_tAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16writingDirection8strategyQrAA4TextV07WritingE8StrategyV_tF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17accessibilityHint_9isEnabledAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVG10Foundation23LocalizedStringResourceV_SbtF",
@@ -23174,6 +23290,7 @@ index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a
 +        "SwiftUI:s:7SwiftUI4ViewPAAE36textInputFormattingControlVisibility_3forQrAA0H0O_AA04TextefG9PlacementV3SetVtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE38accessibilityRespondsToUserInteraction_9isEnabledAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSb_SbtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE38accessibilityRespondsToUserInteractionyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSbF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE3tag_15includeOptionalQrqd___SbtSHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE4blur6radius6opaqueQr14CoreFoundation7CGFloatV_SbtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE4boldyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE4fontyQrAA4FontVSgF",
@@ -23290,41 +23407,6 @@ index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10onKeyPress_6actionQrAA0E10EquivalentV_AA0eF0V6ResultOyctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10onKeyPress_6phases6actionQrAA0E10EquivalentV_AA0eF0V6PhasesVAJ6ResultOAJctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10preference3key5valueQrqd__m_5ValueQyd__tAA13PreferenceKeyRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text11isPresented9placement6promptQrAA7BindingVySSG_AJySbGAA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVtF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text11isPresented9placement6promptQrAA7BindingVySSG_AJySbGAA20SearchFieldPlacementVAA18LocalizedStringKeyVtF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text11isPresented9placement6promptQrAA7BindingVySSG_AJySbGAA20SearchFieldPlacementVAA4TextVSgtF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text11isPresented9placement6promptQrAA7BindingVySSG_AJySbGAA20SearchFieldPlacementVqd__tSyRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVqd_0_ALy7ElementSTQyd__GctSkRd__SmRd__AaBRd_0_s12IdentifiableAVRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementVAA18LocalizedStringKeyVqd_0_ALy7ElementSTQyd__GctSkRd__SmRd__AaBRd_0_s12IdentifiableAURQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementVAA4TextVSgqd_0_ALy7ElementSTQyd__GctSkRd__SmRd__AaBRd_0_s12IdentifiableAVRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementVqd_0_qd_1_ALy7ElementSTQyd__GctSkRd__SmRd__SyRd_0_AaBRd_1_s12IdentifiableASRQr1_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVqd_0_AKy7ElementSTQyd__GctSkRd__SmRd__AaBRd_0_s12IdentifiableATRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementVAA18LocalizedStringKeyVqd_0_AKy7ElementSTQyd__GctSkRd__SmRd__AaBRd_0_s12IdentifiableASRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementVAA4TextVSgqd_0_AKy7ElementSTQyd__GctSkRd__SmRd__AaBRd_0_s12IdentifiableATRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text14editableTokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementVqd_0_qd_1_AKy7ElementSTQyd__GctSkRd__SmRd__SyRd_0_AaBRd_1_s12IdentifiableAQRQr1_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableAVRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementVAA18LocalizedStringKeyVqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableAURQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementVAA4TextVSgqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableAVRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GALySbGAA20SearchFieldPlacementVqd_1_qd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_SyRd_1_s12IdentifiableASRQr1_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_AMyqd__GAoMySbGAA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableAWRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_AMyqd__GAoMySbGAA20SearchFieldPlacementVAA18LocalizedStringKeyVqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableAVRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_AMyqd__GAoMySbGAA20SearchFieldPlacementVAA4TextVSgqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableAWRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens11isPresented9placement6prompt5tokenQrAA7BindingVySSG_AMyqd__GAoMySbGAA20SearchFieldPlacementVqd_1_qd_0_7ElementSTQyd__ctSMRd__SkRd__SmRd__AaBRd_0_SyRd_1_s12IdentifiableATRQr1_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GAnA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVqd_0_7ElementSTQyd__ctSMRd__SkRd__SmRd__AaBRd_0_s12IdentifiableAURQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GAnA20SearchFieldPlacementVAA18LocalizedStringKeyVqd_0_7ElementSTQyd__ctSMRd__SkRd__SmRd__AaBRd_0_s12IdentifiableATRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GAnA20SearchFieldPlacementVAA4TextVSgqd_0_7ElementSTQyd__ctSMRd__SkRd__SmRd__AaBRd_0_s12IdentifiableAURQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens15suggestedTokens9placement6prompt5tokenQrAA7BindingVySSG_ALyqd__GAnA20SearchFieldPlacementVqd_1_qd_0_7ElementSTQyd__ctSMRd__SkRd__SmRd__AaBRd_0_SyRd_1_s12IdentifiableARRQr1_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableATRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementVAA18LocalizedStringKeyVqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableASRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementVAA4TextVSgqd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_s12IdentifiableATRQr0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text6tokens9placement6prompt5tokenQrAA7BindingVySSG_AKyqd__GAA20SearchFieldPlacementVqd_1_qd_0_7ElementSTQyd__ctSkRd__SmRd__AaBRd_0_SyRd_1_s12IdentifiableAQRQr1_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6prompt11suggestionsQrAA7BindingVySSG_AA20SearchFieldPlacementVAA18LocalizedStringKeyVqd__yXEtAaBRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6prompt11suggestionsQrAA7BindingVySSG_AA20SearchFieldPlacementVAA4TextVSgqd__yXEtAaBRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6prompt11suggestionsQrAA7BindingVySSG_AA20SearchFieldPlacementVqd_0_qd__yXEtAaBRd__SyRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6promptQrAA7BindingVySSG_AA20SearchFieldPlacementV10Foundation23LocalizedStringResourceVtF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6promptQrAA7BindingVySSG_AA20SearchFieldPlacementVAA18LocalizedStringKeyVtF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6promptQrAA7BindingVySSG_AA20SearchFieldPlacementVAA4TextVSgtF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10searchable4text9placement6promptQrAA7BindingVySSG_AA20SearchFieldPlacementVqd__tSyRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10tableStyleyQrqd__AA05TableE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10transitionyQrqd__AA10TransitionRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11aspectRatio_11contentModeQrSo6CGSizeV_AA07ContentG0OtF",
@@ -23371,8 +23453,6 @@ index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12onTapGesture5count15coordinateSpace10inputKinds7performQrSi_qd__AA0f5InputK0VySo7CGPointVctAA010CoordinateI8ProtocolRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12onTapGesture5count15coordinateSpace7performQrSi_qd__ySo7CGPointVctAA010CoordinateI8ProtocolRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12renameActionyQrAA10FocusStateV7BindingVySb_GF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE12searchScopes_10activation_QrAA7BindingVyqd__G_AA21SearchScopeActivationVqd_0_yXEtSHRd__AaBRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE12searchScopes_6scopesQrAA7BindingVyqd__G_qd_0_yXEtSHRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12swipeActions4edge15allowsFullSwipe7content21onPresentationChangedQrAA14HorizontalEdgeO_Sbqd__yXEySbctAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12symbolEffect_7options5valueQrqd___7Symbols06SymbolE7OptionsVqd_0_tAG08DiscreteiE0Rd__AG0iE0Rd__SQRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12symbolEffect_7options8isActiveQrqd___7Symbols06SymbolE7OptionsVSbtAG010IndefinitejE0Rd__AG0jE0Rd__lF",
@@ -23414,7 +23494,6 @@ index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a
 +        "SwiftUI:s:7SwiftUI4ViewPAAE15foregroundStyleyQrqd___qd_0_qd_1_tAA05ShapeE0Rd__AaERd_0_AaERd_1_r1_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE15foregroundStyleyQrqd___qd_0_tAA05ShapeE0Rd__AaERd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE15fullScreenCover4item9onDismiss7contentQrAA7BindingVyqd__SgG_yycSgqd_0_qd__cts12IdentifiableRd__AaBRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE15navigationTitleyQrAA7BindingVySSGF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE15onPencilSqueeze7performQryAA0eF12GesturePhaseOc_tF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE15onWorldRecenter6actionQryAA0eF5PhaseOScMYcc_tF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE15searchSelectionyQrAA7BindingVyAA04TextE0VSgGF",
@@ -23444,7 +23523,6 @@ index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16rotation3DLayoutyQrSo12SPRotation3DaF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16scrollTransition10topLeading14bottomTrailing4axis10transitionQrAA06ScrollE13ConfigurationV_AjA4AxisOSgqd__AA17EmptyVisualEffectV_AA0lE5PhaseOtYbctAA0pQ0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16scrollTransition_4axis10transitionQrAA06ScrollE13ConfigurationV_AA4AxisOSgqd__AA17EmptyVisualEffectV_AA0hE5PhaseOtYbctAA0lM0Rd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE16searchCompletionyQrqd__s12IdentifiableRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17controlGroupStyleyQrqd__AA07ControleF0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17defaultAppStorageyQrSo14NSUserDefaultsCF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17dropConfigurationyQrAA04DropE0VAA0F7SessionVcF",
@@ -23580,7 +23658,6 @@ index 0000000000000000000000000000000000000000..273213e8295f4b6ea5a8ae4ae6d56e0a
 +        "SwiftUI:s:7SwiftUI4ViewPAAE34attributedTextFormattingDefinitionyQrqd__m10Foundation14AttributeScopeRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE34attributedTextFormattingDefinitionyQrs7KeyPathCy10Foundation15AttributeScopesOqd__mGAG0K5ScopeRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE37toolbarMinimizationSafeAreaAdjustment_3forQrAA07ToolbarefgH0V_AA0J9PlacementVdtF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE3tag_15includeOptionalQrqd___SbtSHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE4task2id4name18executorPreference8priority4file4line_Qrqd___SSSgSch_pScPSSSiyyYaYAcntSQRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE4task2id4name8priority4file4line_Qrqd___SSSgScPSSSiyyYaYAcntSQRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE4task4name18executorPreference8priority4file4line6actionQrSSSg_Sch_pScPSSSiyyYaYAcntF",
@@ -27510,7 +27587,7 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7407738597a8005016a1ff4ae33eac4849bc6b5d
+index 0000000000000000000000000000000000000000..f46df463d2c8ec652749f1e05f2fb97df5681f69
 --- /dev/null
 +++ b/visionos/swift_audit.py
 @@ -0,0 +1,170 @@
@@ -27605,7 +27682,7 @@ index 0000000000000000000000000000000000000000..7407738597a8005016a1ff4ae33eac48
 +def verify_search(records, declarations):
 +    for key, record in records.items():
 +        if not key.startswith('SwiftUI:') or not record['name'].startswith((
-+                'View.searchable(', 'View.searchScopes(', 'View.searchCompletion(', 'View.navigationTitle(')):
++                'View.searchable(', 'View.searchScopes(', 'View.searchCompletion(', 'View.navigationTitle(', 'View.tag(')):
 +            continue
 +        proof = declarations.get(key, {}).get('searchCall', {})
 +        entry = record.get('imports', {}).get('call', {}).get('entryPoint')
@@ -27731,10 +27808,10 @@ index 0000000000000000000000000000000000000000..ee0c7636ae7ba41f8cd0ebcce5028a7c
 +});
 diff --git a/visionos/template/README.md b/visionos/template/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..80bf02bd41ce2c431f2733fdaad84f975745320f
+index 0000000000000000000000000000000000000000..6b576323c6b22826420625617447f5f8f99dfb5e
 --- /dev/null
 +++ b/visionos/template/README.md
-@@ -0,0 +1,412 @@
+@@ -0,0 +1,452 @@
 +# visionOS 的 .NET 实验工作负载
 +
 +使用 Apple Silicon Mac。解压后在当前目录创建一个独立的 CLI，按脚本打印的命令在当前 shell 激活和安装。已有的 CLI 不会被覆盖。
@@ -27993,6 +28070,46 @@ index 0000000000000000000000000000000000000000..80bf02bd41ce2c431f2733fdaad84f97
 +```
 +
 +`OptionalStringBinding` 读写 SwiftUI 的 `Binding<String?>`，用 `null` 表示关闭，空字符串仍可用于展示。动作和消息工厂可能在后续布局时多次执行。使用静态回调可避免强引用持有视图的控制器。窗口关闭时先解除订阅，再释放绑定。还可用 `AlertLocalizedError` 将错误描述交给 SwiftUI，或在支持普通 Swift Error 的系统上使用 `AlertError`。目前传递的值限于字符串。
++
++## 搜索笔记
++
++用 `dotnet new visionos -n Library` 创建项目，在 `PropertyGroup` 里添加 `<VisionOSAppHost>SwiftUI</VisionOSAppHost>`。将以下内容写入 `Program.cs`。输入搜索词会筛选笔记，移除 Work 标签会显示家庭笔记。系统会将选择的建议移入标签集合。
++
++```csharp
++using System;
++using System.Linq;
++using SwiftBindings.SwiftUI;
++
++var work = new SearchToken(Guid.NewGuid(), "Work");
++var home = new SearchToken(Guid.NewGuid(), "Home");
++var notes = new[] { ("Design review", work), ("Team lunch", work), ("Garden plan", home) };
++using var results = new StringBinding();
++string filter = "";
++SearchToken[] selected = [work];
++void Refresh()
++{
++    var matches = notes.Where(note =>
++        (selected.Length == 0 || selected.Contains(note.Item2)) &&
++        note.Item1.Contains(filter, StringComparison.OrdinalIgnoreCase));
++    results.Value = string.Join("    ·    ", matches.Select(note => note.Item1));
++}
++Refresh();
++using var query = new StringBinding("", text => { filter = text; Refresh(); });
++using var tokens = new SearchTokensBinding(selected, items => { selected = items; Refresh(); });
++using var suggested = new SearchTokensBinding([home]);
++using var field = TextField.Create("No matching notes", results);
++using var label = field.Disabled(true);
++using var padded = label.Padding(48);
++using var page = padded.NavigationTitle("Field notes");
++using var always = SearchFieldPlacementNavigationBarDrawerDisplayMode.Always;
++using var placement = SearchFieldPlacement.NavigationBarDrawerDisplayMode(always);
++using var search = page.Searchable(query, tokens, suggested, placement, "Find a note",
++    token => Text.CreateVerbatim(token.Text));
++using var stack = NavigationStack.Create(search);
++return VisionApplication.Main(stack);
++```
++
++`SearchTokensBinding.Value` 返回快照。修改后需要写回，新集合内每项的 ID 必须唯一。标签工厂返回的视图由桥接层接管。使用 `SearchableEditable` 时，工厂接收 `SearchTokenBinding`，可以将其保留到后续编辑事件中。它按 ID 跟踪标签，标签移除后读取或写入会抛出 `InvalidOperationException`。使用完记得调用 `Dispose()`。
 +
 +## 按值打开文档窗口
 +

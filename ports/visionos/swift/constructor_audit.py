@@ -51,7 +51,7 @@ def check_calls(sil, linked, rows):
             verified[key] = dict(entryPoint=entry, body=bodies[0], modifier=expected)
             continue
         if row['name'].startswith(('View.searchable(', 'View.searchScopes(', 'View.searchCompletion(',
-                                    'View.navigationTitle(')):
+                                    'View.navigationTitle(', 'View.tag(')):
             entry = row['imports']['call']['entryPoint']
             expected = '$s' + row['id'][2:]
             if not row['id'].startswith('s:') or entry not in linked or entry not in functions:

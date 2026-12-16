@@ -202,7 +202,66 @@ OBSERVED = {
     'Binding<Bool>': ('BoolBinding', 'VSBBoolState'),
     'Binding<String?>': ('OptionalStringBinding', 'VSBOptionalStringState'),
     'Binding<String>': ('StringBinding', 'VSBStringState'),
+    'Binding<[SearchToken]>': ('SearchTokensBinding', 'VSBSearchTokensState'),
 }
+
+
+def lower_search_tokens(row):
+    """Specialize a collection of Identifiable tokens without erasing builder ownership."""
+    if not row['generic'] or row['kind'] != 'method' or row['result'] != 'some View':
+        return row
+    decl = row['declaration'].strip().removeprefix('@export(implementation) ')
+    if (row['name'] == 'View.searchCompletion(_:)' and row['parameters'] == ['T'] and
+            decl == 'nonisolated func searchCompletion<T>(_ token: T) -> some View where T : Identifiable'):
+        return dict(row, generic=False, parameters=['SearchToken'], token_completion=True)
+    if (row['name'] == 'View.tag(_:includeOptional:)' and row['parameters'] == ['V', 'Bool'] and
+            decl == 'nonisolated func tag<V>(_ tag: V, includeOptional: Bool = true) -> some View where V : Hashable'):
+        return dict(row, generic=False, parameters=['String', 'Bool'])
+    if not row['name'].startswith('View.searchable('):
+        return row
+    params = row['parameters']
+    names = labels(row)
+    editing = 'editableTokens' in names
+    suggestions = 'suggestedTokens' in names
+    if editing and suggestions:
+        return row
+    arguments = [('text', 'Binding<String>'), ('editableTokens' if editing else 'tokens', 'Binding<C>')]
+    constraints = ['C : RandomAccessCollection', 'C : RangeReplaceableCollection']
+    if suggestions:
+        # Only some SDK overloads impose the additional mutable requirement.
+        if 'C : MutableCollection' in decl:
+            constraints.insert(0, 'C : MutableCollection')
+        arguments.append(('suggestedTokens', 'Binding<C>'))
+    if 'isPresented' in names:
+        arguments.append(('isPresented', 'Binding<Bool>'))
+    generic = ['C']
+    if not editing:
+        generic.append('T')
+        constraints.append('T : View')
+    if len(params) != len(arguments) + 3:
+        return row
+    prompt = params[-2]
+    if not editing and prompt == 'S':
+        generic.append('S')
+        constraints.append('S : StringProtocol')
+    elif prompt not in ('LocalizedStringKey', 'LocalizedStringResource', 'Text?') and not (
+            editing and prompt == 'some StringProtocol'):
+        return row
+    constraints.append('C.Element : Identifiable')
+    builder = '(Binding<C.Element>) -> some View' if editing else '(C.Element) -> T'
+    signature = arguments + [('placement', 'SearchFieldPlacement'), ('prompt', prompt), ('token', builder)]
+    if list(zip(names, params)) != signature:
+        return row
+    fields = [key + ': ' + typ for key, typ in arguments]
+    fields += ['placement: SearchFieldPlacement = .automatic', 'prompt: ' + prompt + (' = nil' if prompt == 'Text?' else ''),
+               '@ContentBuilder token: @escaping ' + builder]
+    if decl != ('nonisolated func searchable<' + ', '.join(generic) + '>(' + ', '.join(fields)
+                + ') -> some View where ' + ', '.join(constraints)):
+        return row
+    types = ['Binding<[SearchToken]>' if arg == 'Binding<C>' else arg for _, arg in arguments]
+    types += ['SearchFieldPlacement', 'String' if prompt in ('S', 'some StringProtocol') else prompt, 'AnyView']
+    return dict(row, generic=False, parameters=types, observed_binding=0, observed_bindings=tuple(range(len(arguments))),
+                token_factory=len(types) - 1, editable_tokens=editing)
 
 
 def lower_observed(row):
@@ -321,6 +380,7 @@ def reason(row, owner, types):
     if any(not (row.get('view_action') and p in VIEW_ACTIONS)
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
            and not ('observed_binding' in row and p in OBSERVED)
+           and not (row.get('token_completion') and p == 'SearchToken')
            and not (row.get('scene_modifier') and p in SCENE_TYPES)
            and not (row.get('metric_conversion') and p in METRIC_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
@@ -529,7 +589,9 @@ class Emitter:
                     ('some View', 'ModifiedContent<Self, AccessibilityAttachmentModifier>')):
                 # Keep opaque modifier result types inside Swift. Every returned handle stores
                 # exactly AnyView, even when the original view came from an app-specific module.
-                if 'Binding<String>' in row['parameters'] or 'Binding<V>' in row['parameters']:
+                if 'Binding<C>' in row['parameters'] or row['name'] in ('View.searchCompletion(_:)', 'View.tag(_:includeOptional:)'):
+                    lower = lower_search_tokens
+                elif 'Binding<String>' in row['parameters'] or 'Binding<V>' in row['parameters']:
                     lower = lower_observed
                 elif 'Binding<E?>' in row['parameters'] or 'E?' in row['parameters']:
                     lower = lower_error_dialog
@@ -563,6 +625,8 @@ class Emitter:
             member = 'HashInto' if row.get('hash_into') else pascal(api)
             if row.get('entity_sequence') and 'preservingWorldTransforms:' in row['name']:
                 member += 'Sequence'
+            if row.get('editable_tokens'):
+                member += 'Editable'
             if row.get('dialog_error'):
                 member += row['dialog_error']
             if owner == 'ProgressiveImmersionStyle' and row['kind'] == 'type.method' and member == 'Progressive':
@@ -716,6 +780,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             formals = formals.replace('Entity[] arg0', 'global::System.Collections.Generic.IEnumerable<Entity> arg0')
         builders = row.get('content_builders', ())
         factory = row.get('presentation_factory')
+        token_factory = row.get('token_factory')
+        if token_factory is not None:
+            element = 'SearchTokenBinding' if row['editable_tokens'] else 'SearchToken'
+            formals = formals.replace(f'AnyView arg{token_factory}', f'Func<{element}, View> arg{token_factory}')
         binding_index = row.get('observed_binding')
         bindings = row.get('observed_bindings', (binding_index,) if binding_index is not None else ())
         data_factories = row.get('data_factories', ())
@@ -775,6 +843,20 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     sw = 'binding' + suffix
                     if error and typ == 'Binding<String?>':
                         sw = f'vsbErrorBinding({sw}, {error_type}.self)'
+                elif i == token_factory:
+                    steps.append(f'using var factory{i} = PresentationFactory.Retain({variable});')
+                    call.append(f'factory{i}')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    copies.append(f'let factory{i} = vsbBorrow({sw}, VSBPresentationFactory.self).value')
+                    payload = 'value, in: state1' if row['editable_tokens'] else 'value'
+                    sw = f'{{ value in factory{i}.buildToken({payload}) }}'
+                elif row.get('token_completion'):
+                    steps.append(f'var token = {variable}.Encode();')
+                    call.extend(['token', 'token.Length'])
+                    pinvoke_params.extend([f'[In] byte[] {sw}', f'nint {sw}Count'])
+                    swift_params.extend([f'_ {sw}: UnsafeRawPointer', f'_ {sw}Count: Int'])
+                    sw = f'VSBSearchToken({sw}, {sw}Count)'
                 elif i in data_factories:
                     # The native modifier runs during body evaluation. Hold each
                     # managed builder until the last copy of that view is released.
@@ -975,7 +1057,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     # Swift value can survive into subsequent body evaluations.
                     copies.append(f'let content{i} = vsbBuildView(context{i}, make{i})')
                     sw = f'{{ content{i} }}'
-                elif row.get('scene_modifier') or (binding_index is not None and i not in bindings and i != factory and i not in data_factories):
+                elif row.get('scene_modifier') or (binding_index is not None and i not in bindings and i not in (factory, token_factory) and i not in data_factories):
                     # Copy the Swift values while native arguments are pinned.
                     copies.append(f'let input{i} = {sw}')
                     sw = f'input{i}'

@@ -1,0 +1,139 @@
+namespace SwiftBindings.SwiftUI
+{
+    public readonly record struct SearchToken(Guid Id, string Text)
+    {
+        internal byte[] Encode()
+        {
+            ArgumentNullException.ThrowIfNull(Text);
+            return Encoding.UTF8.GetBytes(Id.ToString("D") + Text);
+        }
+
+        internal static SearchToken Decode(nint data)
+        {
+            var value = SwiftHandle.Read(data);
+            return new SearchToken(Guid.Parse(value.AsSpan(0, 36)), value[36..]);
+        }
+    }
+
+    /// <summary>Observable token collection. Reads and notifications give independent snapshots.</summary>
+    public sealed class SearchTokensBinding : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+
+        [DllImport("__Internal", EntryPoint = "@vsbnewtokens@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Empty();
+
+        [DllImport("__Internal", EntryPoint = "@vsbappendtoken@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Append(SwiftHandle list, [In] byte[] data, nint size);
+
+        [DllImport("__Internal", EntryPoint = "@vsbtokencount@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Count(SwiftHandle list);
+
+        [DllImport("__Internal", EntryPoint = "@vsbtokenat@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint At(SwiftHandle list, nint index);
+
+        [DllImport("__Internal", EntryPoint = "@vsbnewtokensstate@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New(SwiftHandle list, SwiftHandle callback);
+
+        [DllImport("__Internal", EntryPoint = "@vsbreadtokens@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Read(SwiftHandle state);
+
+        [DllImport("__Internal", EntryPoint = "@vsbwritetokens@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Write(SwiftHandle state, SwiftHandle list);
+
+        internal static SearchToken[] Snapshot(nint data)
+        {
+            using var list = new SwiftHandle(data);
+            var result = new SearchToken[checked((int)Count(list))];
+            for (int i = 0; i < result.Length; i++) result[i] = SearchToken.Decode(At(list, i));
+            return result;
+        }
+
+        private static SwiftHandle Pack(SearchToken[] tokens)
+        {
+            ArgumentNullException.ThrowIfNull(tokens);
+            var ids = new global::System.Collections.Generic.HashSet<Guid>();
+            var list = new SwiftHandle(Empty());
+            try
+            {
+                foreach (var item in tokens)
+                {
+                    if (!ids.Add(item.Id)) throw new ArgumentException("Duplicate search token ID.", nameof(tokens));
+                    var data = item.Encode();
+                    Append(list, data, data.Length);
+                }
+                return list;
+            }
+            catch { list.Dispose(); throw; }
+        }
+
+        public SearchTokensBinding(SearchToken[] initial, Action<SearchToken[]>? changed = null)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            using var list = Pack(initial);
+            using var callback = ViewAction.Retain(changed);
+            Handle = new SwiftHandle(New(list, callback ?? SwiftHandle.Nil));
+        }
+
+        public SearchToken[] Value
+        {
+            get { global::UIKit.MainThread.VerifyAccess(); return Snapshot(Read(Handle)); }
+            set
+            {
+                global::UIKit.MainThread.VerifyAccess();
+                using var list = Pack(value);
+                Write(Handle, list);
+            }
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    /// <summary>Editor passed to the token builder. Retain it for delayed edits and dispose when finished.
+    /// It follows the token ID across reordering and cannot keep a detached collection alive.</summary>
+    public sealed class SearchTokenBinding : IDisposable
+    {
+        private readonly SwiftHandle handle;
+        internal SearchTokenBinding(nint value) => handle = new SwiftHandle(value);
+
+        [DllImport("__Internal", EntryPoint = "@vsbreadeditor@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Read(SwiftHandle editor);
+
+        [DllImport("__Internal", EntryPoint = "@vsbwriteeditor@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Write(SwiftHandle editor, [In] byte[] data, nint size);
+
+        private static InvalidOperationException Removed() => new("The search token is no longer present.");
+
+        public SearchToken Value
+        {
+            get
+            {
+                global::UIKit.MainThread.VerifyAccess();
+                var raw = Read(handle);
+                return raw != 0 ? SearchToken.Decode(raw) : throw Removed();
+            }
+        }
+
+        public string Text
+        {
+            get => Value.Text;
+            set
+            {
+                global::UIKit.MainThread.VerifyAccess();
+                var data = Encoding.UTF8.GetBytes(value);
+                if (Write(handle, data, data.Length) == 0) throw Removed();
+            }
+        }
+
+        public void Dispose() => handle.Dispose();
+    }
+}
