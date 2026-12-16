@@ -6051,10 +6051,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..24dca7a97374b8596d39842dd62670d9533621f5
+index 0000000000000000000000000000000000000000..4c60749914c2e0830651c706d994ec8c5b2c0e3c
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1008 @@
+@@ -0,0 +1,1026 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -6328,6 +6328,13 @@ index 0000000000000000000000000000000000000000..24dca7a97374b8596d39842dd62670d9
 +                        !a.AttributeLists.SelectMany (l => l.Attributes).Any (attribute => attribute.Name.ToString () == "NotImplemented"));
 +                    trimmed = property.WithAccessorList (accessors.WithAccessors (List (supportedAccessors)));
 +                }
++                // macios only provides the getter here. Require the writable class
++                // property on both targets before exposing the SDK setter.
++                if (nativeName == "NSTimeZone" && selector == "abbreviationDictionary" &&
++                    shape?.ReadOnly == false && trimmed is PropertyDeclarationSyntax { AccessorList: { } list } abbreviations &&
++                    !list.Accessors.Any (a => a.IsKind (SyntaxKind.SetAccessorDeclaration)))
++                    trimmed = abbreviations.WithAccessorList (list.AddAccessors (
++                        AccessorDeclaration (SyntaxKind.SetAccessorDeclaration).WithSemicolonToken (Token (SyntaxKind.SemicolonToken))));
 +                // WebKit shares the arm64 UIKit input masks on visionOS.
 +                if (nativeName == "WKNavigationAction" && trimmed is PropertyDeclarationSyntax mask) {
 +                    if (selector == "modifierFlags") trimmed = mask.WithType (IdentifierName ("UIKeyModifierFlags"));
@@ -6459,6 +6466,17 @@ index 0000000000000000000000000000000000000000..24dca7a97374b8596d39842dd62670d9
 +                    (nativeName == "NSURL" && selector is "port" or "URLWithString:relativeToURL:" or
 +                        "getResourceValue:forKey:error:" or "setResourceValue:forKey:error:"))
 +                    attributes = List (attributes.Where (a => a.Attributes.Single ().Name.ToString () != "Internal"));
++                if (nativeName == "NSTimeZone" && trimmed is MethodDeclarationSyntax zone) {
++                    var maybe = AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed"))));
++                    if (selector is "timeZoneWithName:data:" or "initWithName:data:") {
++                        var data = zone.ParameterList.Parameters.Last ();
++                        if (!data.AttributeLists.SelectMany (a => a.Attributes).Any (a => a.Name.ToString () == "NullAllowed"))
++                            trimmed = zone.ReplaceNode (data, data.AddAttributeLists (maybe));
++                    }
++                    if (selector is "abbreviation" or "abbreviationForDate:" or "nextDaylightSavingTimeTransitionAfterDate:" or
++                        "timeZoneWithName:" or "timeZoneWithName:data:" or "timeZoneWithAbbreviation:")
++                        attributes = attributes.Add (maybe.WithTarget (AttributeTargetSpecifier (Token (SyntaxKind.ReturnKeyword))));
++                }
 +                // Cocoa convention: a failable factory may return nil and a successful
 +                // call leaves NSError** nil. Keep the managed signatures honest.
 +                if ((nativeName is "NSData" or "NSURL") && trimmed is MethodDeclarationSyntax operation) {
@@ -7065,10 +7083,10 @@ index 0000000000000000000000000000000000000000..24dca7a97374b8596d39842dd62670d9
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..331e1f7bb30173f3ac4d9a44afaa0056a4753323
+index 0000000000000000000000000000000000000000..48afc1f48e4bbf3a71635f0f2e96618ed7862c77
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,113 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
@@ -7079,6 +7097,11 @@ index 0000000000000000000000000000000000000000..331e1f7bb30173f3ac4d9a44afaa0056
 +namespace Foundation {
 +    internal static class SwiftFoundation {
 +        internal static ObjCHandle Borrow (NSObject? value) => value is null ? ObjCHandle.Nil : new ObjCHandle (value);
++        internal static NSLocale AdoptLocale (nint retained) => Runtime.GetNSObject<NSLocale> (retained, owns: true)!;
++        internal static NSCalendar AdoptCalendar (nint retained) => Runtime.GetNSObject<NSCalendar> (retained, owns: true)!;
++        internal static NSTimeZone AdoptTimeZone (nint retained) => Runtime.GetNSObject<NSTimeZone> (retained, owns: true)!;
++        internal static NSUndoManager AdoptUndoManager (nint retained) => Runtime.GetNSObject<NSUndoManager> (retained, owns: true)!;
++        internal static NSUserActivity AdoptUserActivity (nint retained) => Runtime.GetNSObject<NSUserActivity> (retained, owns: true)!;
 +        internal static NSUrl AdoptUrl (nint retained) => Runtime.GetNSObject<NSUrl> (retained, owns: true)!;
 +        internal static NSBundle AdoptBundle (nint retained) => Runtime.GetNSObject<NSBundle> (retained, owns: true)!;
 +        internal static NSError AdoptError (nint retained) => Runtime.GetNSObject<NSError> (retained, owns: true)!;
@@ -7804,10 +7827,10 @@ index 0000000000000000000000000000000000000000..31da23663a4772c8b252acc389e42279
 +}
 diff --git a/visionos/WindowProbe/ChangeProbe.cs b/visionos/WindowProbe/ChangeProbe.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b1e7fd1de3398edc59ee3cc796546da055cfd630
+index 0000000000000000000000000000000000000000..fbb823be001434620a930f5ddb1f94c9e7d8c002
 --- /dev/null
 +++ b/visionos/WindowProbe/ChangeProbe.cs
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,253 @@
 +using System.Runtime.CompilerServices;
 +using SwiftBindings.SwiftUI;
 +using UIKit;
@@ -7940,6 +7963,49 @@ index 0000000000000000000000000000000000000000..b1e7fd1de3398edc59ee3cc796546da0
 +        return scheduled.TaskWithId (value, "restart", queue, ViewTaskPriority.Medium, "ChangeProbe.cs", 4, target.Keyed);
 +    }
 +
++    sealed class ActivityObserver {
++        public void Update (Foundation.NSUserActivity activity) { }
++        public void Update (string item, Foundation.NSUserActivity activity) { }
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static WeakReference[] AttachActivities (UIHostingController host) {
++        const string type = "org.nativeaot.activity.read";
++        var continuation = new ActivityObserver ();
++        var update = new ActivityObserver ();
++        var element = new ActivityObserver ();
++        using var title = Text.CreateVerbatim ("Activity");
++        using var body = title.AsAnyView ();
++        using var resumed = body.OnContinueUserActivity (type, continuation.Update);
++        using var active = resumed.UserActivity (type, false, update.Update);
++        using var item = active.UserActivity (type, (string?) null, element.Update);
++        host.RootView = item;
++        return [new (continuation), new (update), new (element)];
++    }
++
++    static async Task CheckActivities (UIHostingController host) {
++        WeakReference[] targets = [];
++        await MainThread.InvokeAsync (() => { targets = AttachActivities (host); });
++        await Task.Delay (100);
++        GC.Collect ();
++        GC.WaitForPendingFinalizers ();
++        if (targets.Length != 3 || targets.Any (t => !t.IsAlive))
++            throw new Exception ("SwiftUI activity handler released before view replacement");
++        await MainThread.InvokeAsync (() => {
++            using var title = Text.CreateVerbatim ("Finish activities");
++            using var view = title.AsAnyView ();
++            host.RootView = view;
++        });
++        var deadline = DateTime.UtcNow.AddSeconds (6);
++        while (targets.Any (t => t.IsAlive) && DateTime.UtcNow < deadline) {
++            GC.Collect ();
++            GC.WaitForPendingFinalizers ();
++            await Task.Delay (80);
++        }
++        if (targets.Any (t => t.IsAlive)) throw new Exception ("Leaked SwiftUI activity handler");
++        Console.WriteLine ("macios SwiftUI activity registration and release PASS");
++    }
++
 +    static async Task CheckTasks (UIHostingController host) {
 +        var counts = new TaskCounts ();
 +        var targets = new List<WeakReference> ();
@@ -7971,6 +8037,7 @@ index 0000000000000000000000000000000000000000..b1e7fd1de3398edc59ee3cc796546da0
 +    }
 +
 +    public static async Task Check (UIHostingController host) {
++        await CheckActivities (host);
 +        await CheckTasks (host);
 +        var counts = new Counts ();
 +        var targets = new List<WeakReference> ();
@@ -8303,11 +8370,12 @@ index 0000000000000000000000000000000000000000..aef6003ee3146f54650a3e6a15cd70fd
 +}
 diff --git a/visionos/WindowProbe/DiscoveredTypes.cs b/visionos/WindowProbe/DiscoveredTypes.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7ff35d1d688756e7b7eb14c8ccea42e84e112219
+index 0000000000000000000000000000000000000000..3177fa1786fbeee5ca6a6714f111c583c90a7c1c
 --- /dev/null
 +++ b/visionos/WindowProbe/DiscoveredTypes.cs
-@@ -0,0 +1,992 @@
+@@ -0,0 +1,1033 @@
 +using System.Numerics;
++using Foundation;
 +using CoreGraphics;
 +using SwiftBindings.ARKit;
 +using SwiftBindings.RealityKit;
@@ -8699,6 +8767,45 @@ index 0000000000000000000000000000000000000000..7ff35d1d688756e7b7eb14c8ccea42e8
 +        Console.WriteLine ("macios RealityKit optional anchor and release PASS");
 +    }
 +
++    static void CheckRegion () {
++        using var environment = EnvironmentValues.Create ();
++        using (var native = new NSLocale ("fr_FR"))
++        using (var zone = NSTimeZone.FromName ("Asia/Kathmandu") ?? throw new Exception ("Time zone not found"))
++        using (var calendar = NSCalendar.CurrentCalendar) {
++            if (NSTimeZone.FromName ("Invalid/Nowhere") != null || calendar.WeekdaySymbols.Length != 7)
++                throw new Exception ("Unexpected Foundation time zone or weekday data");
++            calendar.FirstWeekDay = 3;
++            calendar.TimeZone = zone;
++            calendar.Locale = native;
++            environment.Locale = native;
++            environment.TimeZone = zone;
++            environment.Calendar = calendar;
++        }
++        using var region = environment.Locale;
++        using var roundTrip = environment.TimeZone;
++        using var readCalendar = environment.Calendar;
++        Console.WriteLine ($"Region {region.LocaleIdentifier}, zone {roundTrip.Name}, weekday {readCalendar.FirstWeekDay}");
++        if (region.LocaleIdentifier != "fr_FR" || roundTrip.Name != "Asia/Kathmandu" ||
++            roundTrip.GetSecondsFromGMT != 20700 || readCalendar.FirstWeekDay != 3)
++            throw new Exception ("Incorrect Foundation environment round trip");
++        using var language = Text.CreateVerbatim ("été");
++        using var french = language.TypesettingLanguage ("fr-FR", true);
++        using var text = french.AsAnyView ();
++        using var typed = text.TypesettingLanguage ("fr-FR", true);
++        using var selection = environment.CaptureLocale ();
++        using var localized = typed.Environment (selection);
++        using var stage = new SceneConfiguration ();
++        using var scene = stage.Environment (selection);
++        using var undo = environment.UndoManager;
++        if (undo != null) _ = undo.CanUndo;
++        selection.Dispose ();
++        try {
++            using var invalid = typed.Environment (selection);
++            throw new Exception ("Consumed a disposed environment setting");
++        } catch (ObjectDisposedException) { }
++        Console.WriteLine ("macios SwiftUI regional settings and key paths PASS");
++    }
++
 +    static void CheckStrokeStyle () {
 +        double[] pattern = [2.5, 3.75];
 +        using var style = StrokeStyle.CreateLineWidthLineCapLineJoinMiterLimitDashDashPhase (
@@ -8727,6 +8834,7 @@ index 0000000000000000000000000000000000000000..7ff35d1d688756e7b7eb14c8ccea42e8
 +    }
 +
 +    static void CheckValueArrays () {
++        CheckRegion ();
 +        CheckStrokeStyle ();
 +        CheckAnchor ();
 +        _ = CheckShapes ();
@@ -12640,7 +12748,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ef941ae250cb358b7bf1f76f02a99ff133999149
+index 0000000000000000000000000000000000000000..710b6a4242379dce29686858ed8a3c8f494ad597
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -12965,7 +13073,7 @@ index 0000000000000000000000000000000000000000..ef941ae250cb358b7bf1f76f02a99ff1
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -13214,7 +13322,7 @@ index 0000000000000000000000000000000000000000..ef941ae250cb358b7bf1f76f02a99ff1
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..3c0194cb4152ac531f843c0c13f29dba02ff7d42
+index 0000000000000000000000000000000000000000..0596cc8972e2eafb90645c9e78c3a6f43b8aa1a1
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,362 @@
@@ -13536,14 +13644,14 @@ index 0000000000000000000000000000000000000000..3c0194cb4152ac531f843c0c13f29dba
 +                run(app, identifier, device, ['installed SwiftUI ' + name.lower()], 'workload-' + name.lower())
 +            elif simulator and name == 'Hosted':
 +                markers = ['installed SwiftUI hosting', 'SwiftUI appearance callbacks and release',
-+                           'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release',
++                           'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release',
 +                           'SwiftUI secure decoder and factory release', 'SwiftUI synchronous content and factory release',
 +                           'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release',
 +                           'SwiftUI presentation, writeback and release']
 +                run(app, identifier, device, markers, 'workload-hosted')
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
-+                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
++                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI regional settings and key paths', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
 +                           'presentation layer copy and release', 'ARKit native cases and provider arrays',
 +                           'ARKit provider streams and release', 'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
@@ -14366,10 +14474,10 @@ index 0000000000000000000000000000000000000000..dfb10939c4b86d0add7364bd2b2d54d7
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..bf1b1c17e4583f3f06d74ad8eed747fada6aa857
+index 0000000000000000000000000000000000000000..b3ee9925509a0e73e72bb8c203f2cad7561cc6a9
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,7229 @@
+@@ -0,0 +1,7436 @@
 +{
 +  "c:objc(cs)AVAudioSession": [
 +    "AVFoundation.AVAudioSession"
@@ -15211,6 +15319,94 @@ index 0000000000000000000000000000000000000000..bf1b1c17e4583f3f06d74ad8eed747fa
 +  "c:objc(cs)NSBundle(py)sharedSupportURL": [
 +    "Foundation.NSBundle.get_SharedSupportUrl"
 +  ],
++  "c:objc(cs)NSCalendar": [
++    "Foundation.NSCalendar"
++  ],
++  "c:objc(cs)NSCalendar(cpy)currentCalendar": [
++    "Foundation.NSCalendar.get_CurrentCalendar"
++  ],
++  "c:objc(cs)NSCalendar(im)initWithCalendarIdentifier:": [
++    "Foundation.NSCalendar..ctor"
++  ],
++  "c:objc(cs)NSCalendar(py)AMSymbol": [
++    "Foundation.NSCalendar.get_AMSymbol"
++  ],
++  "c:objc(cs)NSCalendar(py)PMSymbol": [
++    "Foundation.NSCalendar.get_PMSymbol"
++  ],
++  "c:objc(cs)NSCalendar(py)calendarIdentifier": [
++    "Foundation.NSCalendar.get_Identifier"
++  ],
++  "c:objc(cs)NSCalendar(py)eraSymbols": [
++    "Foundation.NSCalendar.get_EraSymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)firstWeekday": [
++    "Foundation.NSCalendar.get_FirstWeekDay",
++    "Foundation.NSCalendar.set_FirstWeekDay"
++  ],
++  "c:objc(cs)NSCalendar(py)locale": [
++    "Foundation.NSCalendar.get_Locale",
++    "Foundation.NSCalendar.set_Locale"
++  ],
++  "c:objc(cs)NSCalendar(py)longEraSymbols": [
++    "Foundation.NSCalendar.get_LongEraSymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)minimumDaysInFirstWeek": [
++    "Foundation.NSCalendar.get_MinimumDaysInFirstWeek",
++    "Foundation.NSCalendar.set_MinimumDaysInFirstWeek"
++  ],
++  "c:objc(cs)NSCalendar(py)monthSymbols": [
++    "Foundation.NSCalendar.get_MonthSymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)quarterSymbols": [
++    "Foundation.NSCalendar.get_QuarterSymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)shortMonthSymbols": [
++    "Foundation.NSCalendar.get_ShortMonthSymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)shortQuarterSymbols": [
++    "Foundation.NSCalendar.get_ShortQuarterSymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)shortStandaloneMonthSymbols": [
++    "Foundation.NSCalendar.get_ShortStandaloneMonthSymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)shortStandaloneQuarterSymbols": [
++    "Foundation.NSCalendar.get_ShortStandaloneQuarterSymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)shortStandaloneWeekdaySymbols": [
++    "Foundation.NSCalendar.get_ShortStandaloneWeekdaySymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)shortWeekdaySymbols": [
++    "Foundation.NSCalendar.get_ShortWeekdaySymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)standaloneMonthSymbols": [
++    "Foundation.NSCalendar.get_StandaloneMonthSymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)standaloneQuarterSymbols": [
++    "Foundation.NSCalendar.get_StandaloneQuarterSymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)standaloneWeekdaySymbols": [
++    "Foundation.NSCalendar.get_StandaloneWeekdaySymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)timeZone": [
++    "Foundation.NSCalendar.get_TimeZone",
++    "Foundation.NSCalendar.set_TimeZone"
++  ],
++  "c:objc(cs)NSCalendar(py)veryShortMonthSymbols": [
++    "Foundation.NSCalendar.get_VeryShortMonthSymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)veryShortStandaloneMonthSymbols": [
++    "Foundation.NSCalendar.get_VeryShortStandaloneMonthSymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)veryShortStandaloneWeekdaySymbols": [
++    "Foundation.NSCalendar.get_VeryShortStandaloneWeekdaySymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)veryShortWeekdaySymbols": [
++    "Foundation.NSCalendar.get_VeryShortWeekdaySymbols"
++  ],
++  "c:objc(cs)NSCalendar(py)weekdaySymbols": [
++    "Foundation.NSCalendar.get_WeekdaySymbols"
++  ],
 +  "c:objc(cs)NSCoder": [
 +    "Foundation.NSCoder"
 +  ],
@@ -15652,6 +15848,57 @@ index 0000000000000000000000000000000000000000..bf1b1c17e4583f3f06d74ad8eed747fa
 +  "c:objc(cs)NSLayoutYAxisAnchor(im)constraintLessThanOrEqualToSystemSpacingBelowAnchor:multiplier:": [
 +    "UIKit.NSLayoutYAxisAnchor.ConstraintLessThanOrEqualToSystemSpacingBelowAnchor"
 +  ],
++  "c:objc(cs)NSLocale": [
++    "Foundation.NSLocale"
++  ],
++  "c:objc(cs)NSLocale(cm)canonicalLanguageIdentifierFromString:": [
++    "Foundation.NSLocale.CanonicalLanguageIdentifierFromString"
++  ],
++  "c:objc(cs)NSLocale(cm)canonicalLocaleIdentifierFromString:": [
++    "Foundation.NSLocale.CanonicalLocaleIdentifierFromString"
++  ],
++  "c:objc(cs)NSLocale(cm)componentsFromLocaleIdentifier:": [
++    "Foundation.NSLocale.ComponentsFromLocaleIdentifier"
++  ],
++  "c:objc(cs)NSLocale(cm)localeIdentifierFromComponents:": [
++    "Foundation.NSLocale.LocaleIdentifierFromComponents"
++  ],
++  "c:objc(cs)NSLocale(cm)localeWithLocaleIdentifier:": [
++    "Foundation.NSLocale.FromLocaleIdentifier"
++  ],
++  "c:objc(cs)NSLocale(cpy)ISOCountryCodes": [
++    "Foundation.NSLocale.get_ISOCountryCodes"
++  ],
++  "c:objc(cs)NSLocale(cpy)ISOCurrencyCodes": [
++    "Foundation.NSLocale.get_ISOCurrencyCodes"
++  ],
++  "c:objc(cs)NSLocale(cpy)ISOLanguageCodes": [
++    "Foundation.NSLocale.get_ISOLanguageCodes"
++  ],
++  "c:objc(cs)NSLocale(cpy)autoupdatingCurrentLocale": [
++    "Foundation.NSLocale.get_AutoUpdatingCurrentLocale"
++  ],
++  "c:objc(cs)NSLocale(cpy)availableLocaleIdentifiers": [
++    "Foundation.NSLocale.get_AvailableLocaleIdentifiers"
++  ],
++  "c:objc(cs)NSLocale(cpy)commonISOCurrencyCodes": [
++    "Foundation.NSLocale.get_CommonISOCurrencyCodes"
++  ],
++  "c:objc(cs)NSLocale(cpy)currentLocale": [
++    "Foundation.NSLocale.get_CurrentLocale"
++  ],
++  "c:objc(cs)NSLocale(cpy)preferredLanguages": [
++    "Foundation.NSLocale.get_PreferredLanguages"
++  ],
++  "c:objc(cs)NSLocale(cpy)systemLocale": [
++    "Foundation.NSLocale.get_SystemLocale"
++  ],
++  "c:objc(cs)NSLocale(im)initWithLocaleIdentifier:": [
++    "Foundation.NSLocale..ctor"
++  ],
++  "c:objc(cs)NSLocale(py)localeIdentifier": [
++    "Foundation.NSLocale.get_LocaleIdentifier"
++  ],
 +  "c:objc(cs)NSNotification": [
 +    "Foundation.NSNotification"
 +  ],
@@ -16054,6 +16301,74 @@ index 0000000000000000000000000000000000000000..bf1b1c17e4583f3f06d74ad8eed747fa
 +  ],
 +  "c:objc(cs)NSString(py)stringByDeletingLastPathComponent": [
 +    "Foundation.NSString.DeleteLastPathComponent"
++  ],
++  "c:objc(cs)NSTimeZone": [
++    "Foundation.NSTimeZone"
++  ],
++  "c:objc(cs)NSTimeZone(cm)resetSystemTimeZone": [
++    "Foundation.NSTimeZone.ResetSystemTimeZone"
++  ],
++  "c:objc(cs)NSTimeZone(cm)timeZoneForSecondsFromGMT:": [
++    "Foundation.NSTimeZone.FromGMT"
++  ],
++  "c:objc(cs)NSTimeZone(cm)timeZoneWithAbbreviation:": [
++    "Foundation.NSTimeZone.FromAbbreviation"
++  ],
++  "c:objc(cs)NSTimeZone(cm)timeZoneWithName:": [
++    "Foundation.NSTimeZone.FromName"
++  ],
++  "c:objc(cs)NSTimeZone(cm)timeZoneWithName:data:": [
++    "Foundation.NSTimeZone.FromName"
++  ],
++  "c:objc(cs)NSTimeZone(cpy)abbreviationDictionary": [
++    "Foundation.NSTimeZone.get_Abbreviations",
++    "Foundation.NSTimeZone.set_Abbreviations"
++  ],
++  "c:objc(cs)NSTimeZone(cpy)defaultTimeZone": [
++    "Foundation.NSTimeZone.get_DefaultTimeZone",
++    "Foundation.NSTimeZone.set_DefaultTimeZone"
++  ],
++  "c:objc(cs)NSTimeZone(cpy)localTimeZone": [
++    "Foundation.NSTimeZone.get_LocalTimeZone"
++  ],
++  "c:objc(cs)NSTimeZone(cpy)systemTimeZone": [
++    "Foundation.NSTimeZone.get_SystemTimeZone"
++  ],
++  "c:objc(cs)NSTimeZone(cpy)timeZoneDataVersion": [
++    "Foundation.NSTimeZone.get_DataVersion"
++  ],
++  "c:objc(cs)NSTimeZone(im)abbreviationForDate:": [
++    "Foundation.NSTimeZone.Abbreviation"
++  ],
++  "c:objc(cs)NSTimeZone(im)daylightSavingTimeOffsetForDate:": [
++    "Foundation.NSTimeZone.DaylightSavingTimeOffset"
++  ],
++  "c:objc(cs)NSTimeZone(im)initWithName:": [
++    "Foundation.NSTimeZone..ctor"
++  ],
++  "c:objc(cs)NSTimeZone(im)initWithName:data:": [
++    "Foundation.NSTimeZone..ctor"
++  ],
++  "c:objc(cs)NSTimeZone(im)isDaylightSavingTimeForDate:": [
++    "Foundation.NSTimeZone.IsDaylightSavingsTime"
++  ],
++  "c:objc(cs)NSTimeZone(im)nextDaylightSavingTimeTransitionAfterDate:": [
++    "Foundation.NSTimeZone.NextDaylightSavingTimeTransitionAfter"
++  ],
++  "c:objc(cs)NSTimeZone(im)secondsFromGMTForDate:": [
++    "Foundation.NSTimeZone.SecondsFromGMT"
++  ],
++  "c:objc(cs)NSTimeZone(py)abbreviation": [
++    "Foundation.NSTimeZone.Abbreviation"
++  ],
++  "c:objc(cs)NSTimeZone(py)data": [
++    "Foundation.NSTimeZone.get_Data"
++  ],
++  "c:objc(cs)NSTimeZone(py)name": [
++    "Foundation.NSTimeZone.get_Name"
++  ],
++  "c:objc(cs)NSTimeZone(py)secondsFromGMT": [
++    "Foundation.NSTimeZone.get_GetSecondsFromGMT"
 +  ],
 +  "c:objc(cs)NSURL": [
 +    "Foundation.NSUrl"
@@ -22044,7 +22359,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb4856b7ed16
+index 0000000000000000000000000000000000000000..9fb1c7da79437bddb6257292fbd726e81adb7369
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4702 @@
@@ -24853,8 +25168,11 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesV40accessibilityPrefersCrossFadeTransitionsSbvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesV41accessibilityPrefersHeadAnchorAlternativeSbvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesV4fontAA4FontVSgvp",
++        "SwiftUI:s:7SwiftUI17EnvironmentValuesV6locale10Foundation6LocaleVvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesV7openURLAA13OpenURLActionVvp",
++        "SwiftUI:s:7SwiftUI17EnvironmentValuesV8calendar10Foundation8CalendarVvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesV8textCaseAA4TextV0F0OSgvp",
++        "SwiftUI:s:7SwiftUI17EnvironmentValuesV8timeZone10Foundation04TimeF0Vvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesV9isEnabledSbvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesV9lineLimitSiSgvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE10openWindowAA04OpenF6ActionVvp",
@@ -24863,6 +25181,7 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE11findContextAA04FindF0VSgvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE11isPresentedSbvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE11isSearchingSbvp",
++        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE11undoManagerSo06NSUndoF0CSgvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE13dismissSearchAA07DismissF6ActionVvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE13dismissWindowAA07DismissF6ActionVvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE14sidebarRowSizeAA07SidebarfG0Ovp",
@@ -24919,10 +25238,6 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +      ],
 +      "pending": [
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesV10lineHeight10Foundation16AttributedStringV8CoreTextE04LineF0VSgvp",
-+        "SwiftUI:s:7SwiftUI17EnvironmentValuesV6locale10Foundation6LocaleVvp",
-+        "SwiftUI:s:7SwiftUI17EnvironmentValuesV8calendar10Foundation8CalendarVvp",
-+        "SwiftUI:s:7SwiftUI17EnvironmentValuesV8timeZone10Foundation04TimeF0Vvp",
-+        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE11undoManagerSo06NSUndoF0CSgvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE20managedObjectContextSo09NSManagedfG0Cvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE8editModeAA7BindingVyAA04EditF0OGSgvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAEy5ValueQzxmc5UIKit014UITraitBridgedC3KeyRzluip",
@@ -25007,6 +25322,7 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +        "SwiftUI:s:7SwiftUI5ScenePAAE11defaultSize_2inQrSo8SPSize3Da_So12NSUnitLengthCtF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE11defaultSizeyQrSo6CGSizeVF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE11defaultSizeyQrSo8SPSize3DaF",
++        "SwiftUI:s:7SwiftUI5ScenePAAE11environmentyQrs15WritableKeyPathCyAA17EnvironmentValuesVqd__G_qd__tlF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE11windowStyleyQrqd__AA06WindowE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE14immersionStyle9selection2inQrAA7BindingVyAA09ImmersionE0_pG_AaI_pdtF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE15commandsRemovedQryF",
@@ -25029,7 +25345,6 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +      ],
 +      "pending": [
 +        "SwiftUI:s:7SwiftUI5ScenePAAE11environmentyQrqd__SgRld__C11Observation10ObservableRd__lF",
-+        "SwiftUI:s:7SwiftUI5ScenePAAE11environmentyQrs15WritableKeyPathCyAA17EnvironmentValuesVqd__G_qd__tlF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE14backgroundTask_6actionQrAA010BackgroundE0Vyqd__qd_0_G_qd_0_qd__YaYbcts8SendableRd__sAIRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE16commandsReplaced7contentQrqd__yXE_tAA8CommandsRd__lF",
 +        "SwiftUI:s:7SwiftUI5ScenePAAE17environmentObjectyQrqd__7Combine010ObservableE0Rd__lF",
@@ -25172,6 +25487,7 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11contextMenu9menuItems7previewQrqd__yXE_qd_0_yXEtAaBRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11contextMenu9menuItemsQrqd__yXE_tAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11controlSizeyQrAA07ControlE0OF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE11environmentyQrs15WritableKeyPathCyAA17EnvironmentValuesVqd__G_qd__tlF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11hoverEffect_2in9isEnabledQrqd___AA05HoverE5GroupVSgSbtAA06CustomiE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11hoverEffect_9isEnabledQrAA05HoverE0V_SbtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11hoverEffect_9isEnabledQrqd___SbtAA011CustomHoverE0Rd__lF",
@@ -25222,6 +25538,8 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12searchScopes_6scopesQrAA7BindingVyqd__G_qd_0_yXEtSHRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12swipeActions4edge15allowsFullSwipe7content21onPresentationChangedQrAA14HorizontalEdgeO_Sbqd__yXEySbctAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12swipeActions4edge15allowsFullSwipe7contentQrAA14HorizontalEdgeO_Sbqd__yXEtAaBRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE12userActivity_7element_QrSS_qd__Sgyqd___So06NSUserE0CtctlF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE12userActivity_8isActive_QrSS_SbySo06NSUserE0CctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE13aspectRatio3D_11contentModeQrSo8SPSize3DaSg_AA07ContentG0OtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE13colorMultiplyyQrAA5ColorVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE13findNavigator11isPresentedQrAA7BindingVySbG_tF",
@@ -25453,6 +25771,7 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19speechAdjustedPitchyQrSdF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19symbolRenderingModeyQrAA06SymboleF0VSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19toolbarOverflowMenu7contentQrqd__yXE_tAaBRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE19typesettingLanguage_9isEnabledQr10Foundation6LocaleV0E0V_SbtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19typesettingLanguage_9isEnabledQrAA011TypesettingE0V_SbtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19upperLimbVisibilityyQrAA0F0OF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE20accessibilityActions8category_QrAA27AccessibilityActionCategoryV_qd__yXEtAaBRd__lF",
@@ -25519,6 +25838,7 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22labelReservedIconWidthyQr14CoreFoundation7CGFloatVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22multilineTextAlignment8strategyQrAA0E0V0F8StrategyV_tF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22multilineTextAlignmentyQrAA0eF0OF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE22onContinueUserActivity_7performQrSS_ySo06NSUserG0CctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22onScrollGeometryChange3for2of6actionQrqd__m_qd__AA0eF0Vcyqd___qd__tctSQRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22overlayArrangementEdgeyQrAA010HorizontalF0OSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22overlayArrangementEdgeyQrAA08VerticalF0OSgF",
@@ -25775,7 +26095,6 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11contextMenu16forSelectionType4menu13primaryActionQrqd__m_qd_0_Shyqd__GcyAHcSgtSHRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11controlSizeyQrqd__SXRd__AA07ControlE0O5BoundRtd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11environmentyQrqd__SgRld__C11Observation10ObservableRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE11environmentyQrs15WritableKeyPathCyAA17EnvironmentValuesVqd__G_qd__tlF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11hoverEffect2in9isEnabled4bodyQrAA05HoverE5GroupVSg_Sbqd__AA05EmptyjE7ContentV_SbAA13GeometryProxyVtctAA0jeM0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11layoutValue3key5valueQrqd__m_0E0Qyd__tAA06LayoutE3KeyRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11manipulable15coordinateSpace10operations7inertia9isEnabled9onChangedQrqd___AA11ManipulableO9OperationV3SetVAK7InertiaVSbyAK5EventVcSgtAA010CoordinateF8ProtocolRd__lF",
@@ -25795,8 +26114,6 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12symbolEffect_7options5valueQrqd___7Symbols06SymbolE7OptionsVqd_0_tAG08DiscreteiE0Rd__AG0iE0Rd__SQRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12symbolEffect_7options8isActiveQrqd___7Symbols06SymbolE7OptionsVSbtAG010IndefinitejE0Rd__AG0jE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12textRendereryQrqd__AA04TextE0Rd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE12userActivity_7element_QrSS_qd__Sgyqd___So06NSUserE0CtctlF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE12userActivity_8isActive_QrSS_SbySo06NSUserE0CctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12visualEffectyQrqd__AA011EmptyVisualE0V_AA13GeometryProxyVtYbcAA0gE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE13dragContainer3for2in_Qrqd__m_AA9NamespaceV2IDVSgqd_0_AIs12IdentifiablePQyd__ct16CoreTransferable0L0Rd__sALRd__7ElementQyd_0_Rsd__SlRd_0_s8SendableANRQr0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE13dragContainer3for2in_Qrqd__m_AA9NamespaceV2IDVSgqd_0_SayAIs12IdentifiablePQyd__Gct16CoreTransferable0L0Rd__sALRd__7ElementQyd_0_Rsd__SlRd_0_s8SendableANRQr0_lF",
@@ -25852,7 +26169,6 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19manipulationGesture8updating15coordinateSpace10operations7inertia9isEnabled9onChangedQrAA7BindingVyAA11ManipulableO0E5StateVG_qd__AN9OperationV3SetVAN7InertiaVSbyAN5EventVcSgtAA010CoordinateH8ProtocolRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19presentationDetents_9selectionQrShyAA18PresentationDetentVG_AA7BindingVyAGGtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19transformPreferenceyQrqd__m_y5ValueQyd__zctAA0E3KeyRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE19typesettingLanguage_9isEnabledQr10Foundation6LocaleV0E0V_SbtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE20accessibilityFocused_6equalsQrAA23AccessibilityFocusStateV7BindingVyqd___G_qd__tSHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE20accessibilityFocusedyQrAA23AccessibilityFocusStateV7BindingVySb_GF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE20asyncImageURLSessionyQrSo12NSURLSessionCF",
@@ -25861,7 +26177,6 @@ index 0000000000000000000000000000000000000000..d168b1298cbdaa7415c2be5b982ebb48
 +        "SwiftUI:s:7SwiftUI4ViewPAAE21navigationDestination3for11destinationQrqd__m_qd_0_qd__ctSHRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE21navigationDestination4item11destinationQrAA7BindingVyqd__SgG_qd_0_qd__ctSHRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22dragContainerSelection_18containerNamespaceQrSayqd__GyXA_AA0H0V2IDVSgtSHRd__s8SendableRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE22onContinueUserActivity_7performQrSS_ySo06NSUserG0CctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22overlayPreferenceValue_9alignment_Qrqd__m_AA9AlignmentVqd_0_0F0Qyd__ctAA0E3KeyRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE22overlayPreferenceValueyQrqd__m_qd_0_0F0Qyd__ctAA0E3KeyRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE23matchedTransitionSource2id2in13configurationQrqd___AA9NamespaceV2IDVqd_0_AA012EmptyMatchedeF13ConfigurationVXEtSHRd__AA0mefN0Rd_0_r0_lF",
@@ -27036,20 +27351,20 @@ index 0000000000000000000000000000000000000000..b362ccac14de9a02781355f6668cbfa5
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..37acc940833e673910ec5206a8a69c86d5f7107f
+index 0000000000000000000000000000000000000000..52facbe1eb66db39a4fe52d51904095f1b8625a7
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 42
++  "packRevision": 43
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..2766728e61dff4ca46320bcdbd128f68f33a0840
+index 0000000000000000000000000000000000000000..e699ee2e61a030063e09887a9b493e01bea755ec
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,2195 @@
+@@ -0,0 +1,2265 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -27588,6 +27903,76 @@ index 0000000000000000000000000000000000000000..2766728e61dff4ca46320bcdbd128f68
 +      "hasSpaceAvailable",
 +      "write:maxLength:",
 +      "initToFileAtPath:append:"
++    ],
++    "NSLocale": [
++      "systemLocale",
++      "currentLocale",
++      "autoupdatingCurrentLocale",
++      "initWithLocaleIdentifier:",
++      "localeIdentifier",
++      "availableLocaleIdentifiers",
++      "ISOLanguageCodes",
++      "ISOCurrencyCodes",
++      "ISOCountryCodes",
++      "commonISOCurrencyCodes",
++      "preferredLanguages",
++      "componentsFromLocaleIdentifier:",
++      "localeIdentifierFromComponents:",
++      "canonicalLanguageIdentifierFromString:",
++      "canonicalLocaleIdentifierFromString:",
++      "localeWithLocaleIdentifier:"
++    ],
++    "NSTimeZone": [
++      "initWithName:",
++      "initWithName:data:",
++      "name",
++      "data",
++      "secondsFromGMTForDate:",
++      "abbreviationDictionary",
++      "abbreviation",
++      "abbreviationForDate:",
++      "isDaylightSavingTimeForDate:",
++      "daylightSavingTimeOffsetForDate:",
++      "nextDaylightSavingTimeTransitionAfterDate:",
++      "timeZoneWithName:",
++      "timeZoneWithName:data:",
++      "timeZoneForSecondsFromGMT:",
++      "localTimeZone",
++      "secondsFromGMT",
++      "defaultTimeZone",
++      "resetSystemTimeZone",
++      "systemTimeZone",
++      "timeZoneWithAbbreviation:",
++      "timeZoneDataVersion"
++    ],
++    "NSCalendar": [
++      "initWithCalendarIdentifier:",
++      "calendarIdentifier",
++      "currentCalendar",
++      "locale",
++      "timeZone",
++      "firstWeekday",
++      "minimumDaysInFirstWeek",
++      "eraSymbols",
++      "longEraSymbols",
++      "monthSymbols",
++      "shortMonthSymbols",
++      "veryShortMonthSymbols",
++      "standaloneMonthSymbols",
++      "shortStandaloneMonthSymbols",
++      "veryShortStandaloneMonthSymbols",
++      "weekdaySymbols",
++      "shortWeekdaySymbols",
++      "veryShortWeekdaySymbols",
++      "standaloneWeekdaySymbols",
++      "shortStandaloneWeekdaySymbols",
++      "veryShortStandaloneWeekdaySymbols",
++      "quarterSymbols",
++      "shortQuarterSymbols",
++      "standaloneQuarterSymbols",
++      "shortStandaloneQuarterSymbols",
++      "AMSymbol",
++      "PMSymbol"
 +    ]
 +  },
 +  "UIKit": {
