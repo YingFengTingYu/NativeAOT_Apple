@@ -51,7 +51,8 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
             raise ValueError(f'Missing managed adapter for {selector}')
         entry = dict(module=name, name=selector, id=row['id'], status='adapter',
                      managed=f'SwiftBindings.{name}.{method}')
-        factories = {'NavigationStack.Create': 'vsbnavstack', 'TextField.Create': 'vsbtextfield',
+        factories = {'NavigationStack.Create': 'vsbnavstack', 'NavigationStack.CreateTextPath': 'vsbtextnavstack',
+                     'TextField.Create': 'vsbtextfield',
                      'GeometryReader.Create': 'vsbgeometryreader', 'GeometryReader3D.Create': 'vsbgeometryreader3d'}
         if name == 'SwiftUI' and method in factories:
             symbol = factories[method]

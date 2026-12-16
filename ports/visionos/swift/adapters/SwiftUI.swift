@@ -106,6 +106,15 @@ public func vsbappendlabel(_ raw: UnsafeMutableRawPointer, _ bytes: UnsafeRawPoi
 private typealias VSBBoolState = VSBObservedState<Bool>
 private typealias VSBOptionalStringState = VSBObservedState<String?>
 
+private struct VSBPresentationItem: Identifiable {
+    let id: String
+}
+
+@MainActor private func vsbPresentationBinding(_ source: Binding<String?>) -> Binding<VSBPresentationItem?> {
+    Binding(get: { source.wrappedValue.map(VSBPresentationItem.init(id:)) },
+            set: { value, transaction in source.transaction(transaction).wrappedValue = value?.id })
+}
+
 @MainActor private struct VSBBoundContent<Value: Equatable>: SwiftUI.View {
     @ObservedObject var state: VSBObservedState<Value>
     let content: @MainActor (Binding<Value>) -> AnyView

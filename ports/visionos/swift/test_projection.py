@@ -1260,6 +1260,55 @@ class ObservedBindingTests(unittest.TestCase):
         emitter.module('SwiftUI', [view, modifier], {'AnyView': []}, {'AnyView': {'View': [modifier['path'][-1]]}})
         return '\n'.join(emitter.managed), '\n'.join(emitter.swift)
 
+    def test_optional_presentation_separates_identity_and_disposal(self):
+        for name in ('sheet', 'fullScreenCover'):
+            decl = (f'nonisolated func {name}<Item, Content>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil, '
+                    '@ContentBuilder content: @escaping (Item) -> Content) -> some View '
+                    'where Item : Identifiable, Content : View')
+            row = dict(item(['View', name + '(item:onDismiss:content:)'], 'method', decl, 'some View',
+                            ['Binding<Item?>', '(() -> Void)?', '(Item) -> Content']), generic=True)
+            managed, swift = self.generate(row)
+            self.assertIn('(OptionalStringBinding arg0, Action? arg1, Func<string, View> arg2)', managed)
+            self.assertIn('PresentationFactory.Retain(arg2)', managed)
+            capture, body = swift.split('VSBBoundContent(state: state)')
+            self.assertIn('VSBOptionalStringState.self', capture)
+            self.assertIn('VSBViewAction.self', capture)
+            self.assertIn('item: vsbPresentationBinding(binding)', body)
+            self.assertIn('factory2.build(value.id)', body)
+            self.assertNotIn('vsbBorrow', body)
+            for bad in ['Identifiable', '@escaping', 'Item?', 'Content : View']:
+                with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+                    self.generate(dict(row, declaration=decl.replace(bad, 'Unexpected')))
+
+    def test_navigation_uses_hashable_string_without_pinning_the_destination(self):
+        for label, first, arg in [('for', 'for data: D.Type', 'D.Type'),
+                                  ('item', 'item: Binding<Optional<D>>', 'Binding<Optional<D>>')]:
+            decl = (f'nonisolated func navigationDestination<D, C>({first}, '
+                    '@ContentBuilder destination: @escaping (D) -> C) -> some View where D : Hashable, C : View')
+            row = dict(item(['View', f'navigationDestination({label}:destination:)'], 'method', decl, 'some View',
+                            [arg, '(D) -> C']), generic=True)
+            managed, swift = self.generate(row)
+            self.assertIn('Func<string, View>', managed)
+            self.assertIn('PresentationFactory.Retain(', managed)
+            self.assertIn('for: String.self' if label == 'for' else 'item: binding', swift)
+            self.assertIn('.build(value)', swift)
+            self.assertNotIn('vsbPresentationBinding', swift)
+            with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+                self.generate(dict(row, declaration=decl.replace('Hashable', 'Codable')))
+
+    def test_popover_accepts_only_the_optional_edge_overload(self):
+        from emit import lower_item_presentation
+        decl = ('@export(implementation) nonisolated func popover<Content>(isPresented: Binding<Bool>, '
+                'attachmentAnchor: PopoverAttachmentAnchor = .rect(.bounds), arrowEdge: Edge? = nil, '
+                '@ContentBuilder content: @escaping () -> Content) -> some View where Content : View')
+        row = dict(item(['View', 'popover(isPresented:attachmentAnchor:arrowEdge:content:)'], 'method', decl, 'some View',
+                        ['Binding<Bool>', 'PopoverAttachmentAnchor', 'Edge?', '() -> Content']), generic=True)
+        lower = lower_item_presentation(row)
+        self.assertEqual(lower['parameters'], ['Binding<Bool>', 'UnitPoint?', 'Edge?', 'AnyView'])
+        for bad in [decl.replace('Edge? = nil', 'Edge = .top'), decl.replace('.bounds', '.other'),
+                    decl.replace('@escaping ', '')]:
+            self.assertTrue(lower_item_presentation(dict(row, declaration=bad))['generic'])
+
     def test_optional_item_builders_retain_actions_and_message_separately(self):
         decl = ('@export(implementation) nonisolated func alert<S, A, M, T>(_ title: S, item data: Binding<T?>, '
                 '@ContentBuilder actions: (T) -> A, @ContentBuilder message: (T) -> M) -> some View '

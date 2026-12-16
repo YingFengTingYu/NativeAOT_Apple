@@ -23,6 +23,34 @@ private typealias VSBStringState = VSBObservedState<String>
     return vsbRetain(AnyView(NavigationStack { content }))
 }
 
+private typealias VSBTextPath = VSBObservedState<[String]>
+
+@MainActor public func vsbnewtextpath(_ raw: UnsafeMutableRawPointer,
+                                       _ callback: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer {
+    let initial = vsbBorrow(raw, [String].self).value
+    let action = callback.map { vsbBorrow($0, VSBViewAction.self).value }
+    return vsbRetain(VSBTextPath(initial) { action?.forward(vsbRetain($0)) })
+}
+
+@MainActor public func vsbreadtextpath(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    vsbRetain(vsbBorrow(raw, VSBTextPath.self).value.value)
+}
+
+@MainActor public func vsbwritetextpath(_ raw: UnsafeMutableRawPointer, _ list: UnsafeMutableRawPointer) {
+    let state = vsbBorrow(raw, VSBTextPath.self).value
+    let path = vsbBorrow(list, [String].self).value
+    if state.value != path { state.value = path }
+}
+
+@MainActor public func vsbtextnavstack(_ raw: UnsafeMutableRawPointer,
+                                       _ root: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    let state = vsbBorrow(raw, VSBTextPath.self).value
+    let content = vsbBorrow(root, AnyView.self).value
+    return vsbRetain(AnyView(VSBBoundContent(state: state) { path in
+        AnyView(NavigationStack(path: path) { content })
+    }))
+}
+
 @MainActor public func vsbtextfield(_ data: UnsafeRawPointer?, _ count: Int,
                                      _ input: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
     let title = vsbString(data, count)

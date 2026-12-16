@@ -37,6 +37,8 @@ def pascal(value):
 
 
 def labels(row):
+    if row.get('destination_type'):
+        return ['destination']
     if 'preview_fields' in row or row.get('focus_value'):
         return ['_'] * len(row['parameters'])
     if row.get('component_pair'):
@@ -891,6 +893,51 @@ def lower_file_modifier(row):
     return dict(row, parameters=params, generic=False, observed_binding=0, view_action=True, file_modifier=True)
 
 
+def lower_item_presentation(row):
+    """Keep the native presentation and its escaping factory alive across binding writes."""
+    selector = row['path'][-1]
+    name = selector.partition('(')[0]
+    decl = row['declaration'].strip().removeprefix('@export(implementation) ')
+    args = row['parameters']
+    if row['kind'] != 'method' or row['path'][0] != 'View' or row['result'] != 'some View' or not row['generic']:
+        return row
+    if name in ('sheet', 'fullScreenCover'):
+        if (selector != name + '(item:onDismiss:content:)' or
+                args != ['Binding<Item?>', '(() -> Void)?', '(Item) -> Content'] or
+                decl != f'nonisolated func {name}<Item, Content>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil, '
+                        '@ContentBuilder content: @escaping (Item) -> Content) -> some View where Item : Identifiable, Content : View'):
+            return row
+        return dict(row, parameters=['Binding<String?>', args[1], 'AnyView'], generic=False,
+                    observed_binding=0, presentation_item=True, data_factories=(2,))
+    if name == 'popover':
+        item = args[0:1] == ['Binding<Item?>']
+        generic, binding, payload, bounds, label = (
+            ('Item, Content', 'Binding<Item?>', '(Item)', 'Item : Identifiable, ', 'item')
+            if item else ('Content', 'Binding<Bool>', '()', '', 'isPresented'))
+        if (selector != f'popover({label}:attachmentAnchor:arrowEdge:content:)' or
+                args != [binding, 'PopoverAttachmentAnchor', 'Edge?', payload + ' -> Content'] or
+                decl != f'nonisolated func popover<{generic}>({label}: {binding}, '
+                        'attachmentAnchor: PopoverAttachmentAnchor = .rect(.bounds), arrowEdge: Edge? = nil, '
+                        f'@ContentBuilder content: @escaping {payload} -> Content) -> some View where {bounds}Content : View'):
+            return row
+        # nil is the SDK default (.rect(.bounds)), a UnitPoint selects .point.
+        return dict(row, parameters=['Binding<String?>' if item else binding, 'UnitPoint?', 'Edge?', 'AnyView'],
+                    generic=False, observed_binding=0, presentation_item=item, popover=True,
+                    data_factories=(3,) if item else (), presentation_factory=None if item else 3)
+    if name == 'navigationDestination':
+        value = selector == 'navigationDestination(for:destination:)'
+        param = 'for data: D.Type' if value else 'item: Binding<Optional<D>>'
+        if (selector not in ('navigationDestination(item:destination:)', 'navigationDestination(for:destination:)') or
+                args != ['D.Type' if value else 'Binding<Optional<D>>', '(D) -> C'] or
+                decl != f'nonisolated func navigationDestination<D, C>({param}, '
+                        '@ContentBuilder destination: @escaping (D) -> C) -> some View where D : Hashable, C : View'):
+            return row
+        if value:
+            return dict(row, parameters=['AnyView'], generic=False, destination_type='String', data_factories=(0,))
+        return dict(row, parameters=['Binding<String?>', 'AnyView'], generic=False, observed_binding=0, data_factories=(1,))
+    return row
+
+
 def lower_bool_modifier(row):
     # Bind exactly one observed Bool. The native body can be recomputed long
     # after this call, so only permit signatures with known capture semantics.
@@ -1548,6 +1595,9 @@ class Emitter:
                     lower = lower_file_modifier
                 elif selection is not None and row['path'][-1].partition('(')[0] in ('navigationDocument', 'fileExporter'):
                     lower = lower_text_document
+                elif selection is not None and (row['path'][-1].startswith('popover(') or
+                        row['parameters'][:1] in (['Binding<Item?>'], ['Binding<Optional<D>>'], ['D.Type'])):
+                    lower = lower_item_presentation
                 elif selection is not None and row['path'][-1].partition('(')[0] in focus.VALUE_METHODS:
                     lower = focus.lower_value
                 elif selection is not None and any('FocusState<' in p for p in row['parameters']):
@@ -1926,15 +1976,13 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         data_factories = row.get('data_factories', ())
         error = row.get('dialog_error')
         error_type = 'VSBLocalizedDialogError' if error == 'LocalizedError' else 'VSBDialogError'
-        if data_factories:
-            formals = ', '.join(f'Func<string, View> arg{i}' if i in data_factories else f'{cs_type(p)} arg{i}'
-                                for i, p in enumerate(args))
         if binding_index is not None:
             callee = f'baseView.`{swift_name}`'
-        if row.get('view_action') or builders or factory is not None:
+        if row.get('view_action') or builders or factory is not None or data_factories:
             actions = {**VIEW_ACTIONS, **{p: 'Action<' + ', '.join(fields) + '>'
                                          for p, fields in row.get('payloads', {}).items()}}
-            formals = ', '.join(f'Func<View> arg{i}' if i in builders or i == factory else f'{actions.get(p, cs_type(p))} arg{i}'
+            formals = ', '.join(f'Func<string, View> arg{i}' if i in data_factories else
+                                f'Func<View> arg{i}' if i in builders or i == factory else f'{actions.get(p, cs_type(p))} arg{i}'
                                 for i, p in enumerate(args))
         if row.get('view_task'):
             formals = ', '.join(view_tasks.PARAMETERS.get(t, cs_type(t)) + f' arg{i}' for i, t in enumerate(args))
@@ -2008,6 +2056,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     suffix = '' if i == binding_index else str(i)
                     copies.append(f'let state{suffix} = vsbBorrow({sw}, {OBSERVED[typ][1]}.self).value')
                     sw = 'binding' + suffix
+                    if row.get('presentation_item'):
+                        sw = f'vsbPresentationBinding({sw})'
                     if error and typ == 'Binding<String?>':
                         sw = f'vsbErrorBinding({sw}, {error_type}.self)'
                 elif i == token_factory:
@@ -2032,7 +2082,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     copies.append(f'let factory{i} = vsbBorrow({sw}, VSBPresentationFactory.self).value')
-                    payload = 'value.message' if error else 'value'
+                    payload = 'value.message' if error else 'value.id' if row.get('presentation_item') else 'value'
                     sw = f'{{ value in factory{i}.build({payload}) }}'
                 elif i == factory:
                     steps.append(f'using var factory{i} = PresentationFactory.Retain({variable});')
@@ -2493,6 +2543,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     sw = f'Foundation.Locale.Language(identifier: {sw})'
                 if error and typ == 'String?':
                     sw = f'({sw}).map({error_type}.init(message:))'
+                if row.get('popover') and i == 1:
+                    sw = f'({sw}).map {{ SwiftUI.PopoverAttachmentAnchor.point($0) }} ?? SwiftUI.PopoverAttachmentAnchor.rect(.bounds)'
                 if binding_index is not None and i in builders:
                     # Nonescaping builders run exactly during this call. Only a
                     # Swift value can survive into subsequent body evaluations.
@@ -2530,6 +2582,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     # Missing @EnvironmentObject values trap on access. Only
                     # mount the object reader below an actual injection.
                     code += '(' + expr[0] + r').environment(\.vsbHasStringObject, true)'
+                elif row.get('destination_type'):
+                    code += '(for: ' + row['destination_type'] + '.self, ' + expr[0] + ')'
                 elif 'preview_fields' in row:
                     code = navigation_document_call(row, callee, expr)
                 elif not prop:
@@ -2629,7 +2683,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         suffix = '' if index == binding_index else str(index)
                         body = f'SwiftUI.AnyView(VSBBoundContent(state: state{suffix}) {{ binding{suffix} in {body} }})'
                     code = '; '.join([*copies, f'return vsbRetain({body})'])
-                elif row.get('rotor') == 'AccessibilityRotorContent' or row.get('drag_text'):
+                elif row.get('rotor') == 'AccessibilityRotorContent' or row.get('drag_text') or row.get('destination_type'):
                     code = '; '.join([*copies, f'return vsbRetain(SwiftUI.AnyView({code}))'])
                 elif row.get('color_tint'):
                     # An unconstrained method reference selects the non-generic
