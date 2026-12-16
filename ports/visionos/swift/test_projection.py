@@ -471,6 +471,19 @@ class PreferenceTests(unittest.TestCase):
                 copy = dict(row, declaration=row['declaration'].replace('inout ', ''))
                 self.assertIs(lower(copy), copy)
 
+    def test_preference_builders_use_the_shared_dynamic_value_factory(self):
+        from preferences import MODIFIERS
+        owner = item(['AnyView'], 'struct', 'struct AnyView')
+        adapter = (Path(__file__).parent / 'adapters/Geometry.swift').read_text()
+        self.assertIn('func buildDynamicValue<Value>(_ value: Value)', adapter)
+        for name in ('backgroundPreferenceValue(_:_:)', 'overlayPreferenceValue(_:_:)'):
+            types, declaration, _ = MODIFIERS[name]
+            row = dict(item(['View', name], 'method', 'nonisolated func ' + declaration, 'some View', types),
+                       generic=True)
+            emitter = Emitter('Bridge', set())
+            emitter.module('SwiftUI', [owner, row], ['AnyView'], modifiers={'View': 'AnyView'})
+            self.assertIn('factory.buildDynamicValue($0)', '\n'.join(emitter.swift))
+
     def test_preference_builders_force_the_unaligned_overload(self):
         from preferences import apply
         for name in ('backgroundPreferenceValue', 'overlayPreferenceValue'):

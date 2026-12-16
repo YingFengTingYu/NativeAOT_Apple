@@ -2037,7 +2037,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         steps.append(f'using var builder = PresentationFactory.RetainFactory({variable}, raw => {{ '
                                      f'using var values = new ViewPreferences(raw); return {variable}(values); }});')
                         call.append('builder')
-                        sw = f'{{ [factory = vsbBorrow({sw}, VSBPresentationFactory.self).value] in factory.buildGeometry($0) }}'
+                        sw = f'{{ [factory = vsbBorrow({sw}, VSBPresentationFactory.self).value] in factory.buildDynamicValue($0) }}'
                     else:
                         steps.append(f'using var trigger = ViewTrigger.Retain({variable});')
                         call.append('trigger')
