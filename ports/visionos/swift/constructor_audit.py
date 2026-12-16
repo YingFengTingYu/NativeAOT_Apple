@@ -185,10 +185,11 @@ def audit_overloads(target, output, rows):
     coding = sum('requirement' in row for row in result.values())
     components = sum('componentCalls' in row for row in result.values())
     streams = sum('providerCall' in row for row in result.values())
+    scenes = sum('sceneCalls' in row for row in result.values())
     meshes = sum('meshCalls' in row for row in result.values())
     metal = sum('metalCalls' in row for row in result.values())
     pixels = sum('pixelGetter' in row for row in result.values())
     tracking = sum('trackingTarget' in row for row in result.values())
-    events = len(result) - tracking - pixels - metal - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
-    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {meshes} mesh members, {metal} Metal getters, {pixels} Core Video getters, {tracking} tracking inputs and {events} RealityKit event calls in compiler SIL')
+    events = len(result) - tracking - pixels - metal - scenes - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
+    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {scenes} scene calls, {meshes} mesh members, {metal} Metal getters, {pixels} Core Video getters, {tracking} tracking inputs and {events} RealityKit event calls in compiler SIL')
     return result

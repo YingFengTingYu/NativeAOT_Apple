@@ -72,7 +72,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                 spec = dict(spec, commonComponents=common_components(target, rows, spec))
                 emitter.swift.extend('import ' + identifier(overlay) for overlay in spec.get('crossImports', []))
             types = discover_types(rows, spec)
-            emitter.module(name, rows, types, spec.get('protocols'), adapters=spec.get('adapters'),
+            reserved = set(spec.get('adapters', {}))
+            if spec.get('entityQueries'):
+                from reality_queries import QUERIES, append_queries
+                reserved.update(QUERIES)
+            emitter.module(name, rows, types, spec.get('protocols'), adapters=reserved,
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()))
             if spec.get('adapters'):
@@ -92,6 +96,8 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('entityCollections'):
                 from reality_collections import append_collections
                 append_collections(emitter, rows)
+            if spec.get('entityQueries'):
+                append_queries(emitter, rows, types)
             if spec.get('viewAttachments'):
                 from reality_views import append_views
                 append_views(emitter, rows)

@@ -6,6 +6,38 @@ from reality_components import component_types, event_components
 from reality_events import PATHS, emit_path, tokens
 
 
+class SceneTests(unittest.TestCase):
+    def test_motion_disambiguates_transform_and_matrix(self):
+        from mesh_audit import mesh_calls
+        from unittest.mock import patch
+        row = dict(module='RealityKit', name='HasTransform.move(to:relativeTo:duration:timingFunction:)',
+                   id='s:17RealityFoundationTransform', status='swift-wrapper',
+                   imports={'call': dict(entryPoint='$sMove')})
+        call = '%0 = function_ref @$s17RealityFoundationTransform : impl'
+        with patch('mesh_audit.signatures_for', lambda names: {n: n for n in names}):
+            verified = mesh_calls({'$sMove': call}, {'$sMove'}, [row])
+            evidence = verified['RealityKit:' + row['id']]['sceneCalls']['call']
+            self.assertEqual('$s17RealityFoundationTransform', evidence['call'])
+            with self.assertRaisesRegex(ValueError, 'Unexpected scene dispatch'):
+                mesh_calls({'$sMove': call.replace('Transform', 'Matrix'), '$sOther': call}, {'$sMove'}, [row])
+            with self.assertRaisesRegex(ValueError, 'Missing compiled'):
+                mesh_calls({'$sMove': call}, set(), [row])
+
+    def test_query_specializations_require_the_sdk_signature(self):
+        from reality_queries import QUERIES, append_queries
+        rows = [dict(name=name, kind=kind, declaration=signature, status='available', id='s:' + name)
+                for name, (kind, signature, _, _) in QUERIES.items()]
+        types = {'Entity', 'EntityQuery', 'Scene'}
+        emitter = Emitter('Bridge', set())
+        append_queries(emitter, rows, types)
+        self.assertEqual(set(QUERIES), {r['name'] for r in emitter.report})
+        with self.assertRaises(ValueError):
+            append_queries(emitter, rows, types - {'Entity'})
+        rows[0]['declaration'] += ' throws'
+        with self.assertRaisesRegex(ValueError, 'Unexpected RealityKit'):
+            append_queries(emitter, rows, types)
+
+
 class MetalTests(unittest.TestCase):
     def test_only_read_only_results_use_a_retained_protocol_object(self):
         from emit import qualify_platform_types, cs_type, abi_type, adopt_object, retain_object

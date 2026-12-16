@@ -332,6 +332,12 @@ using var surface = await mesh;
 
 当前清单使用的两个 visionOS SDK 都能读取 `Entity.anchor`。同一套 SDK 的符号图还列出了 `Scene.AnchorCollection` 成员，但 Swift 编译器将 `Scene.anchors` 标为 visionOS 不可用，该集合也没有公开初始化器。请从实体层级查找锚点。清单继续保留未映射的集合成员，不能从一个实体的锚点推断出场景中的所有锚点。
 
+### 在场景中查询实体并播放移动动画
+
+[Component Wave](../macios/ComponentWave/Program.cs) 展示如何用 `EntityQueryPredicate.Has` 按组件类型筛选实体。用 `EntityQuery.CreateWhere` 构造查询，在主线程调用 `Scene.PerformQuery`，再用 `MakeIterator()` 遍历结果。迭代器可以独立于查询和结果对象继续工作。`Next()` 在末尾返回 `null`，每次得到的实体都需要单独释放。当前谓词支持检查一种组件，尚未提供任意 Swift 表达式。
+
+`Entity.Move` 接受 `Transform` 或 `System.Numerics.Matrix4x4` 作为目标变换。传入参照实体、时长（秒）和 `AnimationTimingFunction` 即可取得播放控制器。参照实体为 `null` 时，位置按世界坐标解释，使用 `PositionRelativeTo(null)` 读取同一坐标系的结果。`Position` 返回相对于父实体的位置。
+
 ### 从组件创建实体并设置辅助功能
 
 `Entity.CreateComponents` 接收一个 `IComponent[]` 时调用原生数组初始化器，直接传入两个组件时调用 Swift 参数包初始化器。参数包当前仅支持两个组件，其他数量可传数组。两个重载都在返回前复制组件值，可以在主线程上释放输入对象。

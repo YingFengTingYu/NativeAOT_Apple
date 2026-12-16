@@ -1,6 +1,8 @@
-"""Verify cross-framework mesh and Metal dispatch against Swift's emitted calls."""
+"""Verify cross-framework mesh, scene and Metal dispatch against Swift's emitted calls."""
 import re
 import subprocess
+
+from reality_queries import SCENE_CALLS
 
 
 def canonical(name):
@@ -29,7 +31,8 @@ def mesh_calls(functions, linked, rows):
         if row['module'] != 'RealityKit' and not (metal and row['module'] == 'ARKit'):
             continue
         name = row['name']
-        if not metal and name not in ('MeshResource.ShapeExtrusionOptions.chamferProfile',
+        scene = name in SCENE_CALLS
+        if not metal and not scene and name not in ('MeshResource.ShapeExtrusionOptions.chamferProfile',
                         'MeshResource.init(extruding:extrusionOptions:)') and not (
                 name in ('MeshResource.init(from:)', 'ShapeResource.generateStaticMesh(from:)') and 'ARKit' in row['id']):
             continue
@@ -38,11 +41,11 @@ def mesh_calls(functions, linked, rows):
         if metal:
             roles = {'get'}
         if not row['id'].startswith('s:') or set(row.get('imports', {})) != roles:
-            raise ValueError('Missing mesh or Metal entry for ' + key)
+            raise ValueError('Missing RealityKit or Metal entry for ' + key)
         for role, link in row['imports'].items():
             entry = link['entryPoint']
             if entry not in functions or entry not in linked:
-                raise ValueError('Missing compiled mesh or Metal wrapper for ' + key)
+                raise ValueError('Missing compiled RealityKit or Metal wrapper for ' + key)
             pending, visited, candidates = [entry], set(), []
             while pending:
                 body = pending.pop()
@@ -59,7 +62,8 @@ def mesh_calls(functions, linked, rows):
                 if not expected.endswith('vp'):
                     raise ValueError('Unexpected mesh or Metal property ID ' + key)
                 expected = expected[:-1] + ('g' if role == 'get' else 's')
-            checks.append((key, role, entry, expected, candidates, 'metalCalls' if metal else 'meshCalls'))
+            field = 'metalCalls' if metal else 'sceneCalls' if scene else 'meshCalls'
+            checks.append((key, role, entry, expected, candidates, field))
             symbols.add(expected)
             symbols.update(target for _, target in candidates)
     if not checks:
@@ -69,7 +73,7 @@ def mesh_calls(functions, linked, rows):
     for key, role, entry, expected, candidates, field in checks:
         matches = [(body, call) for body, call in candidates if signatures[expected] == signatures[call]]
         if len(matches) != 1:
-            kind = 'Metal' if field == 'metalCalls' else 'mesh'
+            kind = 'Metal' if field == 'metalCalls' else field.removesuffix('Calls')
             raise ValueError(f'Unexpected {kind} dispatch for {key} {role} in {entry}: {matches}')
         body, call = matches[0]
         verified.setdefault(key, {field: {}})[field][role] = dict(

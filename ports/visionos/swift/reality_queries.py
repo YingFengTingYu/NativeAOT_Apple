@@ -1,0 +1,35 @@
+"""Bind the Entity specializations of public RealityKit queries and iterators."""
+from pathlib import Path
+
+from reality_collections import report
+
+QUERIES = {
+    'QueryPredicate.has(_:)': (
+        'type.method', 'static func has<T>(_ t: T.Type) -> QueryPredicate<Entity> where T : Component',
+        'EntityQueryPredicate.Has', 'vsbqueryhas'),
+    'EntityQuery.init(where:)': (
+        'init', 'init(where predicate: QueryPredicate<Entity>)',
+        'EntityQuery.CreateWhere', 'vsbquerywhere'),
+    'Scene.performQuery(_:)': (
+        'method', '@MainActor @preconcurrency func performQuery(_ query: EntityQuery) -> QueryResult<Entity>',
+        'Scene.PerformQuery', 'vsbperformquery'),
+    'QueryResult.makeIterator()': (
+        'method', 'func makeIterator() -> QueryResult<Element>.Iterator',
+        'EntityQueryResult.MakeIterator', 'vsbqueryiterator'),
+    'QueryResult.Iterator.next()': (
+        'method', 'mutating func next() -> Element?',
+        'EntityQueryIterator.Next', 'vsbquerynext'),
+}
+
+
+SCENE_CALLS = set(QUERIES) | {'HasTransform.move(to:relativeTo:duration:timingFunction:)'}
+
+
+def append_queries(emitter, rows, types):
+    if not {'Scene', 'EntityQuery', 'Entity'} <= set(types):
+        raise ValueError('Missing Entity query dependencies')
+    for name, (kind, signature, method, token) in QUERIES.items():
+        report(emitter, rows, name, kind, signature, method, {'call': token})
+    source = Path(__file__).resolve().parent / 'adapters'
+    emitter.swift.append((source / 'Queries.swift').read_text())
+    emitter.managed.append((source / 'Queries.cs.in').read_text())
