@@ -1,3 +1,5 @@
+import UniformTypeIdentifiers
+
 // Every copy of the SwiftUI closure retains the same target. The temporary
 // storage used by the P/Invoke is released as soon as the modifier returns.
 private final class VSBViewAction {
@@ -525,5 +527,26 @@ public func vsbsceneaction(_ action: UInt8, _ context: Int, _ reply: @escaping @
         default: reply(context, 0); return
         }
         reply(context, 1)
+    }
+}
+
+// FileWrapperDocumentWriter handles coordinated writes to the system-selected URL.
+@available(visionOS @introduced(WritableDocument|FileWrapperDocumentWriter)@, *)
+private final class VSBTextDocument: SwiftUI.WritableDocument {
+    static let writableContentTypes: [UTType] = [.utf8PlainText, .plainText]
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    @MainActor func snapshot(contentType: UTType) async throws -> sending Data {
+        guard Self.writableContentTypes.contains(contentType) else {
+            throw CocoaError(.fileWriteInapplicableStringEncoding)
+        }
+        return Data(text.utf8)
+    }
+
+    func writer(configuration: sending WriteConfiguration) -> sending SwiftUI.FileWrapperDocumentWriter<Data> {
+        SwiftUI.FileWrapperDocumentWriter(configuration) { data, _ in
+            Foundation.FileWrapper(regularFileWithContents: data)
+        }
     }
 }

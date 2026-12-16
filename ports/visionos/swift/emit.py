@@ -36,6 +36,8 @@ def pascal(value):
 
 
 def labels(row):
+    if 'preview_fields' in row:
+        return ['_'] * len(row['parameters'])
     if row.get('drag_item') or row.get('transfer'):
         return ['_', '_']
     if row.get('preference'):
@@ -753,6 +755,77 @@ def lower_observed(row):
                 observed_bindings=bindings, content_builders=tuple(builders))
 
 
+def lower_text_document(row):
+    if row['kind'] != 'method' or row['path'][0] != 'View' or row['result'] != 'some View':
+        return row
+    params = row['parameters']
+    decl = row['declaration'].strip()
+    if row['name'].startswith('View.navigationDocument('):
+        if not params or params[0] != 'D':
+            return row
+        tag = params[1] if len(params) == 2 else ''
+        variants = {
+            '': ('', '', ()),
+            'SharePreview<Never, Never>': ('', '', ('title',)),
+            'SharePreview<I, Never>': (', I', 'WithImage', ('title', 'image')),
+            'SharePreview<Never, I>': (', I', 'WithIcon', ('title', 'icon')),
+            'SharePreview<I1, I2>': (', I1, I2', 'WithImageAndIcon', ('title', 'image', 'icon')),
+        }
+        if tag not in variants or len(params) > 2:
+            return row
+        generic, suffix, fields = variants[tag]
+        preview = ', preview: ' + tag if tag else ''
+        bounds = ', '.join(t + ' : Transferable' for t in ('D' + generic).split(', '))
+        if (row['name'] != ('View.navigationDocument(_:preview:)' if tag else 'View.navigationDocument(_:)')
+                or decl != f'nonisolated func navigationDocument<D{generic}>(_ document: D{preview}) -> some View where {bounds}'):
+            return row
+        args = ['String'] + ['String' if f == 'title' else 'Image' for f in fields]
+        return dict(row, parameters=args, generic=False, document_member='NavigationTextDocument' + suffix, preview_fields=fields)
+    if not row['name'].startswith('View.fileExporter('):
+        return row
+    document = ':document' in row['name']
+    multiple = ':documents:' in row['name'] or ':items:' in row['name']
+    parameter = ('document' if document else 'item') + ('s' if multiple else '')
+    content = 'contentType' if document and not multiple else 'contentTypes'
+    filename = '' if multiple else 'defaultFilename:'
+    if row['name'] != f'View.fileExporter(isPresented:{parameter}:{content}:{filename}onCompletion:onCancellation:)':
+        return row
+    if document:
+        generic = 'C' if multiple else 'D'
+        bound = 'C.Element' if multiple else 'D'
+        constraints = f'{bound} : WritableDocument, {bound}.Writer.Destination == URL'
+        cancel, cancellation = '(() -> Void)?', '(() -> Void)? = nil'
+    else:
+        generic = 'C, T' if multiple else 'T'
+        constraints = 'T : Transferable' + (', T == C.Element' if multiple else '')
+        cancel, cancellation = '() -> Void', '@escaping () -> Void = { }'
+    if multiple:
+        constraints = 'C : Collection, ' + constraints
+    payload = 'C' if multiple else generic + '?'
+    types = 'UTType?' if content == 'contentType' else '[UTType]'
+    default = 'nil' if content == 'contentType' else '[]'
+    name_arg = '' if multiple else 'defaultFilename: String? = nil, '
+    result = '(Result<' + ('[URL]' if multiple else 'URL') + ', any Error>) -> Void'
+    expected = (f'nonisolated func fileExporter<{generic}>(isPresented: Binding<Bool>, {parameter}: {payload}, '
+                f'{content}: {types} = {default}, {name_arg}onCompletion: @escaping {result}, '
+                f'onCancellation: {cancellation}) -> some View where {constraints}')
+    args = ['Binding<Bool>', payload, types] + ([] if multiple else ['String?']) + [result, cancel]
+    if decl != expected or params != args:
+        return row
+    args[1] = '[String]' if multiple else 'String?'
+    args[2] = FILE_TYPE + '?' if types == 'UTType?' else '[' + FILE_TYPE + ']'
+    name = 'FileExporterText' + ('Document' if document else 'Item') + ('s' if multiple else '')
+    return dict(row, parameters=args, generic=False, observed_binding=0, view_action=True, file_modifier=True,
+                document_member=name, writable_text=document, swiftui_text=multiple)
+
+
+def navigation_document_call(row, callee, expr):
+    if not row['preview_fields']:
+        return f'{callee}({expr[0]})'
+    args = [expr[1]] + [f'{field}: {value}' for field, value in zip(row['preview_fields'][1:], expr[2:])]
+    return f'{callee}({expr[0]}, preview: SwiftUI.SharePreview({", ".join(args)}))'
+
+
 def lower_file_modifier(row):
     # These escaping callbacks survive multiple evaluations of the bound
     # content. Narrow the collection specialization to arrays of file URLs.
@@ -888,7 +961,7 @@ def reason(row, owner, types):
            and not (row.get('transform_environment') and p == 'EnvironmentTransform')
            and not (row.get('view_task') and p in view_tasks.PARAMETERS)
            and not (row.get('trigger') and p in triggers.CALLBACKS)
-           and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'))
+           and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]', FILE_TYPE + '?'))
            and not (row.get('rotor') and p in ROTOR_TYPES)
            and not (row.get('optional_pair') and p == '(Float, Float)?')
            and not (row.get('material_list') and p == '[any Material]')
@@ -1162,7 +1235,7 @@ def cs_type(typ):
         return cs_type(element) + '[]'
     if typ.removesuffix('?') in OBJC_OBJECTS:
         return OBJC_OBJECTS[typ.removesuffix('?')][0] + ('?' if typ.endswith('?') else '')
-    if typ == FILE_TYPE or typ.removesuffix('?') in MESH_BOXES:
+    if typ.removesuffix('?') == FILE_TYPE or typ.removesuffix('?') in MESH_BOXES:
         return 'global::SwiftBindings.' + typ
     if typ == '[UniformTypeIdentifiers.UTType]':
         return 'global::SwiftBindings.UniformTypeIdentifiers.UTType[]'
@@ -1431,6 +1504,8 @@ class Emitter:
                 # exactly AnyView, even when the original view came from an app-specific module.
                 if selection is not None and row['path'][-1].partition('(')[0] in ('fileImporter', 'fileMover', 'onOpenURL'):
                     lower = lower_file_modifier
+                elif selection is not None and row['path'][-1].partition('(')[0] in ('navigationDocument', 'fileExporter'):
+                    lower = lower_text_document
                 elif 'Binding<C>' in row['parameters'] or row['name'] in ('View.searchCompletion(_:)', 'View.tag(_:includeOptional:)'):
                     lower = lower_search_tokens
                 elif 'Binding<String>' in row['parameters'] or 'Binding<V>' in row['parameters']:
@@ -1523,6 +1598,8 @@ class Emitter:
                 member = row['drag_item']
             if row.get('transfer'):
                 member = row['transfer']
+            if row.get('document_member'):
+                member = row['document_member']
             if row.get('drag_text'):
                 member = 'DraggableText'
             if row.get('tracking') == 'image':
@@ -2090,6 +2167,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                         call.append(variable + '.Handle')
                         sw = f'vsbBorrow({sw}, Foundation.LocalizedStringResource.self).value'
+                elif row.get('file_modifier') and typ == FILE_TYPE + '?':
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer?')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    call.append(variable + '?.Handle ?? SwiftHandle.Nil')
+                    sw = f'{sw}.map {{ vsbBorrow($0, {FILE_TYPE}.self).value }}'
                 elif row.get('file_modifier') and typ in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'):
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     pinvoke_params.append(f'SwiftHandle {sw}')
@@ -2301,6 +2383,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if asynchronous:
                         copies.append(f'let input{i} = {sw}')
                         sw = f'input{i}'
+                if 'preview_fields' in row and typ == 'String':
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                if row.get('writable_text') and i == 1:
+                    sw = f'({sw}).map(VSBTextDocument.init)'
                 if row.get('drag_text'):
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     copies.append(f'let drag{i} = {sw}')
@@ -2333,6 +2419,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif setter:
                     value = 'Set(' + expr[0] + ')' if row.get('tracking_set') else expr[0]
                     code += ' = ' + value
+                elif 'preview_fields' in row:
+                    code = navigation_document_call(row, callee, expr)
                 elif not prop:
                     code += '(' + ', '.join(expr) + ')'
                 if asynchronous:

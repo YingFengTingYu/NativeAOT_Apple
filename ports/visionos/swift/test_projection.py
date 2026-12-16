@@ -18,6 +18,74 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class DocumentTests(unittest.TestCase):
+    def test_navigation_preview_shapes_never_swap_icon_and_image(self):
+        from emit import lower_text_document
+        for key, generic, labels, member in [
+                ('', 'D', [], ''),
+                ('Never, Never', 'D', ['title'], ''),
+                ('I, Never', 'D, I', ['title', 'image'], 'WithImage'),
+                ('Never, I', 'D, I', ['title', 'icon'], 'WithIcon'),
+                ('I1, I2', 'D, I1, I2', ['title', 'image', 'icon'], 'WithImageAndIcon')]:
+            name = 'navigationDocument(_:preview:)' if key else 'navigationDocument(_:)'
+            args = ['D'] + ([f'SharePreview<{key}>'] if key else [])
+            preview = ', preview: ' + args[1] if key else ''
+            bound = ', '.join(t + ' : Transferable' for t in generic.split(', '))
+            decl = f'nonisolated func navigationDocument<{generic}>(_ document: D{preview}) -> some View where {bound}'
+            row = dict(item(['View', name], 'method', decl, 'some View', args), generic=True)
+            for bad in (dict(row, parameters=['URL']), dict(row, declaration=decl.replace('Transferable', 'Sendable')),
+                        dict(row, parameters=['D', 'SharePreview<I, I>'])):
+                self.assertIs(lower_text_document(bad), bad)
+            owner = item(['AnyView'], 'struct', 'struct AnyView')
+            image = item(['Image'], 'struct', 'struct Image')
+            emitter = Emitter('Bridge', set())
+            emitter.module('SwiftUI', [owner, image, row], ['AnyView', 'Image'], modifiers={'View': 'AnyView'})
+            self.assertIn('NavigationTextDocument' + member + '(string arg0', '\n'.join(emitter.managed))
+            body, = [s for s in emitter.swift if 'navigationDocument' in s]
+            self.assertEqual('SwiftUI.SharePreview(' in body, bool(key))
+            for label in ('icon', 'image'):
+                self.assertEqual(label + ': ' in body, label in labels)
+
+    def test_export_capture_happens_before_binding_escapes(self):
+        from emit import lower_text_document
+        for label, generic, payload, type_field, bound in [
+                ('item', 'T', 'T?', 'contentTypes', 'T : Transferable'),
+                ('items', 'C, T', 'C', 'contentTypes', 'C : Collection, T : Transferable, T == C.Element'),
+                ('document', 'D', 'D?', 'contentType', 'D : WritableDocument, D.Writer.Destination == URL'),
+                ('documents', 'C', 'C', 'contentTypes', 'C : Collection, C.Element : WritableDocument, C.Element.Writer.Destination == URL')]:
+            single = payload.endswith('?')
+            document = label.startswith('document')
+            result = '(Result<URL, any Error>) -> Void' if single else '(Result<[URL], any Error>) -> Void'
+            types = 'UTType?' if type_field == 'contentType' else '[UTType]'
+            cancel = '(() -> Void)?' if document else '() -> Void'
+            parameters = ['Binding<Bool>', payload, types] + (['String?'] if single else []) + [result, cancel]
+            fields = ['isPresented: Binding<Bool>', f'{label}: {payload}',
+                      f'{type_field}: {types} = ' + ('nil' if single and document else '[]')]
+            if single:
+                fields.append('defaultFilename: String? = nil')
+            fields += ['onCompletion: @escaping ' + result,
+                       'onCancellation: ' + ('(() -> Void)? = nil' if document else '@escaping () -> Void = { }')]
+            name = 'fileExporter(' + ''.join(s.split(':')[0] + ':' for s in fields) + ')'
+            decl = f'nonisolated func fileExporter<{generic}>({", ".join(fields)}) -> some View where {bound}'
+            row = dict(item(['View', name], 'method', decl, 'some View', parameters,
+                            minimum='27.0.0' if document else None), generic=True)
+            for bad in (dict(row, parameters=parameters[:-1]), dict(row, declaration=decl.replace('URL', 'Data')),
+                        dict(row, declaration=decl.replace(bound, 'T : Hashable'))):
+                self.assertIs(lower_text_document(bad), bad)
+            emitter = Emitter('Bridge', set())
+            owner = item(['AnyView'], 'struct', 'struct AnyView')
+            emitter.module('SwiftUI', [owner, row], ['AnyView'], modifiers={'View': 'AnyView'})
+            body, = [s for s in emitter.swift if 'fileExporter' in s]
+            capture, call = body.split('return vsbRetain(')
+            self.assertIn('VSBBoundContent', call)
+            self.assertNotIn('vsbBorrow(', call)
+            self.assertNotIn('vsbString(', call)
+            self.assertIn(label + ': input1', call)
+            self.assertEqual('VSBTextDocument.init' in capture, document)
+            self.assertIn('value.fileResult;' if single else 'value.fileResults;', capture)
+            self.assertIn('Action? arg' if document else 'Action arg', '\n'.join(emitter.managed))
+
+
 class TextDragTests(unittest.TestCase):
     def test_escaping_string_and_preview_are_copied_while_pinned(self):
         from emit import lower_drag_text
