@@ -687,6 +687,43 @@ class HasherTests(unittest.TestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_file_modifiers_keep_typed_results_and_reject_unverified_collections(self):
+        owner = item(['AnyView'], 'struct', 'struct AnyView')
+        result = '(Result<[URL], any Error>) -> Void'
+        mover = dict(item(['View', 'fileMover(isPresented:files:onCompletion:onCancellation:)'], 'method',
+                          'nonisolated func fileMover<C>(isPresented: Binding<Bool>, files: C, '
+                          f'onCompletion: @escaping {result}, onCancellation: @escaping () -> Void) '
+                          '-> some View where C : Collection, C.Element == URL', 'some View',
+                          ['Binding<Bool>', 'C', result, '() -> Void']), generic=True)
+        importer = item(['View', 'fileImporter(isPresented:allowedContentTypes:onCompletion:)'], 'method',
+                        'nonisolated func fileImporter(isPresented: Binding<Bool>, allowedContentTypes: [UTType], '
+                        'onCompletion: @escaping (Result<URL, any Error>) -> Void) -> some View', 'some View',
+                        ['Binding<Bool>', '[UTType]', '(Result<URL, any Error>) -> Void'])
+        links = item(['View', 'onOpenURL(perform:)'], 'method',
+                     'nonisolated func onOpenURL(perform action: @escaping (URL) -> ()) -> some View',
+                     'some View', ['(URL) -> ()'])
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', [owner, links, mover, importer], ['AnyView'], modifiers={'View': 'AnyView'})
+        swift, managed = '\n'.join(emitter.swift), '\n'.join(emitter.managed)
+        self.assertIn('Action<SwiftFoundationUrl> arg0', managed)
+        self.assertIn('Action<SwiftFoundationUrl[]?, global::Foundation.NSError?> arg2, Action arg3', managed)
+        self.assertIn('Action<SwiftFoundationUrl?, global::Foundation.NSError?> arg2', managed)
+        self.assertIn('global::SwiftBindings.UniformTypeIdentifiers.UTType[]', managed)
+        self.assertIn('SwiftFoundation.Borrow(item)', managed)
+        self.assertIn('value.fileResults', swift)
+        self.assertIn('value.fileResult;', swift)
+        self.assertIn('value.openURL', swift)
+        self.assertIn('value.perform', swift)
+        self.assertIn('as! Foundation.NSURL', swift)
+        self.assertIn('vsbUnpackArray(a1, UniformTypeIdentifiers.UTType.self)', swift)
+        self.assertNotIn('SwiftUI.UTType.self', swift)
+        for invalid in (dict(mover, declaration=mover['declaration'].replace('C.Element == URL', 'C.Element == Data')),
+                        dict(importer, parameters=['Binding<Bool>', '[UTType]', result]),
+                        dict(links, declaration=links['declaration'].replace('@escaping ', ''))):
+            bad = Emitter('Bridge', set())
+            bad.module('SwiftUI', [owner, invalid], ['AnyView'], modifiers={'View': 'AnyView'})
+            self.assertNotIn('managed', bad.report[0])
+
     def test_foundation_objects_are_retained_once_and_captured_before_suspension(self):
         owner = item(['Source'], 'struct', 'struct Source')
         rows = [owner,

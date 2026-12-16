@@ -80,7 +80,13 @@ def boxed(typ, types):
 
 
 # Only for SwiftUI.View modifiers, whose result keeps the callback alive.
-VIEW_ACTIONS = {'() -> Void': 'Action', '@MainActor () -> Void': 'Action',
+FILE_ACTIONS = {
+    '(URL) -> ()': ('Action<SwiftFoundationUrl>', 'openURL'),
+    '(Result<URL, any Error>) -> Void': ('Action<SwiftFoundationUrl?, global::Foundation.NSError?>', 'fileResult'),
+    '(Result<[URL], any Error>) -> Void': ('Action<SwiftFoundationUrl[]?, global::Foundation.NSError?>', 'fileResults'),
+}
+VIEW_ACTIONS = {**{key: value[0] for key, value in FILE_ACTIONS.items()},
+                '() -> Void': 'Action', '@MainActor () -> Void': 'Action',
                 '(() -> Void)?': 'Action?', '(Bool) -> Void': 'Action<bool>',
                 '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'Action<ImmersionChangeContext, ImmersionChangeContext>'}
 
@@ -345,6 +351,45 @@ def lower_observed(row):
                 observed_bindings=bindings, content_builders=tuple(builders))
 
 
+def lower_file_modifier(row):
+    # These escaping callbacks survive multiple evaluations of the bound
+    # content. Narrow the collection specialization to arrays of file URLs.
+    if row['kind'] != 'method' or row['path'][0] != 'View' or row['result'] != 'some View':
+        return row
+    name = row['path'][-1].partition('(')[0]
+    params = list(row['parameters'])
+    decl = row['declaration'].strip()
+    if name == 'onOpenURL' and params == ['(URL) -> ()'] and decl == (
+            'nonisolated func onOpenURL(perform action: @escaping (URL) -> ()) -> some View'):
+        return dict(row, file_modifier=True, view_action=True)
+    if name not in ('fileImporter', 'fileMover') or params[:1] != ['Binding<Bool>']:
+        return row
+    multiple = params[1:3] == ['[UTType]', 'Bool'] if name == 'fileImporter' else params[1:2] == ['C']
+    argument = 'allowedContentTypes: [UTType]' if name == 'fileImporter' else ('files: C' if multiple else 'file: URL?')
+    if name == 'fileImporter' and multiple:
+        argument += ', allowsMultipleSelection: Bool'
+    result = '[URL]' if multiple else 'URL'
+    collection = name == 'fileMover' and multiple
+    generic = '<C>' if collection else ''
+    constraints = ' where C : Collection, C.Element == URL' if collection else ''
+    cancel = ', onCancellation: @escaping () -> Void' if params[-1] == '() -> Void' else ''
+    expected = (f'nonisolated func {name}{generic}(isPresented: Binding<Bool>, {argument}, '
+                f'onCompletion: @escaping (Result<{result}, any Error>) -> Void{cancel}) -> some View{constraints}')
+    types = ['Binding<Bool>', '[UTType]' if name == 'fileImporter' else ('C' if collection else 'URL?')]
+    if name == 'fileImporter' and multiple:
+        types.append('Bool')
+    types.append(f'(Result<{result}, any Error>) -> Void')
+    if cancel:
+        types.append('() -> Void')
+    if decl != expected or params != types:
+        return row
+    if collection:
+        params[1] = '[Foundation.URL]'
+    elif name == 'fileImporter':
+        params[1] = '[UniformTypeIdentifiers.UTType]'
+    return dict(row, parameters=params, generic=False, observed_binding=0, view_action=True, file_modifier=True)
+
+
 def lower_bool_modifier(row):
     # Bind exactly one observed Bool. The native body can be recomputed long
     # after this call, so only permit signatures with known capture semantics.
@@ -422,7 +467,10 @@ def reason(row, owner, types):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
         return 'parameter-labels'
+    if any(p in FILE_ACTIONS for p in row['parameters']) and not row.get('file_modifier'):
+        return 'unsupported-parameter'
     if any(not (row.get('view_action') and p in VIEW_ACTIONS)
+           and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'))
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
            and not ('observed_binding' in row and p in OBSERVED)
            and not (row.get('token_completion') and p == 'SearchToken')
@@ -552,6 +600,10 @@ def cs_type(typ):
         return FOUNDATION_OBJECTS[typ.removesuffix('?')][0] + ('?' if typ.endswith('?') else '')
     if typ == FILE_TYPE:
         return 'global::SwiftBindings.' + typ
+    if typ == '[UniformTypeIdentifiers.UTType]':
+        return 'global::SwiftBindings.UniformTypeIdentifiers.UTType[]'
+    if typ == '[Foundation.URL]':
+        return 'SwiftFoundationUrl[]'
     if typ == '[String]':
         return 'string[]'
     if typ in OBSERVED:
@@ -724,7 +776,9 @@ class Emitter:
                     ('some View', 'ModifiedContent<Self, AccessibilityAttachmentModifier>')):
                 # Keep opaque modifier result types inside Swift. Every returned handle stores
                 # exactly AnyView, even when the original view came from an app-specific module.
-                if 'Binding<C>' in row['parameters'] or row['name'] in ('View.searchCompletion(_:)', 'View.tag(_:includeOptional:)'):
+                if selection is not None and row['path'][-1].partition('(')[0] in ('fileImporter', 'fileMover', 'onOpenURL'):
+                    lower = lower_file_modifier
+                elif 'Binding<C>' in row['parameters'] or row['name'] in ('View.searchCompletion(_:)', 'View.tag(_:includeOptional:)'):
                     lower = lower_search_tokens
                 elif 'Binding<String>' in row['parameters'] or 'Binding<V>' in row['parameters']:
                     lower = lower_observed
@@ -1034,6 +1088,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     else:
                         method = {'(Bool) -> Void': 'changed',
                                   '(ImmersionChangeContext, ImmersionChangeContext) -> Void': 'immersionChanged'}.get(typ, 'perform')
+                        if typ in FILE_ACTIONS:
+                            method = FILE_ACTIONS[typ][1]
                         sw = f'vsbBorrow({sw}, VSBViewAction.self).value.{method}'
                 elif row.get('scene_modifier') and typ == 'WindowStyle':
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
@@ -1106,6 +1162,17 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                         call.append(variable + '.Handle')
                         sw = f'vsbBorrow({sw}, Foundation.LocalizedStringResource.self).value'
+                elif row.get('file_modifier') and typ in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'):
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    call.append(f'list{i}')
+                    if typ == '[Foundation.URL]':
+                        convert = 'global::Foundation.SwiftFoundation.Borrow(item)'
+                        sw = f'vsbBorrow({sw}, [AnyObject].self).value.map {{ ($0 as! Foundation.NSURL) as Foundation.URL }}'
+                    else:
+                        convert = 'item.Handle'
+                        sw = f'vsbUnpackArray({sw}, UniformTypeIdentifiers.UTType.self)'
+                    steps.append(f'using var list{i} = SwiftHandle.Pack({variable}, static item => {convert});')
                 elif array_element(typ):
                     element = array_element(typ)
                     elements = f'global::System.Linq.Enumerable.ToArray({variable})' if row.get('entity_sequence') else variable

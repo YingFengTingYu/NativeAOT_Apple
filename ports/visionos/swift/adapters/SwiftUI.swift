@@ -9,6 +9,30 @@ private final class VSBViewAction {
         self.invoke = invoke
     }
 
+    func openURL(_ url: Foundation.URL) {
+        invoke(context, 6, nil, Unmanaged.passRetained(url as Foundation.NSURL).toOpaque())
+    }
+
+    func fileResult(_ result: Result<Foundation.URL, any Error>) {
+        switch result {
+        case .success(let url):
+            invoke(context, 7, nil, Unmanaged.passRetained(url as Foundation.NSURL).toOpaque())
+        case .failure(let error):
+            invoke(context, 7, Unmanaged.passRetained(error as Foundation.NSError).toOpaque(), nil)
+        }
+    }
+
+    func fileResults(_ result: Result<[Foundation.URL], any Error>) {
+        switch result {
+        case .success(let urls):
+            // The array ABI retains each Objective-C peer when managed code
+            // reads it. Never pass these through VSBStorage<URL>.
+            let objects: [AnyObject] = urls.map { $0 as Foundation.NSURL }
+            invoke(context, 8, nil, vsbRetain(objects))
+        case .failure(let error):
+            invoke(context, 8, Unmanaged.passRetained(error as Foundation.NSError).toOpaque(), nil)
+        }
+    }
     func perform() { invoke(context, 0, nil, nil) }
     func changed(_ value: String?) { invoke(context, 4, nil, value.map(vsbCopy)) }
     func changed(_ value: Bool) { invoke(context, value ? 1 : 0, nil, nil) }

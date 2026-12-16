@@ -216,6 +216,12 @@ return VisionApplication.Main(window, space, styles);
 
 较新的渐进范围构造、宽高比和沉浸变化回调需要先检查引入版本。范围使用 `ClosedRange<double>`、`PartialRangeFrom<double>` 或 `PartialRangeThrough<double>`，分别保留两个端点、下限或上限。AnyView.OnImmersionChange 的两个上下文只在回调期间有效，需跨回调使用时应复制 Amount 的可空数值。运行 `sdk/check-scenes.py` 可验证窗口、默认空间及带样式的空间。模拟器通过回调确认初始量、超出渐进区间、回到混合模式三步，不要求全沉浸时数值精确为 1。
 
+## 在 SwiftUI 中接收链接和文件
+
+`AnyView.OnOpenURL` 接收系统送达的 URL。使用自定义 scheme 时，应用还需通过 Info.plist 注册。此回调与设置打开偏好的布尔重载分开。传入 `BoolBinding` 控制 `FileImporter` 和 `FileMover` 的呈现。单选完成回调接收 `NSUrl?` 和 `NSError?`，多选回调接收 `NSUrl[]?` 和 `NSError?`。成功时错误为空，失败时文件结果为空。支持取消回调的重载将取消作为单独事件传递。
+
+Swift 在设置修饰器时保留文件地址和内容类型，调用结束后可以释放参数。回调交出的 URL 和错误按 Foundation 对象管理。读取文档提供者交出的安全作用域 URL 时，调用 `StartAccessingSecurityScopedResource()`，对成功的访问在 `finally` 中调用 `StopAccessingSecurityScopedResource()`，再释放 URL。窗口销毁时 SwiftUI 释放被捕获的回调。
+
 ## 场景文件与资源类型
 
 `Entity.WriteAsync` 保存的是 RealityKit 场景，用 `.reality` 扩展名和 `UTType.RealityFile` 读取。加载时的可选名称选择文件中已有的场景，传入 `null` 使用默认场景。URL、Bundle 和 Data 在 macios 中直接对应 Foundation 的 `NSUrl`、`NSBundle` 和 `NSData`。Swift 在返回异步任务之前取得所需的值。调用方可以在任务完成前释放输入包装对象。场景树操作要回到主线程执行。
