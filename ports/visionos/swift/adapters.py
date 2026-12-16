@@ -29,6 +29,8 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
     if scene_settings:
         if name != 'SwiftUI':
             raise ValueError('Only SwiftUI has supported scene factories')
+        import focus
+        focus.append(emitter)
         for adapter in ('Scenes', 'LayerFrames', 'TextState', 'SearchTokens', 'Rotors', 'Geometry', 'ViewQuery', 'Triggers', 'Preferences', 'ViewTasks', 'Drag'):
             source += '\n' + (HERE / (adapter + '.swift')).read_text()
             managed += '\n' + (HERE / (adapter + '.cs.in')).read_text()

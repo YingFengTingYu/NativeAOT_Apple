@@ -1,18 +1,18 @@
 private extension VSBPresentationFactory {
-    @MainActor func buildGeometry<Proxy>(_ geometry: Proxy) -> AnyView {
-        guard let child = invoke(context, 0, vsbRetain(geometry)) else { return AnyView(EmptyView()) }
+    @MainActor func buildDynamicValue<Value>(_ value: Value) -> AnyView {
+        guard let child = invoke(context, 0, vsbRetain(value)) else { return AnyView(EmptyView()) }
         return vsbTakeView(child)
     }
 }
 
 @MainActor public func vsbgeometryreader(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
     let factory = vsbBorrow(raw, VSBPresentationFactory.self).value
-    return vsbRetain(AnyView(GeometryReader { proxy in factory.buildGeometry(proxy) }))
+    return vsbRetain(AnyView(GeometryReader { proxy in factory.buildDynamicValue(proxy) }))
 }
 
 @MainActor public func vsbgeometryreader3d(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
     let factory = vsbBorrow(raw, VSBPresentationFactory.self).value
-    return vsbRetain(AnyView(GeometryReader3D { proxy in factory.buildGeometry(proxy) }))
+    return vsbRetain(AnyView(GeometryReader3D { proxy in factory.buildDynamicValue(proxy) }))
 }
 
 // Read the DynamicProperty inside body. IDs obtained outside the installed
@@ -20,7 +20,7 @@ private extension VSBPresentationFactory {
 private struct VSBNamespaceReader: SwiftUI.View {
     @SwiftUI.Namespace var scope
     let factory: VSBPresentationFactory
-    var body: some SwiftUI.View { factory.buildGeometry(scope) }
+    var body: some SwiftUI.View { factory.buildDynamicValue(scope) }
 }
 
 @MainActor public func vsbnamespacereader(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {

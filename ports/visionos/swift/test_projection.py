@@ -18,6 +18,54 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class FocusTests(unittest.TestCase):
+    def test_focus_state_and_accessibility_state_do_not_mix(self):
+        import focus
+        for prefix, method in [('', 'focused'), ('Accessibility', 'accessibilityFocused')]:
+            native = prefix + 'FocusState'
+            flag = native + '<Bool>.Binding'
+            boolean = item(['View', method + '(_:)'], 'method',
+                           f'nonisolated func {method}(_ condition: {flag}) -> some View', 'some View', [flag])
+            lowered = focus.lower(boolean)
+            self.assertEqual(prefix + 'BoolFocusBinding', focus.BINDINGS[lowered['focus_binding']])
+            selection = native + '<Value>.Binding'
+            decl = (f'nonisolated func {method}<Value>(_ binding: {selection}, equals value: Value) '
+                    '-> some View where Value : Hashable')
+            row = dict(item(['View', method + '(_:equals:)'], 'method', decl, 'some View',
+                            [selection, 'Value']), generic=True)
+            lowered = focus.lower(row)
+            self.assertEqual([native + '<String?>.Binding', 'String?'], lowered['parameters'])
+            self.assertEqual(prefix + 'StringFocusBinding', focus.BINDINGS[lowered['focus_binding']])
+            self.assertFalse(lowered['generic'])
+            for bad in (dict(row, declaration=decl + ', Value : Codable'),
+                        dict(row, parameters=['Binding<Value>', 'Value']), dict(row, result='some Scene')):
+                self.assertIs(focus.lower(bad), bad)
+
+    def test_focus_values_are_limited_to_supported_modifiers(self):
+        import focus
+        native = 'FocusState<Bool>.Binding'
+        wrong = item(['AnyView', 'accept(_:)'], 'method', f'func accept(_ arg: {native}) -> some View',
+                     'some View', [native])
+        self.assertIs(focus.lower(wrong), wrong)
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [item(['AnyView'], 'struct', 'struct AnyView'), wrong])
+        self.assertEqual('unsupported-parameter', emitter.report[-1]['status'])
+
+    def test_focus_readers_project_the_mounted_dynamic_property(self):
+        import focus
+        emitter = Emitter('Bridge', set())
+        focus.append(emitter)
+        swift, managed = '\n'.join(emitter.swift), '\n'.join(emitter.managed)
+        for native, name in focus.BINDINGS.items():
+            self.assertIn('SwiftUI.' + native + '.self', swift)
+            self.assertIn('Func<' + name + ', View> content', managed)
+            self.assertIn('using var binding = new ' + name + '(data);', managed)
+        self.assertEqual(4, swift.count('factory.buildDynamicValue($focus)'))
+        self.assertEqual(4, managed.count('Duplicate(Handle)'))
+        self.assertIn('count < 0 ? nil : vsbString(data, count)', swift)
+        self.assertEqual(4, managed.count('Write(Handle, '))
+
+
 class EntityInputTests(unittest.TestCase):
     def test_isolated_case_and_default_do_not_hide_isolation_effects(self):
         from emit import lower_case, reason

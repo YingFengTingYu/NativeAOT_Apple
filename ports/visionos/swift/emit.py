@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 import numerics
+import focus
 import triggers
 import environment
 import preferences
@@ -982,6 +983,7 @@ def reason(row, owner, types):
     if any(p in FILE_ACTIONS for p in row['parameters']) and not row.get('file_modifier'):
         return 'unsupported-parameter'
     if any(not (row.get('view_action') and (p in VIEW_ACTIONS or p in row.get('payloads', {})))
+           and p != row.get('focus_binding')
            and not (row.get('resolver') and p == 'TextDragContainer')
            and not (row.get('drag_item') and p in ('TextDragItem?', 'TextDragSource'))
            and not (row.get('preference') and p == row['preference'])
@@ -1252,6 +1254,8 @@ def adopt_object(t):
 
 
 def cs_type(typ):
+    if typ in focus.BINDINGS:
+        return focus.BINDINGS[typ]
     if typ in TRACKING_INPUTS:
         return TRACKING_INPUTS[typ][0]
     if typ == ORIENTATION:
@@ -1541,6 +1545,8 @@ class Emitter:
                     lower = lower_file_modifier
                 elif selection is not None and row['path'][-1].partition('(')[0] in ('navigationDocument', 'fileExporter'):
                     lower = lower_text_document
+                elif selection is not None and any('FocusState<' in p for p in row['parameters']):
+                    lower = focus.lower
                 elif 'Binding<C>' in row['parameters'] or row['name'] in ('View.searchCompletion(_:)', 'View.tag(_:includeOptional:)'):
                     lower = lower_search_tokens
                 elif 'Binding<String>' in row['parameters'] or 'Binding<V>' in row['parameters']:
@@ -2440,7 +2446,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         namespace = 'Foundation'
                     target = typ.removesuffix('?')
                     swift_type = target if target in MESH_BOXES else f'{namespace}.{target}'
-                    if target in MESH_BOXES and not nullable:
+                    if (target in MESH_BOXES or target in focus.BINDINGS) and not nullable:
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     if nullable:
                         call.append(variable + '?.Handle ?? SwiftHandle.Nil')
