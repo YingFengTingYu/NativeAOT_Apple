@@ -38,8 +38,10 @@ python3 visionos/workload.py
 安装并激活私有 CLI 后，在 NativeAOT_Apple 根目录运行以下命令，检查 [Swift 绑定指南](../swift/README.md) 中的独立示例。脚本用已安装的模板逐个创建临时项目。先运行不指定 RID 的 `dotnet build`，检查回调中的平台可用性，再对每个目标执行发布，并检查签名、平台标识和自动引用的程序集。
 
 ```sh
-python3 ports/visionos/macios/check_guides.py ../macios-visionos
+python3 ports/visionos/macios/check_guides.py ../macios-visionos --archive
 ```
+
+加上 `--archive` 后，所有示例通过发布检查时才会在 macios 的 `visionos/obj` 下生成 `SwiftExamples-<工作负载版本>.zip`。包内仅含说明、项目文件、示例源码和模板资源。省略该选项可以只执行验证。
 
 在可独立编译的 C# 代码块上方紧接一行 `<!-- visionos-guide ReadingGuide -->` 就可以添加示例。每段示例使用不同的项目名。
 

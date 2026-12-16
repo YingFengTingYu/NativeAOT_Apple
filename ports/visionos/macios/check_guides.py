@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 HERE = Path(__file__).resolve().parent
 README = HERE.parent / 'swift/README.md'
@@ -28,14 +29,51 @@ def examples(text):
     return snippets
 
 
-def check(macios):
+def archive_guides(root, snippets, destination, tfm, targets):
+    """Package only the exact template sources that passed both publishing checks."""
+    commands = '\n'.join(f'dotnet publish {next(iter(snippets))} -c Release -r {rid}' for rid in targets)
+    guide = f"""# Swift 平台绑定的 C# 示例
+
+这些是独立的 `{tfm}` 项目。一些示例只构造视图或定义回调，运行后不会显示窗口。需要完整应用生命周期时可参考 SDK 的应用模板。
+
+按 SDK 包内的说明安装 visionos workload 并激活私有 CLI。在本目录运行下面的命令，可以把示例名换成其他子目录名。
+
+```sh
+{commands}
+```
+
+相机、追踪和部分辅助功能依赖设备和系统授权。真机应用安装前需配置开发签名和描述文件。
+"""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as work:
+        temp = Path(work) / destination.name
+        with ZipFile(temp, 'w') as archive:
+            # Fixed timestamps keep identical source snapshots byte-for-byte reproducible.
+            def add(path, data):
+                archive.writestr(ZipInfo(path), data, compress_type=ZIP_DEFLATED)
+
+            add('README.md', guide.encode())
+            for name, code in snippets.items():
+                project = root / name
+                for file in ('Program.cs', name + '.csproj', 'Welcome.txt'):
+                    data = (project / file).read_bytes()
+                    if file == 'Program.cs' and data != code.encode():
+                        raise ValueError(f'Guide changed during verification: {name}')
+                    if file.endswith('.csproj') and tfm.encode() not in data:
+                        raise ValueError(f'Unexpected target framework in {file}')
+                    add(name + '/' + file, data)
+        temp.replace(destination)
+
+
+def check(macios, archive=False):
     sys.path.insert(0, str(macios.resolve() / 'visionos'))
-    from build import FRAMEWORK, TARGETS
+    from build import FRAMEWORK, OBJ, PACK_VERSION, TARGETS
     from probe import verify_bundle
 
     with tempfile.TemporaryDirectory(prefix='Swift guides ') as work:
         root = Path(work)
-        for name, code in examples(README.read_text()).items():
+        snippets = examples(README.read_text())
+        for name, code in snippets.items():
             project = root / name
             subprocess.run(['dotnet', 'new', 'visionos', '-n', name], cwd=root, check=True)
             (project / 'Program.cs').write_text(code)
@@ -51,9 +89,15 @@ def check(macios):
                                cwd=project, check=True)
                 verify_bundle(project, output, name, FRAMEWORK + '-visionos', rid)
                 print(name, rid, 'README compile PASS', flush=True)
+        if archive:
+            destination = OBJ / f'SwiftExamples-{PACK_VERSION}.zip'
+            archive_guides(root, snippets, destination, FRAMEWORK + '-visionos', TARGETS)
+            print('Swift guide sources', destination)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('macios', type=Path, help='Path to the restored macios checkout')
-    check(parser.parse_args().macios)
+    parser.add_argument('--archive', action='store_true', help='Save verified source projects to the macios obj folder')
+    args = parser.parse_args()
+    check(args.macios, args.archive)
