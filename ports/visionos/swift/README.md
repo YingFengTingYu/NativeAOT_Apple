@@ -739,6 +739,40 @@ Swift UUID 数组对应 `Guid[]`，按大端序逐个传递 16 字节。SIMD 数
 
 Swift 在设置修饰器时保留文件地址和内容类型，调用结束后可以释放参数。回调交出的 URL 和错误按 Foundation 对象管理。读取文档提供者交出的安全作用域 URL 时，调用 `StartAccessingSecurityScopedResource()`，对成功的访问在 `finally` 中调用 `StopAccessingSecurityScopedResource()`，再释放 URL。窗口销毁时 SwiftUI 释放被捕获的回调。
 
+### 导出纯文本文档
+
+`NavigationTextDocument` 可以只指定正文，也可以加上预览标题。用 `WithImage`、`WithIcon` 或 `WithImageAndIcon` 变体指定分享预览里的图像和图标。它们分别对应不同的 `SharePreview` 泛型签名。
+
+`FileExporterTextItem` 和 `FileExporterTextItems` 用 Swift 的 `String` 实现 `Transferable`。visionOS 27.0 起还可以使用 `FileExporterTextDocument` 和 `FileExporterTextDocuments`。这两种形式创建只读的文本快照，交给系统的 `FileWrapperDocumentWriter` 以 UTF-8 写出。支持 `UTType.PlainText` 和 `UTType.Utf8PlainText`。这些绑定只处理纯文本。
+
+<!-- visionos-guide DocumentGuide -->
+```csharp
+using Foundation;
+using SwiftBindings.SwiftUI;
+using SwiftBindings.UniformTypeIdentifiers;
+
+using var label = Text.CreateVerbatim("Export notes");
+using var view = label.AsAnyView();
+using var icon = Image.CreateSystemName("doc.text");
+using var preview = view.NavigationTextDocumentWithIcon("北站", "Station", icon);
+using var presented = new BoolBinding();
+using var plain = UTType.PlainText;
+using var export = OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27)
+    ? preview.FileExporterTextDocument(presented, "北站", plain, "Station", Finished, Cancelled)
+    : preview.FileExporterTextItem(presented, "北站", [plain], "Station", Finished, Cancelled);
+
+static void Finished(NSUrl? file, NSError? error)
+{
+    using (file)
+    using (error)
+        Console.WriteLine(error?.LocalizedDescription ?? file?.Path);
+}
+
+static void Cancelled() => Console.WriteLine("Cancelled");
+```
+
+此代码只构造视图。在应用里将 `export` 挂到窗口，保留 `presented` 并在主线程上把 `presented.Value` 设为 `true`。取消时 SwiftUI 重置绑定，完成和取消使用不同的回调。
+
 ## 场景文件与资源类型
 
 `Entity.WriteAsync` 保存的是 RealityKit 场景，用 `.reality` 扩展名和 `UTType.RealityFile` 读取。加载时的可选名称选择文件中已有的场景，传入 `null` 使用默认场景。URL、Bundle 和 Data 在 macios 中直接对应 Foundation 的 `NSUrl`、`NSBundle` 和 `NSData`。Swift 在返回异步任务之前取得所需的值。调用方可以在任务完成前释放输入包装对象。场景树操作要回到主线程执行。
