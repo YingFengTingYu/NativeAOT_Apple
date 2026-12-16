@@ -328,13 +328,44 @@ class TextProjectionTests(unittest.TestCase):
         self.assertIn('AccessibilityInputLabels(string[] arg0)', '\n'.join(emitter.managed))
 
 
-class BoolBindingTests(unittest.TestCase):
+class ObservedBindingTests(unittest.TestCase):
     @staticmethod
     def generate(modifier):
         emitter = Emitter('Bridge', set())
         view = item(['AnyView'], 'struct', 'struct AnyView')
         emitter.module('SwiftUI', [view, modifier], {'AnyView': []}, {'AnyView': {'View': [modifier['path'][-1]]}})
         return '\n'.join(emitter.managed), '\n'.join(emitter.swift)
+
+    def test_optional_item_builders_retain_actions_and_message_separately(self):
+        decl = ('@export(implementation) nonisolated func alert<S, A, M, T>(_ title: S, item data: Binding<T?>, '
+                '@ContentBuilder actions: (T) -> A, @ContentBuilder message: (T) -> M) -> some View '
+                'where S : StringProtocol, A : View, M : View')
+        row = dict(item(['View', 'alert(_:item:actions:message:)'], 'method', decl, 'some View',
+                        ['S', 'Binding<T?>', '(T) -> A', '(T) -> M']), generic=True)
+        managed, swift = self.generate(row)
+        self.assertIn('Alert(string arg0, OptionalStringBinding arg1, Func<string, View> arg2, Func<string, View> arg3)', managed)
+        capture, body = swift.split('VSBBoundContent(state: state)')
+        self.assertIn('VSBOptionalStringState.self', capture)
+        for index in (2, 3):
+            self.assertIn(f'PresentationFactory.Retain(arg{index})', managed)
+            self.assertIn(f'factory{index}.build(value)', body)
+        self.assertNotIn('vsbBorrow', body)
+        for bad in (decl.replace('M : View', 'M : Scene'), decl.replace('T?', 'T'),
+                    decl.replace('actions: ', 'actions: @escaping '), decl + ', T : Identifiable'):
+            with self.assertRaisesRegex(ValueError, 'unsupported selectors'):
+                self.generate(dict(row, declaration=bad))
+
+    def test_presenting_copies_optional_value_into_body(self):
+        decl = ('nonisolated func alert<S, A, T>(_ title: S, isPresented: Binding<Bool>, presenting data: T?, '
+                '@ContentBuilder actions: (T) -> A) -> some View where S : StringProtocol, A : View')
+        row = dict(item(['View', 'alert(_:isPresented:presenting:actions:)'], 'method', decl, 'some View',
+                        ['S', 'Binding<Bool>', 'T?', '(T) -> A']), generic=True)
+        managed, swift = self.generate(row)
+        self.assertIn('Alert(string arg0, BoolBinding arg1, string? arg2, Func<string, View> arg3)', managed)
+        capture, body = swift.split('VSBBoundContent(state: state)')
+        self.assertIn('VSBBoolState.self', capture)
+        self.assertIn('vsbString(a2, n2)', capture)
+        self.assertIn('presenting: input2, actions: { value in factory3.build(value) }', body)
 
     def test_escaping_factory_has_a_native_owner_and_no_pinned_captures(self):
         decl = ('nonisolated func sheet<Content>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil, '

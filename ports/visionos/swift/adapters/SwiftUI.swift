@@ -10,6 +10,7 @@ private final class VSBViewAction {
     }
 
     func perform() { invoke(context, 0, nil, nil) }
+    func changed(_ value: String?) { invoke(context, 4, nil, value.map(vsbCopy)) }
     func changed(_ value: Bool) { invoke(context, value ? 1 : 0, nil, nil) }
     @available(visionOS @introduced(ImmersionChangeContext.amount)@, *)
     func immersionChanged(_ old: ImmersionChangeContext, _ new: ImmersionChangeContext) {
@@ -45,27 +46,47 @@ public func vsbappendlabel(_ raw: UnsafeMutableRawPointer, _ bytes: UnsafeRawPoi
 
 // Bindings must be observable by the SwiftUI view tree. An unobserved
 // Binding(get:set:) alone would not redraw after a write made from C#.
-@MainActor private final class VSBBoolState: ObservableObject {
-    let changed: VSBViewAction?
-    @Published var value: Bool {
-        didSet { if oldValue != value { changed?.changed(value) } }
+@MainActor private final class VSBObservedState<Value: Equatable>: ObservableObject {
+    let changed: (Value) -> Void
+    @Published var value: Value {
+        didSet { if oldValue != value { changed(value) } }
     }
 
-    init(_ value: Bool, _ changed: VSBViewAction?) {
+    init(_ value: Value, _ changed: @escaping (Value) -> Void) {
         self.value = value
         self.changed = changed
     }
 }
 
-@MainActor private struct VSBBoundContent: SwiftUI.View {
-    @ObservedObject var state: VSBBoolState
-    let content: @MainActor (Binding<Bool>) -> AnyView
+private typealias VSBBoolState = VSBObservedState<Bool>
+private typealias VSBOptionalStringState = VSBObservedState<String?>
+
+@MainActor private struct VSBBoundContent<Value: Equatable>: SwiftUI.View {
+    @ObservedObject var state: VSBObservedState<Value>
+    let content: @MainActor (Binding<Value>) -> AnyView
 
     var body: some SwiftUI.View { content($state.value) }
 }
 
+@MainActor public func vsbnewstringbinding(_ data: UnsafeRawPointer?, _ count: Int,
+                                           _ callback: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer {
+    let action = callback.map { vsbBorrow($0, VSBViewAction.self).value }
+    return vsbRetain(VSBOptionalStringState(count < 0 ? nil : vsbString(data, count)) { action?.changed($0) })
+}
+
+@MainActor public func vsbreadstringbinding(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    vsbBorrow(raw, VSBOptionalStringState.self).value.value.map(vsbCopy)
+}
+
+@MainActor public func vsbwritestringbinding(_ raw: UnsafeMutableRawPointer, _ data: UnsafeRawPointer?, _ count: Int) {
+    let state = vsbBorrow(raw, VSBOptionalStringState.self).value
+    let value = count < 0 ? nil : vsbString(data, count)
+    if state.value != value { state.value = value }
+}
+
 @MainActor public func vsbnewboolbinding(_ initial: UInt8, _ callback: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer {
-    vsbRetain(VSBBoolState(initial != 0, callback.map { vsbBorrow($0, VSBViewAction.self).value }))
+    let action = callback.map { vsbBorrow($0, VSBViewAction.self).value }
+    return vsbRetain(VSBBoolState(initial != 0) { action?.changed($0) })
 }
 
 @MainActor public func vsbreadboolbinding(_ raw: UnsafeMutableRawPointer) -> UInt8 {
@@ -81,23 +102,23 @@ public func vsbappendlabel(_ raw: UnsafeMutableRawPointer, _ bytes: UnsafeRawPoi
 // modifier call. The last native reference releases the managed factory.
 private final class VSBPresentationFactory {
     let context: Int
-    let invoke: @convention(c) (Int, UInt8) -> UnsafeMutableRawPointer?
+    let invoke: @convention(c) (Int, UInt8, UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?
 
-    init(_ context: Int, _ invoke: @escaping @convention(c) (Int, UInt8) -> UnsafeMutableRawPointer?) {
+    init(_ context: Int, _ invoke: @escaping @convention(c) (Int, UInt8, UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?) {
         self.context = context
         self.invoke = invoke
     }
 
-    @MainActor func build() -> AnyView {
-        guard let result = invoke(context, 0) else { return AnyView(EmptyView()) }
+    @MainActor func build(_ value: String? = nil) -> AnyView {
+        guard let result = invoke(context, 0, value.map(vsbCopy)) else { return AnyView(EmptyView()) }
         return vsbTakeView(result)
     }
 
-    deinit { _ = invoke(context, 1) }
+    deinit { _ = invoke(context, 1, nil) }
 }
 
 public func vsbnewpresentationfactory(_ context: Int,
-    _ invoke: @escaping @convention(c) (Int, UInt8) -> UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer {
+    _ invoke: @escaping @convention(c) (Int, UInt8, UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer {
     vsbRetain(VSBPresentationFactory(context, invoke))
 }
 

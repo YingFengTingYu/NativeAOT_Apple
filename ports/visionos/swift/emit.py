@@ -131,6 +131,43 @@ def lower_text(row):
     return dict(row, swiftui_text=True)
 
 
+def lower_data_dialog(row):
+    # Only the data payload T is unconstrained. The title and the two builders
+    # each have independent overloads, including one absent combination on Xcode.
+    params = list(row['parameters'])
+    method = row['path'][-1].partition('(')[0]
+    if (row['path'][0] != 'View' or row['kind'] != 'method' or not row['generic']
+            or row['result'] != 'some View' or method not in ('alert', 'confirmationDialog')
+            or len(params) < 3 or params[0] not in ('S', 'LocalizedStringKey', 'LocalizedStringResource', 'Text')):
+        return row
+    title = params[0]
+    label = {'LocalizedStringKey': 'titleKey', 'LocalizedStringResource': 'titleResource'}.get(title, 'title')
+    item = params[1] == 'Binding<T?>'
+    message = params[-1] == '(T) -> M'
+    generics = (['S'] if title == 'S' else []) + ['A'] + (['M'] if message else []) + ['T']
+    constraints = (['S : StringProtocol'] if title == 'S' else []) + ['A : View'] + (['M : View'] if message else [])
+    parts = [f'_ {label}: {title}', 'item data: Binding<T?>' if item else 'isPresented: Binding<Bool>']
+    expected = [title, 'Binding<T?>' if item else 'Binding<Bool>']
+    if method == 'confirmationDialog':
+        parts.append('titleVisibility: Visibility = .automatic')
+        expected.append('Visibility')
+    if not item:
+        parts.append('presenting data: T?')
+        expected.append('T?')
+    start = len(expected)
+    for key, typ in [('actions', 'A'), ('message', 'M')][:1 + message]:
+        parts.append(f'@ContentBuilder {key}: (T) -> {typ}')
+        expected.append(f'(T) -> {typ}')
+    signature = (f'nonisolated func {method}<{", ".join(generics)}>({", ".join(parts)})'
+                 f' -> some View where {", ".join(constraints)}')
+    if params != expected or row['declaration'].strip().removeprefix('@export(implementation) ') != signature:
+        return row
+    specialize = {'S': 'String', 'Binding<T?>': 'Binding<String?>', 'T?': 'String?',
+                  '(T) -> A': 'AnyView', '(T) -> M': 'AnyView'}
+    return dict(row, generic=False, parameters=[specialize.get(p, p) for p in params],
+                observed_binding=1, data_factories=tuple(range(start, len(params))))
+
+
 def lower_bool_modifier(row):
     # Bind exactly one observed Bool. The native body can be recomputed long
     # after this call, so only permit signatures with known capture semantics.
@@ -146,7 +183,7 @@ def lower_bool_modifier(row):
                         '@ContentBuilder content: @escaping () -> Content) -> some View where Content : View'):
             return row
         params[2] = 'AnyView'
-        return dict(row, generic=False, parameters=params, bool_binding=0, presentation_factory=2)
+        return dict(row, generic=False, parameters=params, observed_binding=0, presentation_factory=2)
     if name not in ('alert', 'confirmationDialog', 'dialogSuppressionToggle', 'findNavigator', 'navigationDestination'):
         return row
     if params[0] == 'S':
@@ -166,7 +203,7 @@ def lower_bool_modifier(row):
     if lowered['generic'] or any(p not in ('String', 'Text', 'LocalizedStringKey', 'LocalizedStringResource', 'Visibility', 'Binding<Bool>', 'AnyView')
                                  for p in lowered['parameters']):
         return row
-    return dict(lowered, bool_binding=params.index('Binding<Bool>'))
+    return dict(lowered, observed_binding=params.index('Binding<Bool>'))
 
 
 def hash_method(row):
@@ -204,7 +241,7 @@ def reason(row, owner, types):
         return 'parameter-labels'
     if any(not (row.get('view_action') and p in VIEW_ACTIONS)
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
-           and not ('bool_binding' in row and p == 'Binding<Bool>')
+           and not ('observed_binding' in row and p in ('Binding<Bool>', 'Binding<String?>'))
            and not (row.get('scene_modifier') and p in SCENE_TYPES)
            and not (row.get('metric_conversion') and p in METRIC_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
@@ -232,6 +269,8 @@ def owner_name(row):
 def cs_type(typ):
     if typ == '[String]':
         return 'string[]'
+    if typ == 'Binding<String?>':
+        return 'OptionalStringBinding'
     if typ == 'Binding<Bool>':
         return 'BoolBinding'
     if typ in RANGES:
@@ -357,7 +396,10 @@ class Emitter:
                     ('some View', 'ModifiedContent<Self, AccessibilityAttachmentModifier>')):
                 # Keep opaque modifier result types inside Swift. Every returned handle stores
                 # exactly AnyView, even when the original view came from an app-specific module.
-                lower = lower_bool_modifier if 'Binding<Bool>' in row['parameters'] else lower_content_builders
+                if 'Binding<T?>' in row['parameters'] or 'T?' in row['parameters']:
+                    lower = lower_data_dialog
+                else:
+                    lower = lower_bool_modifier if 'Binding<Bool>' in row['parameters'] else lower_content_builders
                 row = dict(lower(row), result='AnyView', erase_view=True)
                 if (row['kind'] == 'method' and row['path'][0] == 'View' and
                         sum(p in VIEW_ACTIONS for p in row['parameters']) == 1):
@@ -521,7 +563,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             formals = ', '.join(f'{METRIC_TYPES.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
         builders = row.get('content_builders', ())
         factory = row.get('presentation_factory')
-        binding_index = row.get('bool_binding')
+        binding_index = row.get('observed_binding')
+        data_factories = row.get('data_factories', ())
+        if data_factories:
+            formals = ', '.join(f'Func<string, View> arg{i}' if i in data_factories else f'{cs_type(p)} arg{i}'
+                                for i, p in enumerate(args))
         if binding_index is not None:
             callee = f'baseView.`{swift_name}`'
         if row.get('view_action') or builders or factory is not None:
@@ -565,8 +611,18 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     call.append(variable + '.Handle')
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
-                    copies.append(f'let state = vsbBorrow({sw}, VSBBoolState.self).value')
+                    state = 'VSBOptionalStringState' if typ == 'Binding<String?>' else 'VSBBoolState'
+                    copies.append(f'let state = vsbBorrow({sw}, {state}.self).value')
                     sw = 'binding'
+                elif i in data_factories:
+                    # The native modifier runs during body evaluation. Hold each
+                    # managed builder until the last copy of that view is released.
+                    steps.append(f'using var factory{i} = PresentationFactory.Retain({variable});')
+                    call.append(f'factory{i}')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    copies.append(f'let factory{i} = vsbBorrow({sw}, VSBPresentationFactory.self).value')
+                    sw = f'{{ value in factory{i}.build(value) }}'
                 elif i == factory:
                     steps.append(f'using var factory{i} = PresentationFactory.Retain({variable});')
                     call.append(f'factory{i}')
@@ -746,7 +802,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     # Swift value can survive into subsequent body evaluations.
                     copies.append(f'let content{i} = vsbBuildView(context{i}, make{i})')
                     sw = f'{{ content{i} }}'
-                elif row.get('scene_modifier') or (binding_index is not None and i != binding_index and i != factory):
+                elif row.get('scene_modifier') or (binding_index is not None and i != binding_index and i != factory and i not in data_factories):
                     # Copy the Swift values while native arguments are pinned.
                     copies.append(f'let input{i} = {sw}')
                     sw = f'input{i}'
