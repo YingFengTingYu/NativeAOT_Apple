@@ -1222,10 +1222,10 @@ index 0000000000000000000000000000000000000000..24f9cf416b0f2122c6e789b7cc8ef3fb
 +</Project>
 diff --git a/visionos/AssetProbe/Program.cs b/visionos/AssetProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a11fd2075d9400eb76d80b22d352ef4408bca61d
+index 0000000000000000000000000000000000000000..37faeed9bde22f32ff51e9efa0b02dec82876406
 --- /dev/null
 +++ b/visionos/AssetProbe/Program.cs
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,202 @@
 +using System.Numerics;
 +using System.Runtime.Versioning;
 +using Foundation;
@@ -1317,10 +1317,73 @@ index 0000000000000000000000000000000000000000..a11fd2075d9400eb76d80b22d352ef44
 +            throw new Exception ($"Lost mesh transform, root={loaded.Name}, child={child?.Position}");
 +    }
 +
++    [SupportedOSPlatform ("visionos2.0")]
++    static Task<Entity> Configure (bool useDefault) {
++        MainThread.VerifyAccess ();
++        const string key = "finish";
++        using var matte = EntityConfigurationCatalogConfiguration.CreateId ("matte");
++        using var gloss = EntityConfigurationCatalogConfiguration.CreateId ("gloss");
++        var options = new Dictionary<string, EntityConfigurationCatalogConfiguration> {
++            [matte.Id] = matte, [gloss.Id] = gloss,
++        };
++        using var group = EntityConfigurationCatalogConfigurationSet.CreateIdConfigurationsDefaultConfigurationId (
++            key, options, matte.Id);
++        options.Clear ();
++        matte.Dispose ();
++        gloss.Dispose ();
++
++        using var first = Entity.Create ();
++        using var second = Entity.Create ();
++        first.Name = "MatteRoot";
++        second.Name = "GlossRoot";
++        var initial = new Dictionary<string, string> { [key] = "matte" };
++        var alternate = new Dictionary<string, string> { [key] = "gloss" };
++        using var a = EntityConfigurationCatalogConfigurationCombination.CreateEntityConfigurationSpecifications (first, initial);
++        using var b = EntityConfigurationCatalogConfigurationCombination.CreateEntityConfigurationSpecifications (second, alternate);
++        initial.Clear ();
++        if (a.ConfigurationSpecifications [key] != "matte" || b.ConfigurationSpecifications [key] != "gloss")
++            throw new Exception ("Configuration specifications were not copied");
++        using var catalog = EntityConfigurationCatalog.CreateConfigurationSetsCombinations (
++            new Dictionary<string, EntityConfigurationCatalogConfigurationSet> { [key] = group }, [a, b]);
++        group.Dispose ();
++        a.Dispose ();
++        b.Dispose ();
++
++        var task = Entity.CreateFromConfigurationsAsync (catalog, useDefault ? null : alternate);
++        alternate.Clear ();
++        var groups = catalog.ConfigurationSets;
++        catalog.Dispose ();
++        using var recovered = groups [key];
++        using var preferred = recovered.DefaultConfiguration;
++        var choices = recovered.Configurations;
++        recovered.Dispose ();
++        GC.Collect ();
++        using var one = choices ["matte"];
++        using var two = choices ["gloss"];
++        if (groups.Count != 1 || choices.Count != 2 || one.Id != "matte" || two.Id != "gloss" || preferred.Id != one.Id)
++            throw new Exception ("Configuration values lost their independent owners");
++        return task;
++    }
++
++    [SupportedOSPlatform ("visionos2.0")]
++    static async Task CheckCatalog () {
++        foreach (bool useDefault in new[] { true, false }) {
++            Task<Entity>? pending = null;
++            await MainThread.InvokeAsync (() => { pending = Configure (useDefault); });
++            using var loaded = await pending!;
++            await MainThread.InvokeAsync (() => {
++                string expected = useDefault ? "MatteRoot" : "GlossRoot";
++                if (loaded.Name != expected) throw new Exception ($"Expected {expected}, got {loaded.Name}");
++            });
++        }
++        Console.WriteLine ("macios RealityKit dictionary catalog and ownership PASS");
++    }
++
 +    async Task Exercise () {
 +        try {
 +            Types ();
 +            if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++                await CheckCatalog ();
 +                Task? save = null;
 +                await MainThread.InvokeAsync (() => { save = Write (false); });
 +                await save!;
@@ -7963,10 +8026,10 @@ index 0000000000000000000000000000000000000000..aef6003ee3146f54650a3e6a15cd70fd
 +}
 diff --git a/visionos/WindowProbe/DiscoveredTypes.cs b/visionos/WindowProbe/DiscoveredTypes.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..38483b9e4209497c3671ee1854adc9fa06e9c4a2
+index 0000000000000000000000000000000000000000..ddc3a8e3103662b1a1d9af2320373c98d61c4b74
 --- /dev/null
 +++ b/visionos/WindowProbe/DiscoveredTypes.cs
-@@ -0,0 +1,655 @@
+@@ -0,0 +1,678 @@
 +using System.Numerics;
 +using CoreGraphics;
 +using SwiftBindings.ARKit;
@@ -8018,6 +8081,28 @@ index 0000000000000000000000000000000000000000..38483b9e4209497c3671ee1854adc9fa
 +            if (first.FloatingPointValue != 0.5) throw new Exception ("Missing reflected Float");
 +        }
 +        Console.WriteLine ("macios Swift Mirror metadata and ownership PASS");
++    }
++
++    static void CheckComponentLibraries () {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) return;
++        using var audio = AudioLibraryComponent.CreateResources (new Dictionary<string, AudioResource> ());
++        var sounds = audio.Resources;
++        if (sounds.Count != 0) throw new Exception ("Unexpected audio resources");
++        audio.Resources = sounds;
++        using var animations = AnimationLibraryComponent.CreateAnimations (new Dictionary<string, AnimationResource> ());
++        using var contents = animations.Animations;
++        if (!contents.IsEmpty) throw new Exception ("Unexpected animations");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) {
++            using var manual = AnimationLibraryComponent.CreateAnimationsAutomaticallyPlaysDefaultAnimation (
++                new Dictionary<string, AnimationResource> (), false);
++            if (manual.AutomaticallyPlaysDefaultAnimation) throw new Exception ("Automatic playback enabled");
++            using var behavior = BehaviorTreeComponent.CreateBehaviorTreeAvailableBehaviorTrees (
++                null, new Dictionary<string, BehaviorTreeResource> ());
++            var trees = behavior.AvailableBehaviorTrees;
++            if (trees.Count != 0) throw new Exception ("Unexpected behavior trees");
++            behavior.AvailableBehaviorTrees = trees;
++        }
++        Console.WriteLine ("macios RealityKit component resource dictionaries PASS");
 +    }
 +
 +    static void CheckComponentSets () {
@@ -8604,6 +8689,7 @@ index 0000000000000000000000000000000000000000..38483b9e4209497c3671ee1854adc9fa
 +        using var text = Text.CreateVerbatim ("Notes");
 +        using var source = text.AsAnyView ();
 +        CheckMirrors ();
++        CheckComponentLibraries ();
 +        CheckComponentSets ();
 +        CheckMaterialAliases ();
 +        CheckTupleValues ();
@@ -11914,7 +12000,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7576a5f219fb2b8dfe75bcdffae45cdff46d947a
+index 0000000000000000000000000000000000000000..184aa05df872f5afd455432c5ea6de7512db57ce
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -12239,7 +12325,7 @@ index 0000000000000000000000000000000000000000..7576a5f219fb2b8dfe75bcdffae45cdf
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI input callback retention and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI input callback retention and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -12287,7 +12373,7 @@ index 0000000000000000000000000000000000000000..7576a5f219fb2b8dfe75bcdffae45cdf
 +        app = publish(rid, env, identifier, 'AssetProbe')
 +        if rid == 'visionossimulator-arm64':
 +            run(app, identifier, device, ['file type lookup and coding', 'asset error propagation',
-+                                          'RealityKit file and bytes'], 'asset')
++                                          'RealityKit file and bytes', 'RealityKit dictionary catalog and ownership'], 'asset')
 +
 +
 +def url_probe_info(name):
@@ -12488,7 +12574,7 @@ index 0000000000000000000000000000000000000000..7576a5f219fb2b8dfe75bcdffae45cdf
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..bbee0554ed3ce0c1c64b4e14abc7588f26ab64e7
+index 0000000000000000000000000000000000000000..d7d62c92d7c346020c026f200514e8af46758053
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,362 @@
@@ -12817,7 +12903,7 @@ index 0000000000000000000000000000000000000000..bbee0554ed3ce0c1c64b4e14abc7588f
 +                run(app, identifier, device, markers, 'workload-hosted')
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
-+                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
++                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
 +                           'presentation layer copy and release', 'ARKit native cases and provider arrays',
 +                           'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
@@ -21318,7 +21404,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..f8e0a13b5307395550cbfe379c18937ad0fb4e69
+index 0000000000000000000000000000000000000000..0c98153184e0075f1da5ae7cd8f84146ebe0c84f
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4712 @@
@@ -22895,12 +22981,18 @@ index 0000000000000000000000000000000000000000..f8e0a13b5307395550cbfe379c18937a
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0A3KitE4fromAE0B03URLV_tYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D0V2idAGSS_tcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D0V2idSSvp",
++        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D11CombinationV27configurationSpecificationsSDyS2SGvp",
++        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D11CombinationV6entity27configurationSpecificationsAgC_SDyS2SGtcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D11CombinationV6entityACvp",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D3SetV07defaultD0AE0D0Vvp",
++        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D3SetV14configurationsSDySSAE0D0VGvp",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D3SetV2eeoiySbAG_AGtFZ",
++        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D3SetV2id14configurations07defaultD2IdAGSS_SDySSAE0D0VGSSSgtKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D3SetV2id14configurations07defaultD2IdAGSS_SayAE0D0VGSSSgtKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D3SetV2idSSvp",
++        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV17configurationSets12combinationsAESDySSAE0D3SetVG_SayAE0D11CombinationVGtKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV17configurationSets12combinationsAESayAE0D3SetVG_SayAE0D11CombinationVGtKcfc",
++        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV17configurationSetsSDySSAE0D3SetVGvp",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV2eeoiySbAE_AEtFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV5write2to7optionsy0B03URLV_AC12WriteOptionsVtYaKF",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV5write2toy0B03URLV_tYaKF",
@@ -22918,6 +23010,7 @@ index 0000000000000000000000000000000000000000..f8e0a13b5307395550cbfe379c18937a
 +        "RealityKit:s:17RealityFoundation6EntityC2eeoiySbAC_ACtFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC2ids6UInt64Vvp",
 +        "RealityKit:s:17RealityFoundation6EntityC31ancestorFromSpaceTransformFloatSo28SPProjectiveTransform3DFloatayKF",
++        "RealityKit:s:17RealityFoundation6EntityC4from14configurationsA2C20ConfigurationCatalogV_SDyS2SGSgtYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC4from5named11contentTypeAC0B04DataV_SSSg07UniformG11Identifiers6UTTypeVtYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC4hash4intoys6HasherVz_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC4load10contentsOf8withNameAC0B03URLV_SSSgtKFZ",
@@ -22966,14 +23059,7 @@ index 0000000000000000000000000000000000000000..f8e0a13b5307395550cbfe379c18937a
 +        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clock11handoffTypeAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgAA0e7HandoffR0VtF",
 +        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clockAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgtF",
 +        "RealityKit:s:17RealityFoundation6EntityC15transformMatrix10relativeToSo13simd_float4x4aSgAC24CoordinateSpaceReferenceO_tF",
-+        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D11CombinationV27configurationSpecificationsSDyS2SGvp",
-+        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D11CombinationV6entity27configurationSpecificationsAgC_SDyS2SGtcfc",
-+        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D3SetV14configurationsSDySSAE0D0VGvp",
-+        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D3SetV2id14configurations07defaultD2IdAGSS_SDySSAE0D0VGSSSgtKcfc",
-+        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV17configurationSets12combinationsAESDySSAE0D3SetVG_SayAE0D11CombinationVGtKcfc",
-+        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV17configurationSetsSDySSAE0D3SetVGvp",
 +        "RealityKit:s:17RealityFoundation6EntityC21defaultAnimationClockyXlvp",
-+        "RealityKit:s:17RealityFoundation6EntityC4from14configurationsA2C20ConfigurationCatalogV_SDyS2SGSgtYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC6anchorAA12HasAnchoring_pSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC9playAudio13configuration_AA0E19GeneratorControllerCAA0eG13ConfigurationV_s5Int32VSpy10ObjectiveC8ObjCBoolVG_SPySo0E9TimeStampVGs6UInt32VSpySo0E10BufferListVGtctKF",
 +        "RealityKit:s:17RealityFoundation6EntityC9playAudio_2atAA0E18PlaybackControllerCAA0E8ResourceC_So11AVAudioTimeCtKF",
@@ -26320,13 +26406,13 @@ index 0000000000000000000000000000000000000000..b362ccac14de9a02781355f6668cbfa5
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..69735e724bb2a45789bddb8c41d34ffc08e295ff
+index 0000000000000000000000000000000000000000..393d082d6a851eae72606b129013da6e5d9a4de5
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 34
++  "packRevision": 35
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
