@@ -1,0 +1,32 @@
+# 在独立目录还原 macios 的 visionOS 实验分支
+
+这里保存相对 dotnet/macios 的完整源码差异，包含 bgen 修改、静态注册器、平台绑定、模板、覆盖率基线和测试。NativeAOT 的运行时仍由本仓库提供。上游许可证见 [LICENSE.macios](LICENSE.macios)。
+
+在 NativeAOT_Apple 根目录运行下列命令。目标目录必须尚不存在。脚本从官方上游获取固定的 .NET 11 提交，在新目录中创建本地 `codex/visionos` 分支，应用补丁并校验完整 Git 文件树。变更保留在暂存区，脚本不会改动其他仓库，也不会推送。
+
+```sh
+python3 ports/visionos/macios/source.py restore ../macios-visionos
+```
+
+在安装了匹配的 .NET SDK、Apple 主机构建工具和两套 visionOS SDK 的 Apple Silicon Mac 上运行以下命令。将 `VISION_SIM` 设为已启动的 visionOS 模拟器 UDID。构建版本来自 [Versions.props](../../apple/Versions.props)、还原的 `visionos/manifest.json` 和当前 Xcode。
+
+```sh
+export VISIONOS_RUNTIME_ROOT="$PWD"
+python3 ports/apple/build.py
+python3 ports/visionos/sdk/install.py
+cd ../macios-visionos
+python3 visionos/check.py "$VISION_SIM" --standalone
+python3 visionos/workload.py
+```
+
+在还原的 `visionos/README.md` 中可以找到私有 CLI 的安装命令、独立项目的双目标发布和 WindEngine 回归步骤。构建产物和测试截图留在本地。
+
+## 维护
+
+[source.json](source.json) 由脚本读取 macios 已提交的构建配置生成，记录上游基线、实验源码提交、完整 Git 文件树和补丁校验值。源仓库的增量提交历史仍保存在本地分支。只要已有仓库包含基线对象，即可用独立的临时索引检查还原结果，无需切换分支。
+
+```sh
+python3 ports/visionos/macios/source.py verify ../macios
+```
+
+在 macios 分支完成修改、提交和验证后，执行 `python3 ports/visionos/macios/source.py export ../macios` 更新源码差异、校验值和许可证。导出只读取指定仓库的 HEAD。提交更新前应核对改动范围。

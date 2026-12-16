@@ -2,6 +2,8 @@
 
 This branch starts at [dotnet/runtime v11.0.0](https://github.com/dotnet/runtime/tree/v11.0.0). It builds arm64 executables for the Apple Vision Pro simulator and device. The [local visionOS SDK](sdk/README.md) provides a project template, platform DLL and application publishing. The lower-level steps below build and test the experimental runtime independently of the workload.
 
+See [the macios source and build instructions](macios/README.md) to reproduce the bgen-based SDK, its static registrar and the standalone C# tests.
+
 ## Build on Apple silicon
 
 The tested host has .NET SDK 11.0.100 with the 11.0.0 reference pack, Xcode 27.2 with the XROS and XRSimulator SDKs, Python 3.9, CMake 3.31 and Ninja. Select the full Xcode installation before building. The first restore requires access to NuGet.org.
