@@ -1204,6 +1204,167 @@ index 0000000000000000000000000000000000000000..f7405699a1a9469eccc6e17acd90f296
 +            CFArray.ArrayFromHandle<T> (handle);
 +    }
 +}
+diff --git a/visionos/AssetProbe/AssetProbe.csproj b/visionos/AssetProbe/AssetProbe.csproj
+new file mode 100644
+index 0000000000000000000000000000000000000000..24f9cf416b0f2122c6e789b7cc8ef3fbd780ca73
+--- /dev/null
++++ b/visionos/AssetProbe/AssetProbe.csproj
+@@ -0,0 +1,10 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <TargetFramework>$(NativeAOTVisionOSTargetFramework)</TargetFramework>
++    <OutputType>Exe</OutputType>
++    <VisionOSAppHost>SwiftUI</VisionOSAppHost>
++    <ImplicitUsings>enable</ImplicitUsings>
++    <Nullable>enable</Nullable>
++    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
++  </PropertyGroup>
++</Project>
+diff --git a/visionos/AssetProbe/Program.cs b/visionos/AssetProbe/Program.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a11fd2075d9400eb76d80b22d352ef4408bca61d
+--- /dev/null
++++ b/visionos/AssetProbe/Program.cs
+@@ -0,0 +1,139 @@
++using System.Numerics;
++using System.Runtime.Versioning;
++using Foundation;
++using SwiftBindings.ARKit;
++using SwiftBindings.RealityKit;
++using SwiftBindings.SwiftUI;
++using SwiftBindings.UniformTypeIdentifiers;
++using UIKit;
++
++var check = new AssetProbe ();
++using var content = check.MakeWindow ();
++return VisionApplication.Main (content);
++
++sealed class AssetProbe {
++    readonly string folder = Path.Combine (Path.GetTempPath (), "场景 " + Guid.NewGuid ().ToString ("N"));
++    string FileName => Path.Combine (folder, "模型 1.reality");
++    string BatchName => Path.Combine (folder, "批量 2.reality");
++    bool running;
++
++    public AnyView MakeWindow () {
++        Directory.CreateDirectory (folder);
++        using var url = NSUrl.FromFilePath (FileName);
++        using var directory = NSUrl.FromFilePath (folder);
++        using var text = Text.CreateVerbatim ("Scene archive");
++        using var content = text.AsAnyView ();
++        using var page = content.NavigationDocument (url);
++        using var configured = page.FileDialogDefaultDirectory (directory);
++        using var cleared = configured.FileDialogDefaultDirectory (null);
++        using var appeared = cleared.OnAppear (() => {
++            if (!running) {
++                running = true;
++                _ = Task.Run (Exercise);
++            }
++        });
++        return NavigationStack.Create (appeared);
++    }
++
++    static void Types () {
++        using var data = UTType.Data;
++        using var format = UTType.Usdz;
++        using var tag = UTTagClass.FilenameExtension;
++        using var ext = UTType.CreateFilenameExtensionConformingTo ("usdz", data);
++        using var same = UTType.CreateTagTagClassConformingTo ("usdz", tag, null);
++        using var restored = UTType.DecodeJson (format.EncodeJson ());
++        using var restoredTag = UTTagClass.DecodeJson (tag.EncodeJson ());
++        if (ext?.Identifier != format.Identifier || same?.Identifier != format.Identifier ||
++            restored.Identifier != format.Identifier || restoredTag.RawValue != tag.RawValue ||
++            format.PreferredFilenameExtension != "usdz")
++            throw new Exception ("UTType and tag-class round trip failed");
++        using var missing = UTType.Create ("invalid identifier with spaces");
++        if (missing != null) throw new Exception ("Invalid type identifier accepted");
++        Console.WriteLine ("macios file type lookup and coding PASS");
++    }
++
++    Task Write (bool batch) {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) throw new PlatformNotSupportedException ();
++        MainThread.VerifyAccess ();
++        using var root = Entity.Create ();
++        using var mesh = MeshResource.GenerateBox (0.25f, 0);
++        using var model = ModelEntity.Create (mesh);
++        using var child = model.AsEntity ();
++        child.Name = "ProbeCube";
++        child.Position = new Vector3 (0.25f, 0.5f, 0.75f);
++        root.AddChild (child, false);
++        using var url = NSUrl.FromFilePath (batch ? BatchName : FileName);
++        if (!batch) return root.WriteAsync (url);
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) throw new PlatformNotSupportedException ();
++        using var options = EntityWriteOptions.PreferFastExport;
++        root.Name = "SmallScene";
++        return Entity.WriteAsync ([root], url, options);
++    }
++
++    Task<Entity> Read (string? scene = null) {
++        using var url = NSUrl.FromFilePath (scene == null ? FileName : BatchName);
++        return Entity.CreateContentsOfWithNameAsync (url, scene);
++    }
++
++    [SupportedOSPlatform ("visionos27.0")]
++    Task<Entity> ReadBytes (string? scene) {
++        using var data = NSData.FromArray (File.ReadAllBytes (FileName));
++        using var type = UTType.RealityFile;
++        return Entity.CreateFromNamedContentTypeAsync (data, scene, type);
++    }
++
++    static void Verify (Entity loaded) {
++        MainThread.VerifyAccess ();
++        using var child = loaded.FindEntity ("ProbeCube");
++        if (child == null || Vector3.Distance (child.Position, new Vector3 (0.25f, 0.5f, 0.75f)) > 0.0001f)
++            throw new Exception ($"Lost mesh transform, root={loaded.Name}, child={child?.Position}");
++    }
++
++    async Task Exercise () {
++        try {
++            Types ();
++            if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++                Task? save = null;
++                await MainThread.InvokeAsync (() => { save = Write (false); });
++                await save!;
++                Console.WriteLine ($"Wrote {new FileInfo (FileName).Length} bytes");
++                using var copy = await Read ();
++                await MainThread.InvokeAsync (() => {
++                    Verify (copy);
++                    using var url = NSUrl.FromFilePath (FileName);
++                    using var sync = Entity.Load (url, null);
++                    Verify (sync);
++                });
++                if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) {
++                    try { using var absent = await ReadBytes ("NonexistentScene"); throw new Exception ("Loaded missing scene"); }
++                    catch (InvalidOperationException) { }
++                    using var fromData = await ReadBytes (null);
++                    await MainThread.InvokeAsync (() => Verify (fromData));
++                    await MainThread.InvokeAsync (() => { save = Write (true); });
++                    await save!;
++                    using var batch = await Read ("SmallScene");
++                    await MainThread.InvokeAsync (() => Verify (batch));
++                    Console.WriteLine ("macios RealityKit file and bytes PASS");
++                }
++                using var dead = NSUrl.FromFilePath (FileName);
++                dead.Dispose ();
++                try { _ = Entity.CreateContentsOfWithNameAsync (dead, null); throw new Exception ("Disposed URL survived"); }
++                catch (ObjectDisposedException) { }
++                catch (ArgumentException) { }
++                var unknown = "absent-" + Guid.NewGuid ().ToString ("N") + ".reality";
++                foreach (var bundle in new NSBundle?[] { null, NSBundle.MainBundle }) {
++                    try { using var missing = await Entity.CreateNamedInAsync (unknown, bundle); throw new Exception ("Loaded missing resource"); }
++                    catch (InvalidOperationException) { }
++                }
++                File.Delete (FileName);
++                try { using var absent = await Read (); throw new Exception ("Loaded missing file"); }
++                catch (InvalidOperationException) { }
++                using var missingUrl = NSUrl.FromFilePath (Path.Combine (folder, "absent.referenceobject"));
++                try { using var reference = await ReferenceObject.CreateFromAsync (missingUrl); throw new Exception ("Loaded missing reference"); }
++                catch (InvalidOperationException) { }
++                Console.WriteLine ("macios asset error propagation PASS");
++            }
++        } catch (Exception e) { Console.Error.WriteLine (e); }
++        finally { Directory.Delete (folder, true); }
++    }
++}
 diff --git a/visionos/Blocks.cs b/visionos/Blocks.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..7745ae5d0b337cd77b9fe343fc9436f1e7262495
@@ -2173,10 +2334,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..d8f8225c6865b323930ac669bfa309736b01742b
+index 0000000000000000000000000000000000000000..4b7b7d4b32831177e23cfd72108f5c87f5e6e624
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,286 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -2315,6 +2476,10 @@ index 0000000000000000000000000000000000000000..d8f8225c6865b323930ac669bfa30973
 +## 核对 Swift 泛型声明
 +
 +运行 `python3 visionos/swift_audit.py` 和 `python3 visionos/host.py` 后，`visionos/obj/host/coverage.json` 会在每个 Swift 映射上保存原始声明、引入版本和符号图中的泛型标记。可用 `visionos/obj/host/swift-generics.md` 按精确符号 ID 查阅带泛型参数或扩展约束的重载。成员映射表示已有可用的入口，具体支持的特化类型要以 C# 参数和对应示例为准。未支持的构造器和不同的内容构造器仍按 ID 单列在 `pending.md`。
++
++[AssetProbe](AssetProbe/Program.cs) 用中文路径分别写入默认和具名场景，核对同步、异步和内存读取后的实体位置。调用返回后立即释放输入包装对象，验证 Swift 异步任务已持有所需值。测试覆盖 UTType 的查找与编解码、SwiftUI 文件 URL、Bundle 资源缺失、已释放的 URL 和无效场景名。在模拟器中加载不存在的 ARKit 参考对象时，桥接层在调用框架前检查文件并返回任务错误。有效参考对象和跟踪行为仍需真机测试。
++
++离线工作负载包含[保存并重新加载模型](template/README.md#保存并重新加载模型)示例。它只把读回的模型加入场景，检查脚本从已挂载的场景树查找该模型。
 +
 +[SearchProbe](SearchProbe/Program.cs) 使用 C# 构建导航栈、文本框和搜索栏。测试辅助代码 [Input.swift](SearchProbe/Input.swift) 仅操作实际窗口中的 UIKit 控件。它检查 C# 写入后界面是否更新，发送编辑事件验证反向写入，并检查临时视图释放后回调能否回收。应用使用这些绑定无需添加 Swift 文件。
 +
@@ -6600,17 +6765,25 @@ index 0000000000000000000000000000000000000000..24dca7a97374b8596d39842dd62670d9
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..bef2f0d4856031468370b44419fa4f9e486fe9c1
+index 0000000000000000000000000000000000000000..3f7042b944748405df9750461b39ac6627f8b4c7
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,106 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
++global using SwiftFoundationUrl = Foundation.NSUrl;
 +using UIKit;
 +using System.Threading.Tasks;
 +
 +namespace Foundation {
++    internal static class SwiftFoundation {
++        internal static ObjCHandle Borrow (NSObject? value) => value is null ? ObjCHandle.Nil : new ObjCHandle (value);
++        internal static NSUrl AdoptUrl (nint retained) => Runtime.GetNSObject<NSUrl> (retained, owns: true)!;
++        internal static NSBundle AdoptBundle (nint retained) => Runtime.GetNSObject<NSBundle> (retained, owns: true)!;
++        internal static NSData AdoptData (nint retained) => Runtime.GetNSObject<NSData> (retained, owns: true)!;
++    }
++
 +    public partial class NSCoder {
 +        internal ObjCHandle NativeHandle => new (this);
 +    }
@@ -6622,14 +6795,17 @@ index 0000000000000000000000000000000000000000..bef2f0d4856031468370b44419fa4f9e
 +    // Borrow the Objective-C peer for one Swift call. P/Invoke roots the
 +    // SafeHandle and its owner. Swift retains values captured by a scene.
 +    internal sealed class ObjCHandle : SafeHandle {
-+        readonly NSObject owner;
++        internal static readonly ObjCHandle Nil = new ();
++        readonly NSObject? owner;
++
++        ObjCHandle () : base (0, ownsHandle: false) { }
 +
 +        internal ObjCHandle (NSObject value) : base (0, ownsHandle: false) {
 +            owner = value;
 +            SetHandle (value.GetNonNullHandle (nameof (value)));
 +        }
 +
-+        public override bool IsInvalid => handle == 0 || owner.Handle != handle;
++        public override bool IsInvalid => handle == 0 || owner?.Handle != handle;
 +        protected override bool ReleaseHandle () => true;
 +    }
 +}
@@ -10645,10 +10821,10 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..c93bb85fdbb1fee5f51ca64e4384c67bb33f9428
+index 0000000000000000000000000000000000000000..39c107a4d75f7fc2fb2d8f6fd2488dd499f5fede
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,555 @@
+@@ -0,0 +1,568 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -10805,6 +10981,9 @@ index 0000000000000000000000000000000000000000..c93bb85fdbb1fee5f51ca64e4384c67b
 +         'SwiftBindings.SwiftUI.EnvironmentValues values', 'values.ImmersiveSpaceDisplacement != null'),
 +        ('SwiftBindings.SwiftUI.EnvironmentValues.WorldTrackingLimitations',
 +         'SwiftBindings.SwiftUI.EnvironmentValues values', 'values.WorldTrackingLimitations.Length > 0'),
++        ('SwiftBindings.RealityKit.Entity.CreateFromNamedContentTypeAsync',
++         'Foundation.NSData data, SwiftBindings.UniformTypeIdentifiers.UTType format',
++         'SwiftBindings.RealityKit.Entity.CreateFromNamedContentTypeAsync (data, null, format) != null'),
 +        ('SwiftBindings.RealityKit.Transform.EncodeJson', 'SwiftBindings.RealityKit.Transform transform',
 +         'transform.EncodeJson ().Length > 0'),
 +        ('SwiftBindings.Spatial.Axis3D.DecodeJson', 'string json',
@@ -11023,6 +11202,15 @@ index 0000000000000000000000000000000000000000..c93bb85fdbb1fee5f51ca64e4384c67b
 +            run(app, identifier, device, ['SwiftUI native search writeback'], 'search')
 +
 +
++def asset_probe(env, device):
++    identifier = 'org.nativeaot.macios.p' + uuid.uuid4().hex
++    for rid in TARGETS:
++        app = publish(rid, env, identifier, 'AssetProbe')
++        if rid == 'visionossimulator-arm64':
++            run(app, identifier, device, ['file type lookup and coding', 'asset error propagation',
++                                          'RealityKit file and bytes'], 'asset')
++
++
 +def scene_probe(env, device):
 +    identifier = 'org.nativeaot.macios.p' + uuid.uuid4().hex
 +    # Use a unique URL scheme so no other installed application receives the probe.
@@ -11194,6 +11382,7 @@ index 0000000000000000000000000000000000000000..c93bb85fdbb1fee5f51ca64e4384c67b
 +    window_probe(env, args.device)
 +    event_probe(env, args.device)
 +    search_probe(env, args.device)
++    asset_probe(env, args.device)
 +    scene_probe(env, args.device)
 +    registrar_probe(env, args.device)
 +    check_registration()
@@ -11206,10 +11395,10 @@ index 0000000000000000000000000000000000000000..c93bb85fdbb1fee5f51ca64e4384c67b
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..78381304e94b2afa2e8f6ad1e199f9e199bc6ef3
+index 0000000000000000000000000000000000000000..df0ce22bf1e328a86a95352829762444c9105d28
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,313 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -11235,6 +11424,7 @@ index 0000000000000000000000000000000000000000..78381304e94b2afa2e8f6ad1e199f9e1
 +    samples = re.findall(r'```csharp\n(.*?)```', guide, re.S)
 +    volume, = [snippet for snippet in samples if 'Hello, volume' in snippet]
 +    orbit, = [snippet for snippet in samples if 'RealityView.CreateWithAttachments' in snippet]
++    file_scene, = [snippet for snippet in samples if 'Entity.CreateContentsOfWithNameAsync' in snippet]
 +    hosted, = [snippet for snippet in samples if 'new UIHostingController' in snippet]
 +    details, = [snippet for snippet in samples if 'new BoolBinding' in snippet]
 +    documents, = [snippet for snippet in samples if 'WindowGroup.ForValueWithId' in snippet]
@@ -11252,7 +11442,7 @@ index 0000000000000000000000000000000000000000..78381304e94b2afa2e8f6ad1e199f9e1
 +    properties = '  ' + properties.strip().replace('\n', '\n    ') + '\n  '
 +    ordinary = '  ' + host + '\n  '
 +    return {'Volume': (volume, properties), 'Orbit': (orbit, properties),
-+            'Hosted': (hosted, ''), 'Details': with_handler(details),
++            'SceneFile': (file_scene, properties), 'Hosted': (hosted, ''), 'Details': with_handler(details),
 +            'Review': with_handler(review), 'Library': (library, ordinary),
 +            'Documents': (documents, ordinary), 'Ocean': (ocean, ordinary)}
 +
@@ -11421,6 +11611,13 @@ index 0000000000000000000000000000000000000000..78381304e94b2afa2e8f6ad1e199f9e1
 +            Console.WriteLine ("macios installed SwiftUI search PASS");
 +        return Text.CreateVerbatim(token.Text);
 +    }"""))
++            elif simulator and name == 'SceneFile':
++                code.write_text(original.replace('            anchor.AddChild(restored, false);', '''
++            anchor.AddChild(restored, false);
++            using var model = anchor.FindEntity("BlueSphere");
++            if (model == null || !File.Exists(path))
++                throw new Exception("Could not restore BlueSphere from the scene archive");
++            Console.WriteLine ("macios installed RealityKit scene file PASS");'''))
 +            elif simulator and name == 'Orbit':
 +                # Check actual entity movement in the installed app before the screenshot.
 +                code.write_text(original.replace('    float angle;', '''    float angle;
@@ -11455,7 +11652,7 @@ index 0000000000000000000000000000000000000000..78381304e94b2afa2e8f6ad1e199f9e1
 +            output = folder / 'published' / name / rid
 +            dotnet('publish', path, '-c', 'Release', '-r', rid, '-o', output, '-p:ApplicationId=' + identifier)
 +            app = verify_bundle(path, output, name, FRAMEWORK + '-visionos', rid)
-+            if name in ('Volume', 'Orbit'):
++            if name in ('Volume', 'Orbit', 'SceneFile'):
 +                scene = plistlib.loads((app / 'Info.plist').read_bytes())['UIApplicationSceneManifest']
 +                if scene.get('UIApplicationPreferredDefaultSceneSessionRole') != 'UIWindowSceneSessionRoleVolumetricApplication':
 +                    raise ValueError('Installed SDK did not configure a volumetric scene')
@@ -11464,6 +11661,8 @@ index 0000000000000000000000000000000000000000..78381304e94b2afa2e8f6ad1e199f9e1
 +                run(app, identifier, device, ['installed SwiftUI volume'], 'workload-volume', screenshot_delay=4.5)
 +            elif simulator and name == 'Library':
 +                run(app, identifier, device, ['installed SwiftUI search'], 'workload-search')
++            elif simulator and name == 'SceneFile':
++                run(app, identifier, device, ['installed RealityKit scene file'], 'workload-scene-file', screenshot_delay=3)
 +            elif simulator and name == 'Orbit':
 +                run(app, identifier, device, ['installed RealityKit orbit'], 'workload-orbit', screenshot_delay=3)
 +            elif simulator and name == 'Ocean':
@@ -19977,10 +20176,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466e7941c58
+index 0000000000000000000000000000000000000000..742389e30d3d7d876b553640759f6b0196880fb9
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4744 @@
+@@ -0,0 +1,4738 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -20045,6 +20244,7 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "ARKit:s:5ARKit9AccessoryV4nameSSvp",
 +        "ARKit:s:5ARKit9AccessoryV6SourceO11descriptionSSvp",
 +        "ARKit:s:5ARKit9AccessoryV6sourceAC6SourceOvp",
++        "ARKit:s:5ARKit9AccessoryV8usdzFile10Foundation3URLVSgvp",
 +        "ARKit:s:5ARKit9AccessoryV9ChiralityO11descriptionSSvp",
 +        "ARKit:s:5ARKit9AccessoryV9ChiralityO11unspecifiedyA2EmF",
 +        "ARKit:s:5ARKit9AccessoryV9ChiralityO2eeoiySbAE_AEtFZ",
@@ -20056,8 +20256,7 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +      ],
 +      "pending": [
 +        "ARKit:s:5ARKit9AccessoryV6SourceO6deviceyAESo8GCDevice_pcAEmF",
-+        "ARKit:s:5ARKit9AccessoryV6deviceACSo8GCDevice_p_tYaKcfc",
-+        "ARKit:s:5ARKit9AccessoryV8usdzFile10Foundation3URLVSgvp"
++        "ARKit:s:5ARKit9AccessoryV6deviceACSo8GCDevice_p_tYaKcfc"
 +      ]
 +    }
 +  },
@@ -20127,6 +20326,7 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +      "bound": [
 +        "ARKit:s:5ARKit13BarcodeAnchorV010originFromC9TransformSo13simd_float4x4avp",
 +        "ARKit:s:5ARKit13BarcodeAnchorV11descriptionSSvp",
++        "ARKit:s:5ARKit13BarcodeAnchorV11payloadData10Foundation0E0Vvp",
 +        "ARKit:s:5ARKit13BarcodeAnchorV13payloadStringSSSgvp",
 +        "ARKit:s:5ARKit13BarcodeAnchorV15coordinateSpace10correctionAA0a10CoordinateE0VAG10CorrectionO_tF",
 +        "ARKit:s:5ARKit13BarcodeAnchorV2id10Foundation4UUIDVvp",
@@ -20160,9 +20360,6 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "ARKit:s:5ARKit13BarcodeAnchorV9SymbologyO7microQRyA2EmF",
 +        "ARKit:s:5ARKit13BarcodeAnchorV9SymbologyO9hashValueSivp",
 +        "ARKit:s:5ARKit13BarcodeAnchorV9symbologyAC9SymbologyOvp"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit13BarcodeAnchorV11payloadData10Foundation0E0Vvp"
 +      ]
 +    }
 +  },
@@ -20629,6 +20826,7 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV13failureReasonSSSgvp",
 +        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV16errorDescriptionSSSgvp",
 +        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV18recoverySuggestionSSSgvp",
++        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV3url10Foundation3URLVSgvp",
 +        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV4CodeO09referenceB13LoadingFailedyA2GmF",
 +        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV4CodeO11descriptionSSvp",
 +        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV4CodeO2eeoiySbAG_AGtFZ",
@@ -20636,11 +20834,8 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV4CodeO9hashValueSivp",
 +        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV4codeAE4CodeOvp",
 +        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV4nameSSSgvp",
++        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV6bundleSo8NSBundleCSgvp",
 +        "ARKit:s:5ARKit22ObjectTrackingProviderC5stateAA04DataD5StateOvp"
-+      ],
-+      "pending": [
-+        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV3url10Foundation3URLVSgvp",
-+        "ARKit:s:5ARKit22ObjectTrackingProviderC5ErrorV6bundleSo8NSBundleCSgvp"
 +      ]
 +    }
 +  },
@@ -20692,13 +20887,13 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +  "ARKit.ReferenceImage": {
 +    "visionos-arm64,visionossimulator-arm64": {
 +      "bound": [
++        "ARKit:s:5ARKit14ReferenceImageV04loadB6Images12inGroupNamed6bundleSayACGSS_So8NSBundleCSgtFZ",
 +        "ARKit:s:5ARKit14ReferenceImageV11descriptionSSvp",
 +        "ARKit:s:5ARKit14ReferenceImageV17resourceGroupNameSSSgvp",
 +        "ARKit:s:5ARKit14ReferenceImageV2eeoiySbAC_ACtFZ",
 +        "ARKit:s:5ARKit14ReferenceImageV4nameSSSgvp"
 +      ],
 +      "pending": [
-+        "ARKit:s:5ARKit14ReferenceImageV04loadB6Images12inGroupNamed6bundleSayACGSS_So8NSBundleCSgtFZ",
 +        "ARKit:s:5ARKit14ReferenceImageV11pixelBuffer12physicalSize11orientationACSo11CVBufferRefa_So6CGSizeVSo26CGImagePropertyOrientationVtcfc",
 +        "ARKit:s:5ARKit14ReferenceImageV12physicalSizeSo6CGSizeVvp",
 +        "ARKit:s:5ARKit14ReferenceImageV7cgimage12physicalSize11orientationACSo10CGImageRefa_So6CGSizeVSo0H19PropertyOrientationVtcfc"
@@ -20715,11 +20910,9 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "ARKit:s:5ARKit15ReferenceObjectV13ConfigurationVAEycfc",
 +        "ARKit:s:5ARKit15ReferenceObjectV2eeoiySbAC_ACtFZ",
 +        "ARKit:s:5ARKit15ReferenceObjectV2id10Foundation4UUIDVvp",
-+        "ARKit:s:5ARKit15ReferenceObjectV4nameSSvp"
-+      ],
-+      "pending": [
 +        "ARKit:s:5ARKit15ReferenceObjectV4from13configurationAC10Foundation3URLV_AC13ConfigurationVtYaKcfc",
 +        "ARKit:s:5ARKit15ReferenceObjectV4fromAC10Foundation3URLV_tYaKcfc",
++        "ARKit:s:5ARKit15ReferenceObjectV4nameSSvp",
 +        "ARKit:s:5ARKit15ReferenceObjectV5named4from13configurationACSS_So8NSBundleCSgAC13ConfigurationVtYaKcfc",
 +        "ARKit:s:5ARKit15ReferenceObjectV5named4fromACSS_So8NSBundleCSgtYaKcfc",
 +        "ARKit:s:5ARKit15ReferenceObjectV8usdzFile10Foundation3URLVSgvp",
@@ -20783,6 +20976,8 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +    "visionos-arm64,visionossimulator-arm64": {
 +      "bound": [
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC04nextcD4DataAC0cdG0VSgvp",
++        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC0cD4DataV4data10Foundation0F0Vvp",
++        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC0cD4DataV4dataAESg10Foundation0F0V_tcfc",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC11descriptionSSvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC11isSupportedSbvpZ",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC16isSharingEnabledSbvp",
@@ -20794,8 +20989,6 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +      ],
 +      "pending": [
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC0cD4DataV20recipientIdentifiersSay10Foundation4UUIDVGvp",
-+        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC0cD4DataV4data10Foundation0F0Vvp",
-+        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC0cD4DataV4dataAESg10Foundation0F0V_tcfc",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC12eventUpdatesQrvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC5EventO11descriptionSSvp",
 +        "ARKit:s:5ARKit29SharedCoordinateSpaceProviderC5EventO14sharingEnabledyA2EmF",
@@ -21479,7 +21672,10 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "RealityKit:s:17RealityFoundation6EntityC10ObservableV9isEnabledSbvp",
 +        "RealityKit:s:17RealityFoundation6EntityC10ObservableV9transformAA9TransformVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC10componentsAC12ComponentSetVvp",
++        "RealityKit:s:17RealityFoundation6EntityC10contentsOf8withNameAC0B03URLV_SSSgtYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC10isAnchoredSbvp",
++        "RealityKit:s:17RealityFoundation6EntityC10loadAnchor10contentsOf8withNameAA0eC0C0B03URLV_SSSgtKFZ",
++        "RealityKit:s:17RealityFoundation6EntityC10loadAnchor5named2inAA0eC0CSS_So8NSBundleCSgtKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC10observableAC10ObservableVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC10parametersAC12ParameterSetVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV10startIndexAE0G0Vvp",
@@ -21547,6 +21743,7 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "RealityKit:s:17RealityFoundation6EntityC17teleportCharacter2to10relativeToys5SIMD3VySfG_ACSgtF",
 +        "RealityKit:s:17RealityFoundation6EntityC19availableAnimationsSayAA17AnimationResourceCGvp",
 +        "RealityKit:s:17RealityFoundation6EntityC19characterControllerAA09CharacterE9ComponentVSgvp",
++        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0A3KitE4fromAE0B03URLV_tYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D0V2idAGSS_tcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D0V2idSSvp",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D11CombinationV6entityACvp",
@@ -21556,6 +21753,8 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D3SetV2idSSvp",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV17configurationSets12combinationsAESayAE0D3SetVG_SayAE0D11CombinationVGtKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV2eeoiySbAE_AEtFZ",
++        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV5write2to7optionsy0B03URLV_AC12WriteOptionsVtYaKF",
++        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV5write2toy0B03URLV_tYaKF",
 +        "RealityKit:s:17RealityFoundation6EntityC20applyTapForBehaviorsSbyF",
 +        "RealityKit:s:17RealityFoundation6EntityC20isEnabledInHierarchySbvp",
 +        "RealityKit:s:17RealityFoundation6EntityC22isAccessibilityElementSbvp",
@@ -21569,16 +21768,25 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "RealityKit:s:17RealityFoundation6EntityC24characterControllerStateAA09CharactereF9ComponentVSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC2eeoiySbAC_ACtFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC2ids6UInt64Vvp",
++        "RealityKit:s:17RealityFoundation6EntityC4from5named11contentTypeAC0B04DataV_SSSg07UniformG11Identifiers6UTTypeVtYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC4hash4intoys6HasherVz_tF",
++        "RealityKit:s:17RealityFoundation6EntityC4load10contentsOf8withNameAC0B03URLV_SSSgtKFZ",
++        "RealityKit:s:17RealityFoundation6EntityC4load5named2inACSS_So8NSBundleCSgtKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC4nameSSvp",
 +        "RealityKit:s:17RealityFoundation6EntityC4pinsAA0C13GeometricPinsVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC5clone9recursiveACXDSb_tF",
++        "RealityKit:s:17RealityFoundation6EntityC5named2inACSS_So8NSBundleCSgtYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC5sceneAA5SceneCSgvp",
++        "RealityKit:s:17RealityFoundation6EntityC5write2to7optionsy0B03URLV_AC12WriteOptionsVtYaKF",
++        "RealityKit:s:17RealityFoundation6EntityC5write2toy0B03URLV_tYaKF",
++        "RealityKit:s:17RealityFoundation6EntityC5write_2to7optionsySayACG_0B03URLVAC12WriteOptionsVtYaKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC6attach_2toyAA12GeometricPinVSg_AGtF",
 +        "RealityKit:s:17RealityFoundation6EntityC8didClone4fromyAC_tF",
 +        "RealityKit:s:17RealityFoundation6EntityC8isActiveSbvp",
 +        "RealityKit:s:17RealityFoundation6EntityC9hashValueSivp",
 +        "RealityKit:s:17RealityFoundation6EntityC9isEnabledSbvp",
++        "RealityKit:s:17RealityFoundation6EntityC9loadModel10contentsOf8withNameAA0eC0C0B03URLV_SSSgtKFZ",
++        "RealityKit:s:17RealityFoundation6EntityC9loadModel5named2inAA0eC0CSS_So8NSBundleCSgtKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC9playAudioyAA0E18PlaybackControllerCAA0E8ResourceCF",
 +        "RealityKit:s:17RealityFoundation6EntityCACycfc"
 +      ],
@@ -21591,9 +21799,6 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "RealityKit:s:17RealityFoundation6EntityC10ObservableV10ComponentsVyxSgxmcAA9ComponentRzluip",
 +        "RealityKit:s:17RealityFoundation6EntityC10componentsACSayAA9Component_pG_tcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC10componentsACxxQp_tcRvzAA9ComponentRzlufc",
-+        "RealityKit:s:17RealityFoundation6EntityC10contentsOf8withNameAC0B03URLV_SSSgtYaKcfc",
-+        "RealityKit:s:17RealityFoundation6EntityC10loadAnchor10contentsOf8withNameAA0eC0C0B03URLV_SSSgtKFZ",
-+        "RealityKit:s:17RealityFoundation6EntityC10loadAnchor5named2inAA0eC0CSS_So8NSBundleCSgtKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV13componentTypexSgxm_tcAA028_ImplicitlyAnimatableBuiltinD0Rzluip",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV13componentTypexSgxm_tcAA0D0Rzluip",
 +        "RealityKit:s:17RealityFoundation6EntityC12ComponentSetV16withoutAnimationxSgxm_tcAA0D0Rzluip",
@@ -21627,28 +21832,16 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clock11handoffTypeAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgAA0e7HandoffR0VtF",
 +        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clockAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgtF",
 +        "RealityKit:s:17RealityFoundation6EntityC15transformMatrix10relativeToSo13simd_float4x4aSgAC24CoordinateSpaceReferenceO_tF",
-+        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0A3KitE4fromAE0B03URLV_tYaKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D11CombinationV27configurationSpecificationsSDyS2SGvp",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D11CombinationV6entity27configurationSpecificationsAgC_SDyS2SGtcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D3SetV14configurationsSDySSAE0D0VGvp",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV0D3SetV2id14configurations07defaultD2IdAGSS_SDySSAE0D0VGSSSgtKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV17configurationSets12combinationsAESDySSAE0D3SetVG_SayAE0D11CombinationVGtKcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV17configurationSetsSDySSAE0D3SetVGvp",
-+        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV5write2to7optionsy0B03URLV_AC12WriteOptionsVtYaKF",
-+        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV5write2toy0B03URLV_tYaKF",
 +        "RealityKit:s:17RealityFoundation6EntityC21defaultAnimationClockyXlvp",
 +        "RealityKit:s:17RealityFoundation6EntityC31ancestorFromSpaceTransformFloatSo28SPProjectiveTransform3DFloatayKF",
 +        "RealityKit:s:17RealityFoundation6EntityC4from14configurationsA2C20ConfigurationCatalogV_SDyS2SGSgtYaKcfc",
-+        "RealityKit:s:17RealityFoundation6EntityC4from5named11contentTypeAC0B04DataV_SSSg07UniformG11Identifiers6UTTypeVtYaKcfc",
-+        "RealityKit:s:17RealityFoundation6EntityC4load10contentsOf8withNameAC0B03URLV_SSSgtKFZ",
-+        "RealityKit:s:17RealityFoundation6EntityC4load5named2inACSS_So8NSBundleCSgtKFZ",
-+        "RealityKit:s:17RealityFoundation6EntityC5named2inACSS_So8NSBundleCSgtYaKcfc",
-+        "RealityKit:s:17RealityFoundation6EntityC5write2to7optionsy0B03URLV_AC12WriteOptionsVtYaKF",
-+        "RealityKit:s:17RealityFoundation6EntityC5write2toy0B03URLV_tYaKF",
-+        "RealityKit:s:17RealityFoundation6EntityC5write_2to7optionsySayACG_0B03URLVAC12WriteOptionsVtYaKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC6anchorAA12HasAnchoring_pSgvp",
-+        "RealityKit:s:17RealityFoundation6EntityC9loadModel10contentsOf8withNameAA0eC0C0B03URLV_SSSgtKFZ",
-+        "RealityKit:s:17RealityFoundation6EntityC9loadModel5named2inAA0eC0CSS_So8NSBundleCSgtKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC9playAudio13configuration_AA0E19GeneratorControllerCAA0eG13ConfigurationV_s5Int32VSpy10ObjectiveC8ObjCBoolVG_SPySo0E9TimeStampVGs6UInt32VSpySo0E10BufferListVGtctKF",
 +        "RealityKit:s:17RealityFoundation6EntityC9playAudio_2atAA0E18PlaybackControllerCAA0E8ResourceC_So11AVAudioTimeCtKF",
 +        "RealityKit:s:17RealityFoundation6EntityC9transform4fromSo23SPProjectiveTransform3DaAC_tKF",
@@ -23289,6 +23482,7 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18listSectionSpacingyQr14CoreFoundation7CGFloatVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18listSectionSpacingyQrAA04ListeF0VF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18minimumScaleFactoryQr14CoreFoundation7CGFloatVF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocumentyQr10Foundation3URLVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18scrollClipDisabledyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18scrollTargetLayout9isEnabledQrSb_tF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18tableColumnHeadersyQrAA10VisibilityOF",
@@ -23418,6 +23612,7 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "SwiftUI:s:7SwiftUI4ViewPAAE25speechSpellsOutCharactersyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE25supportedVolumeViewpointsyQrAA13SquareAzimuthO3SetVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE25volumeBaseplateVisibilityyQrAA0F0OF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE26fileDialogDefaultDirectoryyQr10Foundation3URLVSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE26immersiveEnvironmentPicker7contentQrqd__yXE_tAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE26interactiveDismissDisabledyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE26listRowHoverEffectDisabledyQrSbF",
@@ -23738,7 +23933,6 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVyqd_0_s5NeverOGt16CoreTransferable0K0Rd__AkLRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVys5NeverOAIGt16CoreTransferable0K0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVys5NeverOqd_0_Gt16CoreTransferable0K0Rd__AkLRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocumentyQr10Foundation3URLVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocumentyQrqd__16CoreTransferable0G0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18onGeometryChange3D3for2of6actionQrqd__m_qd__AA0E7Proxy3DVcyqd___qd__tctSQRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18onGeometryChange3D3for2of6actionQrqd__m_qd__AA0E7Proxy3DVcyqd__ctSQRd__lF",
@@ -23815,7 +24009,6 @@ index 0000000000000000000000000000000000000000..2411ba3790783b1bef177c0854630466
 +        "SwiftUI:s:7SwiftUI4ViewPAAE26accessibilityCustomContent__10importanceAA08ModifiedF0VyxAA31AccessibilityAttachmentModifierVGAA18LocalizedStringKeyV_qd__So08AXCustomF10ImportanceVtSyRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE26accessibilityCustomContent__10importanceAA08ModifiedF0VyxAA31AccessibilityAttachmentModifierVGAA4TextV_ALSo08AXCustomF10ImportanceVtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE26documentBrowserContextMenuyQrqd__Say10Foundation3URLVGSgcAaBRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE26fileDialogDefaultDirectoryyQr10Foundation3URLVSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE27toolbarBackgroundVisibility_3forQrAA0F0O_AA16ToolbarPlacementVdtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE27toolbarMinimizationBehavior_3forQrAA07ToolbareF0V_AA0H9PlacementVdtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE28accessibilityActivationPoint_9isEnabledAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSo7CGPointV_SbtF",
@@ -25011,13 +25204,13 @@ index 0000000000000000000000000000000000000000..b362ccac14de9a02781355f6668cbfa5
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..7d962fda4b91513c422978beca6ef1c159609d24
+index 0000000000000000000000000000000000000000..38c8b952c15773becd0d3cbf2a529f9dce8fbac9
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 24
++  "packRevision": 25
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -27998,10 +28191,10 @@ index 0000000000000000000000000000000000000000..ee0c7636ae7ba41f8cd0ebcce5028a7c
 +});
 diff --git a/visionos/template/README.md b/visionos/template/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..6b576323c6b22826420625617447f5f8f99dfb5e
+index 0000000000000000000000000000000000000000..0d6679a2df51d2b55bd133d182703c1601e75349
 --- /dev/null
 +++ b/visionos/template/README.md
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,517 @@
 +# visionOS 的 .NET 实验工作负载
 +
 +使用 Apple Silicon Mac。解压后在当前目录创建一个独立的 CLI，按脚本打印的命令在当前 shell 激活和安装。已有的 CLI 不会被覆盖。
@@ -28156,6 +28349,71 @@ index 0000000000000000000000000000000000000000..6b576323c6b22826420625617447f5f8
 +```
 +
 +`Build` 收到的上下文和附件表只在本次回调中有效。场景会保留添加的原生实体，因此可以立即释放静态模型的 C# 句柄。两颗卫星的句柄和帧订阅由 `Orbit` 保存，重建场景或结束应用时一并释放。
++
++## 保存并重新加载模型
++
++用 `dotnet new visionos -n SceneFile` 创建项目，给它加上立体窗口的两项设置。把下面的代码保存到 `SceneFile/Program.cs`。程序创建一个蓝色球体，保存为临时的 `.reality` 文件，读回后再显示。每次写入都用独立路径，避免与已加载的场景资源共用文件。visionOS 2 之前的系统会直接显示原始模型。
++
++```csharp
++using System;
++using System.IO;
++using System.Threading.Tasks;
++using Foundation;
++using SwiftBindings.RealityKit;
++using SwiftBindings.Spatial;
++using SwiftBindings.SwiftUI;
++using UIKit;
++
++using var scene = new RealityView(content => {
++    var anchor = Entity.Create();
++    content.Add(anchor);
++    _ = LoadScene(anchor);
++});
++using var options = new SceneConfiguration();
++using var style = VolumetricWindowStyle.Volumetric;
++using var volume = options.WindowStyle(style);
++using var size = Size3D.CreateWidthHeightDepth(600, 600, 600);
++using var sized = volume.DefaultSize(size);
++return VisionApplication.Main(sized, scene);
++
++static async Task LoadScene(Entity anchor)
++{
++    string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".reality");
++    try
++    {
++        using var source = Entity.Create();
++        using var mesh = MeshResource.GenerateSphere(0.09f);
++        using var blue = UIColor.FromRGBA(0.04f, 0.46f, 0.95f, 1);
++        using var finish = SimpleMaterial.Create(blue, 0.26f);
++        using var sphere = ModelEntity.Create(mesh, finish);
++        using var child = sphere.AsEntity();
++        child.Name = "BlueSphere";
++        source.AddChild(child, false);
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
++        {
++            anchor.AddChild(source, false);
++            return;
++        }
++        using var url = NSUrl.FromFilePath(path);
++        await source.WriteAsync(url);
++        using var restored = await Entity.CreateContentsOfWithNameAsync(url, null);
++        await MainThread.InvokeAsync(() => {
++            anchor.AddChild(restored, false);
++        });
++    }
++    catch (Exception error)
++    {
++        Console.Error.WriteLine(error);
++    }
++    finally
++    {
++        anchor.Dispose();
++        File.Delete(path);
++    }
++}
++```
++
++`Entity.CreateContentsOfWithNameAsync` 的第二个参数指定文件内的场景名。`null` 表示默认场景。用 `Entity.WriteAsync` 的数组重载写入多个场景时，要分别设置根实体的 `Name`。在支持从内存加载的系统上，也可以把 `NSData`、场景名和 `SwiftBindings.UniformTypeIdentifiers.UTType.RealityFile` 传给 `Entity.CreateFromNamedContentTypeAsync`。
 +
 +## 从 UIKit 按钮更新 SwiftUI
 +
