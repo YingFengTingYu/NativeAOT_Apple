@@ -374,24 +374,41 @@ sealed partial class Window
         using var world = WorldTrackingProvider.Create();
         using var state = world.State;
         if (state.Kind != ProviderState.Initialized) throw new Exception("Unexpected initial ARKit state");
-        using var room = RoomTrackingProvider.Create();
-        using var stereo = StereoPropertiesProvider.Create();
-        using var roomState = room.State;
         using var neutral = HandSkeleton.NeutralPose;
-        using var floor = SurfaceClassification.Floor;
-        using var decoded = SurfaceClassification.CreateRawValue(floor.RawValue);
-        using var fit = DeviceFitStatus.Valid;
-        if (!DataProviderState.AreEqual(state, roomState) || string.IsNullOrEmpty(neutral.Description) ||
-            decoded?.RawValue != floor.RawValue || string.IsNullOrEmpty(fit.Description) ||
+        if (string.IsNullOrEmpty(neutral.Description) ||
             !HandTrackingProvider.RequiredAuthorizations.Contains(ARKitSession.AuthorizationType.HandTracking) ||
             !PlaneDetectionProvider.RequiredAuthorizations.Contains(ARKitSession.AuthorizationType.WorldSensing))
             throw new Exception("ARKit provider metadata failed");
-        Console.WriteLine($"ARKit providers PASS rooms={RoomTrackingProvider.IsSupported}, stereo={StereoPropertiesProvider.IsSupported}");
+        if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+        {
+            using var floor = SurfaceClassification.Floor;
+            using var decoded = SurfaceClassification.CreateRawValue(floor.RawValue);
+            if (decoded?.RawValue != floor.RawValue) throw new Exception("Lost surface classification");
+        }
+        if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27))
+        {
+            using var fit = DeviceFitStatus.Valid;
+            if (string.IsNullOrEmpty(fit.Description)) throw new Exception("Missing device fit description");
+        }
+        using var room = OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2) ? RoomTrackingProvider.Create() : null;
+        using var stereo = OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2, 4) ? StereoPropertiesProvider.Create() : null;
+        if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2) && room != null)
+        {
+            using var roomState = room.State;
+            if (!DataProviderState.AreEqual(state, roomState)) throw new Exception("Unexpected room provider state");
+        }
+        bool rooms = OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2) && RoomTrackingProvider.IsSupported;
+        bool stereoscopic = OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2, 4) && StereoPropertiesProvider.IsSupported;
+        Console.WriteLine($"ARKit providers PASS rooms={rooms}, stereo={stereoscopic}");
         using var planes = PlaneDetectionProvider.Create();
         using var reconstruction = SceneReconstructionProvider.Create(true);
         try
         {
-            await session.RunAsync(world, planes, reconstruction, room, stereo, world);
+            var providers = new List<IDataProvider> { world, planes, reconstruction };
+            if (room != null) providers.Add(room);
+            if (stereo != null) providers.Add(stereo);
+            providers.Add(world);
+            await session.RunAsync(providers.ToArray());
             throw new Exception("Duplicate providers accepted");
         }
         catch (ArgumentException) { }
@@ -435,8 +452,11 @@ sealed partial class Window
                 catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
                 Console.WriteLine("ARKit event stream PASS");
                 using var running = world.State;
-                var anchors = await world.GetAllAnchorsAsync().WaitAsync(TimeSpan.FromSeconds(6));
-                if (anchors != null) foreach (var anchor in anchors) anchor.Dispose();
+                if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+                {
+                    var anchors = await world.GetAllAnchorsAsync().WaitAsync(TimeSpan.FromSeconds(6));
+                    if (anchors != null) foreach (var anchor in anchors) anchor.Dispose();
+                }
                 using var snapshot = session.DataProviders.Single();
                 using var observed = snapshot.State;
                 if (snapshot is not WorldTrackingProvider || observed.Kind != ProviderState.Running ||
