@@ -361,8 +361,18 @@ if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
     using var anchor = AnchorEntity.CreateTrackingModePhysicsSimulation(world, tracking, mode);
     using var root = anchor.AsEntity();
     root.AddChild(card, false);
+    root.AddChild(badge, false);
+    using var cardPins = card.Pins;
+    using var badgePins = badge.Pins;
+    using var slot = cardPins.Set("corner", new Vector3(0.1f, 0.05f, 0), Quaternion.Identity);
+    using var center = badgePins.Set("center", Vector3.Zero, Quaternion.Identity);
+    Matrix4x4? transformToSlot = badge.Align(center, slot);
+    if (transformToSlot.HasValue)
+        Console.WriteLine(center.PositionRelativeTo(root));
 }
 ```
+
+`Align` 将徽章的中心定位点对准卡片上的目标点。定位点的坐标、朝向和对齐矩阵都可能为 `null`。用 `TransformMatrixInSpace` 查询场景坐标系下的变换时，未加入场景的实体也可能没有结果。原有的 `TransformMatrix(null)` 仍以实体层级为参考。
 
 `AccessibilityLabelKey` 和 `AccessibilityValue` 可以赋为 `null` 清除。读取时会得到独立持有的本地化资源，用完后要释放。`AccessibilityTraits` 的 `ulong` 保留 UIKit 的 64 位原始标志。当前没有绑定 `Entity.accessibilityCustomActions`。在 visionOS 27.2 模拟器上，带动态本地化键的自定义操作在纯 Swift 测试中也触发过崩溃，仍需单独排查。
 
@@ -679,19 +689,30 @@ SwiftUI 同步事件可以把一到三个具体 Swift 值传给 C# 委托。例�
 
 RealityKit 可以把 `SwiftBindings.SwiftUI.Path` 挤出成网格。调用 `MeshResource.CreateExtrudingExtrusionOptions` 需要主线程，异步版本会在启动任务前复制路径和选项。倒角轮廓 `ChamferProfile` 可以设为 `null`，读取的路径由调用方释放。
 
+Swift 的可空点、矩形、向量、四元数和矩阵在 C# 中对应可空值类型。空路径的 `CurrentPoint` 为 `null`，移动到原点后它的值为 `(0, 0)`。创建网格实例时，传入 `null` 会采用默认变换。文本网格的 `ContainerFrame` 设为 `null` 可以清除手动设置的布局区域。
+
 <!-- visionos-guide MeshGuide -->
 ```csharp
+using System.Numerics;
 using CoreGraphics;
 using SwiftBindings.RealityKit;
 
+using var original = MeshResourceInstance.CreateIdModelAt("base", "box", null);
+using var copy = MeshResourceInstance.CreateIdModelAt("copy", "box", Matrix4x4.CreateTranslation(0.2f, 0, 0));
+
 if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
 {
+    using var text = MeshResourceGenerateTextOptions.Create();
+    text.ContainerFrame = new CGRect(0, 0, 0.5, 0.25);
+    text.ContainerFrame = null;
     Task<MeshResource> pending;
     using (var outline = SwiftBindings.SwiftUI.Path.Create())
     using (var options = MeshResourceShapeExtrusionOptions.Create())
     using (var linear = MeshResourceShapeExtrusionOptionsExtrusionMethod.Linear(0.0625f))
     {
         outline.AddRect(new CGRect(0, 0, 0.25, 0.125), new CGAffineTransform(1, 0, 0, 1, 0, 0));
+        if (outline.CurrentPoint is { } point)
+            Console.WriteLine(point);
         options.ExtrusionMethod = linear;
         pending = MeshResource.CreateExtrudingExtrusionOptionsAsync(outline, options);
     }
