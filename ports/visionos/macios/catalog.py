@@ -56,6 +56,16 @@ def swift_inventory(inventories):
                         any(not link.get('entryPoint') or not link.get('method') for link in imports.values()))):
                     raise ValueError('Incomplete Swift import evidence for ' + key)
                 target.update(status=value['status'], detail=value['managed'], requires=value.get('requires'))
+                if 'metalCalls' in row:
+                    calls = row['metalCalls']
+                    proof = calls.get('get', {})
+                    entry = imports.get('get', {}).get('entryPoint')
+                    getter = module + '.' + name + '.getter : '
+                    if (set(calls) != {'get'} or not entry or proof.get('entryPoint') != entry
+                            or not proof.get('body', '').startswith(entry) or not proof.get('call', '').startswith('$s')
+                            or not proof.get('signature', '').startswith(getter)):
+                        raise ValueError('Inconsistent Metal getter evidence for ' + key)
+                    target['metalCalls'] = calls
                 if 'modifierCall' in row:
                     proof = row['modifierCall']
                     entry = imports.get('call', {}).get('entryPoint')

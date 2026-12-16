@@ -72,6 +72,23 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'modifier call evidence'):
                 catalog.swift_inventory({'device': doc})
 
+    def test_metal_evidence_belongs_to_the_bound_property(self):
+        key = 'ARKit:s:source'
+        proof = dict(entryPoint='$sBridge', body='$sBridge', call='$sSource',
+                     signature='ARKit.GeometrySource.buffer.getter : __C.MTLBuffer')
+        row = dict(declaration='var buffer: any MTLBuffer { get }', name='GeometrySource.buffer',
+                   introduced=None, metalCalls=dict(get=proof))
+        doc = dict(sdk='one', minimum='1.0', frameworks={'ARKit': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=row['name'], status='swift-wrapper', managed='GeometrySource.Buffer',
+                                    imports={'get': dict(method='wrapper', entryPoint='$sBridge')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        data = decode(catalog.render(catalog.swift_inventory({'device': doc})))
+        self.assertEqual(data['members'][key]['targets']['device']['metalCalls']['get'], proof)
+        for field in (dict(entryPoint='$sOther'), dict(body='$sOther'), dict(call=''), dict(signature='other')):
+            row['metalCalls'] = dict(get=dict(proof, **field))
+            with self.assertRaisesRegex(ValueError, 'Metal getter evidence'):
+                catalog.swift_inventory({'device': doc})
+
     def test_inconsistent_swift_reports_are_rejected(self):
         key = 'Kit:s:precise'
         row = dict(declaration='func go()', name='Thing.go()', introduced=None)
