@@ -31,18 +31,21 @@ def probe(device, identifier, folder, mode):
             markers.append('SwiftUI open and dismiss value routes PASS')
     elif mode in ('centimeters', 'meters'):
         markers = [f'SwiftUI {mode} geometry PASS']
+    elif mode in ('activity', 'activity-element'):
+        markers = ['SwiftUI continue activity PASS',
+                   'SwiftUI activity ' + ('active' if mode == 'activity' else 'element') + ' PASS']
     elif mode == 'volume':
         markers = ['SwiftUI volume geometry PASS', 'SwiftUI volume viewpoint mounting and values PASS']
     elif mode == 'window-only':
         markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI cross-module hosting PASS', 'SwiftUI window PASS',
-                   'SwiftUI managed refresh PASS', 'SwiftUI refresh returned PASS',
+                   'SwiftUI captured view environment PASS', 'SwiftUI managed refresh PASS', 'SwiftUI refresh returned PASS',
                    'SwiftUI scroll geometry PASS', 'SwiftUI scroll phases and context release PASS']
     else:
         markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI space Opened',
                    'RealityView content PASS', 'RealityKit casts PASS', 'RealityView update PASS',
                    'SwiftUI immersion PASS']
         if mode == 'styled':
-            markers.extend(['SwiftUI scene change pair PASS', 'SwiftUI scene change action PASS',
+            markers.extend(['SwiftUI captured scene environment PASS', 'SwiftUI scene change pair PASS', 'SwiftUI scene change action PASS',
                             'SwiftUI selected style PASS', 'SwiftUI scene window size PASS'])
     run_console(device, identifier, folder / 'scene.log', markers, options=['--check', *options],
                 timeout=50, errors=('Exception', 'SwiftUI space Error'))
@@ -80,6 +83,7 @@ def check(folder, device):
     source = folder / 'SwiftScenes'
     shutil.copytree(HERE.parent / 'SwiftScenes', source, ignore=shutil.ignore_patterns('bin', 'obj'))
     shutil.copy2(source / 'Checks.cs.in', source / 'Program.cs')
+    (source / 'Info.plist').write_bytes(plistlib.dumps({'NSUserActivityTypes': ['org.nativeaot.activity.read']}))
     for name in ('SceneValues', 'LayerScenes'):
         shutil.copy2(source / (name + '.cs.in'), source / (name + '.cs'))
     with (source / 'Scenes.swift').open('a') as swift:
@@ -113,7 +117,7 @@ def check(folder, device):
                 # A newly installed app has no retained window restoration
                 # sessions whose identities are incompatible with the next scene graph.
                 fresh = ('centimeters', 'meters') if volume else (
-                    'values', 'defaults', 'body', 'layer', 'layer-value', 'compositor', 'compositor-value')
+                    'activity', 'activity-element', 'values', 'defaults', 'body', 'layer', 'layer-value', 'compositor', 'compositor-value')
                 for mode in fresh:
                     run('xcrun', 'simctl', 'install', device, bundle)
                     try:

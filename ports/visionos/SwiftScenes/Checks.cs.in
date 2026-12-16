@@ -11,6 +11,8 @@ if (check && (args.Contains("--layer") || args.Contains("--compositor") ||
                            args.Contains("--layer-value") || args.Contains("--compositor-value"));
 if (check && (args.Contains("--values") || args.Contains("--defaults") || args.Contains("--body")))
     return SceneValues.Run(args.Contains("--defaults"), args.Contains("--body"));
+if (check && (args.Contains("--activity") || args.Contains("--activity-element")))
+    return CheckActivity(args.Contains("--activity-element"));
 if (check && args.Contains("--volume")) return CheckVolume(null);
 if (check && args.Contains("--centimeters")) return CheckVolume("centimeters");
 if (check && args.Contains("--meters")) return CheckVolume("meters");
@@ -26,6 +28,36 @@ int requested = 1;
 ImmersionStyleSelection? styles = null;
 ImmersionChangeContext? lastContext = null;
 using var window = windowOnly ? CreateScrollWindow() : CreateWindow();
+
+static int CheckActivity(bool element)
+{
+    const string activity = "org.nativeaot.activity.read";
+    using var text = Text.CreateVerbatim("Read");
+    using var view = text.AsAnyView();
+    using var resumed = view.OnContinueUserActivity(activity, native =>
+    {
+        if (native.ActivityType == activity && native.Title == "返回 📖")
+            Console.WriteLine("SwiftUI continue activity PASS");
+    });
+    using var registered = element ?
+        resumed.UserActivity(activity, "页 🧭", (item, native) =>
+        {
+            native.Title = item;
+            if (native.ActivityType == activity && native.Title == "页 🧭")
+                Console.WriteLine("SwiftUI activity element PASS");
+        }) :
+        resumed.UserActivity(activity, true, native =>
+        {
+            native.Title = "Read";
+            if (native.ActivityType == activity && native.Title == "Read")
+                Console.WriteLine("SwiftUI activity active PASS");
+        });
+    VisionApplication.ScenePhaseChanged += phase =>
+    {
+        if (phase == ScenePhase.Active) WindowMetrics.ResumeReading();
+    };
+    return VisionApplication.Main(registered);
+}
 
 static AnyView CreateScrollWindow()
 {
@@ -66,7 +98,12 @@ static AnyView CreateScrollWindow()
         }
         catch (ObjectDisposedException) { Console.WriteLine("SwiftUI scroll phases and context release PASS"); }
     });
-    return phases.Refreshable(async token =>
+    using var values = EnvironmentValues.Create();
+    values.LineLimit = 4;
+    using var setting = values.CaptureLineLimit();
+    values.LineLimit = null;
+    using var limited = phases.Environment(setting);
+    return limited.Refreshable(async token =>
     {
         await Task.Delay(80, token).ConfigureAwait(false);
         Console.WriteLine("SwiftUI managed refresh PASS");
@@ -140,6 +177,11 @@ VisionApplication.ScenePhaseChanged += phase =>
         if (environment.DisplayScale <= 0 || environment.PixelLength <= 0 ||
             (!ColorScheme.AreEqual(scheme, dark) && !ColorScheme.AreEqual(scheme, light)))
             throw new Exception("Invalid SwiftUI display environment");
+        if (styled)
+        {
+            if (environment.LineLimit != 5) throw new Exception($"Unexpected scene line limit {environment.LineLimit}");
+            Console.WriteLine("SwiftUI captured scene environment PASS");
+        }
         var enabled = environment.IsEnabled;
         environment.IsEnabled = !enabled;
         environment.LineLimit = 2;
@@ -194,7 +236,12 @@ static SceneConfiguration ConfigureWindow()
 {
     using var options = new SceneConfiguration();
     using var plain = PlainWindowStyle.Plain;
-    using var changes = options.OnChange("场景 🧭", true, (before, after) =>
+    using var values = EnvironmentValues.Create();
+    values.LineLimit = 5;
+    using var setting = values.CaptureLineLimit();
+    values.LineLimit = null;
+    using var configured = options.Environment(setting);
+    using var changes = configured.OnChange("场景 🧭", true, (before, after) =>
     {
         if (before == "场景 🧭" && after == before) Console.WriteLine("SwiftUI scene change pair PASS");
     });
