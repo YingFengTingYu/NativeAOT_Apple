@@ -612,6 +612,28 @@ using var reader = FocusReader.CreateSelection(binding =>
 
 辅助功能使用独立的 `AccessibilityFocusReader`，配合 `AccessibilityFocused` 和 visionOS 26 引入的 `AccessibilityDefaultFocus`。请求是否生效取决于系统和正在运行的辅助技术。模拟器已验证文本框的普通焦点读写、辅助功能接口调用和绑定释放，尚未验证 VoiceOver 实际移动焦点。
 
+### 读取视图和场景的焦点值
+
+`FocusedTextReader` 把当前的焦点值复制成 `FocusedTextSnapshot`。其中 `Text` 对应平台桥接定义的一个字符串键，`ObjectText` 来自 `ObservableObject` 类型的 `StringBinding`，`ModelText` 来自采用 Observation 的 `FocusedTextModel`。读取快照不需要持有 Swift 对象。下面的例子把编辑器的三种值传给读取器。
+
+<!-- visionos-guide FocusedTextGuide -->
+```csharp
+using SwiftBindings.SwiftUI;
+
+using var title = new StringBinding("Station");
+using var model = new FocusedTextModel("Line 7");
+using var editor = FocusedTextReader.Create(values =>
+{
+    Console.WriteLine(values);
+    using var field = TextField.Create("Name", title);
+    using var keyed = field.FocusedText("editor");
+    using var observed = keyed.FocusedObject(title);
+    return observed.FocusedValue(model);
+});
+```
+
+`FocusedOptionalText` 和 `FocusedOptionalObject` 接受 `null`。要在场景范围传值，可使用名称以 `FocusedScene` 开头的对应方法。请在主线程更新对象，并保持构建回调捕获的输入有效。示例只实现字符串键和这里列出的两种可观察类型。其他自定义键、类型及泛型约束仍需单独适配。
+
 ### 在 SwiftUI 视图之间拖放文本
 
 `DraggableText` 把 SwiftUI 的 `Transferable` 参数具体化为字符串。第二个重载接受一个 `AnyView` 作为预览。Swift 在调用返回前复制数据，拖动开始时不再访问 C# 传入的缓冲区。下面的独立程序只构造视图。放入应用时，把需要显示的视图传给 `UIHostingController` 并将控制器挂到窗口。
