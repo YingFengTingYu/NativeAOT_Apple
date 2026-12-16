@@ -71,6 +71,14 @@ def inventory(graph, minimum):
                     if s['pathComponents'] == ['DataProvider'] and graph['module']['name'] == 'ARKit'}
     providers = {r['source'] for r in graph.get('relationships', []) if r['kind'] == 'conformsTo'
                  and r['target'] in provider_ids}
+    # The symbol graph declares Component in RealityFoundation but conforming
+    # types may also live in the RealityKit overlay.
+    component_ids = {s['identifier']['precise'] for s in graph['symbols']
+                     if s['pathComponents'] == ['Component'] and graph['module']['name'] in ('RealityKit', 'RealityFoundation')}
+    components = {rel['source'] for rel in graph.get('relationships', [])
+                  if rel['kind'] == 'conformsTo' and not rel.get('swiftConstraints')
+                  and (rel['target'] in component_ids or rel.get('targetFallback') in (
+                       'RealityKit.Component', 'RealityFoundation.Component'))}
     # Preserve exact base declaration IDs, including Objective-C selectors.
     # A name alone cannot establish that an inherited wrapper dispatches here.
     overrides = {}
@@ -101,6 +109,7 @@ def inventory(graph, minimum):
                          name='.'.join(path), path=path, id=symbol['identifier']['precise'], kind=kind,
                          view=symbol['identifier']['precise'] in views,
                          provider=symbol['identifier']['precise'] in providers,
+                         component=symbol['identifier']['precise'] in components,
                          declaration=declaration, parameters=parameters, result=result,
                          overrides=sorted(overrides.get(symbol['identifier']['precise'], ())),
                          concrete_self=concrete_self(symbol),

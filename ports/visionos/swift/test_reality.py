@@ -2,10 +2,25 @@
 import unittest
 
 from emit import Emitter
+from reality_components import component_types, event_components
 from reality_events import PATHS, emit_path, tokens
 
 
 class RealityEventTests(unittest.TestCase):
+    def test_component_selection_and_metatypes(self):
+        row = dict(name='Shadow.Light', kind='class', generic=False, component=True,
+                   status='introduced-later', introduced='4.2.1')
+        rows = [row, dict(row, name='Generic', generic=True), dict(row, name='NotComponent', component=False),
+                dict(row, name='Protocol', kind='protocol'), dict(row, name='Unavailable', status='unavailable')]
+        self.assertEqual(component_types(rows), {'Shadow.Light'})
+        self.assertEqual(event_components(['Z'], {'Z', 'B', 'A'}), ['Z', 'A', 'B'])
+        with self.assertRaises(ValueError):
+            event_components(['Absent'], component_types(rows))
+        swift, cs = tokens(rows, {'components': ['Shadow.Light']}, component_types(rows))
+        self.assertIn('type = RealityKit.Shadow.Light.self', swift)
+        self.assertIn('ComponentType ShadowLight', cs)
+        self.assertIn('Require(4, 2, 1)', cs)
+
     def test_version_guard_does_not_rewrite_event_factory(self):
         row = dict(name='SceneEvents.Tracking', kind='struct', generic=False,
                    status='introduced-later', introduced='3.2.1')

@@ -748,6 +748,9 @@ def discover_types(rows, spec):
     candidates = {r['name'] for r in rows if r['kind'] in ('struct', 'enum', 'class')
                   and not r['generic'] and not r['view'] and r['status'] in ('available', 'introduced-later')}
     selected = set(seeds)
+    if spec.get('componentSets'):
+        selected.update(r['name'] for r in rows if r.get('component') and r['name'] in candidates
+                        and r['name'] in spec['commonComponents'])
     if mode == 'referenced':
         # One edge per seed signature keeps third-party framework types and
         # dependencies of dependencies out of the selected application surface.

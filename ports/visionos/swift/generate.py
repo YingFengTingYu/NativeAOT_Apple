@@ -62,6 +62,10 @@ def generate(target, output, module, sources, frameworks, bridge):
             rows = target.inspect(spec.get('module', name))
             for extra in spec.get('index', []):
                 rows.extend(target.inspect(extra, extensions=True))
+            if spec.get('componentSets'):
+                from reality_components import common_components
+                spec = dict(spec, commonComponents=common_components(target, rows, spec))
+                emitter.swift.extend('import ' + identifier(overlay) for overlay in spec.get('crossImports', []))
             types = discover_types(rows, spec)
             emitter.module(name, rows, types, spec.get('protocols'), adapters=spec.get('adapters'),
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []))
@@ -70,7 +74,12 @@ def generate(target, output, module, sources, frameworks, bridge):
                 append(emitter, name, rows, spec['adapters'], types, spec.get('scenes'))
             if spec.get('events'):
                 from reality_events import append_events
-                append_events(emitter, name, rows, spec['events'], types)
+                events = spec['events']
+                if spec.get('componentSets'):
+                    from reality_components import event_components
+                    components = set(types) & spec['commonComponents']
+                    events = dict(events, components=event_components(events['components'], components))
+                append_events(emitter, name, rows, events, types)
             if spec.get('entityCollections'):
                 from reality_collections import append_collections
                 append_collections(emitter, rows)

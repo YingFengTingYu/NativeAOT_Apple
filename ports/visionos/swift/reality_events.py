@@ -18,7 +18,7 @@ PATHS = {
 
 
 def lookup(rows, name, kind):
-    found = [row for row in rows if row['name'] == name and row['kind'] == kind
+    found = [row for row in rows if row['name'] == name and row['kind'] in (kind if isinstance(kind, tuple) else (kind,))
              and row['status'] in ('available', 'introduced-later')]
     if len(found) != 1:
         raise ValueError(f'Expected one available RealityKit {kind} for {name}')
@@ -35,12 +35,12 @@ def tokens(rows, settings, types):
         for name in names:
             index += 1
             typ = name if component else group + '.' + name
-            row = lookup(rows, typ, 'struct')
+            row = lookup(rows, typ, ('struct', 'class', 'enum') if component else ('struct',))
             if row['generic'] or (not component and typ not in types):
                 raise ValueError('Missing concrete RealityKit projection for ' + typ)
             alias = managed_name(typ)
             if component:
-                prop = f'ComponentType {name} => new(New({index}));'
+                prop = f'ComponentType {alias} => new(New({index}));'
             else:
                 prop = f'RealityEvent<{alias}> {name} => new({index}, static raw => new {alias}(raw));'
             native = 'type = ' if component else 'return '
