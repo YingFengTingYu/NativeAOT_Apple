@@ -42,7 +42,7 @@ def probe(device, identifier, folder, mode):
                    'SwiftUI scroll geometry PASS', 'SwiftUI scroll phases and context release PASS']
     else:
         markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI space Opened',
-                   'RealityView content PASS', 'RealityKit casts PASS', 'RealityView update PASS',
+                   'RealityView content PASS', 'RealityKit scene Metal queue', 'RealityKit casts PASS', 'RealityView update PASS',
                    'SwiftUI immersion PASS']
         if mode == 'styled':
             markers.extend(['SwiftUI captured scene environment PASS', 'SwiftUI scene environment writeback PASS', 'SwiftUI scene change pair PASS', 'SwiftUI scene change action PASS',
