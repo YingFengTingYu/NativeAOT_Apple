@@ -2535,10 +2535,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..d1fb3b10c8a9ff2791053db2fb28d8c8c891a6b7
+index 0000000000000000000000000000000000000000..c44f8a317db3b906b6f829a3d31959154de1e8cb
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,294 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -2611,6 +2611,8 @@ index 0000000000000000000000000000000000000000..d1fb3b10c8a9ff2791053db2fb28d8c8
 +`check.py` 还会用实验 SDK 运行 NativeAOT_Apple 的 `check-scenes.py`。测试为立体窗口和普通窗口分别发布真机和模拟器应用，并检查 Info.plist 的启动角色。在模拟器中，独立的 Swift 测量视图用 GeometryReader3D 读取立体窗口尺寸，普通窗口通过 UIKit 读取布局结果。立体窗口分别用布局点、米和厘米配置。物理尺寸测试在 visionOS 2 及以上的场景回调中读取 PhysicalMetrics，和原生测量视图核对实际布局，并验证 Spatial 三维点、尺寸、矩形的双向单位换算。沉浸式空间测试从渐进式切到完全沉浸，再回到混合模式，检查启动值、跨过渐进式上限和回到零的通知。该测试还检查场景环境、独立窗口、空间开关、RealityView 内容的增删与更新、异步网格重建及碰撞查询。Swift 符号单独追踪，不计入下方的 Clang 导出基线。
 +
 +[WindowProbe](WindowProbe/Program.cs) 给可见的 SwiftUI 文本设置标签、输入别名、提示、标题和特征，检查集合修改和无效标题级别。[ViewActions](WindowProbe/ViewActions.cs) 把第二个 SwiftUI 子视图挂到窗口再移除。临时 AnyView 先释放，然后检查 C# onAppear 和 onDisappear 的主线程回调、顺序以及最后一个 Swift 引用解除后委托对象可回收。该测试不模拟 VoiceOver、悬停手势或用户重新居中。
++
++[辅助功能转子测试](WindowProbe/DiscoveredTypes.cs) 在模拟器上通过 UIHostingController 布局全部 20 个转子重载。标识符与 View.id 共用字符串，Swift 按自身字符串相等规则拒绝重复项。文本范围覆盖汉字、组合重音和包含零宽连接符的表情。测试还会跨垃圾回收检查准备回调的持有和释放。使用 VoiceOver 实际跳转及朗读仍需单独验证。
 +
 +[带值场景测试](check.py) 运行 NativeAOT_Apple 的 SwiftScenes 探针。它用 UIKit 统计真实窗口数，分别验证按 ID 和值路由、只有值时的类型路由、空字符串与 null、修改 SwiftUI 窗口绑定以及两种沉浸空间路由。另一次启动会先读取并组合 WindowGroup 和 ImmersiveSpace 的原生 Body，释放原始对象，再由 C# 的 IScene 和 VisionApp 启动。清单中的泛型场景重载当前用 String 特化，构造器的身份取自完整的公开声明。还可以用 CompositorLayer 在沉浸空间中接收系统渲染器。
 +
@@ -7897,10 +7899,10 @@ index 0000000000000000000000000000000000000000..aef6003ee3146f54650a3e6a15cd70fd
 +}
 diff --git a/visionos/WindowProbe/DiscoveredTypes.cs b/visionos/WindowProbe/DiscoveredTypes.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ee8379074bd1a48aae36e103976e4d5bf8b6c091
+index 0000000000000000000000000000000000000000..a2e28e8cbd2c3486eb8eec6ceb52439e26206918
 --- /dev/null
 +++ b/visionos/WindowProbe/DiscoveredTypes.cs
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,230 @@
 +using System.Numerics;
 +using CoreGraphics;
 +using SwiftBindings.ARKit;
@@ -7966,6 +7968,79 @@ index 0000000000000000000000000000000000000000..ee8379074bd1a48aae36e103976e4d5b
 +                throw new Exception ("CGSize writeback changed an adjacent value");
 +        }
 +        Console.WriteLine ("macios SwiftUI CoreGraphics geometry PASS");
++    }
++
++    [System.Runtime.CompilerServices.MethodImpl (System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
++    static AnyView MakeRotor (AnyView source, out WeakReference target) {
++        object token = new ();
++        target = new (token);
++        return source.AccessibilityRotorContent ("Jump", [new ("文", "目录", () => GC.KeepAlive (token))]);
++    }
++
++    static void CheckRotors () {
++        const string sample = "文e\u0301👩‍💻!";
++        using var text = Text.CreateVerbatim (sample);
++        using var source = text.AsAnyView ();
++        using var identified = source.Id ("文");
++        using var ranges = new AccessibilityTextRanges (sample, 0..1, 1..3, 3..^1, ^1..);
++        using var key = LocalizedStringKey.Create ("Titles");
++        using var resource = new LocalizedStringResource ("Sections");
++        using var headings = AccessibilitySystemRotor.Headings;
++        AccessibilityRotorItem[] items = [new ("文", "Chapter")];
++        AccessibilityRotorEntry[] entries = [new ("文", "Chapter")];
++        void Measure (AnyView view) {
++            using (view) {
++                using var host = new UIHostingController (view);
++                var size = host.SizeThatFits (new CGSize (300, 140));
++                if (size.Width <= 0 || size.Height <= 0) throw new Exception ("Missing rotor content");
++            }
++        }
++        Measure (identified.AccessibilityRotor ("Chapters", items));
++        Measure (identified.AccessibilityRotorById ("Chapters", items));
++        Measure (identified.AccessibilityRotorContent ("Chapters", entries));
++        Measure (identified.AccessibilityRotor ("Chapters", ranges));
++        Measure (identified.AccessibilityRotor (text, items));
++        Measure (identified.AccessibilityRotorById (text, items));
++        Measure (identified.AccessibilityRotorContent (text, entries));
++        Measure (identified.AccessibilityRotor (text, ranges));
++        Measure (identified.AccessibilityRotor (key, items));
++        Measure (identified.AccessibilityRotorById (key, items));
++        Measure (identified.AccessibilityRotorContent (key, entries));
++        Measure (identified.AccessibilityRotor (key, ranges));
++        Measure (identified.AccessibilityRotor (resource, items));
++        Measure (identified.AccessibilityRotorById (resource, items));
++        Measure (identified.AccessibilityRotorContent (resource, entries));
++        Measure (identified.AccessibilityRotor (resource, ranges));
++        Measure (identified.AccessibilityRotor (headings, items));
++        Measure (identified.AccessibilityRotorById (headings, items));
++        Measure (identified.AccessibilityRotorContent (headings, entries));
++        Measure (identified.AccessibilityRotor (headings, ranges));
++
++        foreach (System.Range range in new System.Range[] { 1..2, 2..3, 3..4, 3..5, 6..8, 8..10, 8..4 }) {
++            try {
++                using var invalid = new AccessibilityTextRanges (sample, range);
++                throw new Exception ($"Accepted invalid character range {range}");
++            } catch (ArgumentException) { }
++        }
++        try {
++            using var duplicate = identified.AccessibilityRotor ("Index", [
++                new AccessibilityRotorItem ("é", "A"), new AccessibilityRotorItem ("e\u0301", "B")]);
++            throw new Exception ("Canonical duplicate rotor IDs accepted");
++        } catch (ArgumentException) { }
++        try {
++            using var invalid = identified.AccessibilityRotorContent (text, [null!]);
++            throw new Exception ("Null rotor entry accepted");
++        } catch (ArgumentNullException) { }
++        WeakReference target;
++        using (var retained = MakeRotor (identified, out target)) {
++            GC.Collect ();
++            if (!target.IsAlive) throw new Exception ("Rotor callback lost before view release");
++        }
++        GC.Collect ();
++        GC.WaitForPendingFinalizers ();
++        GC.Collect ();
++        if (target.IsAlive) throw new Exception ("Disposed rotor retained its prepare callback");
++        Console.WriteLine ("macios SwiftUI rotor ranges and release PASS");
 +    }
 +
 +    static void CheckStyles (AnyView source) {
@@ -8047,6 +8122,7 @@ index 0000000000000000000000000000000000000000..ee8379074bd1a48aae36e103976e4d5b
 +        CheckValueArrays ();
 +        CheckGeometry (source);
 +        CheckStyles (source);
++        CheckRotors ();
 +        using var tint = ListItemTint.Monochrome;
 +        using var tinted = source.ListItemTint (tint);
 +        using var compact = ListSectionSpacing.Compact;
@@ -11141,7 +11217,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..3a734f6900809e7f633ab9f5a9c54e90a4b0b334
+index 0000000000000000000000000000000000000000..e839aea1c12f3991656cfc731bebe35e863ba663
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -11466,7 +11542,7 @@ index 0000000000000000000000000000000000000000..3a734f6900809e7f633ab9f5a9c54e90
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'SwiftUI CoreGraphics geometry', 'SwiftUI styles and custom content', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'SwiftUI CoreGraphics geometry', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit native cases and provider arrays', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -11715,7 +11791,7 @@ index 0000000000000000000000000000000000000000..3a734f6900809e7f633ab9f5a9c54e90
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..21b86855dabd95038c7954449db365eab4a634a0
+index 0000000000000000000000000000000000000000..eb30b557c4a80fb91912a7b975447173d2b66e8f
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,360 @@
@@ -12042,7 +12118,7 @@ index 0000000000000000000000000000000000000000..21b86855dabd95038c7954449db365ea
 +                run(app, identifier, device, markers, 'workload-hosted')
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
-+                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'SwiftUI CoreGraphics geometry', 'SwiftUI styles and custom content',
++                           'Swift JSON coding', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'SwiftUI CoreGraphics geometry', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
 +                           'presentation layer copy and release', 'ARKit native cases and provider arrays',
 +                           'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
@@ -20543,7 +20619,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..691afd816f0c7081c1afcf34cccfc477b044d10f
+index 0000000000000000000000000000000000000000..795ae5c779d5b47286ffe2bd518f5b4d7c564674
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4734 @@
@@ -23818,6 +23894,26 @@ index 0000000000000000000000000000000000000000..691afd816f0c7081c1afcf34cccfc477
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityLabelyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGAA18LocalizedStringKeyVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityLabelyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGAA4TextVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityLabelyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGqd__SyRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_10textRangesQr10Foundation23LocalizedStringResourceV_SaySnySS5IndexVGGtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_10textRangesQrAA019AccessibilitySystemE0V_SaySnySS5IndexVGGtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_10textRangesQrAA18LocalizedStringKeyV_SaySnySS5IndexVGGtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_10textRangesQrAA4TextV_SaySnySS5IndexVGGtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_10textRangesQrqd___SaySnySS5IndexVGGtSyRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries10entryLabelQr10Foundation23LocalizedStringResourceV_Sayqd__Gs7KeyPathCyqd__SSGts12IdentifiableRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries10entryLabelQrAA019AccessibilitySystemE0V_Sayqd__Gs7KeyPathCyqd__SSGts12IdentifiableRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries10entryLabelQrAA18LocalizedStringKeyV_Sayqd__Gs0K4PathCyqd__SSGts12IdentifiableRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries10entryLabelQrAA4TextV_Sayqd__Gs7KeyPathCyqd__SSGts12IdentifiableRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries10entryLabelQrqd___Sayqd_0_Gs7KeyPathCyqd_0_SSGtSyRd__s12IdentifiableRd_0_r0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries7entryID0G5LabelQr10Foundation23LocalizedStringResourceV_Sayqd__Gs7KeyPathCyqd__qd_0_GAMyqd__SSGtSHRd_0_r0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries7entryID0G5LabelQrAA019AccessibilitySystemE0V_Sayqd__Gs7KeyPathCyqd__qd_0_GALyqd__SSGtSHRd_0_r0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries7entryID0G5LabelQrAA18LocalizedStringKeyV_Sayqd__Gs0L4PathCyqd__qd_0_GALyqd__SSGtSHRd_0_r0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries7entryID0G5LabelQrAA4TextV_Sayqd__Gs7KeyPathCyqd__qd_0_GALyqd__SSGtSHRd_0_r0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries7entryID0G5LabelQrqd___Sayqd_0_Gs7KeyPathCyqd_0_qd_1_GAJyqd_0_SSGtSyRd__SHRd_1_r1_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entriesQr10Foundation23LocalizedStringResourceV_qd__yctAA013AccessibilityE7ContentRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entriesQrAA019AccessibilitySystemE0V_qd__yctAA0gE7ContentRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entriesQrAA18LocalizedStringKeyV_qd__yctAA013AccessibilityE7ContentRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entriesQrAA4TextV_qd__yctAA013AccessibilityE7ContentRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entriesQrqd___qd_0_yctSyRd__AA013AccessibilityE7ContentRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityValue_9isEnabledAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVG10Foundation23LocalizedStringResourceV_SbtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityValue_9isEnabledAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGAA18LocalizedStringKeyV_SbtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityValue_9isEnabledAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGAA4TextV_SbtF",
@@ -24027,6 +24123,7 @@ index 0000000000000000000000000000000000000000..691afd816f0c7081c1afcf34cccfc477
 +        "SwiftUI:s:7SwiftUI4ViewPAAE29navigationBarTitleDisplayModeyQrAA010NavigationE4ItemV0fgH0OF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE29presentationCompactAdaptation10horizontal8verticalQrAA012PresentationF0V_AHtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE29presentationCompactAdaptationyQrAA012PresentationF0VF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE2idyQrqd__SHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE30interactionActivityTrackingTagyQrSSF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE30preferredWindowClippingMarginsyQrAA6Edge3DO3SetV_14CoreFoundation7CGFloatVSgtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE30preferredWindowClippingMarginsyQrAA6Edge3DO3SetV_AA12EdgeInsets3DVtF",
@@ -24293,26 +24390,6 @@ index 0000000000000000000000000000000000000000..691afd816f0c7081c1afcf34cccfc477
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17toolbarVisibility_3forQrAA0E0O_AA16ToolbarPlacementVdtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17transform3DEffectyQrSo19SPAffineTransform3DaF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityLabel7contentQrqd__AA018PlaceholderContentC0VyxGXE_tAaBRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_10textRangesQr10Foundation23LocalizedStringResourceV_SaySnySS5IndexVGGtF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_10textRangesQrAA019AccessibilitySystemE0V_SaySnySS5IndexVGGtF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_10textRangesQrAA18LocalizedStringKeyV_SaySnySS5IndexVGGtF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_10textRangesQrAA4TextV_SaySnySS5IndexVGGtF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_10textRangesQrqd___SaySnySS5IndexVGGtSyRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries10entryLabelQr10Foundation23LocalizedStringResourceV_Sayqd__Gs7KeyPathCyqd__SSGts12IdentifiableRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries10entryLabelQrAA019AccessibilitySystemE0V_Sayqd__Gs7KeyPathCyqd__SSGts12IdentifiableRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries10entryLabelQrAA18LocalizedStringKeyV_Sayqd__Gs0K4PathCyqd__SSGts12IdentifiableRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries10entryLabelQrAA4TextV_Sayqd__Gs7KeyPathCyqd__SSGts12IdentifiableRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries10entryLabelQrqd___Sayqd_0_Gs7KeyPathCyqd_0_SSGtSyRd__s12IdentifiableRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries7entryID0G5LabelQr10Foundation23LocalizedStringResourceV_Sayqd__Gs7KeyPathCyqd__qd_0_GAMyqd__SSGtSHRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries7entryID0G5LabelQrAA019AccessibilitySystemE0V_Sayqd__Gs7KeyPathCyqd__qd_0_GALyqd__SSGtSHRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries7entryID0G5LabelQrAA18LocalizedStringKeyV_Sayqd__Gs0L4PathCyqd__qd_0_GALyqd__SSGtSHRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries7entryID0G5LabelQrAA4TextV_Sayqd__Gs7KeyPathCyqd__qd_0_GALyqd__SSGtSHRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entries7entryID0G5LabelQrqd___Sayqd_0_Gs7KeyPathCyqd_0_qd_1_GAJyqd_0_SSGtSyRd__SHRd_1_r1_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entriesQr10Foundation23LocalizedStringResourceV_qd__yctAA013AccessibilityE7ContentRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entriesQrAA019AccessibilitySystemE0V_qd__yctAA0gE7ContentRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entriesQrAA18LocalizedStringKeyV_qd__yctAA013AccessibilityE7ContentRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entriesQrAA4TextV_qd__yctAA013AccessibilityE7ContentRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityRotor_7entriesQrqd___qd_0_yctSyRd__AA013AccessibilityE7ContentRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18defaultHoverEffectyQrqd__AA06CustomeF0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18focusedSceneObjectyQrqd__7Combine010ObservableF0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18focusedSceneObjectyQrqd__Sg7Combine010ObservableF0Rd__lF",
@@ -24389,7 +24466,6 @@ index 0000000000000000000000000000000000000000..691afd816f0c7081c1afcf34cccfc477
 +        "SwiftUI:s:7SwiftUI4ViewPAAE28accessibilityChartDescriptoryQrqd__AA07AXChartF13RepresentableRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE29accessibilityAdjustableActionyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGyAA0I19AdjustmentDirectionOcF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE29spatialOverlayPreferenceValue_9alignment_Qrqd__m_AA11Alignment3DVqd_0_0G0Qyd__ctAA0F3KeyRd__AaBRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE2idyQrqd__SHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE30onScrollTargetVisibilityChange6idType9threshold_Qrqd__m_SdySayqd__GctSHRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE30toolbarMinimizationRestoration_3forQrAA07ToolbareF0V_AA0H9PlacementVdtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE34attributedTextFormattingDefinitionyQrqd__AA010AttributedefG0Rd__lF",
@@ -25567,13 +25643,13 @@ index 0000000000000000000000000000000000000000..b362ccac14de9a02781355f6668cbfa5
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..b43085e211ca8c766a8ac2d38d74e38bbb806010
+index 0000000000000000000000000000000000000000..bb06376a3ab6bee1cbcdbb17b8ccfe08c39d6f51
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 27
++  "packRevision": 28
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
