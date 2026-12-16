@@ -6234,10 +6234,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..064df485ef90e7e863eea0cc793545200779c9ee
+index 0000000000000000000000000000000000000000..0f561c3cdd5c36a62581f4e97d51ed93ebcc6879
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1082 @@
+@@ -0,0 +1,1092 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -6645,6 +6645,16 @@ index 0000000000000000000000000000000000000000..064df485ef90e7e863eea0cc79354520
 +                // selector entry points so the public surface can be audited.
 +                if (nativeName == "NSURL" && selector == "URLWithString:relativeToURL:" && trimmed is MethodDeclarationSyntax relative)
 +                    trimmed = relative.WithIdentifier (Identifier ("FromString"));
++                // The upstream factory wrappers use IntPtr and their own ownership
++                // helpers. Reuse the selectors with bgen's typed NSObject returns.
++                if (nativeName == "UIFont" && trimmed is MethodDeclarationSyntax font &&
++                    font.ReturnType.ToString () == "IntPtr" && font.Identifier.Text.StartsWith ("_")) {
++                    trimmed = font.WithIdentifier (Identifier (font.Identifier.Text.Substring (1))).WithReturnType (IdentifierName ("UIFont"));
++                    attributes = List (attributes.Where (a => a.Attributes.Single ().Name.ToString () != "Internal"));
++                    if (selector == "fontWithName:size:")
++                        attributes = attributes.Add (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed"))))
++                            .WithTarget (AttributeTargetSpecifier (Token (SyntaxKind.ReturnKeyword))));
++                }
 +                if (nativeName == "WKWindowFeatures" ||
 +                    (nativeName == "CALayer" && selector == "contentsFormat") ||
 +                    (nativeName == "NSDictionary" && selector == "initWithObjects:forKeys:") ||
@@ -11629,10 +11639,10 @@ index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874
 +}
 diff --git a/visionos/WindowProbe/Presentations.cs b/visionos/WindowProbe/Presentations.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..97ec4f56c331b022d7ff1697da9542052a0e84bf
+index 0000000000000000000000000000000000000000..1c8a70b9fbc734efb055dfef9c6415d05f4b9066
 --- /dev/null
 +++ b/visionos/WindowProbe/Presentations.cs
-@@ -0,0 +1,798 @@
+@@ -0,0 +1,799 @@
 +using System.Runtime.CompilerServices;
 +using CoreGraphics;
 +using SwiftBindings.SwiftUI;
@@ -12405,6 +12415,7 @@ index 0000000000000000000000000000000000000000..97ec4f56c331b022d7ff1697da954205
 +            await MainThread.InvokeAsync (() => selection = CheckSelections ());
 +            await WaitFor (() => { Collect (); return !selection.IsAlive; }, "Selection callbacks still retained");
 +            Console.WriteLine ("macios SwiftUI detents, scroll IDs and selection release PASS");
++            await TextMeshProbe.Check ();
 +            await MainThread.InvokeAsync (MeshBufferProbe.Check);
 +            await EffectProbe.Check (parent);
 +            await CheckTransforms (parent);
@@ -14182,6 +14193,105 @@ index 0000000000000000000000000000000000000000..01dbb627e42b9beb53a2bab746ddb2b5
 +        Console.WriteLine ("Spatial Float constructors PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/TextMeshProbe.cs b/visionos/WindowProbe/TextMeshProbe.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b56152f92dead3ac0bb3246e9d92cd8712a88e7
+--- /dev/null
++++ b/visionos/WindowProbe/TextMeshProbe.cs
+@@ -0,0 +1,93 @@
++using System.Numerics;
++using CoreText;
++using Foundation;
++using SwiftBindings.RealityKit;
++using UIKit;
++
++static class TextMeshProbe {
++    static void CheckSkeleton () {
++        var inverse = Matrix4x4.CreateTranslation (0, -2, 0);
++        using var root = Transform.Identity;
++        using var child = Transform.Identity;
++        child.Translation = new Vector3 (0, 2, 0);
++        using var skeleton = MeshResourceSkeleton.CreateIdJointNamesInverseBindPoseMatricesRestPoseTransformsParentIndices (
++            "rig", ["root", "指尖"], [Matrix4x4.Identity, inverse], [root, child], [null, 0])
++            ?? throw new Exception ("Failed to create skeleton");
++        var joints = skeleton.Joints;
++        skeleton.Dispose ();
++        try {
++            using var pose = joints[1].RestPoseTransform;
++            if (joints.Length != 2 || joints[0].ParentIndex != null || joints[1].ParentIndex != 0 ||
++                joints[1].Name != "指尖" || joints[1].InverseBindPoseMatrix != inverse ||
++                pose.Translation != child.Translation)
++                throw new Exception ("Skeleton hierarchy or transforms changed");
++        } finally {
++            foreach (var joint in joints) joint.Dispose ();
++        }
++        using var defaults = MeshResourceSkeleton.CreateIdJointNamesInverseBindPoseMatricesRestPoseTransformsParentIndices (
++            "single", ["root"], [Matrix4x4.Identity], null, null);
++        if (defaults?.Id != "single") throw new Exception ("Lost default skeleton");
++        Console.WriteLine ("Skeleton arrays preserved names, optional parents and inverse matrices");
++    }
++
++    static void CheckFont () {
++        using var font = UIFont.SystemFontOfSize (0.12f);
++        using var bold = UIFont.BoldSystemFontOfSize (0.15f);
++        using var italic = UIFont.ItalicSystemFontOfSize (0.16f);
++        using var bigger = font.WithSize (0.20f);
++        using var missing = UIFont.FromName ("Missing-TextMesh-XYZ", 12);
++        if (missing != null || string.IsNullOrEmpty (font.FamilyName) || string.IsNullOrEmpty (font.Name) ||
++            font.PointSize <= 0 || bold.LineHeight <= 0 || italic.Ascender <= 0 || bigger.PointSize <= font.PointSize)
++            throw new Exception ("Unexpected UIFont metrics");
++        using var mesh = MeshResource.GenerateText ("C#", .025f, font, default, CTTextAlignment.Center,
++            CTLineBreakMode.WordWrapping);
++        using var bounds = mesh.Bounds;
++        if (!(bounds.Extents.X > 0 && bounds.Extents.Y > 0 && Math.Abs (bounds.Extents.Z - .025f) < .001f))
++            throw new Exception ($"Unexpected font mesh bounds {bounds.Extents}");
++        try {
++            using var bad = MeshResource.GenerateText ("?", .01f, font, default, (CTTextAlignment) 255,
++                CTLineBreakMode.Clipping);
++            throw new Exception ("Invalid text alignment was accepted");
++        } catch (ArgumentOutOfRangeException) { }
++        Console.WriteLine ($"Generated font mesh {bounds.Extents}");
++    }
++
++    public static async Task Check () {
++        Task<MeshResource>? pending = null;
++        Vector3 expected = default;
++        await MainThread.InvokeAsync (() => {
++            CheckSkeleton ();
++            CheckFont ();
++            if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) return;
++            using var options = MeshResourceGenerateTextOptions.Create ();
++            using var extrusion = MeshResourceShapeExtrusionOptions.Create ();
++            // The attributed-text initializer scales the shape depth from points.
++            using var depth = MeshResourceShapeExtrusionOptionsExtrusionMethod.Linear (2.88f);
++            extrusion.ExtrusionMethod = depth;
++            using var text = new NSAttributedString ("Vision");
++            using var result = MeshResource.CreateExtrudingTextOptionsExtrusionOptions (text, options, extrusion);
++            using var bounds = result.Bounds;
++            expected = bounds.Extents;
++            if (!(expected.X > 0 && expected.Y > 0 && Math.Abs (expected.Z - .04f) < .001f))
++                throw new Exception ($"Unexpected attributed text bounds {expected}");
++            using var half = MeshResourceShapeExtrusionOptionsExtrusionMethod.Linear (1.44f);
++            extrusion.ExtrusionMethod = half;
++            using var other = MeshResource.CreateExtrudingTextOptionsExtrusionOptions (text, options, extrusion);
++            using var thinner = other.Bounds;
++            if (!(Math.Abs (thinner.Extents.Z - .02f) < .0001f))
++                throw new Exception ($"Unexpected half-depth bounds {thinner.Extents}");
++            extrusion.ExtrusionMethod = depth;
++            pending = MeshResource.CreateExtrudingTextOptionsExtrusionOptionsAsync (text, options, extrusion);
++        });
++        if (pending != null) {
++            using var result = await pending.WaitAsync (TimeSpan.FromSeconds (10));
++            await MainThread.InvokeAsync (() => {
++                using var bounds = result.Bounds;
++                if (!(Vector3.Distance (expected, bounds.Extents) < .001f))
++                    throw new Exception ($"Text changed after disposal {bounds.Extents} != {expected}");
++                Console.WriteLine ($"Attributed text mesh after disposal {expected}");
++            });
++        }
++        Console.WriteLine ("macios RealityKit text meshes and skeleton arrays PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/TrackingInputs.cs b/visionos/WindowProbe/TrackingInputs.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..28944f8f125c0db4d7b7fd632f8edbfdca1038e8
@@ -14827,7 +14937,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a1c648911ab97422d8626ae2c9decf15a06f4263
+index 0000000000000000000000000000000000000000..575fa7c13b986e5181bc63cef8deaa21b520e1b4
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,583 @@
@@ -15163,7 +15273,7 @@ index 0000000000000000000000000000000000000000..a1c648911ab97422d8626ae2c9decf15
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit mesh buffers and ownership', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -15416,10 +15526,10 @@ index 0000000000000000000000000000000000000000..a1c648911ab97422d8626ae2c9decf15
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..98f0bdd15a5b7117e54268d085c4562e7c21ce55
+index 0000000000000000000000000000000000000000..df82bfafa5916820f89b584313812eab172f8499
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,366 @@
+@@ -0,0 +1,367 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -15569,7 +15679,8 @@ index 0000000000000000000000000000000000000000..98f0bdd15a5b7117e54268d085c4562e
 +            elif simulator and name == 'Hosted':
 +                probes = [HERE / 'WindowProbe/Hosting.cs', HERE / 'WindowProbe/ChangeProbe.cs', HERE / 'WindowProbe/GeometryReaders.cs', HERE / 'WindowProbe/FocusProbe.cs', HERE / 'WindowProbe/FocusedTextProbe.cs', HERE / 'WindowProbe/EnvironmentTextProbe.cs', HERE / 'WindowProbe/Builders.cs',
 +                          HERE / 'WindowProbe/Presentations.cs', HERE / 'WindowProbe/EffectProbe.cs',
-+                          HERE / 'WindowProbe/MeshBufferProbe.cs', HERE / 'WindowProbe/ViewActions.cs']
++                          HERE / 'WindowProbe/MeshBufferProbe.cs', HERE / 'WindowProbe/TextMeshProbe.cs',
++                          HERE / 'WindowProbe/ViewActions.cs']
 +                code.write_text(original.replace('    window.MakeKeyAndVisible ();', """
 +    window.MakeKeyAndVisible ();
 +    var identity = host.Handle;
@@ -15743,7 +15854,7 @@ index 0000000000000000000000000000000000000000..98f0bdd15a5b7117e54268d085c4562e
 +                           'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release',
 +                           'SwiftUI secure decoder and factory release', 'SwiftUI synchronous content and factory release',
 +                           'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release',
-+                           'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit mesh buffers and ownership', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++                           'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +                           'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +                           'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release']
 +                run(app, identifier, device, markers, 'workload-hosted')
@@ -16590,10 +16701,10 @@ index 0000000000000000000000000000000000000000..e2b7f0673d692352482e8d3ed36b7c9e
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..b3ee9925509a0e73e72bb8c203f2cad7561cc6a9
+index 0000000000000000000000000000000000000000..e481fed37a7fa8928b442af0326ae67e0ac348ce
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,7436 @@
+@@ -0,0 +1,7585 @@
 +{
 +  "c:objc(cs)AVAudioSession": [
 +    "AVFoundation.AVAudioSession"
@@ -17190,6 +17301,36 @@ index 0000000000000000000000000000000000000000..b3ee9925509a0e73e72bb8c203f2cad7
 +  ],
 +  "c:objc(cs)CKShareMetadata(py)containerIdentifier": [
 +    "CloudKit.CKShareMetadata.get_ContainerIdentifier"
++  ],
++  "c:objc(cs)GCController": [
++    "GameController.GCController"
++  ],
++  "c:objc(cs)GCController(cm)controllerWithExtendedGamepad": [
++    "GameController.GCController.GetExtendedGamepadController"
++  ],
++  "c:objc(cs)GCController(cm)controllerWithMicroGamepad": [
++    "GameController.GCController.GetMicroGamepadController"
++  ],
++  "c:objc(cs)GCController(cm)controllers": [
++    "GameController.GCController.get_Controllers"
++  ],
++  "c:objc(cs)GCController(cpy)current": [
++    "GameController.GCController.get_Current"
++  ],
++  "c:objc(cs)GCKeyboard": [
++    "GameController.GCKeyboard"
++  ],
++  "c:objc(cs)GCKeyboard(cpy)coalescedKeyboard": [
++    "GameController.GCKeyboard.get_CoalescedKeyboard"
++  ],
++  "c:objc(cs)GCMouse": [
++    "GameController.GCMouse"
++  ],
++  "c:objc(cs)GCMouse(cm)mice": [
++    "GameController.GCMouse.get_Mice"
++  ],
++  "c:objc(cs)GCMouse(cpy)current": [
++    "GameController.GCMouse.get_Current"
 +  ],
 +  "c:objc(cs)INIntent": [
 +    "Intents.INIntent"
@@ -19989,6 +20130,51 @@ index 0000000000000000000000000000000000000000..b3ee9925509a0e73e72bb8c203f2cad7
 +  ],
 +  "c:objc(cs)UIFocusSystem(py)focusedItem": [
 +    "UIKit.UIFocusSystem.get_FocusedItem"
++  ],
++  "c:objc(cs)UIFont": [
++    "UIKit.UIFont"
++  ],
++  "c:objc(cs)UIFont(cm)boldSystemFontOfSize:": [
++    "UIKit.UIFont.BoldSystemFontOfSize"
++  ],
++  "c:objc(cs)UIFont(cm)fontWithName:size:": [
++    "UIKit.UIFont.FromName"
++  ],
++  "c:objc(cs)UIFont(cm)italicSystemFontOfSize:": [
++    "UIKit.UIFont.ItalicSystemFontOfSize"
++  ],
++  "c:objc(cs)UIFont(cm)systemFontOfSize:": [
++    "UIKit.UIFont.SystemFontOfSize"
++  ],
++  "c:objc(cs)UIFont(im)fontWithSize:": [
++    "UIKit.UIFont.WithSize"
++  ],
++  "c:objc(cs)UIFont(py)ascender": [
++    "UIKit.UIFont.get_Ascender"
++  ],
++  "c:objc(cs)UIFont(py)capHeight": [
++    "UIKit.UIFont.get_CapHeight"
++  ],
++  "c:objc(cs)UIFont(py)descender": [
++    "UIKit.UIFont.get_Descender"
++  ],
++  "c:objc(cs)UIFont(py)familyName": [
++    "UIKit.UIFont.get_FamilyName"
++  ],
++  "c:objc(cs)UIFont(py)fontName": [
++    "UIKit.UIFont.get_Name"
++  ],
++  "c:objc(cs)UIFont(py)leading": [
++    "UIKit.UIFont.get_Leading"
++  ],
++  "c:objc(cs)UIFont(py)lineHeight": [
++    "UIKit.UIFont.get_LineHeight"
++  ],
++  "c:objc(cs)UIFont(py)pointSize": [
++    "UIKit.UIFont.get_PointSize"
++  ],
++  "c:objc(cs)UIFont(py)xHeight": [
++    "UIKit.UIFont.get_XHeight"
 +  ],
 +  "c:objc(cs)UIGestureRecognizer": [
 +    "UIKit.UIGestureRecognizer"
@@ -23268,8 +23454,82 @@ index 0000000000000000000000000000000000000000..b3ee9925509a0e73e72bb8c203f2cad7
 +  "c:objc(pl)CAMetalDrawable(py)texture": [
 +    "CoreAnimation.ICAMetalDrawable.get_Texture"
 +  ],
++  "c:objc(pl)GCDevice": [
++    "GameController.IGCDevice"
++  ],
++  "c:objc(pl)GCDevice(py)productCategory": [
++    "GameController.IGCDevice.get_ProductCategory"
++  ],
++  "c:objc(pl)GCDevice(py)vendorName": [
++    "GameController.IGCDevice.get_VendorName"
++  ],
++  "c:objc(pl)MTLBuffer": [
++    "Metal.IMTLBuffer"
++  ],
++  "c:objc(pl)MTLBuffer(im)contents": [
++    "Metal.IMTLBuffer.get_Contents"
++  ],
++  "c:objc(pl)MTLBuffer(py)length": [
++    "Metal.IMTLBuffer.get_Length"
++  ],
++  "c:objc(pl)MTLCommandBuffer": [
++    "Metal.IMTLCommandBuffer"
++  ],
++  "c:objc(pl)MTLCommandBuffer(im)commit": [
++    "Metal.IMTLCommandBuffer.Commit"
++  ],
++  "c:objc(pl)MTLCommandBuffer(im)enqueue": [
++    "Metal.IMTLCommandBuffer.Enqueue"
++  ],
++  "c:objc(pl)MTLCommandBuffer(im)waitUntilCompleted": [
++    "Metal.IMTLCommandBuffer.WaitUntilCompleted"
++  ],
++  "c:objc(pl)MTLCommandBuffer(im)waitUntilScheduled": [
++    "Metal.IMTLCommandBuffer.WaitUntilScheduled"
++  ],
++  "c:objc(pl)MTLCommandBuffer(py)commandQueue": [
++    "Metal.IMTLCommandBuffer.get_CommandQueue"
++  ],
++  "c:objc(pl)MTLCommandBuffer(py)device": [
++    "Metal.IMTLCommandBuffer.get_Device"
++  ],
++  "c:objc(pl)MTLCommandBuffer(py)error": [
++    "Metal.IMTLCommandBuffer.get_Error"
++  ],
++  "c:objc(pl)MTLCommandBuffer(py)label": [
++    "Metal.IMTLCommandBuffer.get_Label",
++    "Metal.IMTLCommandBuffer.set_Label"
++  ],
++  "c:objc(pl)MTLCommandBuffer(py)retainedReferences": [
++    "Metal.IMTLCommandBuffer.get_RetainedReferences"
++  ],
++  "c:objc(pl)MTLCommandBuffer(py)status": [
++    "Metal.IMTLCommandBuffer.get_Status"
++  ],
++  "c:objc(pl)MTLCommandQueue": [
++    "Metal.IMTLCommandQueue"
++  ],
++  "c:objc(pl)MTLCommandQueue(im)commandBuffer": [
++    "Metal.IMTLCommandQueue.CommandBuffer"
++  ],
++  "c:objc(pl)MTLCommandQueue(py)device": [
++    "Metal.IMTLCommandQueue.get_Device"
++  ],
++  "c:objc(pl)MTLCommandQueue(py)label": [
++    "Metal.IMTLCommandQueue.get_Label",
++    "Metal.IMTLCommandQueue.set_Label"
++  ],
 +  "c:objc(pl)MTLDevice": [
 +    "Metal.IMTLDevice"
++  ],
++  "c:objc(pl)MTLDevice(im)newBufferWithLength:options:": [
++    "Metal.IMTLDevice.CreateBuffer"
++  ],
++  "c:objc(pl)MTLDevice(im)newCommandQueue": [
++    "Metal.IMTLDevice.CreateCommandQueue"
++  ],
++  "c:objc(pl)MTLDevice(im)newCommandQueueWithMaxCommandBufferCount:": [
++    "Metal.IMTLDevice.CreateCommandQueue"
 +  ],
 +  "c:objc(pl)MTLDevice(im)supportsTextureSampleCount:": [
 +    "Metal.IMTLDevice.SupportsTextureSampleCount"
@@ -24477,10 +24737,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..6458e788592d5ac42770e1a495d5e1f7b33c6681
+index 0000000000000000000000000000000000000000..a00a9f5d1fbea381f4059f43f5655e89c3d59d3c
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4668 @@
+@@ -0,0 +1,4666 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -26168,6 +26428,7 @@ index 0000000000000000000000000000000000000000..6458e788592d5ac42770e1a495d5e1f7
 +        "RealityKit:s:17RealityFoundation12MeshResourceC01_A11Kit_SwiftUIE9extruding16extrusionOptionsAC0fG04PathV_AC014ShapeExtrusionJ0VtKcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC01_A11Kit_SwiftUIE9extruding16extrusionOptionsAC0fG04PathV_AC014ShapeExtrusionJ0VtYaKcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC08lowLevelC0AA03LowfC0CSgvp",
++        "RealityKit:s:17RealityFoundation12MeshResourceC0A3KitE12generateText_14extrusionDepth4font14containerFrame9alignment13lineBreakModeACSS_SfSo6UIFontCSo6CGRectVSo15CTTextAlignmentVSo06CTLineoP0VtFZ",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC0A3KitE4fromAC5ARKit0C6AnchorV_tYaKcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC0A3KitE4fromAC5ARKit11PlaneAnchorV_tYaKcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC11generateBox4size12cornerRadiusACSf_SftFZ",
@@ -26234,6 +26495,7 @@ index 0000000000000000000000000000000000000000..6458e788592d5ac42770e1a495d5e1f7
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8InstanceV2idSSvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8InstanceV5modelSSvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8InstanceV9transformSo13simd_float4x4avp",
++        "RealityKit:s:17RealityFoundation12MeshResourceC8SkeletonV2id10jointNames23inverseBindPoseMatrices04restK10Transforms13parentIndicesAESgSS_SaySSGSaySo13simd_float4x4aGSayAA9TransformVGSgSaySiSgGSgtcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8SkeletonV2id6jointsAESS_SayAE5JointVGtcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8SkeletonV2idSSvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8SkeletonV5JointV11parentIndexSiSgvp",
@@ -26245,11 +26507,7 @@ index 0000000000000000000000000000000000000000..6458e788592d5ac42770e1a495d5e1f7
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8SkeletonV6jointsSayAE5JointVGvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8contentsAC8ContentsVvp",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC8generate4fromA2C8ContentsV_tKFZ",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC8generate4fromACSayAA0C10DescriptorVG_tKFZ"
-+      ],
-+      "pending": [
-+        "RealityKit:s:17RealityFoundation12MeshResourceC0A3KitE12generateText_14extrusionDepth4font14containerFrame9alignment13lineBreakModeACSS_SfSo6UIFontCSo6CGRectVSo15CTTextAlignmentVSo06CTLineoP0VtFZ",
-+        "RealityKit:s:17RealityFoundation12MeshResourceC8SkeletonV2id10jointNames23inverseBindPoseMatrices04restK10Transforms13parentIndicesAESgSS_SaySSGSaySo13simd_float4x4aGSayAA9TransformVGSgSaySiSgGSgtcfc",
++        "RealityKit:s:17RealityFoundation12MeshResourceC8generate4fromACSayAA0C10DescriptorVG_tKFZ",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC9extruding11textOptions09extrusionG0AC0B016AttributedStringV_AC012GenerateTextG0VAC014ShapeExtrusionG0VtKcfc",
 +        "RealityKit:s:17RealityFoundation12MeshResourceC9extruding11textOptions09extrusionG0AC0B016AttributedStringV_AC012GenerateTextG0VAC014ShapeExtrusionG0VtYaKcfc"
 +      ]
@@ -29449,20 +29707,20 @@ index 0000000000000000000000000000000000000000..daf7c30d859115041dfc7d8eea4b5919
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..645d23db93d670ae97f5c0e690d0e8379f577e53
+index 0000000000000000000000000000000000000000..5211016f4cb1f38c875da6ef9868f05e57b48f2e
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 66
++  "packRevision": 67
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..66a4066c8fe6b32ce131250ff8c9b163e719d2d7
+index 0000000000000000000000000000000000000000..ece6e815f4b688d27def9ae89111254508321511
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,2282 @@
+@@ -0,0 +1,2298 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -30550,6 +30808,22 @@ index 0000000000000000000000000000000000000000..66a4066c8fe6b32ce131250ff8c9b163
 +      "titleLabel",
 +      "subtitleLabel",
 +      "menu"
++    ],
++    "UIFont": [
++      "systemFontOfSize:",
++      "boldSystemFontOfSize:",
++      "italicSystemFontOfSize:",
++      "fontWithName:size:",
++      "fontWithSize:",
++      "fontName",
++      "familyName",
++      "pointSize",
++      "ascender",
++      "descender",
++      "leading",
++      "capHeight",
++      "xHeight",
++      "lineHeight"
 +    ],
 +    "UIColor": [
 +      "systemBlueColor",
@@ -32314,10 +32588,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f39ec5ef49725b22d1c6f9d0efb6845a62e3aa3f
+index 0000000000000000000000000000000000000000..cfc2a458beb8245e7910a6db3a984e9425db5272
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,396 @@
+@@ -0,0 +1,406 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -32478,20 +32752,29 @@ index 0000000000000000000000000000000000000000..f39ec5ef49725b22d1c6f9d0efb6845a
 +            raise ValueError(f'Wrong {kind} dispatch for ' + key)
 +
 +
-+def verify_scene(records, declarations):
-+    from reality_queries import SCENE_CALLS
++def verify_reality_calls(records, declarations, names, field, kind):
 +    checks = []
 +    for key, record in records.items():
-+        if not key.startswith('RealityKit:') or record['name'] not in SCENE_CALLS:
++        if not key.startswith('RealityKit:') or record['name'] not in names:
 +            continue
-+        proof = declarations.get(key, {}).get('sceneCalls', {}).get('call', {})
++        proof = declarations.get(key, {}).get(field, {}).get('call', {})
 +        entry = record.get('imports', {}).get('call', {}).get('entryPoint')
 +        symbol = key.partition(':')[2]
 +        if (not symbol.startswith('s:') or not entry or proof.get('entryPoint') != entry or
 +                not proof.get('body', '').startswith(entry) or not proof.get('call', '').startswith('$s')):
-+            raise ValueError('Missing RealityKit scene evidence for ' + key)
++            raise ValueError(f'Missing {kind} evidence for ' + key)
 +        checks.append((key, '$s' + symbol[2:], proof))
-+    verify_dispatch(checks, 'RealityKit scene')
++    verify_dispatch(checks, kind)
++
++
++def verify_scene(records, declarations):
++    from reality_queries import SCENE_CALLS
++    verify_reality_calls(records, declarations, SCENE_CALLS, 'sceneCalls', 'RealityKit scene')
++
++
++def verify_mesh_inputs(records, declarations):
++    from mesh_inputs import TARGETS as mesh_inputs
++    verify_reality_calls(records, declarations, mesh_inputs, 'meshCalls', 'RealityKit text or skeleton')
 +
 +
 +def verify_metal(records, declarations):
@@ -32700,6 +32983,7 @@ index 0000000000000000000000000000000000000000..f39ec5ef49725b22d1c6f9d0efb6845a
 +            verify_provider_calls(records, coverage.get('boundDeclarations', {}), metadata['imports'])
 +            verify_tracking(records, coverage.get('boundDeclarations', {}))
 +            verify_scene(records, coverage.get('boundDeclarations', {}))
++            verify_mesh_inputs(records, coverage.get('boundDeclarations', {}))
 +            verify_metal(records, coverage.get('boundDeclarations', {}))
 +            verify_spatial(records, coverage.get('boundDeclarations', {}))
 +            verify_modifiers(records, coverage.get('boundDeclarations', {}))
@@ -33349,10 +33633,10 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..efe4b0cb490aca93eb179b4c468e202218b452af
+index 0000000000000000000000000000000000000000..0d2151113cc76e2bf96ea3449a5267392c9c3dbd
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,610 @@
+@@ -0,0 +1,627 @@
 +import json
 +import unittest
 +from pathlib import Path
@@ -33811,6 +34095,23 @@ index 0000000000000000000000000000000000000000..efe4b0cb490aca93eb179b4c468e2022
 +                verify({**proof, **change})
 +        with self.assertRaises(ValueError):
 +            verify_scene(records, {})
++
++    def test_extruded_text_requires_correct_sync_and_async_overloads(self):
++        from swift_audit import verify_mesh_inputs
++        from mesh_inputs import TEXT
++        from mesh_audit import signatures_for
++        target = ('17RealityFoundation12MeshResourceC9extruding11textOptions09extrusionG0AC0B016AttributedStringV_'
++                  'AC012GenerateTextG0VAC014ShapeExtrusionG0VtKcfc')
++        key = 'RealityKit:s:' + target
++        records = {key: dict(name=TEXT, imports=dict(call=dict(entryPoint='$sMesh')))}
++        for call in ('$s' + target, '$s' + target.replace('Kcfc', 'YaKcfc')):
++            proof = dict(entryPoint='$sMesh', body='$sMesh', call=call, signature=signatures_for({call})[call])
++            declarations = {key: dict(meshCalls=dict(call=proof))}
++            if call == '$s' + target:
++                verify_mesh_inputs(records, declarations)
++            else:
++                with self.assertRaisesRegex(ValueError, 'Wrong RealityKit'):
++                    verify_mesh_inputs(records, declarations)
 +
 +    def test_metal_getter_must_match_native_signature_and_managed_entry(self):
 +        from swift_audit import verify_metal
