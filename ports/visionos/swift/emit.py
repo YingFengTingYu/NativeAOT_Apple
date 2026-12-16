@@ -1428,6 +1428,7 @@ class Emitter:
         self.pixels_emitted = False
         self.mirror_emitted = False
         self.report = []
+        self.specializations = []
         self.wrappers = {}
         self.discovered = {}
         self.spatial = {}
@@ -1462,6 +1463,10 @@ class Emitter:
                 raise ValueError('Ambiguous refined Swift type ' + alias['name'])
             refined[target[2]] = alias['name']
             owners[alias['name']] = alias
+        if name == 'RealityKit' and selection is not None:
+            import reality_buffers
+            for alias in reality_buffers.aliases(rows, selection):
+                owners[alias['name']] = alias
         types = set(owners) if selection is None else set(selection) & set(owners)
         if selection is not None and types != set(selection):
             raise ValueError(f'{name}: missing or unsupported types {sorted(set(selection) - types)}')
@@ -2089,6 +2094,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 steps.append('/*guard:' + symbol + '*/')
             if main and not asynchronous:
                 steps.append('if (!global::UIKit.MainThread.IsMainThread) throw new InvalidOperationException("Swift @MainActor requires the main thread.");')
+            if (module == 'RealityKit' and owner == 'MeshResource.JointInfluences'
+                    and row['path'][-1] == 'init(influences:influencesPerVertex:)'):
+                steps.extend(['ArgumentNullException.ThrowIfNull(arg0);',
+                              'if (arg1 <= 0 || arg0.Count % arg1 != 0) throw new ArgumentOutOfRangeException(nameof(arg1));'])
             if module == 'RealityKit' and owner in ('RealityViewEntityCollection', 'Entity.ChildCollection'):
                 if row['path'][-1] in ('remove(at:)', 'remove(at:preservingWorldTransform:)', 'index(after:)'):
                     steps.append('if (arg0 < StartIndex || arg0 >= EndIndex) throw new ArgumentOutOfRangeException(nameof(arg0));')
@@ -2834,7 +2843,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     # A static property can share a base name with a case constructor.
                     # Give overload resolution the exact type expected by vsbBorrow.
                     namespace = 'Spatial' if row.get('spatial_result') else module
-                    code = f'vsbRetain({code} as {namespace}.{ret})'
+                    native_type = row.get('swift_result', ret)
+                    code = f'vsbRetain({code} as {namespace}.{native_type})'
                 if row.get('coding'):
                     code = coding_body(row['coding'], base)
                 self.swift.append(('@MainActor ' if main else '') + f'public func {symbol}({", ".join(swift_params)})'

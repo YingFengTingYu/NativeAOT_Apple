@@ -32,7 +32,9 @@ def decorate_managed(emitter, guards):
     # swiftc can raise the required version beyond what the graph declared.
     # Use the resolved version of this exact overload for the public API too.
     attributes, accessors = {}, {}
-    for row in emitter.report:
+    # Generic helpers need the same OS guards as ordinary bindings. They do
+    # not correspond to additional SDK symbol IDs in the coverage report.
+    for row in [*emitter.report, *emitter.specializations]:
         links = row.get('imports', {}).values()
         target = accessors if any('requires' in link for link in links) else attributes
         for link in links:
@@ -73,6 +75,9 @@ def generate(target, output, module, sources, frameworks, bridge):
                 emitter.swift.extend('import ' + identifier(overlay) for overlay in spec.get('crossImports', []))
             types = discover_types(rows, spec)
             reserved = set(spec.get('adapters', {}))
+            if spec.get('meshBuffers'):
+                from reality_buffers import RESERVED, append_buffers
+                reserved.update(RESERVED)
             if spec.get('entityQueries'):
                 from reality_queries import QUERIES, append_queries
                 reserved.update(QUERIES)
@@ -96,6 +101,8 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('textInput'):
                 from text_input import append_content_types
                 append_content_types(emitter, target.inspect('UIKit'))
+            if spec.get('meshBuffers'):
+                append_buffers(emitter, rows, set(types))
             if spec.get('entityCollections'):
                 from reality_collections import append_collections
                 append_collections(emitter, rows)
@@ -132,13 +139,15 @@ def generate(target, output, module, sources, frameworks, bridge):
         managed = re.sub(r'@(vsb\w+)@', lambda m: names[m[1]], managed)
         (work / 'SwiftBindings.g.cs').write_text(managed)
         linked = symbols | emitter.exports
-        for row in emitter.report:
+        for row in [*emitter.report, *emitter.specializations]:
             for link in row.get('imports', {}).values():
                 if link['entryPoint'].startswith('@'):
                     link['entryPoint'] = names[link['method']]
                 if link['entryPoint'] not in linked:
                     raise ValueError(f'Missing Swift entry point for {row["id"]}: {link}')
         report = dict(target=target.triple, sdk=target.sdk_version, symbols=emitter.report)
+        if emitter.specializations:
+            report['specializations'] = emitter.specializations
         (work / 'swift-bound.json').write_text(json.dumps(report, indent=2) + '\n')
         subprocess.run(['xcrun', 'libtool', '-static', '-o', work / 'libSwiftBindings.a', *objects], check=True)
         for path in (glue, work / 'SwiftBindings.g.cs', work / 'swift-bound.json', work / 'libSwiftBindings.a'):
