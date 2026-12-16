@@ -86,6 +86,17 @@ def compare(previous, current, *, allow_new_header_frameworks=False):
             removed = exports(target['detail']) - exports(updated['detail'])
             if removed:
                 losses.append(f'{label} lost exports {sorted(removed)}')
+            # Bridge functions may be renamed on regeneration. Keep the native
+            # overload stable even when distinct overloads share a C# name.
+            if 'modifierCall' in target:
+                expected = target['modifierCall'].get('swiftModifier')
+                if not expected or updated.get('modifierCall', {}).get('swiftModifier') != expected:
+                    losses.append(f'{label} lost SwiftUI modifier dispatch')
+            if 'sceneCalls' in target:
+                expected = target['sceneCalls'].get('call', {}).get('signature')
+                actual = updated.get('sceneCalls', {}).get('call', {}).get('signature')
+                if not expected or actual != expected:
+                    losses.append(f'{label} lost RealityKit scene dispatch')
             now = requirements(updated)
             for role, version in requirements(target).items():
                 if role not in now:

@@ -18,6 +18,24 @@ def targets(doc):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_same_managed_export_cannot_hide_retargeted_native_overload(self):
+        for field, proof, wrong in (
+                ('modifierCall', dict(swiftModifier='$sItem'), dict(swiftModifier='$sBool')),
+                ('sceneCalls', dict(call=dict(signature='move(to: Transform)')),
+                 dict(call=dict(signature='move(to: Matrix)')))):
+            previous = report()
+            targets(previous)['device'][field] = proof
+            current = deepcopy(previous)
+            targets(current)['device'][field]['entryPoint'] = '$sRegenerated'
+            self.assertFalse(compare(previous, current))
+            for changed in (wrong, {}):
+                targets(current)['device'][field] = changed
+                with self.assertRaisesRegex(ValueError, 'lost .* dispatch'):
+                    compare(previous, current)
+            del targets(current)['device'][field]
+            with self.assertRaisesRegex(ValueError, 'lost .* dispatch'):
+                compare(previous, current)
+
     def test_ray_correction_preserves_the_normalized_api_and_requires_both_proofs(self):
         raw = 'Spatial:s:So7SPRay3Da6origin9directionABSo9SPPoint3Da_So10SPVector3Datcfc'
         peer = raw.replace('a6origin', 'a7SpatialE6origin')
