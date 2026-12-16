@@ -2182,10 +2182,10 @@ index 0000000000000000000000000000000000000000..adbac2abc7a47355e5076a35b18e8219
 +}
 diff --git a/visionos/FileProbe/Program.cs b/visionos/FileProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ba3526c25416812814462501df777cd7d62f440
+index 0000000000000000000000000000000000000000..e4f3cf3a81532955e7d8338fe7165418bac1a9ff
 --- /dev/null
 +++ b/visionos/FileProbe/Program.cs
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,170 @@
 +using System.Runtime.CompilerServices;
 +using Foundation;
 +using SwiftBindings.SwiftUI;
@@ -2201,6 +2201,7 @@ index 0000000000000000000000000000000000000000..3ba3526c25416812814462501df777cd
 +sealed class FileProbe {
 +    readonly string directory = Path.Combine (Path.GetTempPath (), "导入 " + Guid.NewGuid ().ToString ("N"));
 +    readonly BoolBinding many = new (), single = new (), move = new ();
++    readonly BoolBinding sendOne = new (), sendMany = new (), saveOne = new (), saveMany = new ();
 +    readonly List<string> received = [];
 +    WeakReference? released;
 +    NSUrl? opened;
@@ -2221,12 +2222,23 @@ index 0000000000000000000000000000000000000000..3ba3526c25416812814462501df777cd
 +        using var importer = start.FileImporter (many, [text], true, Receive, () => cancelled++);
 +        using var one = importer.FileImporter (single, [text], (url, error) => Receive (url is null ? null : [url], error));
 +        using var mover = one.FileMover (move, [first, second], Receive, () => cancelled++);
-+        using var links = mover.OnOpenURL (url => opened = url);
++        using var exporter = mover.FileExporterTextItem (sendOne, "文\0本", [text], "Station",
++            (url, error) => Receive (url is null ? null : [url], error), () => cancelled++);
++        using var exporters = exporter.FileExporterTextItems (sendMany, ["North", "南"], [text], Receive, () => cancelled++);
++        using var documents = SaveDocuments (exporters, text);
++        using var links = documents.OnOpenURL (url => opened = url);
 +        return links.OnAppear (() => {
 +            if (running) return;
 +            running = true;
 +            _ = Task.Run (Check);
 +        });
++    }
++
++    AnyView SaveDocuments (AnyView view, UTType type) {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) return view.AsAnyView ();
++        using var save = view.FileExporterTextDocument (saveOne, "文档 👋", type, "Station",
++            (url, error) => Receive (url is null ? null : [url], error), () => cancelled++);
++        return save.FileExporterTextDocuments (saveMany, ["A", "B"], [type], Receive, () => cancelled++);
 +    }
 +
 +    void Receive (NSUrl[]? urls, NSError? error) {
@@ -2243,6 +2255,23 @@ index 0000000000000000000000000000000000000000..3ba3526c25416812814462501df777cd
 +        var target = new List<string> ();
 +        using var state = new BoolBinding ();
 +        using var type = UTType.Data;
++        using var image = Image.CreateSystemName ("doc");
++        using var icon = Image.CreateSystemName ("star.fill");
++        const string value = "文档 👋";
++        using var doc = page.NavigationTextDocument (value);
++        using var title = doc.NavigationTextDocument (value, "Title");
++        using var preview = title.NavigationTextDocumentWithImage (value, "Preview", image);
++        using var small = preview.NavigationTextDocumentWithIcon (value, "Icon", icon);
++        using var both = small.NavigationTextDocumentWithImageAndIcon (value, "Details", image, icon);
++        using var item = both.FileExporterTextItem (state, null, [], null, (url, error) => target.Clear (), target.Clear);
++        using var items = item.FileExporterTextItems (state, [], [], (urls, error) => target.Clear (), target.Clear);
++        try { using var invalid = page.FileExporterTextItems (state, [null!], [], (urls, error) => { }, target.Clear);
++            throw new Exception ("Null export item accepted"); }
++        catch (ArgumentNullException) { }
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) {
++            using var document = items.FileExporterTextDocument (state, null, null, null, (url, error) => target.Clear (), null);
++            using var documents = document.FileExporterTextDocuments (state, [], [], (urls, error) => target.Clear (), null);
++        }
 +        using var link = page.OnOpenURL (url => target.Add (url.Path!));
 +        using var importer = link.FileImporter (state, [type], true, (urls, error) => target.Clear ());
 +        using var one = importer.FileMover (state, (NSUrl?) null, (url, error) => target.Clear ());
@@ -2303,6 +2332,14 @@ index 0000000000000000000000000000000000000000..3ba3526c25416812814462501df777cd
 +            await Exercise (single, 1);
 +            await Exercise (many, 0);
 +            await Exercise (move, 0);
++            if (cancelled != 2) throw new Exception ("Wrong import and move cancellation count");
++            await Exercise (sendOne, 0);
++            await Exercise (sendMany, 0);
++            if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) {
++                await Exercise (saveOne, 0);
++                await Exercise (saveMany, 0);
++            }
++            Console.WriteLine ("macios SwiftUI document previews and export cancellation PASS");
 +            await Until (() => {
 +                GC.Collect ();
 +                GC.WaitForPendingFinalizers ();
@@ -2310,8 +2347,9 @@ index 0000000000000000000000000000000000000000..3ba3526c25416812814462501df777cd
 +                return !released!.IsAlive;
 +            }, "File callbacks survived disposal");
 +            await MainThread.InvokeAsync (() => {
-+                if (cancelled != 2 || !received.SequenceEqual (["Note 1", "Note 2", "Note 1"]))
-+                    throw new Exception ("Wrong file callbacks " + string.Join (", ", received));
++                var expectedCancellations = OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27) ? 6 : 4;
++                if (cancelled != expectedCancellations || !received.SequenceEqual (["Note 1", "Note 2", "Note 1"]))
++                    throw new Exception ($"Wrong file callbacks ({cancelled} cancellations) " + string.Join (", ", received));
 +                Console.WriteLine ("macios SwiftUI file callbacks and release PASS");
 +            });
 +        } catch (Exception error) { Console.Error.WriteLine (error); }
@@ -13435,7 +13473,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..bd88dab0d999d4e9e65ed99ce8addd73e7d84c80
+index 0000000000000000000000000000000000000000..b499242a55271ca6467a8e278eb49d70b95fdf18
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,568 @@
@@ -13825,7 +13863,7 @@ index 0000000000000000000000000000000000000000..bd88dab0d999d4e9e65ed99ce8addd73
 +    for rid in targets:
 +        app = publish(rid, env, identifier, 'FileProbe', info_plist=info)
 +        if rid == 'visionossimulator-arm64':
-+            run(app, identifier, device, ['SwiftUI open URL', 'SwiftUI file callbacks and release'], 'picker')
++            run(app, identifier, device, ['SwiftUI open URL', 'SwiftUI document previews and export cancellation', 'SwiftUI file callbacks and release'], 'picker')
 +
 +
 +def scene_probe(env, device):
@@ -23063,7 +23101,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..32ff732682c5bc01cafda1818a89ae81780457d7
+index 0000000000000000000000000000000000000000..d5d2a82584303d35b108354f95f8b39454a4947d
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4688 @@
@@ -26210,6 +26248,10 @@ index 0000000000000000000000000000000000000000..32ff732682c5bc01cafda1818a89ae81
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12contentShape_6eoFillQrqd___SbtAA0E0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12contentShape__6eoFillQrAA07ContentE5KindsV_qd__SbtAA0E0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12drawingGroup6opaque9colorModeQrSb_AA014ColorRenderingH0OtF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE12fileExporter11isPresented4item12contentTypes15defaultFilename12onCompletion0M12CancellationQrAA7BindingVySbG_qd__SgSay22UniformTypeIdentifiers6UTTypeVGSSSgys6ResultOy10Foundation3URLVs5Error_pGcyyct16CoreTransferable0Z0Rd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE12fileExporter11isPresented5items12contentTypes12onCompletion0K12CancellationQrAA7BindingVySbG_qd__Say22UniformTypeIdentifiers6UTTypeVGys6ResultOySay10Foundation3URLVGs5Error_pGcyyctSlRd__16CoreTransferable0X0Rd_0_7ElementQyd__Rsd_0_r0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE12fileExporter11isPresented8document11contentType15defaultFilename12onCompletion0M12CancellationQrAA7BindingVySbG_qd__Sg07UniformJ11Identifiers6UTTypeVSgSSSgys6ResultOy10Foundation3URLVs5Error_pGcyycSgtAA16WritableDocumentRd__AX6Writer_11DestinationRTd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE12fileExporter11isPresented9documents12contentTypes12onCompletion0K12CancellationQrAA7BindingVySbG_qd__Say22UniformTypeIdentifiers6UTTypeVGys6ResultOySay10Foundation3URLVGs5Error_pGcyycSgtSlRd__AA16WritableDocument7ElementRpd__AUA__6Writer11DestinationRTd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12fileImporter11isPresented19allowedContentTypes12onCompletionQrAA7BindingVySbG_Say22UniformTypeIdentifiers6UTTypeVGys6ResultOy10Foundation3URLVs5Error_pGctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12fileImporter11isPresented19allowedContentTypes23allowsMultipleSelection12onCompletion0N12CancellationQrAA7BindingVySbG_Say22UniformTypeIdentifiers6UTTypeVGSbys6ResultOySay10Foundation3URLVGs5Error_pGcyyctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12fileImporter11isPresented19allowedContentTypes23allowsMultipleSelection12onCompletionQrAA7BindingVySbG_Say22UniformTypeIdentifiers6UTTypeVGSbys6ResultOySay10Foundation3URLVGs5Error_pGctF",
@@ -26435,7 +26477,12 @@ index 0000000000000000000000000000000000000000..32ff732682c5bc01cafda1818a89ae81
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18listSectionSpacingyQr14CoreFoundation7CGFloatVF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18listSectionSpacingyQrAA04ListeF0VF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18minimumScaleFactoryQr14CoreFoundation7CGFloatVF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVyqd_0_qd_1_Gt16CoreTransferable0J0Rd__AiJRd_0_AiJRd_1_r1_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVyqd_0_s5NeverOGt16CoreTransferable0K0Rd__AkLRd_0_r0_lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVys5NeverOAIGt16CoreTransferable0K0Rd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVys5NeverOqd_0_Gt16CoreTransferable0K0Rd__AkLRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocumentyQr10Foundation3URLVF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocumentyQrqd__16CoreTransferable0G0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18onGeometryChange3D3for2of6actionQrqd__m_qd__AA0E7Proxy3DVcyqd___qd__tctSQRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18onGeometryChange3D3for2of6actionQrqd__m_qd__AA0E7Proxy3DVcyqd__ctSQRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18onLongPressGesture15minimumDuration15maximumDistance10inputKinds7perform0D15PressingChangedQrSd_14CoreFoundation7CGFloatVAA0g5InputM0VyycySbcSgtF",
@@ -26823,10 +26870,6 @@ index 0000000000000000000000000000000000000000..32ff732682c5bc01cafda1818a89ae81
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11manipulable9transform15coordinateSpace10operations7inertia9isEnabled9onChangedQrAA7BindingVySo19SPAffineTransform3DaG_qd__AA11ManipulableO9OperationV3SetVAQ7InertiaVSbyAQ5EventVcSgtAA010CoordinateG8ProtocolRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11transaction_4bodyQryAA11TransactionVzc_qd__AA018PlaceholderContentC0VyxGXEtAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12defaultFocus__8priorityQrAA0E5StateV7BindingVyqd___G_qd__AA07DefaultE18EvaluationPriorityVtSHRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE12fileExporter11isPresented4item12contentTypes15defaultFilename12onCompletion0M12CancellationQrAA7BindingVySbG_qd__SgSay22UniformTypeIdentifiers6UTTypeVGSSSgys6ResultOy10Foundation3URLVs5Error_pGcyyct16CoreTransferable0Z0Rd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE12fileExporter11isPresented5items12contentTypes12onCompletion0K12CancellationQrAA7BindingVySbG_qd__Say22UniformTypeIdentifiers6UTTypeVGys6ResultOySay10Foundation3URLVGs5Error_pGcyyctSlRd__16CoreTransferable0X0Rd_0_7ElementQyd__Rsd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE12fileExporter11isPresented8document11contentType15defaultFilename12onCompletion0M12CancellationQrAA7BindingVySbG_qd__Sg07UniformJ11Identifiers6UTTypeVSgSSSgys6ResultOy10Foundation3URLVs5Error_pGcyycSgtAA16WritableDocumentRd__AX6Writer_11DestinationRTd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE12fileExporter11isPresented9documents12contentTypes12onCompletion0K12CancellationQrAA7BindingVySbG_qd__Say22UniformTypeIdentifiers6UTTypeVGys6ResultOySay10Foundation3URLVGs5Error_pGcyycSgtSlRd__AA16WritableDocument7ElementRpd__AUA__6Writer11DestinationRTd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12focusedValueyQrqd__SgRld__C11Observation10ObservableRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12focusedValueyQrs15WritableKeyPathCyAA13FocusedValuesVqd__SgG_AItlF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE12focusedValueyQrs15WritableKeyPathCyAA13FocusedValuesVqd__SgG_qd__tlF",
@@ -26868,11 +26911,6 @@ index 0000000000000000000000000000000000000000..32ff732682c5bc01cafda1818a89ae81
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18accessibilityLabel7contentQrqd__AA018PlaceholderContentC0VyxGXE_tAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18focusedSceneObjectyQrqd__7Combine010ObservableF0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE18focusedSceneObjectyQrqd__Sg7Combine010ObservableF0Rd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVyqd_0_qd_1_Gt16CoreTransferable0J0Rd__AiJRd_0_AiJRd_1_r1_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVyqd_0_s5NeverOGt16CoreTransferable0K0Rd__AkLRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVys5NeverOAIGt16CoreTransferable0K0Rd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocument_7previewQrqd___AA12SharePreviewVys5NeverOqd_0_Gt16CoreTransferable0K0Rd__AkLRd_0_r0_lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE18navigationDocumentyQrqd__16CoreTransferable0G0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19containerBackground3for9alignment7contentQrAA09ContainerE9PlacementV_AA9AlignmentVqd__yXEtAaBRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19containerBackground_3forQrqd___AA09ContainerE9PlacementVtAA10ShapeStyleRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19manipulationGesture8updating15coordinateSpace10operations7inertia9isEnabled9onChangedQrAA7BindingVyAA11ManipulableO0E5StateVG_qd__AN9OperationV3SetVAN7InertiaVSbyAN5EventVcSgtAA010CoordinateH8ProtocolRd__lF",
@@ -28047,13 +28085,13 @@ index 0000000000000000000000000000000000000000..41ec9296367fe681f08c0c2d97a7f4bc
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..60defcbfc4e53d2182be60afe2ab1ac291c01c02
+index 0000000000000000000000000000000000000000..6d370dea412d76f1a608fb62da917708bc331f30
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 50
++  "packRevision": 51
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
