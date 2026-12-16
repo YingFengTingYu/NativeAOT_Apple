@@ -47,6 +47,51 @@ if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
 
 如果 `CameraFrameUpdates(format)` 返回非空对象，也可以直接异步枚举。每一项是独立持有的 `CameraFrame`，用完后释放。实际帧依赖受支持的设备、格式和授权。模拟器没有报告可用格式时，只能检查链接与 Swift 编译器的调用记录。
 
+从 visionOS 26.0 起，可以用 `CameraFrameSample.Buffer` 读取相机帧，也可以通过 `CameraRegionAnchor.PixelBuffer` 读取指定区域。后者可能为空。返回的 `CVReadOnlyPixelBuffer` 独立持有 Swift 对象，使用后要释放。真实相机帧仍需要受支持的设备和相应授权。
+
+`GetPlane` 返回平面宽高和原生行跨度，打包格式按单平面处理。`CopyRows` 在 Core Video 读锁内复制每行指定的字节数，目标行之间没有额外填充。字节数取决于像素格式。下例只处理 NV12 的亮度平面，每个像素取一个字节。模拟数据来自 `CreateNv12`，在帧回调中可将 `sample.Buffer` 或非空的 `anchor.PixelBuffer` 交给同一个方法。
+
+<!-- visionos-guide CameraPixelsGuide -->
+```csharp
+using SwiftBindings.CoreVideo;
+using SwiftBindings.ARKit;
+using System.Runtime.Versioning;
+
+if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+{
+    byte[] nv12 = [16, 64, 128, 235, 128, 128];
+    using var buffer = CVReadOnlyPixelBuffer.CreateNv12(2, 2, nv12);
+    Console.WriteLine(string.Join(", ", CameraPixels.Luma(buffer)));
+}
+
+[SupportedOSPlatform("visionos26.0")]
+static class CameraPixels
+{
+    public static byte[] Luma(CVReadOnlyPixelBuffer image)
+    {
+        // Core Video NV12 formats '420v' and '420f'.
+        if (image.PixelFormat is not (0x34323076u or 0x34323066u))
+            throw new NotSupportedException("This example expects NV12.");
+        var plane = image.GetPlane(0);
+        var pixels = new byte[checked(plane.Width * plane.Height)];
+        image.CopyRows(0, plane.Width, pixels);
+        return pixels;
+    }
+
+    public static byte[] FromSample(CameraFrameSample sample)
+    {
+        using var image = sample.Buffer;
+        return Luma(image);
+    }
+
+    public static byte[]? FromRegion(CameraRegionAnchor anchor)
+    {
+        using var image = anchor.PixelBuffer;
+        return image == null ? null : Luma(image);
+    }
+}
+```
+
 12 个 ARKit 提供器的 `AnchorUpdates` 返回 `AnchorUpdateSequence<T>`。CameraRegionProvider 通过 `AnchorUpdates(Guid)` 指定区域。每次枚举都会创建自己的 Swift 迭代器，同一个迭代器只允许一个挂起的读取。取消令牌或释放迭代器时，会取消 Swift Task 并等它归还回调句柄。释放序列不影响已创建的迭代器。每条更新独立持有锚点，读取后应释放。
 
 ```csharp
