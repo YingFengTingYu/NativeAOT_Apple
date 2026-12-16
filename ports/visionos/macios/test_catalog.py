@@ -72,6 +72,22 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'modifier call evidence'):
                 catalog.swift_inventory({'device': doc})
 
+    def test_camera_pixels_require_the_specific_getter(self):
+        key = 'ARKit:s:regionvp'
+        proof = dict(entryPoint='$sB', body='$sB', pixelGetter='$sregionvg')
+        row = dict(declaration='var pixelBuffer: CVReadOnlyPixelBuffer? { get }',
+                   name='CameraRegionAnchor.pixelBuffer', introduced=None, pixelBufferCall=proof)
+        doc = dict(sdk='one', minimum='1.0', frameworks={'ARKit': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=row['name'], status='swift-wrapper', managed='CameraRegionAnchor.PixelBuffer',
+                                    imports={'get': dict(method='wrapper', entryPoint='$sB')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        data = decode(catalog.render(catalog.swift_inventory({'device': doc})))
+        self.assertEqual(data['members'][key]['targets']['device']['pixelBufferCall'], proof)
+        for field in proof:
+            row['pixelBufferCall'] = dict(proof, **{field: '$sOther'})
+            with self.assertRaisesRegex(ValueError, 'Core Video getter evidence'):
+                catalog.swift_inventory({'device': doc})
+
     def test_metal_evidence_belongs_to_the_bound_property(self):
         key = 'ARKit:s:source'
         proof = dict(entryPoint='$sBridge', body='$sBridge', call='$sSource',

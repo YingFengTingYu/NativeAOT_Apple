@@ -56,6 +56,14 @@ def swift_inventory(inventories):
                         any(not link.get('entryPoint') or not link.get('method') for link in imports.values()))):
                     raise ValueError('Incomplete Swift import evidence for ' + key)
                 target.update(status=value['status'], detail=value['managed'], requires=value.get('requires'))
+                if 'pixelBufferCall' in row:
+                    proof = row['pixelBufferCall']
+                    entry = imports.get('get', {}).get('entryPoint')
+                    if (not entry or proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry)
+                            or module != 'ARKit' or not symbol.startswith('s:') or not symbol.endswith('vp')
+                            or proof.get('pixelGetter') != '$s' + symbol[2:-1] + 'g'):
+                        raise ValueError('Inconsistent Core Video getter evidence for ' + key)
+                    target['pixelBufferCall'] = proof
                 if 'metalCalls' in row:
                     calls = row['metalCalls']
                     proof = calls.get('get', {})
