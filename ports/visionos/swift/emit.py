@@ -1004,14 +1004,17 @@ def reason(row, owner, types):
            and not ((row.get('scene_modifier') or row.get('shared_settings')) and p in SCENE_TYPES)
            and not (row.get('metric_conversion') and p in METRIC_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
-           and p not in LINE_ENUMS and not external_value(p) and not value_array(p) and not boxed(p, types) and p not in numerics.TYPES and p not in OPTIONAL_SCALARS
+           and p not in LINE_ENUMS and not external_value(p) and not value_array(p) and not boxed(p, types)
+           and p not in numerics.TYPES and p not in numerics.OPTIONAL and p not in OPTIONAL_SCALARS
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
     if row.get('pixel_buffer') or row.get('custom_mirror') or row.get('tuple_fields') or row.get('optional_provider'):
         return None
     if (not row.get('component_type') and not row.get('anchor_type') and not row.get('provider_element')
-            and not row.get('entity_resource') and not row.get('spatial_result') and result not in LINE_ENUMS and not external_value(result) and not value_array(result) and not boxed(result, types) and result not in numerics.TYPES and result not in OPTIONAL_SCALARS
+            and not row.get('entity_resource') and not row.get('spatial_result') and result not in LINE_ENUMS and not external_value(result)
+            and not value_array(result) and not boxed(result, types) and result not in numerics.TYPES
+            and result not in numerics.OPTIONAL and result not in OPTIONAL_SCALARS
             and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
     return None
@@ -1211,7 +1214,7 @@ def qualify_platform_types(row, module):
         name = t.removesuffix('?')
         if module == 'SwiftUI' and 'CoreGraphics.' + t in LINE_ENUMS:
             return 'CoreGraphics.' + t
-        if 'CoreGraphics.' + t in numerics.GEOMETRY and not row.get('scene_modifier'):
+        if 'CoreGraphics.' + name in numerics.GEOMETRY and not row.get('scene_modifier'):
             return 'CoreGraphics.' + t
         if module == 'RealityKit' and name in MESH_VALUES:
             return MESH_VALUES[name] + t[len(name):]
@@ -1285,7 +1288,7 @@ def cs_type(typ):
         return f'global::System.Collections.Generic.IReadOnlyDictionary<string, {value}>' + ('?' if typ.endswith('?') else '')
     if array_element(typ):
         return managed_name(array_element(typ)) + '[]' + ('?' if typ.endswith('?') else '')
-    if typ in OPTIONAL_SCALARS:
+    if typ in OPTIONAL_SCALARS or typ in numerics.OPTIONAL:
         return cs_type(typ[:-1]) + '?'
     if typ in numerics.TYPES:
         return numerics.managed(typ)
@@ -1601,7 +1604,7 @@ class Emitter:
                 if name in ('SwiftUI', 'RealityKit', 'ARKit'):
                     row = spatial_references(row, self.spatial, owners)
                 if 'import CoreGraphics' not in self.swift and any(
-                        t in numerics.GEOMETRY for t in [*row['parameters'], row['result']]):
+                        t.removesuffix('?') in numerics.GEOMETRY for t in [*row['parameters'], row['result']]):
                     self.swift.append('import CoreGraphics')
             row = tuple_result.lower(row, types)
             skip = reason(row, owners.get(owner), types)
@@ -1636,6 +1639,10 @@ class Emitter:
                 member = 'CreateComponents'
             if row.get('drag_text'):
                 member = 'DraggableText'
+            # Preserve TransformMatrix(null) for the existing Entity? overload.
+            if (name == 'RealityKit' and row['name'] == 'Entity.transformMatrix(relativeTo:)'
+                    and row['parameters'] == ['Entity.CoordinateSpaceReference']):
+                member = 'TransformMatrixInSpace'
             if row.get('tracking') == 'image':
                 member = 'Create'
             if row.get('binary_float'):
@@ -2384,13 +2391,24 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append(f'{variable}.{protocol}Handle')
                     sw = f'p{i}'
-                elif typ in numerics.TYPES:
+                elif typ in numerics.TYPES or typ in numerics.OPTIONAL:
                     if 'import simd' not in self.swift:
                         self.swift.append('import simd')
-                    swift_params.append(f'_ {sw}: UnsafePointer<{numerics.scalar(typ)}>')
-                    pinvoke_params.append(f'in {cs_type(typ)} {sw}')
+                    # Never pass the in-memory Swift Optional or .NET Nullable layout.
+                    # A non-null pointer is valid even when the payload is absent.
+                    payload = typ.removesuffix('?')
+                    if typ in numerics.OPTIONAL:
+                        swift_params.append(f'_ has{i}: UInt8')
+                        pinvoke_params.append(f'byte has{i}')
+                        call.append(f'{variable}.HasValue ? (byte)1 : (byte)0')
+                        steps.append(f'var lanes{i} = {variable}.GetValueOrDefault();')
+                        variable = f'lanes{i}'
+                    swift_params.append(f'_ {sw}: UnsafePointer<{numerics.scalar(payload)}>')
+                    pinvoke_params.append(f'in {cs_type(payload)} {sw}')
                     call.append('in ' + variable)
-                    sw = numerics.read(typ, sw)
+                    sw = numerics.read(payload, sw)
+                    if typ in numerics.OPTIONAL:
+                        sw = f'(has{i} != 0 ? {sw} : nil)'
                 elif typ in LINE_ENUMS:
                     steps.append(f'if (!global::System.Enum.IsDefined({variable})) throw new ArgumentOutOfRangeException(nameof({variable}));')
                     swift_params.append(f'_ {sw}: Int32')
@@ -2520,12 +2538,18 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = 'value ? 1 : 0' if ret == 'Bool?' else 'value'
                     code = f'guard let value = {code} else {{ return 0 }}; output.pointee = {value}; return 1'
                     native_ret, pinvoke_ret = 'UInt8', 'byte'
-                elif ret in numerics.TYPES:
-                    swift_params.append(f'_ output: UnsafeMutablePointer<{numerics.scalar(ret)}>')
-                    pinvoke_params.append(f'out {cs_type(ret)} output')
-                    call.append('out var data')
-                    code = numerics.write(ret, code)
-                    native_ret, pinvoke_ret = 'Void', 'void'
+                elif ret in numerics.TYPES or ret in numerics.OPTIONAL:
+                    payload = ret.removesuffix('?')
+                    swift_params.append(f'_ output: UnsafeMutablePointer<{numerics.scalar(payload)}>')
+                    pinvoke_params.append(f'out {cs_type(payload)} output')
+                    if ret in numerics.OPTIONAL:
+                        call.append('out var lanes')
+                        code = f'guard let payload = {code} else {{ return 0 }}; ' + numerics.write(payload, 'payload') + '; return 1'
+                        native_ret, pinvoke_ret = 'UInt8', 'byte'
+                    else:
+                        call.append('out var data')
+                        code = numerics.write(ret, code)
+                        native_ret, pinvoke_ret = 'Void', 'void'
                 elif ret.removesuffix('?') in OBJC_OBJECTS:
                     code = retain_object(ret, code)
                 elif ret == FILE_TYPE or ret in MESH_BOXES:
@@ -2612,6 +2636,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 steps.append(f'SwiftHandle.Check(error, "{member}");')
             if fields and not setter:
                 steps.append('return ' + tuple_value + ';')
+            elif ret in numerics.OPTIONAL:
+                steps.append('return data == 0 ? null : lanes;')
             elif ret in numerics.TYPES:
                 steps.append('return data;')
             elif pinvoke_ret != 'void':

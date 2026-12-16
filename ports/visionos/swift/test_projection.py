@@ -1554,6 +1554,44 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn('SwiftHandle.UnpackMap<string>(data)', cs)
         self.assertIn('using var map0 = arg0 == null ? null : SwiftHandle.PackMap(arg0)', cs)
 
+    def test_optional_numeric_values_use_presence_bytes_and_unpadded_lanes(self):
+        import numerics
+        for t, (_, count) in numerics.TYPES.items():
+            with self.subTest(t=t):
+                emitter = Emitter('Bridge', set())
+                emitter.module('Example', [
+                    item(['Sample'], 'struct', 'struct Sample'),
+                    item(['Sample', 'value'], 'property', f'var value: {t}? {{ get set }}', t + '?'),
+                ])
+                code = '\n'.join(emitter.swift)
+                managed = '\n'.join(emitter.managed)
+                self.assertEqual({'get', 'set'}, set(emitter.report[-1]['imports']))
+                self.assertIn('guard let payload = ', code)
+                self.assertIn('else { return 0 }', code)
+                self.assertIn('has0 != 0 ?', code)
+                self.assertIn(f'UnsafeMutablePointer<{numerics.scalar(t)}>', code)
+                self.assertIn(f'output[{count - 1}]', code)
+                self.assertNotIn(f'output[{count}]', code)
+                self.assertIn(f'{numerics.managed(t)}? Value', managed)
+                self.assertIn('value.GetValueOrDefault()', managed)
+                self.assertIn('value.HasValue ? (byte)1 : (byte)0, in lanes0', managed)
+                self.assertIn('return data == 0 ? null : lanes;', managed)
+
+    def test_optional_geometry_qualifies_platform_types_and_leaves_arrays_pending(self):
+        from emit import qualify_platform_types
+        row = item(['Sample', 'frame(_:)'], 'method', 'func frame(_ p: CGPoint?) -> CGRect?',
+                   'CGRect?', ['CGPoint?'])
+        qualified = qualify_platform_types(row, 'SwiftUI')
+        self.assertEqual('CoreGraphics.CGRect?', qualified['result'])
+        self.assertEqual(['CoreGraphics.CGPoint?'], qualified['parameters'])
+        for unsupported in ('[SIMD3<Float>?]', '[simd_float4x4]?', 'simd_quatf??'):
+            emitter = Emitter('Bridge', set())
+            emitter.module('Example', [
+                item(['Sample'], 'struct', 'struct Sample'),
+                item(['Sample', 'value'], 'property', f'var value: {unsupported} {{ get }}', unsupported),
+            ])
+            self.assertEqual('unsupported-result', emitter.report[-1]['status'])
+
     def test_geometry_and_array_conversion_preserve_components(self):
         import numerics
         from emit import value_array, write_array

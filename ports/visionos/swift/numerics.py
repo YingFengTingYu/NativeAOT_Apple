@@ -20,6 +20,7 @@ TYPES = {
     'simd_float3x3': ('Float3x3', 9),
     'simd_float4x3': ('Float4x3', 12), 'simd_double4x4': ('Double4x4', 16),
 }
+OPTIONAL = {t + "?" for t in TYPES}
 
 
 def managed(typ):
