@@ -40,6 +40,22 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual('[String: Int]', row['result'])
 
 
+class GapReasonTests(unittest.TestCase):
+    def test_separate_signature_from_availability(self):
+        from emit import gap_reason
+        owner = item(['Scene'], 'struct', 'struct Scene', minimum='2.0.0')
+        member = item(['Scene', 'load()'], 'method', 'func load() -> Unknown', 'Unknown', minimum='2.0.0')
+        self.assertEqual(gap_reason(member, owner, {'Scene'}, None), 'unsupported-result')
+        self.assertEqual(gap_reason(member, owner, {'Scene'}, 'name-collision'), 'name-collision')
+        self.assertEqual(gap_reason(dict(member, result='String'), owner, {'Scene'}, None), 'unselected')
+        self.assertEqual(member['status'], 'introduced-later')
+        protocol = dict(owner, kind='protocol')
+        self.assertEqual(gap_reason(member, protocol, set(), None), 'protocol-member')
+        self.assertEqual(gap_reason(dict(member, generic=True), protocol, set(), None), 'generic-protocol-member')
+        with self.assertRaisesRegex(ValueError, 'Not a pending'):
+            gap_reason(dict(member, status='unavailable'), owner, set(), None)
+
+
 class SceneTests(unittest.TestCase):
     def test_placement_requires_the_escaping_closure_and_sdk_version(self):
         from scenes import append_placement

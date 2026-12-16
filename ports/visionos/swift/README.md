@@ -14,7 +14,7 @@ python3 ports/visionos/swift/coverage.py
 - Swift 报告位于 `artifacts/obj/apple/visionos-swift/<rid>/coverage.json`。按 Swift 精确标识符去重，包含基础模块、跨模块扩展和覆盖模块中的方法、属性、构造器、枚举值、运算符和下标。暂不计入类型声明、别名、宏和编译器合成成员。已弃用和不可用项单独统计。新系统引入的 API 仍计入待办。
 - 每个目标的 `swift-bound.json` 为自动生成的桥接方法、属性读取和写入分别记录 `imports.call`、`imports.get` 和 `imports.set`。每项包含托管 P/Invoke 方法名和该目标静态库中实际的 Swift 链接符号。手写适配器可能合并多个公开 API，单独记录为 `adapter`，不伪造自动生成的入口。
 - Swift 平台生成阶段会先对包装函数运行 `swiftc -typecheck`，补充符号图缺失的 visionOS 引入版本。生成的 Swift 函数带有 `@available`，C# 使用同一版本生成 SupportedOSPlatform 并在调用前检查运行时版本。属性的读写方法使用两者中较高的要求，版本过低时抛出 `PlatformNotSupportedException`。报告的 `requires` 记录自动包装函数的版本要求。
-- `notGenerated` 逐项给出声明和原因。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
+- `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
 选中的 Hashable 类型通过 `HashInto(SwiftBindings.SwiftHasher)` 调用 Swift 的 `hash(into:)`。Swift 持有 Hasher 的真实存储，C# 在同一个句柄上串行追加、读取和释放。`GetCurrentHash()` 对副本执行 finalize，可以继续追加其他框架的值。哈希只用于当前进程，不能持久化。其他 inout 参数仍按各自的可变性和生命周期单独处理。

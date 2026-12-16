@@ -285,6 +285,19 @@ def reason(row, owner, types):
     return None
 
 
+def gap_reason(row, owner, types, attempted):
+    """Describe a pending signature independently of its deployment guard."""
+    if attempted and attempted != 'introduced-later':
+        return attempted
+    if row['status'] not in ('available', 'introduced-later'):
+        raise ValueError('Not a pending public signature: ' + row['name'])
+    if owner and owner['kind'] == 'protocol':
+        return 'generic-protocol-member' if row['generic'] else 'protocol-member'
+    # Inspect the raw shape without mutating the original availability. This is
+    # diagnostic only. A supported shape still needs a compiled projection.
+    return reason(dict(row, status='available'), owner, types) or 'unselected'
+
+
 def managed_name(typ):
     # Swift allows a nested type and instance member of the same name
     # (HandSkeleton.Joint and joint). Keep Swift qualification in the ABI,

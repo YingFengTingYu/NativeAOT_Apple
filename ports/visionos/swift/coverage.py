@@ -7,7 +7,7 @@ from pathlib import Path
 
 from build_platform import OUTPUT
 from constructor_audit import audit_overloads
-from emit import HERE, reason, owner_name
+from emit import HERE, gap_reason, owner_name
 from symbols import MEMBERS, Target, TARGETS, MINIMUM
 
 BOUND = {'direct', 'swift-wrapper', 'swift-async', 'adapter'}
@@ -38,8 +38,9 @@ def audit(target, output, spec):
         for module in [config.get('module', name), *config.get('index', [])]:
             for row in target.inspect(module, extensions=True):
                 rows.setdefault(row['id'], row)
-        owners = {r['name']: r for r in rows.values() if r['kind'] in ('class', 'struct', 'enum')
-                  and r['status'] == 'available'}
+        owners = {r['name']: r for r in rows.values() if r['kind'] in ('class', 'struct', 'enum', 'protocol')
+                  and r['status'] in ('available', 'introduced-later')}
+        types = {key for key, value in owners.items() if value['kind'] != 'protocol'}
         available = Counter()
         for row in rows.values():
             if row['kind'] not in MEMBERS:
@@ -57,7 +58,7 @@ def audit(target, output, spec):
                                      ('name', 'kind', 'declaration', 'introduced', 'generic')}
             elif state in ('available', 'introduced-later'):
                 owner = owners.get(owner_name(row))
-                why = statuses.get(key) or reason(row, owner, owners.keys()) or 'unselected'
+                why = gap_reason(row, owner, types, statuses.get(key))
                 missing[key] = dict(framework=name, name=row['name'], declaration=row['declaration'],
                                     kind=row['kind'], status=state, reason=why, introduced=row['introduced'])
                 if row.get('overrides'):

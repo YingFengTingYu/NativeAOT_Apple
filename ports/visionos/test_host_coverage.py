@@ -33,6 +33,13 @@ class HostCoverageTests(unittest.TestCase):
         self.assertEqual(report.count('func run(_ input: U)'), 2)
         self.assertIn('first', report)
         self.assertIn('second', report)
+        self.assertIn('| `generic` | 2 |', report)
+        doc['members']['second']['targets']['simulator']['detail'] = 'unselected'
+        report = pending_report(doc)
+        self.assertIn('| `generic` / `unselected` | 1 |', report)
+        self.assertIn('| `generic` | 1 |', report)
+        with self.assertRaisesRegex(ValueError, 'count is inconsistent'):
+            pending_report(dict(doc, pending=3))
 
     def test_missing_pending_symbol(self):
         del self.doc['members']['unbound']

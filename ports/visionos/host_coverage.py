@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prioritize application-host symbols without hiding the larger framework inventory."""
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import subprocess
@@ -38,8 +39,9 @@ def inventory(selected):
         target = dict(status=state, detail=why)
         if state == 'pending' or 'declaration' in source:
             target.update(declaration=source['declaration'].strip(), introduced=source.get('introduced'))
-            if 'constructorCall' in source:
-                target['constructorCall'] = source['constructorCall']
+            for proof in ('constructorCall', 'dialogCall'):
+                if proof in source:
+                    target[proof] = source[proof]
             if 'generic' in source:
                 target['generic'] = source['generic']
         data['targets'][rid] = target
@@ -94,6 +96,18 @@ def pending_report(doc):
     lines = [f"# visionOS {doc['sdk']} 宿主待绑定声明", "",
              f"共 {doc['pending']} 项，按类型归类。最低版本取自符号图或头文件，未标注版本时仍需编译器确认。",
              "同一符号在两个目标上声明不同时分别列出。精确标识符可用于核对重载。", ""]
+    reasons = Counter(tuple(sorted(set(t['detail'] for _, t in pending)))
+                      for rows in groups.values() for _, _, pending in rows)
+    if sum(reasons.values()) != doc['pending']:
+        raise ValueError('Pending declaration count is inconsistent')
+    if reasons:
+        lines.extend(['## 待绑定原因', '',
+                      '每个符号只计一次。两个目标的原因不同时合并显示。版本要求在下方单独列出。',
+                      '未选入生成清单的 Swift 声明按原始签名分类。协议成员可能需要选择具体类型或实现泛型特化。', '',
+                      '| 分类 | 公开成员数 |', '|---|---:|'])
+        for labels, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0])):
+            lines.append('| ' + ' / '.join(f'`{label}`' for label in labels) + f' | {count} |')
+        lines.append('')
     for owner, rows in sorted(groups.items()):
         lines.extend([f"## {owner}（{len(rows)}）", ""])
         for name, key, pending in sorted(rows):
