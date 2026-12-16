@@ -62,26 +62,38 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['verify', 'export', 'restore'])
     parser.add_argument('repo', type=Path, help='macios checkout or a new directory for restore')
+    parser.add_argument('--from-local', type=Path, help='Fetch the pinned base from an existing local clone')
     args = parser.parse_args()
+    if args.from_local and args.action != 'restore':
+        parser.error('--from-local is only used with restore')
     repo = args.repo.resolve()
     if args.action == 'export':
         export(repo)
         return
     record, patch = json.loads(RECORD.read_text()), PATCH.read_bytes()
-    if args.action == 'restore':
-        if repo.exists():
-            raise SystemExit('Choose a new directory for the macios source.')
-        repo.mkdir(parents=True)
-        git(repo, 'init', '-q', '-b', 'codex/visionos')
-        git(repo, 'remote', 'add', 'upstream', 'https://github.com/dotnet/macios.git')
-        git(repo, 'fetch', '--depth=1', '--no-tags', 'upstream', record['base'])
-        git(repo, 'switch', '-c', 'codex/visionos', 'FETCH_HEAD')
-    check(repo, record, patch)
-    if args.action == 'restore':
-        git(repo, 'apply', '--index', '--whitespace=error', '-', data=patch)
-        if git(repo, 'write-tree').decode().strip() != record['tree']:
+    if args.action == 'verify':
+        check(repo, record, patch)
+        return
+    if repo.exists() or repo.is_symlink():
+        raise SystemExit('Choose a new directory for the macios source.')
+    repo.parent.mkdir(parents=True, exist_ok=True)
+    # A network failure should leave the requested destination available for retry.
+    with tempfile.TemporaryDirectory(dir=repo.parent) as work:
+        stage = Path(work) / 'checkout'
+        stage.mkdir()
+        git(stage, 'init', '-q', '-b', 'codex/visionos')
+        git(stage, 'remote', 'add', 'upstream', 'https://github.com/dotnet/macios.git')
+        source = str(args.from_local.resolve()) if args.from_local else 'upstream'
+        git(stage, 'fetch', '--depth=1', '--no-tags', source, record['base'])
+        git(stage, 'switch', '-c', 'codex/visionos', 'FETCH_HEAD')
+        check(stage, record, patch)
+        git(stage, 'apply', '--index', '--whitespace=error', '-', data=patch)
+        if git(stage, 'write-tree').decode().strip() != record['tree']:
             raise ValueError('Unexpected index after applying the SDK changes')
-        print('Ready to build', repo / 'visionos')
+        if repo.exists() or repo.is_symlink():
+            raise SystemExit('Destination already exists.')
+        stage.rename(repo)
+    print('Ready to build', repo / 'visionos')
 
 
 if __name__ == '__main__':

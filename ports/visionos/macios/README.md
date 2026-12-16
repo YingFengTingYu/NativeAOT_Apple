@@ -8,6 +8,14 @@
 python3 ports/visionos/macios/source.py restore ../macios-visionos
 ```
 
+建议像上例一样把两个仓库放在同一父目录下，避免外层仓库的 MSBuild 文件影响项目。探针项目带有独立的 `Directory.Build.targets`，用于隔离外层运行时仓库的构建目标。
+
+已有包含上游基线的本地 macios 克隆时，可以用下面的命令代替联网还原。脚本只从指定克隆获取清单记录的提交，忽略工作区的未提交改动。获取、应用补丁和校验均在临时目录完成，失败后可使用同一目标目录重试。
+
+```sh
+python3 ports/visionos/macios/source.py restore ../macios-visionos --from-local ../macios
+```
+
 在安装了匹配的 .NET SDK、Apple 主机构建工具和两套 visionOS SDK 的 Apple Silicon Mac 上运行以下命令。将 `VISION_SIM` 设为已启动的 visionOS 模拟器 UDID。构建版本来自 [Versions.props](../../apple/Versions.props)、还原的 `visionos/manifest.json` 和当前 Xcode。
 
 ```sh
