@@ -13,6 +13,38 @@ def floor(version):
     return tuple(map(int, (version + '.0').split('.')[:3]))
 
 
+def corrected_ray_constructor(before, after, key, rid):
+    """Check the old normalized API under the Swift overlay ID it actually calls.
+
+    Older reports attributed that wrapper to the same-signature Clang memberwise
+    initializer. Require both operations, exact peer IDs and bidirectional proof.
+    """
+    old = before[key]['targets'][rid]
+    raw = after[key]['targets'][rid]
+    owner = before[key]['name'].partition('.')[0]
+    if owner not in ('Ray3D', 'Ray3DFloat'):
+        return None
+    prefix = 'Spatial:s:So' + str(len('SP' + owner)) + 'SP' + owner + 'a'
+    if not key.startswith(prefix + '6origin9direction') or not key.endswith('tcfc'):
+        return None
+    peer = prefix + '7SpatialE' + key[len(prefix):]
+    previous = before.get(peer, {}).get('targets', {}).get(rid, {})
+    updated = after.get(peer, {}).get('targets', {}).get(rid, {})
+    proof = raw.get('spatialCall', {})
+    overlay = updated.get('spatialCall', {})
+    stem = 'SwiftBindings.Spatial.' + owner + '.'
+    if (old.get('detail') != stem + 'CreateOriginDirection' or 'spatialCall' in old or
+            (previous.get('status'), previous.get('detail')) != ('pending', 'name-collision') or
+            raw.get('detail') != stem + 'CreateStored' or raw.get('status') != 'swift-wrapper' or
+            updated.get('status') != 'swift-wrapper' or updated.get('detail') != old['detail'] or
+            proof.get('origin') != 'storage' or proof.get('peer') != peer or
+            proof.get('storage', {}).get('outcome') != 'memberwise' or proof['storage'].get('symbol') != key or
+            overlay.get('origin') != 'overlay' or overlay.get('peer') != key or
+            overlay.get('target') != '$s' + peer.split(':', 2)[2][:-1] + 'C'):
+        return None
+    return updated
+
+
 def compare(previous, current, *, allow_new_header_frameworks=False):
     catalog.validate(previous)
     catalog.validate(current)
@@ -44,6 +76,13 @@ def compare(previous, current, *, allow_new_header_frameworks=False):
             if updated['status'] == 'pending':
                 losses.append(f'{label} became pending')
                 continue
+            if updated['detail'] != target['detail']:
+                original = corrected_ray_constructor(before, after, key, rid)
+                if original is not None:
+                    for role, version in requirements(target).items():
+                        if role not in requirements(updated) or requirements(updated)[role] > version:
+                            losses.append(f'{label} requires a later OS for storage {role}')
+                    updated = original
             removed = exports(target['detail']) - exports(updated['detail'])
             if removed:
                 losses.append(f'{label} lost exports {sorted(removed)}')

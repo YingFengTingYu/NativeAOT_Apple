@@ -18,6 +18,29 @@ def targets(doc):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_ray_correction_preserves_the_normalized_api_and_requires_both_proofs(self):
+        raw = 'Spatial:s:So7SPRay3Da6origin9directionABSo9SPPoint3Da_So10SPVector3Datcfc'
+        peer = raw.replace('a6origin', 'a7SpatialE6origin')
+        name = 'Ray3D.init(origin:direction:)'
+        original = dict(status='swift-wrapper', detail='SwiftBindings.Spatial.Ray3D.CreateOriginDirection')
+        pending = dict(status='pending', detail='name-collision')
+        old = dict(sdk='sdk', minimum='1.0', total=2, pending=1, members={
+            raw: dict(module='Spatial', name=name, targets=dict(device=original)),
+            peer: dict(module='Spatial', name=name, targets=dict(device=pending))})
+        new = dict(deepcopy(old), pending=0)
+        new['members'][raw]['targets']['device'].update(
+            detail='SwiftBindings.Spatial.Ray3D.CreateStored',
+            spatialCall=dict(origin='storage', peer=peer, storage=dict(symbol=raw, outcome='memberwise')))
+        new['members'][peer]['targets']['device'] = dict(
+            original, spatialCall=dict(origin='overlay', peer=raw, target='$s' + peer.split(':', 2)[2][:-1] + 'C'))
+        self.assertEqual(compare(old, new), {'Spatial': 1})
+        for key in (raw, peer):
+            for change in (dict(detail='renamed'), dict(spatialCall={}), dict(requires='2.0')):
+                broken = deepcopy(new)
+                broken['members'][key]['targets']['device'].update(change)
+                with self.assertRaisesRegex(ValueError, 'regressions'):
+                    compare(old, broken)
+
     def test_allow_only_whole_new_header_frameworks(self):
         from catalog import render
         old = dict(report(), scope='headers')

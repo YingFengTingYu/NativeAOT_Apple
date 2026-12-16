@@ -59,6 +59,13 @@ def swift_inventory(inventories):
                 if imports:
                     target['accessors'] = {role: link.get('requires', value.get('requires'))
                                            for role, link in imports.items()}
+                if 'spatialCall' in row:
+                    proof = row['spatialCall']
+                    entry = imports.get('call', {}).get('entryPoint')
+                    if (not entry or proof.get('entryPoint') != entry or module != 'Spatial'
+                            or not proof.get('target') or not proof.get('peer', '').startswith('Spatial:')):
+                        raise ValueError('Inconsistent Spatial constructor evidence for ' + key)
+                    target['spatialCall'] = proof
                 if 'trackingCall' in row:
                     proof = row['trackingCall']
                     entry = imports.get('call', {}).get('entryPoint')
