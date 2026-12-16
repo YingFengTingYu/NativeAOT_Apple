@@ -35,6 +35,7 @@ def probe(device, identifier, folder, mode):
         markers = ['SwiftUI volume geometry PASS', 'SwiftUI volume viewpoint mounting and values PASS']
     elif mode == 'window-only':
         markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI cross-module hosting PASS', 'SwiftUI window PASS',
+                   'SwiftUI managed refresh PASS', 'SwiftUI refresh returned PASS',
                    'SwiftUI scroll geometry PASS', 'SwiftUI scroll phases and context release PASS']
     else:
         markers = ['SwiftUI environment PASS', 'SwiftUI scene Active', 'SwiftUI space Opened',
@@ -45,6 +46,10 @@ def probe(device, identifier, folder, mode):
                             'SwiftUI selected style PASS', 'SwiftUI scene window size PASS'])
     run_console(device, identifier, folder / 'scene.log', markers, options=['--check', *options],
                 timeout=50, errors=('Exception', 'SwiftUI space Error'))
+    if mode == 'window-only':
+        log = (folder / 'scene.log').read_text(errors='replace')
+        if log.index('SwiftUI managed refresh PASS') > log.index('SwiftUI refresh returned PASS'):
+            raise RuntimeError('SwiftUI returned before the managed refresh finished')
 
 
 def check_metadata(folder):
