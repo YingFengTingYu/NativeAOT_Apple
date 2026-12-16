@@ -687,6 +687,34 @@ class HasherTests(unittest.TestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_rotor_models_require_identifiable_or_explicit_key_paths(self):
+        from emit import lower_rotor, labels
+        method = dict(item(['View', 'accessibilityRotor(_:entries:entryID:entryLabel:)'], 'method',
+                           'nonisolated func accessibilityRotor<L, EntryModel, ID>(_ rotorLabel: L, '
+                           'entries: [EntryModel], entryID: KeyPath<EntryModel, ID>, '
+                           'entryLabel: KeyPath<EntryModel, String>) -> some View where L : StringProtocol, ID : Hashable',
+                           'some View', ['L', '[EntryModel]', 'KeyPath<EntryModel, ID>', 'KeyPath<EntryModel, String>']),
+                      generic=True)
+        result = lower_rotor(method)
+        self.assertEqual(result['rotor'], 'AccessibilityRotorById')
+        self.assertEqual(result['parameters'], ['String', 'RotorModels'])
+        self.assertEqual(labels(result), ['_', 'entries'])
+        bad = method['declaration'].replace('ID : Hashable', 'ID : Identifiable')
+        self.assertTrue(lower_rotor(dict(method, declaration=bad))['generic'])
+        self.assertTrue(lower_rotor(dict(method, parameters=method['parameters'][:-1]))['generic'])
+
+    def test_rotor_builder_requires_escaping_accessibility_content(self):
+        from emit import lower_rotor
+        method = dict(item(['View', 'accessibilityRotor(_:entries:)'], 'method',
+                           'nonisolated func accessibilityRotor<Content>(_ label: Text, '
+                           '@ContentBuilder entries: @escaping () -> Content) -> some View '
+                           'where Content : AccessibilityRotorContent', 'some View', ['Text', '() -> Content']),
+                      generic=True)
+        self.assertEqual(lower_rotor(method)['rotor'], 'AccessibilityRotorContent')
+        for before, after in [('@escaping ', ''), ('AccessibilityRotorContent', 'View')]:
+            bad = method['declaration'].replace(before, after)
+            self.assertTrue(lower_rotor(dict(method, declaration=bad))['generic'])
+
     def test_only_single_use_shape_style_parameters_are_erased(self):
         from emit import lower_styles
         method = dict(item(['View', 'foregroundStyle(_:_:)'], 'method',

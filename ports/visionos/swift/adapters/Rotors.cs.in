@@ -1,0 +1,80 @@
+namespace SwiftBindings.SwiftUI
+{
+    public sealed record AccessibilityRotorItem(string Id, string Label);
+    public sealed record AccessibilityRotorEntry(string Id, string Label, Action? Prepare = null);
+
+    internal static class RotorItems
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbrotoritems@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New();
+
+        [DllImport("__Internal", EntryPoint = "@vsbrotorappend@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Add(SwiftHandle list, [In] byte[] id, nint idCount,
+                                       [In] byte[] label, nint count, SwiftHandle prepare);
+
+        internal static SwiftHandle Pack(AccessibilityRotorItem[] items) =>
+            Pack(items, static item => new AccessibilityRotorEntry(item.Id, item.Label));
+
+        internal static SwiftHandle Pack(AccessibilityRotorEntry[] entries) =>
+            Pack(entries, static item => item);
+
+        private static SwiftHandle Pack<T>(T[] items, Func<T, AccessibilityRotorEntry> convert) where T : class
+        {
+            ArgumentNullException.ThrowIfNull(items);
+            var utf = new UTF8Encoding(false, true);
+            var list = new SwiftHandle(New());
+            try
+            {
+                foreach (var element in items)
+                {
+                    ArgumentNullException.ThrowIfNull(element);
+                    var item = convert(element);
+                    ArgumentNullException.ThrowIfNull(item.Id);
+                    ArgumentNullException.ThrowIfNull(item.Label);
+                    var id = utf.GetBytes(item.Id);
+                    var text = utf.GetBytes(item.Label);
+                    using var prepare = ViewAction.Retain(item.Prepare);
+                    if (Add(list, id, id.Length, text, text.Length, prepare ?? SwiftHandle.Nil) == 0)
+                        throw new ArgumentException("Duplicate accessibility rotor identifier.", nameof(items));
+                }
+                return list;
+            }
+            catch { list.Dispose(); throw; }
+        }
+    }
+
+    public sealed class AccessibilityTextRanges : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+
+        [DllImport("__Internal", EntryPoint = "@vsbrotorranges@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New([In] byte[] text, nint count);
+
+        [DllImport("__Internal", EntryPoint = "@vsbrotoraddinterval@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Append(SwiftHandle handle, nint start, nint length);
+
+        public AccessibilityTextRanges(string text, params global::System.Range[] ranges)
+        {
+            ArgumentNullException.ThrowIfNull(text);
+            ArgumentNullException.ThrowIfNull(ranges);
+            var utf = new UTF8Encoding(false, true).GetBytes(text);
+            Handle = new SwiftHandle(New(utf, utf.Length));
+            try
+            {
+                foreach (var range in ranges)
+                {
+                    var (start, length) = range.GetOffsetAndLength(text.Length);
+                    if (Append(Handle, start, length) == 0)
+                        throw new ArgumentException("A range splits a Swift character.", nameof(ranges));
+                }
+            }
+            catch { Handle.Dispose(); throw; }
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+}

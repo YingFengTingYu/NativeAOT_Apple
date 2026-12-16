@@ -29,6 +29,8 @@ def pascal(value):
 
 
 def labels(row):
+    if row.get('rotor'):
+        return ['_', 'textRanges' if row['parameters'][1] == 'RotorRanges' else 'entries']
     if row.get('coding') == 'EncodeJson':
         return []
     text = row['path'][-1].partition('(')[2].rstrip(')')
@@ -182,6 +184,58 @@ def coding_body(kind, base):
     let data = Data(UnsafeRawBufferPointer(start: a0, count: n0))
     return vsbRetain(try JSONDecoder().decode(Payload.self, from: data).value)
 '''
+
+
+ROTOR_TYPES = {
+    'RotorModels': 'AccessibilityRotorItem[]',
+    'RotorEntries': 'AccessibilityRotorEntry[]',
+    'RotorRanges': 'AccessibilityTextRanges',
+}
+
+
+def lower_rotor(row):
+    # Only specialize the public item model and range overloads. Keep each
+    # original Swift label type to prevent accidentally using a localized key.
+    if row['kind'] != 'method' or row['path'][0] != 'View' or row['result'] != 'some View':
+        return row
+    decl = row['declaration'].strip().removeprefix('@export(implementation) ')
+    params = row['parameters']
+    if row['name'] == 'View.id(_:)' and params == ['ID'] and decl == (
+            'nonisolated func id<ID>(_ id: ID) -> some View where ID : Hashable'):
+        return dict(row, generic=False, parameters=['String'])
+    if not decl.startswith('nonisolated func accessibilityRotor') or not params:
+        return row
+    label = params[0]
+    if label not in ('L', 'Text', 'AccessibilitySystemRotor', 'LocalizedStringKey', 'LocalizedStringResource'):
+        return row
+    types, constraints = (['L'], ['L : StringProtocol']) if label == 'L' else ([], [])
+    selector = row['path'][-1]
+    if selector == 'accessibilityRotor(_:textRanges:)' and params[1:] == ['[Range<String.Index>]']:
+        code, member = 'RotorRanges', 'AccessibilityRotor'
+    elif (selector == 'accessibilityRotor(_:entries:)' and params[1:] == ['() -> Content']
+          and '@ContentBuilder entries: @escaping () -> Content' in decl):
+        types.append('Content')
+        constraints.append('Content : AccessibilityRotorContent')
+        code, member = 'RotorEntries', 'AccessibilityRotorContent'
+    elif (selector == 'accessibilityRotor(_:entries:entryLabel:)' and
+          params[1:] == ['[EntryModel]', 'KeyPath<EntryModel, String>']):
+        types.append('EntryModel')
+        constraints.append('EntryModel : Identifiable')
+        code, member = 'RotorModels', 'AccessibilityRotor'
+    elif (selector == 'accessibilityRotor(_:entries:entryID:entryLabel:)' and
+          params[1:] == ['[EntryModel]', 'KeyPath<EntryModel, ID>', 'KeyPath<EntryModel, String>']):
+        types.extend(['EntryModel', 'ID'])
+        constraints.append('ID : Hashable')
+        code, member = 'RotorModels', 'AccessibilityRotorById'
+    else:
+        return row
+    generic = '<' + ', '.join(types) + '>' if types else ''
+    suffix = ' where ' + ', '.join(constraints) if constraints else ''
+    if (not decl.startswith('nonisolated func accessibilityRotor' + generic + '(')
+            or not decl.endswith(' -> some View' + suffix)):
+        return row
+    return dict(row, generic=False, rotor=member,
+                parameters=['String' if label == 'L' else label, code])
 
 
 def lower_styles(row):
@@ -524,6 +578,7 @@ def reason(row, owner, types):
         return 'unsupported-parameter'
     if any(not (row.get('view_action') and p in VIEW_ACTIONS)
            and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'))
+           and not (row.get('rotor') and p in ROTOR_TYPES)
            and not (row.get('custom_content') and p == 'AXCustomContent.Importance')
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
            and not ('observed_binding' in row and p in OBSERVED)
@@ -652,6 +707,8 @@ def adopt_foundation(t):
 
 
 def cs_type(typ):
+    if typ in ROTOR_TYPES:
+        return ROTOR_TYPES[typ]
     if element := value_array(typ):
         return cs_type(element) + '[]'
     if typ.removesuffix('?') in FOUNDATION_OBJECTS:
@@ -803,6 +860,8 @@ class Emitter:
                 if row['name'] == 'EnvironmentValues.worldTrackingLimitations' and row['result'] == 'Set<WorldTrackingLimitation>':
                     row = dict(row, result='[WorldTrackingLimitation]', tracking_set=True)
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'AnyShapeStyle'):
+                if owner == 'AnyView':
+                    row = lower_rotor(row)
                 row = lower_styles(row)
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'Text'):
                 # Keep the entire generic signature intact until binding specialization.
@@ -882,6 +941,8 @@ class Emitter:
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
             member = 'HashInto' if row.get('hash_into') else pascal(api)
+            if row.get('rotor'):
+                member = row['rotor']
             if row.get('entity_sequence') and 'preservingWorldTransforms:' in row['name']:
                 member += 'Sequence'
             if row.get('coding'):
@@ -1216,6 +1277,25 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append('hasher.Handle')
                     sw = f'&vsbBorrow({sw}, Swift.Hasher.self).value'
+                elif row.get('rotor') and typ in ROTOR_TYPES:
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    if typ == 'RotorRanges':
+                        steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                        call.append(variable + '.Handle')
+                        sw = f'vsbBorrow({sw}, VSBRotorRanges.self).value.ranges'
+                    else:
+                        steps.append(f'using var items = RotorItems.Pack({variable});')
+                        call.append('items')
+                        sw = f'vsbBorrow({sw}, VSBRotorItems.self).value.items'
+                        if typ == 'RotorEntries':
+                            copies.append(f'let items = {sw}')
+                            sw = ('{ SwiftUI.ForEach(items) { item in SwiftUI.AccessibilityRotorEntry('
+                                  'item.label, id: item.id, prepare: { item.prepare?.perform() }) } }')
+                        else:
+                            if row['rotor'] == 'AccessibilityRotorById':
+                                sw += r', entryID: \.id'
+                            sw += r', entryLabel: \.label'
                 elif row.get('custom_content') and typ == 'AXCustomContent.Importance':
                     steps.append(f'if ({variable} is not (AccessibilityCustomContentImportance.Default or AccessibilityCustomContentImportance.High)) throw new ArgumentOutOfRangeException(nameof({variable}));')
                     swift_params.append(f'_ {sw}: UInt8')
@@ -1468,6 +1548,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         suffix = '' if index == binding_index else str(index)
                         body = f'SwiftUI.AnyView(VSBBoundContent(state: state{suffix}) {{ binding{suffix} in {body} }})'
                     code = '; '.join([*copies, f'return vsbRetain({body})'])
+                elif row.get('rotor') == 'AccessibilityRotorContent':
+                    code = '; '.join([*copies, f'return vsbRetain(SwiftUI.AnyView({code}))'])
                 elif row.get('color_tint'):
                     # An unconstrained method reference selects the non-generic
                     # method. A direct invocation implicitly picks ShapeStyle.
