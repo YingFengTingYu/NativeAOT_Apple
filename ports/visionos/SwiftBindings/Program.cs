@@ -3,6 +3,17 @@ using SwiftBindings.Simd;
 using SwiftBindings.VisionDemo;
 using SwiftBindings.SwiftUI;
 
+using (var focusItem = FocusObject.Create(42))
+using (var focusModel = FocusModel.Create(focusItem))
+using (var roundTrip = Functions.EchoFocus(focusModel))
+using (var resultItem = roundTrip?.Item)
+using (var emptyModel = FocusModel.Create(null))
+{
+    if (resultItem?.Value != 42 || emptyModel.Item != null || Functions.EchoFocus(null) != null)
+        throw new Exception("App-defined focus types lost their Swift identity");
+}
+Console.WriteLine("Swift app-defined focus types PASS");
+
 if (!Functions.OrderedIndices([0, 4, ushort.MaxValue]).SequenceEqual(new ushort[] { ushort.MaxValue, 4, 0 }) ||
     Functions.OrderedIndices([]).Length != 0)
     throw new Exception("UInt16 array lost a lane");

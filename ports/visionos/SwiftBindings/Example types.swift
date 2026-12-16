@@ -34,3 +34,16 @@ extension Meter {
         return values
     }
 }
+
+// Names used by the host's focus adapters remain available to app modules.
+public struct FocusObject {
+    public let value: Int32
+    public init(_ value: Int32) { self.value = value }
+}
+
+public struct FocusModel {
+    public let item: FocusObject?
+    public init(_ item: FocusObject?) { self.item = item }
+}
+
+public func echoFocus(_ model: FocusModel?) -> FocusModel? { model }
