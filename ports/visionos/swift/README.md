@@ -332,6 +332,40 @@ using var surface = await mesh;
 
 当前清单使用的两个 visionOS SDK 都能读取 `Entity.anchor`。同一套 SDK 的符号图还列出了 `Scene.AnchorCollection` 成员，但 Swift 编译器将 `Scene.anchors` 标为 visionOS 不可用，该集合也没有公开初始化器。请从实体层级查找锚点。清单继续保留未映射的集合成员，不能从一个实体的锚点推断出场景中的所有锚点。
 
+### 从组件创建实体并设置辅助功能
+
+`Entity.CreateComponents` 接收一个 `IComponent[]` 时调用原生数组初始化器，直接传入两个组件时调用 Swift 参数包初始化器。参数包当前仅支持两个组件，其他数量可传数组。两个重载都在返回前复制组件值，可以在主线程上释放输入对象。
+
+<!-- visionos-guide EntityGuide -->
+```csharp
+using System.Numerics;
+using SwiftBindings.RealityKit;
+using SwiftBindings.SwiftUI;
+
+using var transform = Transform.Identity;
+using var opacity = OpacityComponent.CreateOpacity(0.75f);
+using var card = Entity.CreateComponents(transform, opacity);
+using var badge = Entity.CreateComponents([opacity]);
+using var label = new LocalizedStringResource("North terminal");
+using var value = new LocalizedStringResource("7");
+card.AccessibilityLabelKey = label;
+card.AccessibilityValue = value;
+using var title = card.AccessibilityLabelKey;
+Console.WriteLine(title?.Resolve());
+
+if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+{
+    using var world = AnchoringComponentTarget.World(Matrix4x4.Identity);
+    using var tracking = AnchoringComponentTrackingMode.Once;
+    using var mode = AnchoringComponentPhysicsSimulation.Isolated;
+    using var anchor = AnchorEntity.CreateTrackingModePhysicsSimulation(world, tracking, mode);
+    using var root = anchor.AsEntity();
+    root.AddChild(card, false);
+}
+```
+
+`AccessibilityLabelKey` 和 `AccessibilityValue` 可以赋为 `null` 清除。读取时会得到独立持有的本地化资源，用完后要释放。`AccessibilityTraits` 的 `ulong` 保留 UIKit 的 64 位原始标志。当前没有绑定 `Entity.accessibilityCustomActions`。在 visionOS 27.2 模拟器上，带动态本地化键的自定义操作在纯 Swift 测试中也触发过崩溃，仍需单独排查。
+
 `StrokeStyle` 的线帽和连接类型分别用 `CoreGraphics.CGLineCap` 和 `CGLineJoin` 表示。读取 `Dash` 得到独立的 `double[]`，修改后需重新赋值才能改变原生描边。空数组表示实线。
 
 ## SwiftUI 变更通知和异步任务
