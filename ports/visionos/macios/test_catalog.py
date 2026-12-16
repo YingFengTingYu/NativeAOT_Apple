@@ -56,6 +56,22 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual((union['pending'], union['total']), (1, 2))
         self.assertEqual(list(union['members'][key]['targets']), ['device'])
 
+    def test_modifier_evidence_must_belong_to_the_bound_wrapper(self):
+        key = 'SwiftUI:s:modifier'
+        proof = dict(entryPoint='$sBridge', body='$sBridgeClosure', swiftModifier='$smodifier')
+        row = dict(declaration='func demo()', name='View.demo()', introduced=None, modifierCall=proof)
+        doc = dict(sdk='one', minimum='1.0', frameworks={'SwiftUI': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=row['name'], status='swift-wrapper', managed='AnyView.Demo',
+                                    imports={'call': dict(method='wrapper', entryPoint='$sBridge')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        index = catalog.swift_inventory({'device': doc})
+        target = decode(catalog.render(index))['members'][key]['targets']['device']
+        self.assertEqual(target['modifierCall'], proof)
+        for field in (dict(entryPoint='$sOther'), dict(body='$sOtherClosure'), dict(swiftModifier='')):
+            row['modifierCall'] = dict(proof, **field)
+            with self.assertRaisesRegex(ValueError, 'modifier call evidence'):
+                catalog.swift_inventory({'device': doc})
+
     def test_inconsistent_swift_reports_are_rejected(self):
         key = 'Kit:s:precise'
         row = dict(declaration='func go()', name='Thing.go()', introduced=None)

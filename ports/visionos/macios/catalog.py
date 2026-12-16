@@ -56,6 +56,13 @@ def swift_inventory(inventories):
                         any(not link.get('entryPoint') or not link.get('method') for link in imports.values()))):
                     raise ValueError('Incomplete Swift import evidence for ' + key)
                 target.update(status=value['status'], detail=value['managed'], requires=value.get('requires'))
+                if 'modifierCall' in row:
+                    proof = row['modifierCall']
+                    entry = imports.get('call', {}).get('entryPoint')
+                    if (not entry or proof.get('entryPoint') != entry or not proof.get('swiftModifier')
+                            or not proof.get('body', '').startswith(entry)):
+                        raise ValueError('Inconsistent modifier call evidence for ' + key)
+                    target['modifierCall'] = proof
             else:
                 if row['framework'] != module or row['status'] not in ('available', 'introduced-later'):
                     raise ValueError('Invalid Swift gap for ' + key)
