@@ -3,10 +3,8 @@ import argparse
 import plistlib
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
-import time
 import uuid
 
 HERE = Path(__file__).resolve().parent
@@ -14,6 +12,9 @@ sys.path.insert(0, str(HERE.parents[1] / 'apple'))
 from config import MINIMUM, TARGETS
 from bundle import metadata
 from publish import run, verify
+
+sys.path.insert(1, str(HERE.parent))
+from simulator_console import run_console
 
 
 def probe(device, identifier, folder, mode):
@@ -40,25 +41,8 @@ def probe(device, identifier, folder, mode):
                    'SwiftUI immersion PASS']
         if mode == 'styled':
             markers.extend(['SwiftUI selected style PASS', 'SwiftUI scene window size PASS'])
-    log = folder / 'scene.log'
-    with log.open('w') as stream, subprocess.Popen(
-            ['xcrun', 'simctl', 'launch', '--console', device, identifier, '--check', *options],
-            stdout=stream, stderr=subprocess.STDOUT) as proc:
-        try:
-            deadline = time.monotonic() + 50
-            while time.monotonic() < deadline:
-                text = log.read_text(errors='replace')
-                if proc.poll() is not None or 'Exception' in text or 'SwiftUI space Error' in text:
-                    raise RuntimeError(text)
-                if all(m in text for m in markers):
-                    print(text)
-                    return
-                time.sleep(0.2)
-            raise TimeoutError(text)
-        finally:
-            subprocess.run(['xcrun', 'simctl', 'terminate', device, identifier], check=False, timeout=20)
-            if proc.poll() is None:
-                proc.terminate()
+    run_console(device, identifier, folder / 'scene.log', markers, options=['--check', *options],
+                timeout=50, errors=('Exception', 'SwiftUI space Error'))
 
 
 def check_metadata(folder):
