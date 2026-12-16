@@ -1,0 +1,106 @@
+namespace SwiftBindings.SwiftUI
+{
+    using System.Threading;
+
+    public readonly record struct ViewTaskPriority(byte RawValue)
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbviewpriority@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Read(byte which);
+
+        public static ViewTaskPriority Background => new(Read(0));
+        public static ViewTaskPriority Low => new(Read(1));
+        public static ViewTaskPriority Medium => new(Read(2));
+        public static ViewTaskPriority High => new(Read(3));
+        public static ViewTaskPriority UserInitiated => new(Read(4));
+        public static ViewTaskPriority Utility => new(Read(5));
+    }
+
+    /// <summary>A serial dispatch queue for the Swift task executor preference.</summary>
+    public sealed class ViewTaskExecutor : IDisposable
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbviewqueue@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New([In] byte[] bytes, nint count);
+
+        internal SwiftHandle Handle { get; }
+
+        public ViewTaskExecutor(string label)
+        {
+            var bytes = Encoding.UTF8.GetBytes(label);
+            Handle = new SwiftHandle(New(bytes, bytes.Length));
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    internal static class ViewTask
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbnewviewtask@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint New(nint context, delegate* unmanaged<nint, byte, nint, nint> invoke);
+
+        [DllImport("__Internal", EntryPoint = "@vsbcompleteviewtask@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Complete(nint continuation);
+
+        internal static unsafe SwiftHandle Retain(Func<CancellationToken, Task> action)
+        {
+            ArgumentNullException.ThrowIfNull(action);
+            var token = GCHandle.Alloc(action);
+            try { return new SwiftHandle(New(GCHandle.ToIntPtr(token), &Invoke)); }
+            catch { token.Free(); throw; }
+        }
+
+        private sealed class Operation(Func<CancellationToken, Task> callback) : IDisposable
+        {
+            readonly CancellationTokenSource cancellation = new();
+
+            public async Task Run(nint continuation)
+            {
+                try { await callback(cancellation.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+                catch (Exception error) { Console.Error.WriteLine(error); }
+                finally { Complete(continuation); }
+            }
+
+            public void Cancel() => cancellation.Cancel();
+            public void Dispose() => cancellation.Dispose();
+        }
+
+        [UnmanagedCallersOnly]
+        private static nint Invoke(nint context, byte kind, nint continuation)
+        {
+            var token = GCHandle.FromIntPtr(context);
+            try
+            {
+                switch (kind)
+                {
+                    case 0:
+                        token.Free();
+                        break;
+                    case 1:
+                        var operation = new Operation((Func<CancellationToken, Task>)token.Target!);
+                        return GCHandle.ToIntPtr(GCHandle.Alloc(operation));
+                    case 2:
+                        _ = ((Operation)token.Target!).Run(continuation);
+                        break;
+                    case 3:
+                        ((Operation)token.Target!).Cancel();
+                        break;
+                    case 4:
+                        ((Operation)token.Target!).Dispose();
+                        token.Free();
+                        break;
+                }
+            }
+            catch (Exception error)
+            {
+                // No managed exception may unwind into a Swift task.
+                if (kind == 2) Complete(continuation);
+                Console.Error.WriteLine(error);
+            }
+            return 0;
+        }
+    }
+}

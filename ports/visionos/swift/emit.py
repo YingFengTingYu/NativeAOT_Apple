@@ -6,6 +6,7 @@ import re
 
 import numerics
 import triggers
+import view_tasks
 import tuple_result
 import view_protocols as ui
 from symbols import KINDS, MEMBERS, identifier, version
@@ -724,6 +725,7 @@ def reason(row, owner, types):
     if any(p in FILE_ACTIONS for p in row['parameters']) and not row.get('file_modifier'):
         return 'unsupported-parameter'
     if any(not (row.get('view_action') and (p in VIEW_ACTIONS or p in row.get('payloads', {})))
+           and not (row.get('view_task') and p in view_tasks.PARAMETERS)
            and not (row.get('trigger') and p in triggers.CALLBACKS)
            and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'))
            and not (row.get('rotor') and p in ROTOR_TYPES)
@@ -1074,7 +1076,7 @@ class Emitter:
                 elif parent in (modifiers or {}) and row['kind'] == 'method':
                     if row['result'] not in (VIEW_RESULTS if parent == 'View' else ('some ' + parent,)):
                         continue
-                    if set(row['declaration'].split()) & {'async', 'throws', 'rethrows'}:
+                    if set(row['declaration'].split()) & {'async', 'throws', 'rethrows'} and not view_tasks.lower(row).get('view_task'):
                         continue
                     projection[row['name']] = modifiers[parent]
                     automatic.add(row['id'])
@@ -1115,7 +1117,7 @@ class Emitter:
                         and row['declaration'] == 'let componentType: any Component.Type'):
                     row = dict(row, component_type=True)
             if name == 'SwiftUI' and owner in ('AnyView', 'SceneConfiguration') and row['name'] in projection:
-                row = triggers.lower(row)
+                row = view_tasks.lower(triggers.lower(row))
             if name == 'SwiftUI' and owner == 'SceneConfiguration' and row['name'] in projection:
                 if (row['kind'] != 'method' or row['path'][0] != 'Scene' or row['result'] != 'some Scene'
                         or 'async' in row['declaration'].split() or 'throws' in row['declaration'].split()):
@@ -1266,6 +1268,8 @@ class Emitter:
                     member = 'Create' + member
                 elif member == managed_name(owner) or (owner, member) in properties:
                     member = 'Default' + member
+            if row.get('view_task') and row['name'].startswith('View.task(id:'):
+                member = 'TaskWithId'
             if row.get('size_change'):
                 member = 'OnSizeChange3D' if '3D' in api else 'OnSizeChange'
             if row.get('rotor'):
@@ -1500,6 +1504,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                                          for p, fields in row.get('payloads', {}).items()}}
             formals = ', '.join(f'Func<View> arg{i}' if i in builders or i == factory else f'{actions.get(p, cs_type(p))} arg{i}'
                                 for i, p in enumerate(args))
+        if row.get('view_task'):
+            formals = ', '.join(view_tasks.PARAMETERS.get(t, cs_type(t)) + f' arg{i}' for i, t in enumerate(args))
         if row.get('trigger'):
             formals = ', '.join((triggers.CALLBACKS[t][0] if t in triggers.CALLBACKS else cs_type(t))
                                 + f' arg{i}' for i, t in enumerate(args))
@@ -1598,6 +1604,23 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_params.extend([f'_ context{i}: Int',
                                          f'_ make{i}: @convention(c) (Int) -> UnsafeMutableRawPointer?'])
                     sw = f'{{ vsbBuildView(context{i}, make{i}) }}'
+                elif row.get('view_task') and typ == 'ViewTaskPriority':
+                    call.append(f'{variable}.RawValue')
+                    pinvoke_params.append(f'byte {sw}')
+                    swift_params.append(f'_ {sw}: UInt8')
+                    sw = f'TaskPriority(rawValue: {sw})'
+                elif row.get('view_task') and typ == 'ViewTaskExecutor':
+                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    call.append(f'{variable}.Handle')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    sw = f'VSBViewExecutor(vsbBorrow({sw}, DispatchQueue.self).value)'
+                elif row.get('view_task') and typ == 'ViewAsyncAction':
+                    steps.append(f'using var handler = ViewTask.Retain({variable});')
+                    call.append('handler')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    sw = f'{{ [handler = vsbBorrow({sw}, VSBViewTask.self).value] in await handler.run() }}'
                 elif row.get('trigger') and typ in triggers.CALLBACKS:
                     steps.append(f'using var trigger{i} = ViewTrigger.Retain({variable});')
                     call.append(f'trigger{i}')

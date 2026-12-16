@@ -18,6 +18,36 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class TaskTests(unittest.TestCase):
+    def test_task_only_suspends_inside_the_callback(self):
+        from view_tasks import lower
+        decl = ('nonisolated func task<T>(id: T, name: String? = nil, executorPreference taskExecutor: any TaskExecutor, '
+                'priority: TaskPriority = .userInitiated, file: String = #fileID, line: Int = #line, '
+                '_ action: sending @escaping @isolated(any) () async -> Void) -> some View where T : Equatable')
+        args = ['T', 'String?', 'any TaskExecutor', 'TaskPriority', 'String', 'Int', '@isolated(any) () async -> Void']
+        selector = 'task(id:name:executorPreference:priority:file:line:_:)'
+        method = dict(item(['View', selector], 'method', decl, 'some View', args), generic=True)
+        projected = lower(method)
+        self.assertFalse(projected['generic'])
+        self.assertEqual(['String', 'String?', 'ViewTaskExecutor', 'ViewTaskPriority', 'String', 'Int', 'ViewAsyncAction'],
+                         projected['parameters'])
+        for old, new in [('Equatable', 'Hashable'), ('@isolated(any)', '@MainActor'), ('async', 'async throws'),
+                         (') -> some View', ') async -> some View')]:
+            bad = dict(method, declaration=decl.replace(old, new))
+            self.assertIs(lower(bad), bad)
+        for bad in (dict(method, parameters=args[:-1]), dict(method, name=method['name'].replace('_:', 'action:'))):
+            self.assertIs(lower(bad), bad)
+
+    def test_refresh_action_must_match_exactly(self):
+        from view_tasks import lower
+        decl = 'nonisolated func refreshable(action: @escaping @Sendable () async -> Void) -> some View'
+        method = item(['View', 'refreshable(action:)'], 'method', decl, 'some View', ['@Sendable () async -> Void'])
+        self.assertEqual(['ViewAsyncAction'], lower(method)['parameters'])
+        for bad in (dict(method, parameters=['() async -> Void']), dict(method, result='Void'),
+                    dict(method, declaration=decl.replace('@escaping ', ''))):
+            self.assertIs(lower(bad), bad)
+
+
 class TriggerTests(unittest.TestCase):
     def test_change_overloads_keep_arity_and_constraints(self):
         from triggers import lower
