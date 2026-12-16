@@ -8,6 +8,19 @@ def lower(row):
     parent, selector = row['path']
     decl = row['declaration'].strip().removeprefix('@export(implementation) ')
     args = row['parameters']
+    if (parent in ('View', 'Scene') and row['result'] == 'some ' + parent and row.get('generic')
+            and selector in ('environment(_:)', 'environmentObject(_:)')):
+        # Reuse the same native object identities for focus and environment.
+        # EnvironmentModel has a distinct name to keep Environment(null)
+        # unambiguous for existing callers of the key-path overload.
+        observable = selector == 'environment(_:)'
+        method = 'environment' if observable else 'environmentObject'
+        parameter = 'T?' if observable else 'T'
+        constraint = 'AnyObject, T : Observable' if observable else 'ObservableObject'
+        signature = f'nonisolated func {method}<T>(_ object: {parameter}) -> some {parent} where T : {constraint}'
+        if decl == signature and args == [parameter]:
+            return dict(row, generic=False, parameters=['@FocusModel?' if observable else '@FocusObject'],
+                        environment_object='EnvironmentModel' if observable else 'EnvironmentObject')
     if (parent in ('View', 'Scene') and selector == 'environment(_:_:)' and
             row['result'] == 'some ' + parent and args == ['WritableKeyPath<EnvironmentValues, V>', 'V'] and
             decl == ('nonisolated func environment<V>(_ keyPath: WritableKeyPath<EnvironmentValues, V>, '

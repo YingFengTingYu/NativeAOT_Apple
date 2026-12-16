@@ -984,7 +984,7 @@ def reason(row, owner, types):
         return 'unsupported-parameter'
     if any(not (row.get('view_action') and (p in VIEW_ACTIONS or p in row.get('payloads', {})))
            and p != row.get('focus_binding')
-           and not (row.get('focus_value') and p in focus.OBJECTS)
+           and not ((row.get('focus_value') or row.get('environment_object')) and p in focus.OBJECTS)
            and not (row.get('resolver') and p == 'TextDragContainer')
            and not (row.get('drag_item') and p in ('TextDragItem?', 'TextDragSource'))
            and not (row.get('preference') and p == row['preference'])
@@ -1670,6 +1670,8 @@ class Emitter:
                 member += 'Optional'
             if row.get('focus_value'):
                 member = row['focus_value']
+            if row.get('environment_object'):
+                member = row['environment_object']
             if row.get('shape_style') and member == 'Tint':
                 member = 'TintStyle'
             if row.get('editable_tokens'):
@@ -2453,7 +2455,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         namespace = 'Foundation'
                     target = typ.removesuffix('?')
                     swift_type = target if target in MESH_BOXES else f'{namespace}.{target}'
-                    if row.get('focus_value'):
+                    if typ in focus.OBJECTS:
                         swift_type = focus.OBJECTS[typ][1]
                     if (target in MESH_BOXES or target in focus.BINDINGS or typ in focus.OBJECTS) and not nullable:
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
@@ -2508,6 +2510,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code += '.rawValue'
                 elif row.get('focus_key'):
                     code += r'(\.vsbText, ' + expr[0] + ')'
+                elif row.get('environment_object') == 'EnvironmentObject':
+                    # Missing @EnvironmentObject values trap on access. Only
+                    # mount the object reader below an actual injection.
+                    code += '(' + expr[0] + r').environment(\.vsbHasStringObject, true)'
                 elif 'preview_fields' in row:
                     code = navigation_document_call(row, callee, expr)
                 elif not prop:

@@ -536,6 +536,32 @@ class PreferenceTests(unittest.TestCase):
 
 
 class EnvironmentTests(unittest.TestCase):
+    def test_environment_objects_preserve_constraints_and_scene_capture(self):
+        from environment import lower
+        rows = [item(['AnyView'], 'struct', 'struct AnyView'), item(['Scene'], 'protocol', 'protocol Scene')]
+        for parent in ('View', 'Scene'):
+            for name, arg, protocol, box in (
+                    ('environment', 'T?', 'AnyObject, T : Observable', '@FocusModel?'),
+                    ('environmentObject', 'T', 'ObservableObject', '@FocusObject')):
+                decl = f'nonisolated func {name}<T>(_ object: {arg}) -> some {parent} where T : {protocol}'
+                row = dict(item([parent, name + '(_:)'], 'method', decl, 'some ' + parent, [arg]), generic=True)
+                rows.append(row)
+                self.assertEqual(lower(row)['parameters'], [box])
+                for bad in (dict(row, parameters=['T' if arg == 'T?' else 'T?']),
+                            dict(row, generic=False), dict(row, result='Void'),
+                            dict(row, declaration=decl + ', T : Sendable')):
+                    self.assertIs(lower(bad), bad)
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', rows, ['AnyView'], modifiers={'View': 'AnyView', 'Scene': 'SceneConfiguration'})
+        swift = '\n'.join(emitter.swift)
+        self.assertEqual(swift.count(r'.environment(\.vsbHasStringObject, true)'), 2)
+        self.assertIn('let input0 = a0.map { vsbBorrow($0, VSBFocusedTextModel.self).value }', swift)
+        self.assertIn('let input0 = vsbBorrow(a0, VSBStringState.self).value', swift)
+        managed = '\n'.join(emitter.managed)
+        for owner in ('AnyView', 'SceneConfiguration'):
+            self.assertIn(f'public {owner} EnvironmentModel(FocusedTextModel? arg0)', managed)
+            self.assertIn(f'public {owner} EnvironmentObject(StringBinding arg0)', managed)
+
     def test_environment_transform_requires_exact_inout_signature(self):
         from environment import lower
         for parent in ('Scene', 'View'):
