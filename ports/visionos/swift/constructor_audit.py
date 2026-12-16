@@ -1,4 +1,4 @@
-"""Verify SwiftUI constructor and dialog overload resolution on the selected visionOS SDK."""
+"""Verify SwiftUI and Spatial overloads using Swift compiler output for the selected SDK."""
 import re
 import subprocess
 import tempfile
@@ -36,7 +36,10 @@ def check_calls(sil, linked, rows):
 
     verified = {}
     for row in rows:
-        if row['module'] != 'SwiftUI' or row['status'] not in ('swift-wrapper', 'adapter'):
+        spatial = row['module'] == 'Spatial' and '.init(' in row['name'] and 'binaryFloat' in row
+        if row['module'] != 'SwiftUI' and not spatial:
+            continue
+        if row['status'] not in ('swift-wrapper', 'adapter'):
             continue
         key = row['module'] + ':' + row['id']
         if row['name'].startswith(modifier_audit.DIALOGS):
@@ -73,7 +76,7 @@ def check_calls(sil, linked, rows):
             target, body = matches[0]
             verified[key] = dict(entryPoint=entry, body=body, swiftModifier=target)
             continue
-        if not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
+        if not spatial and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
                                        'TextField.init(', 'NavigationStack.init(')):
             continue
         if not row['id'].startswith('s:') or not row['id'].endswith('fc'):
@@ -92,9 +95,9 @@ def check_calls(sil, linked, rows):
         else:
             entry = row['imports']['call']['entryPoint']
         if entry not in linked or entry not in functions:
-            raise ValueError('Missing compiled SwiftUI wrapper for ' + key)
+            raise ValueError('Missing compiled initializer wrapper for ' + key)
         if len(matching_bodies(entry, constructor)) != 1:
-            raise ValueError('SwiftUI initializer overload mismatch for ' + key + ' in ' + entry)
+            raise ValueError('Initializer overload mismatch for ' + key + ' in ' + entry)
         verified[key] = dict(entryPoint=entry, constructor=constructor)
     verified.update(coding_calls(sil, functions, linked, rows))
     verified.update(event_calls(sil, functions, linked, rows))
@@ -113,5 +116,5 @@ def audit_overloads(target, output, rows):
     modifiers = sum('swiftModifier' in row for row in result.values())
     coding = sum('requirement' in row for row in result.values())
     events = len(result) - constructors - dialogs - searches - modifiers - coding
-    print(f'{target.rid} checked {constructors} SwiftUI constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements and {events} RealityKit event calls in compiler SIL')
+    print(f'{target.rid} checked {constructors} SwiftUI and Spatial constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements and {events} RealityKit event calls in compiler SIL')
     return result

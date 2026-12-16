@@ -8,6 +8,14 @@ def guard_platform(target, module, source, emitter):
     # Some Apple overlays emit only an iOS version in the visionOS symbol graph.
     # Let swiftc resolve the concrete overload, constrained conformance and owner.
     # The final object build must succeed, even if diagnostic formats change.
+    # Resolve overloads under their declared availability first. Otherwise
+    # swiftc may select a deprecated fallback for the deployment target and
+    # remove a newer overload before we can verify its SIL. Preserve line numbers.
+    initial = emitter.swift.copy()
+    for index, (_, _, declared) in emitter.wrappers.items():
+        if declared:
+            initial[index] = f'@available(visionOS {declared}, *) ' + initial[index]
+    source.write_text('\n'.join(initial) + '\n')
     check = subprocess.run(['xcrun', 'swiftc', '-module-name', module, *target.flags,
                             '-typecheck', '-parse-as-library', '-diagnostic-style', 'llvm',
                             '-no-color-diagnostics', source], stderr=subprocess.PIPE, text=True)

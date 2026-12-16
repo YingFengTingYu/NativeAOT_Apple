@@ -6,7 +6,9 @@ GEOMETRY = {
     'CoreGraphics.CGSize': ('width', 'height'),
     'CoreGraphics.CGRect': ('origin.x', 'origin.y', 'size.width', 'size.height'),
 }
+AXIS = '(x: CGFloat, y: CGFloat, z: CGFloat)'
 TYPES = {
+    AXIS: ('Double3', 3),
     **{key: (key, len(components)) for key, components in GEOMETRY.items()},
     'SIMD2<Float>': ('Vector2', 2), 'SIMD3<Float>': ('Vector3', 3), 'SIMD4<Float>': ('Vector4', 4),
     'simd_float2': ('Vector2', 2), 'simd_float3': ('Vector3', 3), 'simd_float4': ('Vector4', 4),
@@ -28,12 +30,14 @@ def managed(typ):
 
 
 def scalar(typ):
-    return 'Double' if typ in GEOMETRY or 'double' in typ or 'Double' in typ or typ == 'simd_quatd' else 'Float'
+    return 'Double' if typ == AXIS or typ in GEOMETRY or 'double' in typ or 'Double' in typ or typ == 'simd_quatd' else 'Float'
 
 
 def read(typ, pointer):
     name, count = TYPES[typ]
     values = [f'{pointer}[{i}]' for i in range(count)]
+    if typ == AXIS:
+        return '(' + ', '.join(f'{k}: CGFloat({v})' for k, v in zip('xyz', values)) + ')'
     if typ in GEOMETRY:
         args = ', '.join(f'{k.split(".")[-1]}: {v}' for k, v in zip(GEOMETRY[typ], values))
         return f'{typ}({args})'
@@ -52,7 +56,9 @@ def write(typ, expression):
     name, count = TYPES[typ]
     values = []
     for i in range(count):
-        if typ in GEOMETRY:
+        if typ == AXIS:
+            field = 'Double(value.' + 'xyz'[i] + ')'
+        elif typ in GEOMETRY:
             field = 'value.' + GEOMETRY[typ][i]
         elif count > 4:
             height = int(name[-1])

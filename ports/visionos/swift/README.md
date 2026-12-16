@@ -234,6 +234,10 @@ using var ranges = new AccessibilityTextRanges(sample, 0..1, 1..3, 3..^1);
 using var rotor = view.AccessibilityRotor("字符", ranges);
 ```
 
+Spatial 的平台结构体由同一个 Swift 模块提供。生成器先读取当前目标的 Spatial 声明，再解析 SwiftUI、RealityKit 和 ARKit 的参数、返回值及可写属性。公开成员和所需结构体的系统版本要求取较高者。Swift 类型检查也会携带版本信息，避免误选只在旧系统上出现的重载。
+
+例如，可把 `AffineTransform3D.CreateTranslation(offset)` 的结果同时传给 SwiftUI 的 `view.Transform3DEffect(move)` 和 RealityKit 的 `Transform.Create(move)`。带名称的三元轴参数使用 `SwiftBindings.Simd.Double3`。对 `BinaryFloatingPoint` 泛型构造函数暴露相反精度的输入，例如 `Point3D.CreateXYZFromFloat(x, y, z)` 和 `Point3DFloat.CreateXYZFromDouble(x, y, z)`。构造函数的审计检查编译器调用的实际 Swift 泛型标识符。
+
 [编译器重载检查](constructor_audit.py) 核对每个自动生成的 SwiftUI View 和 Scene 方法。只接受当前包装函数或它可以到达的内部闭包中的唯一调用。普通修饰器用 `modifierCall` 记录实际链接入口、函数体和原生方法名，弹窗和搜索继续使用各自的证据字段。SDK 的精确符号 ID 与 ABI 名有差异时，仅允许 [已核实的别名](modifier_audit.py)，保留原始 ID。更换 Xcode 后如果名称再次改变，验证会失败。
 
 Swift UUID 数组对应 `Guid[]`，按大端序逐个传递 16 字节。SIMD 数组按标量分量连续排列，忽略 Swift 的向量对齐填充。`Float3x3` 等矩阵以列为单位，`System.Numerics.Matrix4x4` 的行对应 Swift 的列。示例 [ValueArrays.swift](../SwiftBindings/ValueArrays.swift) 和 [Program.cs](../SwiftBindings/Program.cs) 检查非对称变换、排序、空数组和 UUID 字节序。

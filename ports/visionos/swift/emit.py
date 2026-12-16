@@ -238,6 +238,43 @@ def lower_rotor(row):
                 parameters=['String' if label == 'L' else label, code])
 
 
+SPATIAL_MODIFIER = 'ModifiedContent<Self, _Rotation3DEffectAngleAxis>'
+
+
+def lower_binary_float(row, owner):
+    # Use the other precision to force the public generic initializer. Keep
+    # existing C# overload resolution intact for integer and floating literals.
+    if row['kind'] != 'init' or not row['generic'] or row['result'] != 'Void':
+        return row
+    name = owner.removesuffix('Float')
+    if name not in ('Vector3D', 'Point3D', 'Angle2D', 'Size3D', 'RotationAxis3D'):
+        return row
+    args = labels(row)
+    if not args or row['parameters'] != ['T'] * len(args):
+        return row
+    expected = 'init<T>(' + ', '.join(f'{arg}: T' for arg in args) + ') where T : BinaryFloatingPoint'
+    if row['declaration'].strip() != expected:
+        return row
+    scalar = 'Double' if owner.endswith('Float') else 'Float'
+    return dict(row, generic=False, parameters=[scalar] * len(args), binary_float=scalar)
+
+
+def spatial_references(row, spatial, local):
+    # Swift's symbol graph abbreviates the module name. Only borrow a handle
+    # for a concrete type selected from this SDK, outside the local module.
+    if not spatial or row['generic'] or 'async' in row['declaration'].split():
+        return row
+    used = {t for t in (*row['parameters'], row['result'])
+            if t.rstrip('?') in spatial and t.rstrip('?') not in local}
+    if not used:
+        return row
+    requirements = [version(spatial[t.rstrip('?')]) for t in used if spatial[t.rstrip('?')]]
+    if requirements:
+        minimum = max(version(row.get('requires', '0.0')), *requirements)
+        row = dict(row, requires='.'.join(map(str, minimum)))
+    return dict(row, spatial_types=used, spatial_result=row['result'] in used)
+
+
 def lower_styles(row):
     # Do not pass a Color to the generic tint overload: SwiftUI makes the
     # Color overload less preferred. Erase ShapeStyle in Swift first.
@@ -579,6 +616,7 @@ def reason(row, owner, types):
     if any(not (row.get('view_action') and p in VIEW_ACTIONS)
            and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'))
            and not (row.get('rotor') and p in ROTOR_TYPES)
+           and p not in row.get('spatial_types', ())
            and not (row.get('custom_content') and p == 'AXCustomContent.Importance')
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
            and not ('observed_binding' in row and p in OBSERVED)
@@ -756,6 +794,7 @@ class Emitter:
         self.report = []
         self.wrappers = {}
         self.discovered = {}
+        self.spatial = {}
 
     def module(self, name, rows, selection=None, protocols=None, *, adapters=None, modifiers=None,
                prefer_methods=()):
@@ -775,6 +814,9 @@ class Emitter:
         types = set(owners) if selection is None else set(selection) & set(owners)
         if selection is not None and types != set(selection):
             raise ValueError(f'{name}: missing or unsupported types {sorted(set(selection) - types)}')
+        if name == 'Spatial' and selection is not None:
+            self.spatial = {t: owners[t]['introduced'] if owners[t]['status'] == 'introduced-later' else None
+                            for t in types if owners[t]['kind'] == 'struct' and '.' not in t}
         aliases = {}
         for typ in sorted(types):
             alias = managed_name(typ)
@@ -810,7 +852,7 @@ class Emitter:
                 if parent in types:
                     automatic.add(row['id'])
                 elif parent in (modifiers or {}) and row['kind'] == 'method':
-                    if row['result'] not in ('some ' + parent, 'ModifiedContent<Self, AccessibilityAttachmentModifier>'):
+                    if row['result'] not in ('some ' + parent, 'ModifiedContent<Self, AccessibilityAttachmentModifier>', SPATIAL_MODIFIER):
                         continue
                     if set(row['declaration'].split()) & {'async', 'throws', 'rethrows'}:
                         continue
@@ -831,6 +873,8 @@ class Emitter:
             if (row['name'] in projection and owner in types and row['kind'] in ('type.method', 'type.property')
                     and row.get('concrete_self') == owners[owner]['id']):
                 row = dict(row, generic=False)
+            if name == 'Spatial' and selection is not None:
+                row = lower_binary_float(row, owner)
             if name == 'RealityKit' and selection is not None:
                 if owner in ('Entity.ChildCollection', 'RealityViewEntityCollection'):
                     from reality_collections import lower_sequence
@@ -897,7 +941,7 @@ class Emitter:
             if name == 'ARKit' and row['result'] == '[ARKitSession.AuthorizationType]' and row['kind'] == 'type.property':
                 row = dict(row, result='UInt32', permissions=True)
             if (name == 'SwiftUI' and owner == 'AnyView' and row['result'] in
-                    ('some View', 'ModifiedContent<Self, AccessibilityAttachmentModifier>')):
+                    ('some View', 'ModifiedContent<Self, AccessibilityAttachmentModifier>', SPATIAL_MODIFIER)):
                 # Keep opaque modifier result types inside Swift. Every returned handle stores
                 # exactly AnyView, even when the original view came from an app-specific module.
                 if selection is not None and row['path'][-1].partition('(')[0] in ('fileImporter', 'fileMover', 'onOpenURL'):
@@ -929,6 +973,8 @@ class Emitter:
                 row = dict(row, requires='.'.join(map(str, minimum)))
             if selection is not None:
                 row = lower_foundation(row, name)
+                if name in ('SwiftUI', 'RealityKit', 'ARKit'):
+                    row = spatial_references(row, self.spatial, owners)
                 if 'import CoreGraphics' not in self.swift and any(
                         t in numerics.GEOMETRY for t in [*row['parameters'], row['result']]):
                     self.swift.append('import CoreGraphics')
@@ -943,6 +989,8 @@ class Emitter:
             member = 'HashInto' if row.get('hash_into') else pascal(api)
             if row.get('rotor'):
                 member = row['rotor']
+            if row.get('binary_float'):
+                member += 'From' + row['binary_float']
             if row.get('entity_sequence') and 'preservingWorldTransforms:' in row['name']:
                 member += 'Sequence'
             if row.get('coding'):
@@ -1089,6 +1137,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                       and all(p in SCALARS for p in args) and result in (*SCALARS, '()', 'Void'))
         entry.update(status='direct' if can_import else 'swift-wrapper',
                      managed=f'SwiftBindings.{module}.{managed_name(owner)}.{member}')
+        if row.get('binary_float'):
+            entry['binaryFloat'] = row['binary_float']
         if row.get('coding'):
             entry['coding'] = row['coding']
         base = f'{module}.{owner}'
@@ -1102,6 +1152,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             formals = ', '.join(f'{SCENE_TYPES.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
         if row.get('metric_conversion'):
             formals = ', '.join(f'{METRIC_TYPES.get(p, cs_type(p))} arg{i}' for i, p in enumerate(args))
+        if row.get('spatial_types'):
+            formals = ', '.join((f'global::SwiftBindings.Spatial.{p}' if p in row['spatial_types']
+                                 else cs_type(p)) + f' arg{i}' for i, p in enumerate(args))
         if row.get('entity_sequence'):
             formals = formals.replace('Entity[] arg0', 'global::System.Collections.Generic.IEnumerable<Entity> arg0')
         builders = row.get('content_builders', ())
@@ -1455,12 +1508,13 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 else:
                     swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
                     pinvoke_params.append(f'SwiftHandle {sw}')
+                    namespace = 'Spatial' if typ in row.get('spatial_types', ()) else module
                     if nullable:
                         call.append(variable + '?.Handle ?? SwiftHandle.Nil')
-                        sw = f'{sw}.map {{ vsbBorrow($0, {module}.{typ[:-1]}.self).value }}'
+                        sw = f'{sw}.map {{ vsbBorrow($0, {namespace}.{typ[:-1]}.self).value }}'
                     else:
                         call.append(variable + '.Handle')
-                        sw = f'vsbBorrow({sw}, {module}.{typ}.self).value'
+                        sw = f'vsbBorrow({sw}, {namespace}.{typ}.self).value'
                     if asynchronous:
                         copies.append(f'let input{i} = {sw}')
                         sw = f'input{i}'
@@ -1606,7 +1660,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif ret == 'Bool':
                     value = 'data != 0'
                 elif ret not in SCALARS:
-                    wrapper = managed_type if row.get('spatial_result') or row.get('component_type') else managed_name(ret.rstrip("?"))
+                    wrapper = managed_type.rstrip('?') if row.get('spatial_result') or row.get('component_type') else managed_name(ret.rstrip("?"))
                     value = f'new {wrapper}(data)'
                     if ret.endswith('?'):
                         value = 'data == 0 ? null : ' + value

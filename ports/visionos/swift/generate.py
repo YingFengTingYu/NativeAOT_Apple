@@ -57,7 +57,8 @@ def generate(target, output, module, sources, frameworks, bridge):
         emitter = Emitter(bridge, exported(objects[0]) if sources else set())
         if sources:
             emitter.module(module, target.inspect(module, work))
-        for name, spec in frameworks.items():
+        # Collect Spatial value types before frameworks which reference them.
+        for name, spec in sorted(frameworks.items(), key=lambda item: item[0] != 'Spatial'):
             rows = target.inspect(spec.get('module', name))
             for extra in spec.get('index', []):
                 rows.extend(target.inspect(extra, extensions=True))

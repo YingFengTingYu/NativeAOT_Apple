@@ -687,6 +687,31 @@ class HasherTests(unittest.TestCase):
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_spatial_values_need_a_selected_platform_owner(self):
+        from emit import spatial_references
+        method = item(['View', 'resize(_:)'], 'method', 'func resize(_ size: Size3D?) -> some View',
+                      'some View', ['Size3D?'])
+        spatial = {'Size3D': '2.0.0'}
+        self.assertNotIn('spatial_types', spatial_references(method, {}, {}))
+        self.assertNotIn('spatial_types', spatial_references(method, spatial, {'Size3D': 'local'}))
+        selected = spatial_references(method, spatial, {})
+        self.assertEqual(selected['spatial_types'], {'Size3D?'})
+        self.assertEqual(selected['requires'], '2.0.0')
+        later = spatial_references(dict(method, requires='3.1.0'), spatial, {})
+        self.assertEqual(later['requires'], '3.1.0')
+        getter = item(['Shape', 'size'], 'property', 'var size: Size3D? { get }', 'Size3D?')
+        self.assertTrue(spatial_references(getter, spatial, {})['spatial_result'])
+
+    def test_spatial_generic_constructors_require_a_single_binary_floating_point_type(self):
+        from emit import lower_binary_float
+        decl = 'init<T>(x: T, y: T, z: T) where T : BinaryFloatingPoint'
+        method = dict(item(['Point3D', 'init(x:y:z:)'], 'init', decl, args=['T', 'T', 'T']), generic=True)
+        self.assertEqual(lower_binary_float(method, 'Point3D')['parameters'], ['Float'] * 3)
+        self.assertEqual(lower_binary_float(method, 'Point3DFloat')['parameters'], ['Double'] * 3)
+        self.assertTrue(lower_binary_float(method, 'Unknown')['generic'])
+        self.assertTrue(lower_binary_float(dict(method, declaration=decl.replace('Binary', '')), 'Point3D')['generic'])
+        self.assertTrue(lower_binary_float(dict(method, parameters=['T', 'T', 'Float']), 'Point3D')['generic'])
+
     def test_rotor_models_require_identifiable_or_explicit_key_paths(self):
         from emit import lower_rotor, labels
         method = dict(item(['View', 'accessibilityRotor(_:entries:entryID:entryLabel:)'], 'method',
@@ -885,6 +910,24 @@ class DiscoveryTests(unittest.TestCase):
 
 
 class AvailabilityTests(unittest.TestCase):
+    @patch('availability.subprocess.run')
+    def test_compiler_sees_the_declared_floor_during_overload_resolution(self, run):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['Widget'], 'struct', 'struct Widget'),
+            item(['Widget', 'rotate()'], 'method', 'func rotate()', minimum='2.0.0'),
+        ], ['Widget'])
+        def inspect(command, **kwargs):
+            source = Path(command[-1]).read_text()
+            self.assertIn('@available(visionOS 2.0.0, *) public func ', source)
+            return SimpleNamespace(stderr='')
+        run.side_effect = inspect
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / 'Bindings.swift'
+            guards = guard_platform(SimpleNamespace(flags=[]), 'Bridge', source, emitter)
+            self.assertEqual(source.read_text().count('@available(visionOS 2.0.0, *)'), 1)
+        self.assertIn('Require(2, 0, 0)', decorate_managed(emitter, guards))
+
     @patch('availability.subprocess.run')
     def test_setter_version_keeps_earlier_getter(self, run):
         emitter = Emitter('Bridge', set())
