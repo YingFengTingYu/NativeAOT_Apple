@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage a private workload, leaving the system .NET SDK and other shells unchanged."""
 import argparse
+import ast
 import json
 from pathlib import Path
 import shlex
@@ -18,6 +19,29 @@ from publish import run
 
 def write_json(path, document):
     path.write_text(json.dumps(document, indent=2) + '\n')
+
+
+def stage_swift_project(source, destination):
+    """Stage the project generator and its module-level Python dependencies."""
+    # The application entry point doesn't import platform-only build steps.
+    # Follow local modules from project.py, leaving tests and SDK audits out.
+    pending, copied = ['project'], set()
+    while pending:
+        name = pending.pop()
+        script = source / (name + '.py')
+        if name in copied or not script.is_file():
+            continue
+        copied.add(name)
+        shutil.copy2(script, destination)
+        for statement in ast.parse(script.read_text(), filename=str(script)).body:
+            if isinstance(statement, ast.Import):
+                pending.extend(part.name.split('.')[0] for part in statement.names)
+            elif isinstance(statement, ast.ImportFrom) and statement.module:
+                pending.append(statement.module.split('.')[0])
+    for asset in ('runtime.cs.in', 'runtime.swift'):
+        shutil.copy2(source / asset, destination)
+    # Load the installed copy without a development PYTHONPATH or site packages.
+    run(sys.executable, '-E', '-S', '-B', '-c', 'from project import build', cwd=destination)
 
 
 def install(root):
@@ -83,8 +107,7 @@ def install(root):
         shutil.copy2(HERE / script, tools)
     swift_tools = tools / 'swift'
     swift_tools.mkdir()
-    for script in ('project.py', 'generate.py', 'emit.py', 'numerics.py', 'tuple_result.py', 'view_protocols.py', 'symbols.py', 'runtime.cs.in', 'runtime.swift'):
-        shutil.copy2(HERE.parent / 'swift' / script, swift_tools)
+    stage_swift_project(HERE.parent / 'swift', swift_tools)
     if (HERE / 'native').is_dir():
         shutil.copytree(HERE / 'native', tools / 'native')
     api = ROOT / 'artifacts/obj/apple/visionos-api'
