@@ -952,11 +952,36 @@ python3 ports/visionos/test_host_coverage.py
 python3 ports/visionos/host_coverage.py --record
 ```
 
-## 检查 Spatial 的同名构造器
+## 使用和检查 Spatial 构造器
+
+### 区分射线方向、原始存储和恒等变换
+
+Swift 构造器和底层结构体可能具有相同的名称和参数，却产生不同的结果。下面通过同一方向向量构造两条射线。常用的 `CreateOriginDirection` 继续返回归一化的方向，而 `CreateStored` 保存输入分量。
+
+<!-- visionos-guide SpatialStorageGuide -->
+```csharp
+using SwiftBindings.Spatial;
+
+using var origin = Point3D.CreateXYZ(5, -7, -1);
+using var vector = Vector3D.CreateXYZ(2, 3, -5);
+using var ray = Ray3D.CreateOriginDirection(origin, vector);
+using var stored = Ray3D.CreateStored(origin, vector);
+using var unit = ray.Direction;
+using var original = stored.Direction;
+Console.WriteLine($"归一化长度 {unit.Length}，原始坐标 {original.X}, {original.Y}, {original.Z}");
+
+using var identity = AffineTransform3D.Create();
+using var zero = AffineTransform3D.CreateZeroed();
+Console.WriteLine($"默认值是恒等变换 {identity.IsIdentity}，零值是恒等变换 {zero.IsIdentity}");
+```
+
+`Angle2D`、`Rect3D`、`Pose3D`、`ScaledPose3D` 和 `Ray3D` 提供 `CreateStored`。要填充一块全零的变换或旋转存储，可在 `AffineTransform3D`、`ProjectiveTransform3D` 和 `Rotation3D` 上调用 `CreateZeroed`。零四元数不能表示有效旋转，通常应使用 `Rotation3D.Create()`。单精度版本的类名带 `Float` 后缀。请依照生成程序集中的平台可用性标注调用这些方法。
+
+### 核对 Swift 调用与 Clang 存储
 
 生成平台库后，在仓库根目录运行 `python3 ports/visionos/swift/check_collisions.py`。脚本分别读取两个目标的 Spatial 符号图、生成报告、静态库导出和编译器 SIL，写出 `artifacts/obj/apple/visionos-swift/spatial-initializers.json`。
 
-对同名同参数的构造器，`mapped-symbol` 表示编译器调用了已登记的 Swift 符号，`pending-symbol` 表示调用了仍在缺口清单中的符号。`unresolved` 表示没有找到唯一的匹配。报告只标明调用目标，不会把同名声明合并，也不会改变覆盖率。将另一个声明计作等价封装前，还需要单独验证其行为。
+当两个入口均通过编译和调用检查时，报告用 `separate-bindings` 标明两个独立的 C# 入口。每对记录会同时核查编译器实际调用的 Swift 函数或 Clang 辅助函数，以及底层初始化器的参数顺序或零值写入。对仍发生冲突的同名同参数构造器，`mapped-symbol` 表示编译器调用了已登记的 Swift 符号，`pending-symbol` 表示调用了仍在缺口清单中的符号。`unresolved` 表示没有找到唯一的匹配。报告只标明调用目标，不会把同名声明合并，也不会改变覆盖率。将另一个声明计作等价封装前，还需要单独验证其行为。
 
 另一个仅供审计的编译步骤使用公开的 Spatial 头文件，在临时目录生成 Swift SIL，检查同名的底层构造器。它不会产生可链接的对象文件或替换 SDK 模块。报告中的 `storageProbe.symbol` 指明被检查的精确符号。只有编译器直接按参数顺序构造并返回结构体时，结果才记作 `memberwise`。只有能追踪到零值写入同一块存储并原样返回时，结果才记作 `zero-initialized`。无法证实的情形保留为 `unresolved`。零初始化不能直接当作恒等变换。
 
