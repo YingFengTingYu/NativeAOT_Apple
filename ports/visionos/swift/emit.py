@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 import numerics
+import triggers
 import tuple_result
 import view_protocols as ui
 from symbols import KINDS, MEMBERS, identifier, version
@@ -713,6 +714,9 @@ def reason(row, owner, types):
             return 'unsupported-async-signature'
     if row.get('hash_into') and hash_method(row):
         return None
+    if row.get('trigger') and 'TriggerTransaction' in row['parameters']:
+        # Only the inner Transaction parameter uses inout.
+        row = dict(row, declaration=row['declaration'].replace('(inout Transaction) -> Void', '(Transaction) -> Void'))
     if re.search(r'\b(rethrows|consuming|borrowing|isolated|inout)\b|init!|throws\s*\(|@\w+Actor\b(?<!@MainActor)', row['declaration']):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
@@ -720,6 +724,7 @@ def reason(row, owner, types):
     if any(p in FILE_ACTIONS for p in row['parameters']) and not row.get('file_modifier'):
         return 'unsupported-parameter'
     if any(not (row.get('view_action') and (p in VIEW_ACTIONS or p in row.get('payloads', {})))
+           and not (row.get('trigger') and p in triggers.CALLBACKS)
            and not (row.get('file_modifier') and p in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'))
            and not (row.get('rotor') and p in ROTOR_TYPES)
            and not (row.get('optional_pair') and p == '(Float, Float)?')
@@ -1109,6 +1114,8 @@ class Emitter:
                 if (owner.startswith('ComponentEvents.') and row['kind'] == 'property'
                         and row['declaration'] == 'let componentType: any Component.Type'):
                     row = dict(row, component_type=True)
+            if name == 'SwiftUI' and owner in ('AnyView', 'SceneConfiguration') and row['name'] in projection:
+                row = triggers.lower(row)
             if name == 'SwiftUI' and owner == 'SceneConfiguration' and row['name'] in projection:
                 if (row['kind'] != 'method' or row['path'][0] != 'Scene' or row['result'] != 'some Scene'
                         or 'async' in row['declaration'].split() or 'throws' in row['declaration'].split()):
@@ -1493,6 +1500,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                                          for p, fields in row.get('payloads', {}).items()}}
             formals = ', '.join(f'Func<View> arg{i}' if i in builders or i == factory else f'{actions.get(p, cs_type(p))} arg{i}'
                                 for i, p in enumerate(args))
+        if row.get('trigger'):
+            formals = ', '.join((triggers.CALLBACKS[t][0] if t in triggers.CALLBACKS else cs_type(t))
+                                + f' arg{i}' for i, t in enumerate(args))
         if builders:
             prefix = 'public unsafe ' + managed_type + ' ' + member
         if row.get('hash_into'):
@@ -1588,6 +1598,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_params.extend([f'_ context{i}: Int',
                                          f'_ make{i}: @convention(c) (Int) -> UnsafeMutableRawPointer?'])
                     sw = f'{{ vsbBuildView(context{i}, make{i}) }}'
+                elif row.get('trigger') and typ in triggers.CALLBACKS:
+                    steps.append(f'using var trigger{i} = ViewTrigger.Retain({variable});')
+                    call.append(f'trigger{i}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    sw = f'vsbBorrow({sw}, VSBTrigger.self).value.{triggers.CALLBACKS[typ][1]}'
                 elif typ in row.get('payloads', {}):
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     sw = payload_callback(row['payloads'][typ], i, variable, steps, view_owned=row['view_owned'])

@@ -18,6 +18,32 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class TriggerTests(unittest.TestCase):
+    def test_change_overloads_keep_arity_and_constraints(self):
+        from triggers import lower
+        for parent in ('View', 'Scene'):
+            for signature, kind in [('() -> Void', 'TriggerAction'), ('(V, V) -> Void', 'TriggerPair')]:
+                decl = (f'nonisolated func onChange<V>(of value: V, initial: Bool = false, _ action: @escaping '
+                        f'{signature}) -> some {parent} where V : Equatable')
+                method = dict(item([parent, 'onChange(of:initial:_:)'], 'method', decl,
+                                   'some ' + parent, ['V', 'Bool', signature]), generic=True)
+                projected = lower(method)
+                self.assertFalse(projected['generic'])
+                self.assertEqual(['String', 'Bool', kind], projected['parameters'])
+                for bad in (dict(method, declaration=decl + ', V : Identifiable'),
+                            dict(method, parameters=['V', 'Bool', '(V) -> Void']),
+                            dict(method, result='Void')):
+                    self.assertIs(lower(bad), bad)
+
+    def test_inout_requires_the_transaction_closure(self):
+        from triggers import lower
+        decl = 'nonisolated func transaction(_ transform: @escaping (inout Transaction) -> Void) -> some View'
+        method = item(['View', 'transaction(_:)'], 'method', decl, 'some View', ['(inout Transaction) -> Void'])
+        self.assertEqual(['TriggerTransaction'], lower(method)['parameters'])
+        bad = dict(method, declaration=decl.replace('inout Transaction', 'inout Animation'))
+        self.assertIs(lower(bad), bad)
+
+
 class InventoryTests(unittest.TestCase):
     def test_overrides_preserve_precise_targets_without_guessing(self):
         symbol = {'identifier': {'precise': 's:host'}, 'pathComponents': ['Host', 'loadView()'],
