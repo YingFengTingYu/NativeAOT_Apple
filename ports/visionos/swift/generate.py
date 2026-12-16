@@ -29,13 +29,16 @@ def compile_swift(target, module, sources, work, emit_module=False):
 def decorate_managed(emitter, guards):
     # swiftc can raise the required version beyond what the graph declared.
     # Use the resolved version of this exact overload for the public API too.
-    attributes = {}
+    attributes, accessors = {}, {}
     for row in emitter.report:
-        if minimum := row.get('requires'):
-            platform = 'visionos' + minimum.removesuffix('.0')
-            for link in row['imports'].values():
-                attributes[link['method']] = f'[global::System.Runtime.Versioning.SupportedOSPlatform("{platform}")]\n    '
+        links = row.get('imports', {}).values()
+        target = accessors if any('requires' in link for link in links) else attributes
+        for link in links:
+            if minimum := link.get('requires', row.get('requires')):
+                platform = 'visionos' + minimum.removesuffix('.0')
+                target[link['method']] = f'[global::System.Runtime.Versioning.SupportedOSPlatform("{platform}")]\n    '
     managed = '\n'.join(emitter.managed) + '\n'
+    managed = re.sub(r'/\*access:(vsb\w+)\*/', lambda m: accessors.get(m[1], ''), managed)
     managed = re.sub(r'/\*available:(vsb\w+)\*/', lambda m: attributes.get(m[1], ''), managed)
     return re.sub(r'/\*guard:(vsb\w+)\*/ ?', lambda m: guards.get(m[1], ''), managed)
 
@@ -66,6 +69,9 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('entityCollections'):
                 from reality_collections import append_collections
                 append_collections(emitter, rows)
+            if spec.get('viewAttachments'):
+                from reality_views import append_views
+                append_views(emitter, rows)
         glue = work / 'Bindings.swift'
         glue.write_text('\n'.join(emitter.swift) + '\n')
         guards = {}

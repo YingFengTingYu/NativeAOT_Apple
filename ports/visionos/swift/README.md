@@ -13,7 +13,7 @@ python3 ports/visionos/swift/coverage.py
 - Objective-C 报告位于 `artifacts/obj/apple/visionos-api/coverage.json`，区分最低部署版本可用和后续版本引入的方法和属性，两个范围的未生成项均保留在 `notGenerated`。手工实现不自动计入。
 - Swift 报告位于 `artifacts/obj/apple/visionos-swift/<rid>/coverage.json`。按 Swift 精确标识符去重，包含基础模块、跨模块扩展和覆盖模块中的方法、属性、构造器、枚举值、运算符和下标。暂不计入类型声明、别名、宏和编译器合成成员。已弃用和不可用项单独统计。新系统引入的 API 仍计入待办。
 - 每个目标的 `swift-bound.json` 为自动生成的桥接方法、属性读取和写入分别记录 `imports.call`、`imports.get` 和 `imports.set`。每项包含托管 P/Invoke 方法名和该目标静态库中实际的 Swift 链接符号。手写适配器可能合并多个公开 API，单独记录为 `adapter`，不伪造自动生成的入口。
-- Swift 平台生成阶段会先对包装函数运行 `swiftc -typecheck`，补充符号图缺失的 visionOS 引入版本。生成的 Swift 函数带有 `@available`，C# 使用同一版本生成 SupportedOSPlatform 并在调用前检查运行时版本。属性的读写方法使用两者中较高的要求，版本过低时抛出 `PlatformNotSupportedException`。报告的 `requires` 记录自动包装函数的版本要求。
+- Swift 平台生成阶段会先对包装函数运行 `swiftc -typecheck`，补充符号图缺失的 visionOS 引入版本。生成的 Swift 函数带有 `@available`，C# 使用同一版本生成 SupportedOSPlatform 并在调用前检查运行时版本。属性的读写方法分别检查引入版本，版本过低时抛出 `PlatformNotSupportedException`。报告中的 `requires` 给出完整属性的要求，若某个访问器可提前使用，则在对应的 `imports` 项单独记录其要求。值为 `null` 时可从最低部署版本使用。
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
@@ -210,6 +210,16 @@ return VisionApplication.Main(window, space, styles);
 ```
 
 较新的渐进范围构造、宽高比和沉浸变化回调需要先检查引入版本。范围使用 `ClosedRange<double>`、`PartialRangeFrom<double>` 或 `PartialRangeThrough<double>`，分别保留两个端点、下限或上限。AnyView.OnImmersionChange 的两个上下文只在回调期间有效，需跨回调使用时应复制 Amount 的可空数值。运行 `sdk/check-scenes.py` 可验证窗口、默认空间及带样式的空间。模拟器通过回调确认初始量、超出渐进区间、回到混合模式三步，不要求全沉浸时数值精确为 1。
+
+## RealityKit 事件和视图附件
+
+可用 `RealityView.CreateWithPlaceholderAndAttachments` 同时提供占位视图和多个 `Attachment.Create(id, view)`。视图创建时会复制附件值，ID 以 Swift 字符串的相等规则去重。只在同步的 make 和 update 中使用传入的 `RealityViewContent`、`RealityViewAttachments`。按 ID 调用 `attachments.Entity(id)`，未找到时返回 null。可用 `AsEntity()` 取得独立句柄，并通过 `content.Add(entity)` 挂到场景。读取 `ViewAttachmentEntity.Attachment` 不需要新版系统，写入时检查生成的可用性标注。
+
+`content.Subscribe(SceneEvents.Update, callback)`、`scene.Subscribe(...)` 和 `scene.Publisher(...).Receive(callback)` 都返回托管订阅。保留订阅至观察结束，调用 `Cancel()` 或 `Dispose()` 停止接收。事件参数由 SDK 在同步回调返回时释放。需要长期持有实体或场景时，在回调内读取相应属性并单独管理返回的对象。可通过 `ComponentType` 和来源实体筛选组件事件。
+
+主线程可通过 `content.Entities` 或 `IRealityViewContent.RootEntities` 操作实时集合。插入前会先枚举输入并检查当前范围，索引越界时抛出 `ArgumentOutOfRangeException`。读取的每个实体或迭代器需单独释放。
+
+`RealityView.WithAnimation(animation)` 为 SwiftUI 的更新事务指定动画。在 update 中使用 `content.Animate` 应用该事务。未设置动画的事务可能跳过动画体。也可以对已加入场景的实体使用 `Entity.Animate(animation, body, completion)` 指定动画。动画体内抛出的异常会回到调用方。动画完成回调依赖原生场景中的实际播放，不能依靠完成回调释放所有资源。
 
 ## 宿主重点清单
 

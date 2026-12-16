@@ -1,13 +1,17 @@
 namespace SwiftBindings.RealityKit
 {
-    public sealed class RealityView : global::SwiftBindings.SwiftUI.View
+    public sealed partial class RealityView : global::SwiftBindings.SwiftUI.View
     {
         private readonly SwiftHandle handle;
-        private sealed record Callbacks(Action<RealityViewContent> Make, Action<RealityViewContent>? Update);
+        private sealed record Callbacks(Delegate Make, Delegate? Update);
+
+        [DllImport("__Internal", EntryPoint = "@vsbrealityactions@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint NewActions(nint context, delegate* unmanaged<nint, byte, nint, nint, void> callback);
 
         [DllImport("__Internal", EntryPoint = "@vsbrealityview@")]
         [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
-        private static extern unsafe nint New(nint context, delegate* unmanaged<nint, byte, nint, void> callback);
+        private static extern nint New(SwiftHandle actions);
 
         [DllImport("__Internal", EntryPoint = "@vsbrealityhost@")]
         [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
@@ -18,7 +22,7 @@ namespace SwiftBindings.RealityKit
         private static extern nint ExportValue(SwiftHandle value);
 
         [UnmanagedCallersOnly]
-        private static void Invoke(nint context, byte operation, nint retained)
+        private static void Invoke(nint context, byte operation, nint retained, nint attached)
         {
             var token = GCHandle.FromIntPtr(context);
             if (operation == 2) { token.Free(); return; }
@@ -26,19 +30,31 @@ namespace SwiftBindings.RealityKit
             {
                 var callbacks = (Callbacks)token.Target!;
                 using var content = new RealityViewContent(retained);
-                (operation == 0 ? callbacks.Make : callbacks.Update)?.Invoke(content);
+                using var attachments = attached == 0 ? null : new RealityViewAttachments(attached);
+                var target = operation == 0 ? callbacks.Make : callbacks.Update;
+                if (target is Action<RealityViewContent> action) action(content);
+                else if (target is Action<RealityViewContent, RealityViewAttachments> handler)
+                    handler(content, attachments!);
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); }
         }
 
-        public unsafe RealityView(Action<RealityViewContent> make, Action<RealityViewContent>? update = null)
+        private static unsafe SwiftHandle Retain(Delegate make, Delegate? update)
         {
             global::UIKit.MainThread.VerifyAccess();
             ArgumentNullException.ThrowIfNull(make);
             var token = GCHandle.Alloc(new Callbacks(make, update));
-            try { handle = new SwiftHandle(New(GCHandle.ToIntPtr(token), &Invoke)); }
+            try { return new SwiftHandle(NewActions(GCHandle.ToIntPtr(token), &Invoke)); }
             catch { token.Free(); throw; }
         }
+
+        public RealityView(Action<RealityViewContent> make, Action<RealityViewContent>? update = null)
+        {
+            using var actions = Retain(make, update);
+            handle = new SwiftHandle(New(actions));
+        }
+
+        private RealityView(nint retained) => handle = new SwiftHandle(retained);
 
         protected override nint CreateRetainedController() => Host(handle);
         protected override nint ExportView() => ExportValue(handle);

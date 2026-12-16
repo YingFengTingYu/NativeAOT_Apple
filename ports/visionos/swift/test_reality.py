@@ -84,3 +84,25 @@ class EntityCollectionTests(unittest.TestCase):
                 lower_sequence(dict(row, declaration=wrong), CHILDREN)
         concrete = dict(row, generic=False, parameters=['[Entity]', 'Bool'])
         self.assertIs(lower_sequence(concrete, CHILDREN), concrete)
+
+
+class RealityAttachmentTests(unittest.TestCase):
+    def test_unique_attachment_calls_and_accessor_roles(self):
+        from reality_views import VIEWS, append_views
+        rows = []
+        for name in VIEWS:
+            kind = 'init' if '.init(' in name else ('property' if '(' not in name else 'method')
+            if name.startswith('Entity.'):
+                kind = 'type.method'
+            rows.append(dict(name=name, kind=kind, id=name, status='available'))
+        emitter = Emitter('Bridge', set())
+        append_views(emitter, rows)
+        links = {row['name']: row['imports'] for row in emitter.report}
+        self.assertEqual(set(links), set(VIEWS))
+        self.assertEqual(set(links['Attachment.content']), {'get', 'set'})
+        self.assertEqual(set(links['Attachment.id']), {'get', 'set'})
+        calls = [link['method'] for methods in links.values() for link in methods.values()]
+        self.assertEqual(len(calls), len(set(calls)))
+        rows[0]['status'] = 'introduced-later'
+        with self.assertRaisesRegex(ValueError, 'availability'):
+            append_views(Emitter('Bridge', set()), rows)

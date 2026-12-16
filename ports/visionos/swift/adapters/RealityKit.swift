@@ -3,24 +3,35 @@ import class UIKit.UIColor
 
 // Keep the managed callback alive for as long as SwiftUI owns any copy of the View.
 private final class VSBRealityActions {
+    typealias Invoke = @convention(c) (Int, UInt8, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void
     let context: Int
-    let invoke: @convention(c) (Int, UInt8, UnsafeMutableRawPointer?) -> Void
+    let invoke: Invoke
 
-    init(_ context: Int, _ invoke: @escaping @convention(c) (Int, UInt8, UnsafeMutableRawPointer?) -> Void) {
+    init(_ context: Int, _ invoke: @escaping Invoke) {
         self.context = context
         self.invoke = invoke
     }
 
-    deinit { invoke(context, 2, nil) }
+    @MainActor func send(_ operation: UInt8, _ content: RealityViewContent,
+                         _ attachments: RealityViewAttachments? = nil) {
+        invoke(context, operation, vsbRetain(content), attachments.map(vsbRetain))
+    }
+
+    deinit { invoke(context, 2, nil, nil) }
 }
 
-@MainActor public func vsbrealityview(_ context: Int,
-    _ invoke: @escaping @convention(c) (Int, UInt8, UnsafeMutableRawPointer?) -> Void) -> UnsafeMutableRawPointer {
-    let actions = VSBRealityActions(context, invoke)
+public func vsbrealityactions(_ context: Int,
+    _ invoke: @escaping @convention(c) (Int, UInt8, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> Void
+) -> UnsafeMutableRawPointer {
+    vsbRetain(VSBRealityActions(context, invoke))
+}
+
+@MainActor public func vsbrealityview(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    let actions = vsbBorrow(raw, VSBRealityActions.self).value
     let view = RealityView { content in
-        actions.invoke(actions.context, 0, vsbRetain(content))
+        actions.send(0, content)
     } update: { content in
-        actions.invoke(actions.context, 1, vsbRetain(content))
+        actions.send(1, content)
     }
     return vsbRetain(AnyView(view))
 }

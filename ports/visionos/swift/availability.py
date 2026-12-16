@@ -30,8 +30,9 @@ def guard_platform(target, module, source, emitter):
         if index is None:
             raise ValueError('Availability diagnostic outside generated Swift wrapper: ' + diagnostic)
         required[index] = max(required.get(index, ()), version(match[2]))
-    # A C# property has one public version. Use the stricter requirement of
-    # its two accessors for the annotation and both runtime checks.
+    # The symbol report records when the full property becomes available.
+    # Emit each accessor against its own floor, e.g. attachment gained a
+    # setter after shipping as a read-only property.
     for index, minimum in required.items():
         _, entry, _ = emitter.wrappers[index]
         entry['requires'] = '.'.join(map(str, max(minimum, version(entry.get('requires', '0.0')))))
@@ -39,7 +40,12 @@ def guard_platform(target, module, source, emitter):
     for index, (symbol, entry, _) in emitter.wrappers.items():
         if 'requires' not in entry:
             continue
-        number = entry['requires']
+        number = '.'.join(map(str, required[index])) if index in required else None
+        if number != entry['requires']:
+            link, = (link for link in entry['imports'].values() if link['method'] == symbol)
+            link['requires'] = number
+        if not number:
+            continue
         emitter.swift[index] = '@available(visionOS ' + number + ', *)\n' + emitter.swift[index]
         guards[symbol] = 'global::VisionOS.Platform.Require(' + number.replace('.', ', ') + '); '
     source.write_text('\n'.join(emitter.swift) + '\n')

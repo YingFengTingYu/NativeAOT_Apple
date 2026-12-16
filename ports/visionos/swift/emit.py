@@ -1009,7 +1009,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 steps.append('return ' + value + ';')
             bodies.append('{ ' + ' '.join(steps) + ' }')
         if prop:
-            body = '{ get ' + bodies[0] + (' set ' + bodies[1] if write else '') + ' }'
+            def accessor(role, body):
+                method = entry['imports'][role]['method']
+                return f'/*access:{method}*/{role} ' + body
+            body = '{ ' + accessor('get', bodies[0]) + (' ' + accessor('set', bodies[1]) if write else '') + ' }'
         else:
             body = '(' + formals + ') ' + bodies[0]
         self.managed.append(f'    /*available:{symbol}*/' + prefix + body)

@@ -540,7 +540,7 @@ class HasherTests(unittest.TestCase):
 
 class AvailabilityTests(unittest.TestCase):
     @patch('availability.subprocess.run')
-    def test_setter_version_applies_to_entire_property(self, run):
+    def test_setter_version_keeps_earlier_getter(self, run):
         emitter = Emitter('Bridge', set())
         emitter.module('Example', [
             item(['Widget'], 'struct', 'struct Widget'),
@@ -555,9 +555,13 @@ class AvailabilityTests(unittest.TestCase):
             guards = guard_platform(SimpleNamespace(flags=[]), 'Bridge', Path(folder) / 'Bindings.swift', emitter)
         self.assertEqual(len(guards), 2)
         managed = decorate_managed(emitter, guards)
-        self.assertEqual(managed.count('Require(3, 1, 2)'), 2)
+        self.assertEqual(managed.count('Require(3, 1, 2)'), 1)
+        self.assertEqual(managed.count('Require(2, 0, 0)'), 1)
+        self.assertIn('SupportedOSPlatform("visionos2.0")]\n    get', managed)
+        self.assertIn('SupportedOSPlatform("visionos3.1.2")]\n    set', managed)
+        self.assertNotIn('/*access:', managed)
         self.assertEqual(managed.count('SupportedOSPlatform("visionos3.1.2")'), 1)
-        self.assertEqual('\n'.join(emitter.swift).count('@available(visionOS 3.1.2, *)'), 2)
+        self.assertEqual('\n'.join(emitter.swift).count('@available(visionOS 3.1.2, *)'), 1)
         self.assertNotIn('/*available:', managed)
         self.assertNotIn('/*guard:', managed)
 
