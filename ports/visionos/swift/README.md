@@ -118,6 +118,30 @@ using var host = new UIHostingController(overlay);
 
 两个构建器的 contextMenu 允许菜单和预览分别返回内容。需要选择数据、异步结果或 ToolbarContent 的泛型重载另行跟踪。属性和方法的系统版本要求按每个 Swift 精确符号生成。
 
+## 数组和碰撞形状
+
+异步方法会在启动 Swift 任务之前复制数值数组，包含整数、浮点数、SIMD 向量和矩阵。C# 调用返回后可以重用输入缓冲区。返回的数组也可以独立修改。空数组与 `null` 的含义不同，非可选参数不接受 `null`。
+
+```csharp
+using System.Numerics;
+using SwiftBindings.RealityKit;
+
+Vector3[] vertices = [Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ];
+ushort[] triangles = [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3];
+var convex = ShapeResource.GenerateConvexAsync(vertices);
+var mesh = ShapeResource.GenerateStaticMeshAsync(vertices, triangles);
+Array.Clear(vertices);
+Array.Clear(triangles);
+using var hull = await convex;
+using var surface = await mesh;
+```
+
+静态网格每三个索引指定一个三角形。注意索引必须能用 `ushort` 表示，并且在顶点数组范围内。读取 `Entity.Anchor` 得到可空的 `Entity`，解除父子关系后仍可使用已取得的包装器，用完后调用 `Dispose()`。
+
+当前清单使用的两个 visionOS SDK 都能读取 `Entity.anchor`。同一套 SDK 的符号图还列出了 `Scene.AnchorCollection` 成员，但 Swift 编译器将 `Scene.anchors` 标为 visionOS 不可用，该集合也没有公开初始化器。请从实体层级查找锚点。清单继续保留未映射的集合成员，不能从一个实体的锚点推断出场景中的所有锚点。
+
+`StrokeStyle` 的线帽和连接类型分别用 `CoreGraphics.CGLineCap` 和 `CGLineJoin` 表示。读取 `Dash` 得到独立的 `double[]`，修改后需重新赋值才能改变原生描边。空数组表示实线。
+
 ## SwiftUI 变更通知和异步任务
 
 `AnyView.OnChange` 和 `SceneConfiguration.OnChange` 可以接收无参数回调或前后两个值。启用 `initial` 后，首次回调的两个值相同。这里和 `TaskWithId` 都用 Swift String 表示可比较的键。要让 SwiftUI 比较两次输入，需在同一个视图位置上更新键。相同的键不会重启任务。
