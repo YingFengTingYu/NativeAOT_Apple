@@ -92,6 +92,51 @@ static class CameraPixels
 }
 ```
 
+### 用图像和控制器作为 ARKit 输入
+
+macios 工作负载提供两个 `ReferenceImage.Create` 重载，接收 `CGImage` 或 `CVPixelBuffer`。物理尺寸以米为单位，方向默认为 `Up`。下面的例子画出两块色块，创建参考图后释放原始输入，再读取尺寸。实际追踪应选用细节丰富、比例与实物相符的图像。
+
+<!-- visionos-guide TrackingGuide -->
+```csharp
+using CoreGraphics;
+using CoreVideo;
+using GameController;
+using ImageIO;
+using SwiftBindings.ARKit;
+using System.Runtime.Versioning;
+
+using var space = CGColorSpace.CreateDeviceRGB();
+using var bitmap = new CGBitmapContext(0, 64, 48, 8, 64 * 4, space,
+    CGImageAlphaInfo.PremultipliedLast);
+bitmap.SetFillColor(1, 1, 1, 1);
+bitmap.FillRect(new CGRect(0, 0, 64, 48));
+bitmap.SetFillColor(0, 0, 0, 1);
+bitmap.FillRect(new CGRect(0, 0, 24, 24));
+using var cg = bitmap.ToImage() ?? throw new InvalidOperationException();
+using var image = ReferenceImage.Create(cg, new CGSize(0.32, 0.24));
+cg.Dispose();
+image.Name = "Marker";
+Console.WriteLine($"{image.Name} {image.PhysicalSize}");
+
+static class Tracking
+{
+    public static ReferenceImage FromBuffer(CVPixelBuffer pixels, CGSize meters,
+        CGImagePropertyOrientation orientation) => ReferenceImage.Create(pixels, meters, orientation);
+
+    [SupportedOSPlatform("visionos26.0")]
+    public static async Task<Accessory> LoadAsync(IGCDevice device)
+    {
+        if (!AccessoryTrackingProvider.IsSupported)
+            throw new PlatformNotSupportedException();
+        using var source = AccessorySource.Device(device);
+        Console.WriteLine(source.Description);
+        return await Accessory.CreateDeviceAsync(device);
+    }
+}
+```
+
+从 visionOS 26.0 起，可将支持配件追踪的真实控制器传给 `Tracking.LoadAsync`。调用方负责释放返回的 `Accessory`。Swift 在启动任务前持有设备对象，失败会通过 `Task` 传递到 C#。模拟器可验证来源构造和不支持追踪时的错误返回，无法确认实体配件定位。双目标报告的 `trackingCall` 指向编译器实际选择的构造函数或枚举分支。
+
 12 个 ARKit 提供器的 `AnchorUpdates` 返回 `AnchorUpdateSequence<T>`。CameraRegionProvider 通过 `AnchorUpdates(Guid)` 指定区域。每次枚举都会创建自己的 Swift 迭代器，同一个迭代器只允许一个挂起的读取。取消令牌或释放迭代器时，会取消 Swift Task 并等它归还回调句柄。释放序列不影响已创建的迭代器。每条更新独立持有锚点，读取后应释放。
 
 ```csharp
