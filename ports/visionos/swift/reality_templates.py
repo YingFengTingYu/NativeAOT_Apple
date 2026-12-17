@@ -14,7 +14,8 @@ def append_members(emitter, rows, stem, members):
     swift_index, managed_index = len(emitter.swift), len(emitter.managed)
     emitter.swift.append(swift)
     emitter.managed.append(managed)
-    for name, (kind, signature, member, links) in members.items():
+    entries = members.items() if isinstance(members, dict) else members
+    for name, (kind, signature, member, links) in entries:
         options = [row for row in rows if row['name'] == name and row['kind'] == kind
                    and row['status'] in ('available', 'introduced-later') and row['declaration'].strip() == signature]
         if len(options) != 1:

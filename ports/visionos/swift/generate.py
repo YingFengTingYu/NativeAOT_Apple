@@ -194,6 +194,13 @@ def generate(target, output, module, sources, frameworks, bridge):
                 if name != 'RealityKit' or not reality_audio.TYPES.issubset(types or ()):
                     raise ValueError('Audio sources require the RealityKit entity and audio types')
                 reserved.update(reality_audio.MEMBERS)
+            if spec.get('sceneAnchorCollections'):
+                import reality_anchors
+                required = {'Scene.AnchorCollection', 'AnchorEntity', 'Entity'}
+                if (name != 'RealityKit' or not required.issubset(types or ()) or
+                        'RealityView.init(make:update:)' not in spec.get('adapters', {})):
+                    raise ValueError('Scene anchor collection requires RealityKit scene and anchor types')
+                reserved.update(reality_anchors.NAMES)
             if spec.get('entityCustomActions'):
                 import reality_actions
                 if name != 'RealityKit' or 'Entity' not in (types or ()) or 'SwiftUI' not in frameworks:
@@ -273,6 +280,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 reality_audio.append(emitter, rows)
             if spec.get('entityCustomActions'):
                 reality_actions.append(emitter, rows)
+            if spec.get('sceneAnchorCollections'):
+                reality_anchors.append(emitter, rows)
             if spec.get('coordinateSpaces'):
                 from reality_coordinates import append_coordinates
                 if ('CoordinateSpaceProtocol' not in frameworks.get('SwiftUI', {}).get('viewProtocols', ())

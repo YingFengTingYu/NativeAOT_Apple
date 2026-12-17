@@ -574,7 +574,21 @@ using var surface = await mesh;
 
 静态网格每三个索引指定一个三角形。注意索引必须能用 `ushort` 表示，并且在顶点数组范围内。读取 `Entity.Anchor` 得到可空的 `Entity`，解除父子关系后仍可使用已取得的包装器，用完后调用 `Dispose()`。
 
-当前清单使用的两个 visionOS SDK 都能读取 `Entity.anchor`。同一套 SDK 的符号图还列出了 `Scene.AnchorCollection` 成员，但 Swift 编译器将 `Scene.anchors` 标为 visionOS 不可用，该集合也没有公开初始化器。请从实体层级查找锚点。清单继续保留未映射的集合成员，不能从一个实体的锚点推断出场景中的所有锚点。
+在两个目标上都可以用 `Entity.anchor` 查找实体所属的锚点。用 `AnchoringReference.FromEntity(entity)` 检查实体本身是否符合 `HasAnchoring` 协议，普通实体返回 `null`。在主线程上调用 `RealityViewContent.GetRootAnchors()`，会按视图根实体的顺序返回符合协议的锚点快照。它不递归遍历子节点，也不代表整个场景的所有锚点。移除实体后，已有快照仍保留引用。请分别释放快照中的各项以及 `AsEntity()` 返回的对象。
+
+```csharp
+var anchors = content.GetRootAnchors();
+try {
+    foreach (var anchor in anchors) {
+        using var entity = anchor.AsEntity();
+        Console.WriteLine(entity.Id);
+    }
+} finally {
+    foreach (var anchor in anchors) anchor.Dispose();
+}
+```
+
+符号图列出了 `Scene.AnchorCollection` 的成员。当前两个 SDK 都禁止读取 `Scene.anchors`，集合也没有公开构造器。集合成员的原生目标和下标读写经过编译检查，缺少可用于行为测试的集合实例。数组重载使用 `AnchoringReference[]`，泛型序列重载 `AppendSequence`、`ReplaceAllSequence` 针对 `IEnumerable<AnchorEntity>` 生成。宿主报告将这些入口单列为受限项。
 
 ### 在立体窗口里渲染文字
 

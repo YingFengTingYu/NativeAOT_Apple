@@ -6,6 +6,7 @@ from reality_clocks import MEMBERS as CLOCK_MEMBERS
 from reality_motion import MEMBERS as MOTION_MEMBERS, PARAMETERS
 from reality_representation import MEMBERS as REPRESENTATIONS
 from reality_audio import MEMBERS as AUDIO_MEMBERS
+import reality_anchors
 from reality_actions import MEMBERS as ACTION_MEMBERS
 from reality_services import MEMBERS as SERVICE_MEMBERS
 
@@ -29,8 +30,8 @@ QUERIES = {
 
 
 ENTITY_PATH = 'Entity.subscript(_:)'
-SCENE_SUBSCRIPTS = {ENTITY_PATH, PARAMETERS}
-SCENE_MEMBERS = {**CLOCK_MEMBERS, **SERVICE_MEMBERS, **MOTION_MEMBERS, **REPRESENTATIONS, **AUDIO_MEMBERS, **ACTION_MEMBERS}
+SCENE_SUBSCRIPTS = {ENTITY_PATH, PARAMETERS, reality_anchors.SUBSCRIPT}
+SCENE_MEMBERS = {**CLOCK_MEMBERS, **SERVICE_MEMBERS, **MOTION_MEMBERS, **REPRESENTATIONS, **AUDIO_MEMBERS, **ACTION_MEMBERS, **dict(reality_anchors.ENTRIES)}
 SCENE_PROPERTIES = {name: set(links) for name, (kind, _, _, links) in SCENE_MEMBERS.items() if kind in ('property', 'subscript')}
 SCENE_CALLS = set(QUERIES) | set(SCENE_MEMBERS) | {ENTITY_PATH, 'HasTransform.move(to:relativeTo:duration:timingFunction:)'}
 
