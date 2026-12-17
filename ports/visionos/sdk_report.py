@@ -13,6 +13,19 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe/DeviceDelegates.cs.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'gamepad button native block and collection': [
+        'c:objc(cs)GCControllerButtonInput(py)valueChangedHandler'],
+    'gamepad snapshots and protocol lifetime': [
+        'c:objc(cs)GCController(py)input',
+        'c:objc(cs)GCControllerLiveInput(im)capture',
+        'c:objc(pl)GCDevicePhysicalInputState(py)lastEventTimestamp',
+        'c:objc(pl)GCDevicePhysicalInputState(py)lastEventLatency',
+        'c:objc(pl)GCDevicePhysicalInput(py)inputStateQueueDepth',
+        'c:objc(pl)GCDevicePhysicalInput(im)capture'],
+    'spatial audio and now playing parity': [
+        'c:objc(cs)AVAudioSession(py)intendedSpatialExperience',
+        'c:objc(cs)AVAudioSession(py)intendedSpatialExperienceOptions',
+        'c:objc(cs)AVAudioSession(py)isNowPlayingCandidate'],
     'TextKit attributed replacement and ranges': [
         'c:objc(cs)UITextView(im)initWithFrame:textContainer:',
         'c:objc(cs)UITextView(py)textContainer',
@@ -44,6 +57,7 @@ EXERCISES = {
         'c:objc(cs)AVAudioSessionRouteDescription(py)inputs',
         'c:objc(cs)AVAudioSessionRouteDescription(py)outputs'],
     'notification actions calendar and category callback': [
+        'c:objc(cs)UNCalendarNotificationTrigger(im)nextTriggerDate',
         'c:objc(cs)NSDateComponents(py)hour',
         'c:objc(cs)NSDateComponents(py)minute',
         'c:objc(cs)UNCalendarNotificationTrigger(cm)triggerWithDateMatchingComponents:repeats:',
@@ -73,6 +87,7 @@ EXERCISES = {
         'c:objc(pl)UITextViewDelegate(im)textViewDidChange:',
         'c:objc(pl)UIScrollViewDelegate(im)scrollViewShouldScrollToTop:'],
     'MetalKit draw size color and release': [
+        'c:objc(cs)MTLRenderPassColorAttachmentDescriptor(py)clearColor',
         'c:objc(cs)MTKView(py)currentRenderPassDescriptor',
         'c:objc(cs)MTLRenderPassDescriptor(py)colorAttachments',
         'c:objc(cs)MTLRenderPassColorAttachmentDescriptorArray(im)objectAtIndexedSubscript:',
