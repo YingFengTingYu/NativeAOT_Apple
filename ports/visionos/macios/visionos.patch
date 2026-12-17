@@ -1519,10 +1519,10 @@ index 0000000000000000000000000000000000000000..24f9cf416b0f2122c6e789b7cc8ef3fb
 +</Project>
 diff --git a/visionos/EventProbe/Program.cs b/visionos/EventProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e88a5cdc8d80581898f5c0f0394dcf4c4dc15ac
+index 0000000000000000000000000000000000000000..776ece10f29a4d388cc148e914ebf1f0f2b99d25
 --- /dev/null
 +++ b/visionos/EventProbe/Program.cs
-@@ -0,0 +1,521 @@
+@@ -0,0 +1,548 @@
 +using System.Numerics;
 +using System.Runtime.CompilerServices;
 +using SwiftBindings.RealityKit;
@@ -1534,6 +1534,7 @@ index 0000000000000000000000000000000000000000..5e88a5cdc8d80581898f5c0f0394dcf4
 +using var baseAnimation = Animation.Linear (0.16);
 +using var timeline = baseAnimation.Speed (2);
 +using var content = view.WithAnimation (timeline);
++EventProbe.CheckBody (content);
 +return VisionApplication.Main (content);
 +
 +sealed class EventProbe {
@@ -1643,6 +1644,16 @@ index 0000000000000000000000000000000000000000..5e88a5cdc8d80581898f5c0f0394dcf4
 +        public void Make (RealityViewContent content, RealityViewAttachments attachments) { }
 +    }
 +
++    public static void CheckBody (RealityView view) {
++        using var generic = view.GetBody () ?? throw new Exception ("Missing View.body");
++        using var body = view.Body;
++        using var nested = body.Body ?? throw new Exception ("Missing content body");
++        using var direct = body.GetBody () ?? throw new Exception ("Missing generic content body");
++        using var copy = body.AsAnyView ();
++        if (copy.GetBody () != null || generic.GetBody () != null || nested.GetBody () != null)
++            throw new Exception ("AnyView must not evaluate Never");
++    }
++
 +    [MethodImpl (MethodImplOptions.NoInlining)]
 +    static WeakReference DisposeViews (Attachment first, Attachment second) {
 +        var target = new AttachmentObserver ();
@@ -1651,6 +1662,15 @@ index 0000000000000000000000000000000000000000..5e88a5cdc8d80581898f5c0f0394dcf4
 +            using var duplicate = RealityView.CreateWithAttachments (target.Make, [first, second]);
 +            throw new Exception ("Duplicate attachments allowed");
 +        } catch (ArgumentException ex) when (ex.ParamName == "attachments") { }
++        using var body = unused.Body;
++        unused.Dispose ();
++        try { using var stale = unused.Body; throw new Exception ("Disposed RealityView accepted"); }
++        catch (ObjectDisposedException) { }
++        using var child = body.Body ?? throw new Exception ("Body lost after source disposal");
++        body.Dispose ();
++        try { using var stale = body.GetBody (); throw new Exception ("Disposed body accepted"); }
++        catch (ObjectDisposedException) { }
++        using var snapshot = child.AsAnyView ();
 +        return new WeakReference (target);
 +    }
 +
@@ -1683,9 +1703,15 @@ index 0000000000000000000000000000000000000000..5e88a5cdc8d80581898f5c0f0394dcf4
 +        using var copy = second.Content;
 +        first.Content = copy;
 +        if (first.Id != "标题\0A") throw new Exception ("Attachment ID changed");
++        if (loading.GetBody () != null) throw new Exception ("Text must not evaluate Never");
++        using var simple = new RealityView (_ => { });
 +        using var plain = RealityView.CreateWithPlaceholder (_ => { }, loading);
 +        using var group = RealityView.CreateWithAttachments (Start, [first, second]);
 +        var result = RealityView.CreateWithPlaceholderAndAttachments (Start, loading, [first, second], Refresh);
++        CheckBody (simple);
++        CheckBody (plain);
++        CheckBody (group);
++        CheckBody (result);
 +        first.Id = "later";
 +        return result;
 +    }
@@ -2001,7 +2027,8 @@ index 0000000000000000000000000000000000000000..5e88a5cdc8d80581898f5c0f0394dcf4
 +            await Until (() => direct >= 3 && published >= 3, "Direct or Combine delivery failed");
 +            await MainThread.InvokeAsync (() => {
 +                Collect ();
-+                Ensure (!releasedFactory!.IsAlive, "Disposed attachment factory retained");
++                if (releasedFactory!.IsAlive) throw new Exception ("Disposed attachment factory retained");
++                Console.WriteLine ("macios SwiftUI and RealityView body snapshots and release PASS");
 +                Ensure (observer!.Target is Listener { Count: > 0 }, "Publisher lost a live subscriber");
 +                root.AddChild (child, false);
 +                // Keep the main queue busy until after the mutation, so cancellation
@@ -15769,10 +15796,10 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..9a6266d799648a1eeaf3239497007946e2abe720
+index 0000000000000000000000000000000000000000..cbfd76a78256906b1f5d56a23a942acc4b2cc73f
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,595 @@
+@@ -0,0 +1,596 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -16136,6 +16163,7 @@ index 0000000000000000000000000000000000000000..9a6266d799648a1eeaf3239497007946
 +        app = publish(rid, env, identifier, 'EventProbe')
 +        if rid == 'visionossimulator-arm64':
 +            run(app, identifier, device, ['SwiftUI discovered animation and accessibility members',
++                                          'SwiftUI and RealityView body snapshots and release',
 +                                          'RealityKit root and child collection mutation',
 +                                          'RealityKit coordinate conversions',
 +                                          'RealityKit component queries and iterator ownership',
