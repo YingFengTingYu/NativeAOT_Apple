@@ -399,6 +399,29 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'AAC format, audio records and controller inline arrays': [
+        'c:@S@AVAudio3DPoint',
+        'c:@S@AVAudio3DPoint@FI@x',
+        'c:@S@AVAudio3DPoint@FI@y',
+        'c:@S@AVAudio3DPoint@FI@z',
+        'c:@S@AVAudio3DVectorOrientation',
+        'c:@S@AVAudio3DVectorOrientation@FI@forward',
+        'c:@S@AVAudio3DVectorOrientation@FI@up',
+        'c:@S@AudioBuffer',
+        'c:@S@AudioBuffer@FI@mData',
+        'c:@S@AudioBuffer@FI@mDataByteSize',
+        'c:@S@AudioBuffer@FI@mNumberChannels',
+        'c:@S@AudioBufferList',
+        'c:@S@AudioBufferList@FI@mBuffers',
+        'c:@S@AudioBufferList@FI@mNumberBuffers',
+        'c:@S@AudioStreamBasicDescription',
+        'c:@S@AudioStreamBasicDescription@FI@mChannelsPerFrame',
+        'c:@S@AudioStreamBasicDescription@FI@mFormatID',
+        'c:@S@AudioStreamBasicDescription@FI@mFramesPerPacket',
+        'c:@S@AudioStreamBasicDescription@FI@mSampleRate',
+        'c:@SA@GCDualSenseAdaptiveTriggerPositionalAmplitudes',
+        'c:@SA@GCDualSenseAdaptiveTriggerPositionalAmplitudes@FI@values',
+    ],
     'SwiftUI control image and multi-source toggle overloads': [
         's:7SwiftUI12ControlGroupV_5image7contentACyAA07LabeledcD7ContentVyqd__AA5LabelVyAA4TextVAA5ImageVGGG10Foundation23LocalizedStringResourceV_21DeveloperToolsSupport0kO0Vqd__yXEtcAORszAA4ViewRd__lufc',
         's:7SwiftUI12ControlGroupV_5image7contentACyAA07LabeledcD7ContentVyqd__AA5LabelVyAA4TextVAA5ImageVGGGAA18LocalizedStringKeyV_21DeveloperToolsSupport0K8ResourceVqd__yXEtcAORszAA4ViewRd__lufc',
