@@ -39,6 +39,14 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(('swift', 'SwiftUI', key),
                          match_key('swift', 'SwiftUICore', key, {'SwiftUICore': 'SwiftUI'}, spec))
 
+    def test_enum_reexports_preserve_origin_and_exact_owner(self):
+        spec = {'UIKit': {'UIRectEdge': {'import': 'UIUtilities/UIGeometry.h', 'kind': 'enum'}}}
+        key = 'c:@E@UIRectEdge@UIRectEdgeBottom'
+        self.assertEqual(('clang', 'UIKit', key), match_key('clang', 'UIUtilities', key, {}, spec))
+        self.assertEqual(('clang', 'Other', key), match_key('clang', 'Other', key, {}, spec))
+        other = key.replace('Edge@', 'EdgeExtra@')
+        self.assertEqual(('clang', 'UIUtilities', other), match_key('clang', 'UIUtilities', other, {}, spec))
+
     def test_swift_generator_diagnostic_preserved(self):
         r = classify('swift', self.row, None, None, None, False, 'unsupported-async-signature')
         self.assertEqual('unsupported-async-signature', r['reason'])
