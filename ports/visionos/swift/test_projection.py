@@ -1945,6 +1945,36 @@ class DiscoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'modifier overload mismatch'):
             check_calls(body('$sTint', generic) + body('$sTintUnreachable', color), {'$sTint'}, [row])
 
+    def test_async_vectors_are_copied_before_returning_to_dotnet(self):
+        row = item(['path(from:to:)'], 'func',
+                   'func path(from a: SIMD3<Float>, to b: SIMD3<Float>) async -> Bool',
+                   'Bool', ['SIMD3<Float>', 'SIMD3<Float>'])
+        emitter = Emitter('TestBridge', set())
+        emitter.module('Sample', [row])
+        before, after = ''.join(emitter.swift).rsplit('Task {', 1)
+        self.assertIn('let lanes0 = SIMD3<Float>(a0[0], a0[1], a0[2])', before)
+        self.assertIn('let lanes1 = SIMD3<Float>(a1[0], a1[1], a1[2])', before)
+        self.assertIn('from: lanes0, to: lanes1', after)
+        self.assertNotIn('a0[', after)
+        self.assertNotIn('a1[', after)
+
+    def test_reality_async_image_array_captures_values(self):
+        from emit import qualify_platform_types
+        owner = item(['Texture'], 'class', 'class Texture')
+        row = item(['Texture', 'replace(slices:)'], 'method',
+                   'func replace(slices: [CGImage]) async throws', args=['[CGImage]'])
+        emitter = Emitter('TestBridge', set())
+        emitter.module('RealityKit', [owner, row], ['Texture'])
+        before, after = ''.join(emitter.swift).rsplit('Task {', 1)
+        self.assertIn('let images0 = vsbBorrow(a0, [AnyObject].self)', before)
+        self.assertIn('slices: images0', after)
+        self.assertNotIn('vsbBorrow(', after)
+        self.assertIn('SwiftFoundation.BorrowImage(image)', ''.join(emitter.managed))
+        for other in ('SwiftUI', 'ARKit'):
+            self.assertEqual(qualify_platform_types(row, other)['parameters'], ['[CGImage]'])
+        result = qualify_platform_types(dict(row, result='CGImage'), 'RealityKit')
+        self.assertEqual('CGImage', result['result'])
+
     def test_async_scalar_and_simd_arrays_are_copied_before_swift_task(self):
         from emit import cs_type, value_array, write_array
         self.assertEqual(cs_type('[UInt16]'), 'ushort[]')

@@ -8245,10 +8245,10 @@ index 0000000000000000000000000000000000000000..56133e2ca65eecebd48469557640d4b9
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b526be304794f2229955d42078ceecedf22c2879
+index 0000000000000000000000000000000000000000..5b8c91d720d8a072968bd7d134df8f90127df897
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,137 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
@@ -8261,6 +8261,12 @@ index 0000000000000000000000000000000000000000..b526be304794f2229955d42078ceeced
 +        internal static ObjCHandle Borrow (NSObject? value) => value is null ? ObjCHandle.Nil : new ObjCHandle (value);
 +        internal static ObjCHandle BorrowImage (global::CoreGraphics.CGImage value) => new (value);
 +        internal static ObjCHandle BorrowPixels (global::CoreVideo.CVPixelBuffer value) => new (value);
++        internal static ObjCHandle BorrowTexture (global::Metal.IMTLTexture value) {
++            var result = new ObjCHandle (value);
++            if (!Runtime.Conforms (result.DangerousGetHandle (), "MTLTexture"))
++                throw new ArgumentException ("Expected a native MTLTexture.", nameof (value));
++            return result;
++        }
 +        internal static ObjCHandle BorrowDevice (global::GameController.IGCDevice value) {
 +            var result = new ObjCHandle (value);
 +            if (!Runtime.Conforms (result.DangerousGetHandle (), "GCDevice"))
@@ -11451,11 +11457,12 @@ index 0000000000000000000000000000000000000000..bfb6d647f9c6384ae29c6a722c99b67e
 +}
 diff --git a/visionos/WindowProbe/Discovery.cs b/visionos/WindowProbe/Discovery.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..83f61c853f9c41a7684299491736f2d73b167cc1
+index 0000000000000000000000000000000000000000..fa590f5ac3727ea8e2fca087b35ee80e23312300
 --- /dev/null
 +++ b/visionos/WindowProbe/Discovery.cs
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,81 @@
 +using Foundation;
++using CoreGraphics;
 +using SwiftBindings.SwiftUI;
 +using RK = SwiftBindings.RealityKit;
 +
@@ -11493,6 +11500,16 @@ index 0000000000000000000000000000000000000000..83f61c853f9c41a7684299491736f2d7
 +            using var filter = GraphicsContextFilter.ColorMatrix (matrix);
 +            Console.WriteLine ("macios SwiftUI graphics context color matrix PASS");
 +
++            Task<RK.TextureResource> single, array;
++            using (var space = CGColorSpace.CreateDeviceRGB ())
++            using (var bitmap = new CGBitmapContext (0, 32, 16, 8, 128, space, CGImageAlphaInfo.PremultipliedLast))
++            using (var image = bitmap.ToImage () ?? throw new Exception ("Missing texture source"))
++            using (var semantic = RK.TextureResourceSemantic.Color)
++            using (var mipmaps = RK.TextureResourceMipmapsMode.None)
++            using (var options = RK.TextureResourceCreateOptions.CreateSemanticMipmapsMode (semantic, mipmaps)) {
++                single = RK.TextureResource.CreateImageWithNameOptionsAsync (image, null, options);
++                array = RK.TextureResource.Texture2DArrayAsync ([image, image], null, options);
++            }
 +            Task<RK.AudioFileResource> task;
 +            using (var wave = NSData.FromArray (Wave ()))
 +            using (var strategy = RK.AudioFileResourceLoadingStrategy.Preload)
@@ -11501,6 +11518,16 @@ index 0000000000000000000000000000000000000000..83f61c853f9c41a7684299491736f2d7
 +                task = RK.AudioFileResource.CreateFromConfigurationAsync (wave, settings);
 +            // The bridge must take a snapshot before returning to managed code.
 +            GC.Collect ();
++            using var texture = await single.WaitAsync (TimeSpan.FromSeconds (10));
++            using var slices = await array.WaitAsync (TimeSpan.FromSeconds (10));
++            await UIKit.MainThread.InvokeAsync (() => {
++                if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2))
++                    throw new PlatformNotSupportedException ("Texture array inspection requires visionOS 2");
++                if (texture.Width != 32 || texture.Height != 16 || slices.ArrayLength != 2 ||
++                    slices.Width != 32 || slices.Height != 16)
++                    throw new Exception ("Lost image data or slice count");
++            });
++            Console.WriteLine ("macios RealityKit asynchronous texture slices and ownership PASS");
 +            using var sound = await task.WaitAsync (TimeSpan.FromSeconds (10));
 +            await UIKit.MainThread.InvokeAsync (() => {
 +                using var saved = sound.Configuration;
@@ -17876,10 +17903,10 @@ index 0000000000000000000000000000000000000000..717188e5034d902249ac254632fb64d2
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..15755d9fa12d1f236f923a9ea8b83eafe9a897b9
+index 0000000000000000000000000000000000000000..04414683299caf6e646f3423bda45dd91286e2f2
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,668 @@
+@@ -0,0 +1,669 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -18267,6 +18294,7 @@ index 0000000000000000000000000000000000000000..15755d9fa12d1f236f923a9ea8b83eaf
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'SwiftUI graphics context color matrix', 'RealityKit asynchronous audio resource ownership',
++               'RealityKit asynchronous texture slices and ownership',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
 +    try:
@@ -35171,13 +35199,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..279f227cccca25f61293d9a8a686686b14d4ecb6
+index 0000000000000000000000000000000000000000..3ddb105ef893531895c9c5cf3215349657eecab8
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 99
++  "packRevision": 100
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644

@@ -69,6 +69,12 @@ SWIFT_EXERCISES = {
     'SwiftUI graphics context color matrix': [
         's:7SwiftUI11ColorMatrixV2eeoiySbAC_ACtFZ', 's:7SwiftUI11ColorMatrixVACycfc',
         's:7SwiftUI11ColorMatrixV2r1Sfvp', 's:7SwiftUI15GraphicsContextV6FilterV11colorMatrixyAeA05ColorG0VFZ'],
+    'RealityKit asynchronous texture slices and ownership': [
+        's:17RealityFoundation15TextureResourceC11arrayLengthSivp',
+        's:17RealityFoundation15TextureResourceC6heightSivp',
+        's:17RealityFoundation15TextureResourceC5widthSivp',
+        's:17RealityFoundation15TextureResourceC5image8withName7optionsACSo10CGImageRefa_SSSgAC13CreateOptionsVtYaKcfc',
+        's:17RealityFoundation15TextureResourceC14texture2DArray6slices5named7optionsACSaySo10CGImageRefaG_SSSgAC13CreateOptionsVtYaKFZ'],
     'RealityKit asynchronous audio resource ownership': [
         's:17RealityFoundation17AudioFileResourceC13ConfigurationV10shouldLoopSbvp',
         's:17RealityFoundation17AudioFileResourceC13configurationAC13ConfigurationVvp',

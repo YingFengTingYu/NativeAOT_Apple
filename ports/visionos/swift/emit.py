@@ -1148,6 +1148,7 @@ def reason(row, owner, types):
                 (result not in (*SCALARS, 'Bool', 'String', 'Void', '()') and not value_array(result)
                  and not boxed(result, types) and result.removesuffix('?') not in OBJC_OBJECTS) or
                 any(p not in (*SCALARS, 'String', 'String?', 'Bool', 'UUID') and not external_value(p)
+                    and p not in numerics.TYPES and p not in numerics.OPTIONAL and p not in OPTIONAL_SCALARS
                     and not value_array(p) and not boxed(p, types) for p in row['parameters'])):
             return 'unsupported-async-signature'
     if row.get('hash_into') and hash_method(row):
@@ -1396,6 +1397,7 @@ TRACKING_INPUTS = {
     'CoreGraphics.CGImage': ('global::CoreGraphics.CGImage', 'BorrowImage'),
     'CoreVideo.CVPixelBuffer': ('global::CoreVideo.CVPixelBuffer', 'BorrowPixels'),
     'GameController.GCDevice': ('global::GameController.IGCDevice', 'BorrowDevice'),
+    'any Metal.MTLTexture': ('global::Metal.IMTLTexture', 'BorrowTexture'),
 }
 ORIENTATION = 'ImageIO.CGImagePropertyOrientation'
 
@@ -1454,12 +1456,19 @@ def qualify_platform_types(row, module):
             and not row['parameters'] and row['result'] in METAL_RESULTS
             and row['declaration'].endswith(': ' + row['result'] + ' { get }')):
         row = dict(row, metal_result=row['result'], result=METAL_RESULTS[row['result']])
-    return dict(row, sdk_projection=True, parameters=[qualify(t) for t in row['parameters']], result=qualify(row['result']))
+    # Only rewrite input positions. A returned CF or protocol object has
+    # different ownership and must go through the result adapters.
+    inputs = {}
+    if module == 'RealityKit' and 'async' in row.get('declaration', '').split():
+        inputs = {'CGImage': 'CoreGraphics.CGImage', '[CGImage]': '[CoreGraphics.CGImage]',
+                  'any GCDevice': 'GameController.GCDevice', 'any MTLTexture': 'any Metal.MTLTexture'}
+    return dict(row, sdk_projection=True, parameters=[inputs.get(t, qualify(t)) for t in row['parameters']],
+                result=qualify(row['result']))
 
 
 def external_value(t):
     return (t.removesuffix('?') == DURATION or t.removesuffix('?') in OBJC_OBJECTS
-            or t in TRACKING_INPUTS or t in METAL_ENUMS or t in (FILE_TYPE, ORIENTATION)
+            or t in TRACKING_INPUTS or t == '[CoreGraphics.CGImage]' or t in METAL_ENUMS or t in (FILE_TYPE, ORIENTATION)
             or t.removesuffix('?') in EXTERNAL_BOXES)
 
 
@@ -1483,6 +1492,8 @@ def cs_type(typ):
         return focus.BINDINGS[typ]
     if typ in focus.OBJECTS:
         return focus.OBJECTS[typ][0]
+    if typ == '[CoreGraphics.CGImage]':
+        return 'global::CoreGraphics.CGImage[]'
     if typ in TRACKING_INPUTS:
         return TRACKING_INPUTS[typ][0]
     if typ == ORIENTATION:
@@ -2645,6 +2656,15 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append(variable + '?.Handle ?? SwiftHandle.Nil')
                     sw = f'{sw}.map {{ vsbBorrow($0, {FILE_TYPE}.self).value }}'
+                elif typ == '[CoreGraphics.CGImage]':
+                    # Retain each image in the Swift list, then capture typed
+                    # references before the temporary list is disposed.
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    call.append(f'list{i}')
+                    steps.append(f'using var list{i} = SwiftHandle.Pack({variable}, static image => global::Foundation.SwiftFoundation.BorrowImage(image));')
+                    copies.append(f'let images{i} = vsbBorrow({sw}, [AnyObject].self).value.map {{ $0 as! CoreGraphics.CGImage }}')
+                    sw = f'images{i}'
                 elif row.get('file_modifier') and typ in ('[Foundation.URL]', '[UniformTypeIdentifiers.UTType]'):
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     pinvoke_params.append(f'SwiftHandle {sw}')
@@ -2735,9 +2755,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'global::Foundation.ObjCHandle {sw}')
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     call.append(f'global::Foundation.SwiftFoundation.{TRACKING_INPUTS[typ][1]}({variable})')
-                    if typ == 'GameController.GCDevice':
-                        # BorrowDevice has already verified the Objective-C protocol.
-                        sw = f'(Unmanaged<AnyObject>.fromOpaque({sw}).takeUnretainedValue() as! any GameController.GCDevice)'
+                    if typ in ('GameController.GCDevice', 'any Metal.MTLTexture'):
+                        # The managed adapter validates native conformance first.
+                        proto = typ.removeprefix('any ')
+                        sw = f'(Unmanaged<AnyObject>.fromOpaque({sw}).takeUnretainedValue() as! any {proto})'
                     else:
                         sw = f'Unmanaged<{typ}>.fromOpaque({sw}).takeUnretainedValue()'
                         if typ == 'Foundation.NSAttributedString':
@@ -2840,6 +2861,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     sw = numerics.read(payload, sw)
                     if typ in numerics.OPTIONAL:
                         sw = f'(has{i} != 0 ? {sw} : nil)'
+                    if asynchronous:
+                        # The C# lane buffer is pinned only during the initial call.
+                        copies.append(f'let lanes{i} = {sw}')
+                        sw = f'lanes{i}'
                 elif typ in METAL_ENUMS:
                     # OptionSet values can be combined. Closed enums require a named SDK value.
                     flags = typ == 'Metal.MTLTextureUsage'
