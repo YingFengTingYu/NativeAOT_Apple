@@ -13,6 +13,37 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'JavaScriptCore local array expression': [
+        'c:objc(cs)JSContext(im)init',
+        'c:objc(cs)JSContext(py)name',
+        'c:objc(cs)JSContext(im)evaluateScript:',
+        'c:objc(cs)JSContext(py)exception',
+        'c:objc(cs)JSValue(py)isNumber',
+        'c:objc(cs)JSValue(im)toInt32',
+    ],
+    'SceneKit geometry and node identity': [
+        'c:objc(cs)SCNBox(cm)boxWithWidth:height:length:chamferRadius:',
+        'c:objc(cs)SCNBox(py)width',
+        'c:objc(cs)SCNBox(py)height',
+        'c:objc(cs)SCNBox(py)length',
+        'c:objc(cs)SCNBox(py)chamferRadius',
+        'c:objc(cs)SCNNode(cm)nodeWithGeometry:',
+        'c:objc(cs)SCNNode(py)name',
+        'c:objc(cs)SCNNode(py)geometry',
+    ],
+    'CryptoTokenKit local TLV encoding': [
+        'c:objc(cs)TKSimpleTLVRecord(im)initWithTag:value:',
+        'c:objc(cs)TKTLVRecord(py)tag',
+        'c:objc(cs)TKTLVRecord(py)value',
+        'c:objc(cs)TKTLVRecord(py)data',
+    ],
+    'PassKit LinkPresentation and ClassKit local objects': [
+        'c:objc(cs)PKPaymentRequest(py)countryCode',
+        'c:objc(cs)PKPaymentRequest(py)currencyCode',
+        'c:objc(cs)LPLinkMetadata(py)title',
+        'c:objc(cs)CLSQuantityItem(im)initWithIdentifier:title:',
+        'c:objc(cs)CLSQuantityItem(py)quantity',
+    ],
     'PDFKit page identity and removal': [
         'c:objc(cs)PDFDocument(im)init',
         'c:objc(cs)PDFPage(im)init',
