@@ -30,6 +30,8 @@ def audit(target, output, spec):
         raise ValueError('Rebuild the Swift platform bindings for this Xcode SDK.')
     overloads = audit_overloads(target, output, report['symbols'])
     managed = imports(report)
+    animations = {s['module'] + ':' + s['id']: s['animationValue'] for s in report['symbols']
+                  if s.get('animationValue') and s['status'] in BOUND}
     statuses = {s['module'] + ':' + s['id']: s['status'] for s in report['symbols']}
     diagnostics = {s['module'] + ':' + s['id']: s['diagnostic'] for s in report['symbols'] if 'diagnostic' in s}
     requires = {s['module'] + ':' + s['id']: s['requires'] for s in report['symbols'] if 'requires' in s}
@@ -53,6 +55,13 @@ def audit(target, output, spec):
                     raise ValueError(f'Unexpected {state} import: {key}')
                 state = 'bound' if state == 'available' and key not in requires else 'bound-later'
                 found[key] = managed[key]
+                if key in animations:
+                    # Re-evaluate the original graph's same-type constraints. A
+                    # wrapper's own specialization metadata is not independent evidence.
+                    concrete = animations[key]
+                    if (concrete not in row.get('animationValues', ()) or
+                            concrete not in config.get('animationValues', ())):
+                        raise ValueError(f'Animation type {concrete} does not satisfy {key}')
                 # Capture the SDK declaration before lowering or generic specialization.
                 # A managed method name alone cannot distinguish Swift overloads.
                 declarations[key] = {field: row[field] for field in

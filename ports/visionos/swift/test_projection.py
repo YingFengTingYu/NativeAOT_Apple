@@ -18,6 +18,21 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class StringListTests(unittest.TestCase):
+    def test_realitykit_string_lists_use_retained_swift_arrays_only_in_the_sdk(self):
+        owner = item(['SkeletalPose'], 'struct', 'struct SkeletalPose')
+        names = item(['SkeletalPose', 'jointNames'], 'property', 'var jointNames: [String]', '[String]')
+        emitter = Emitter('Bridge', set())
+        emitter.module('RealityKit', [owner, names], ['SkeletalPose'])
+        managed = '\n'.join(emitter.managed)
+        self.assertIn('StringLabels.Pack(value)', managed)
+        self.assertIn('StringLabels.Read(data)', managed)
+        self.assertIn('vsbRetain(', '\n'.join(emitter.swift))
+        app = Emitter('Bridge', set())
+        app.module('AppSwift', [owner, names])
+        self.assertNotIn('StringLabels', '\n'.join(app.managed))
+
+
 class FocusTests(unittest.TestCase):
     def test_focus_state_and_accessibility_state_do_not_mix(self):
         import focus

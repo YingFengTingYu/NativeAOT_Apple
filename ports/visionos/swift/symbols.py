@@ -146,7 +146,7 @@ def inventory(graph, minimum):
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
                          status=availability(symbol, minimum)))
         if path[0] in ('FromToByAnimation', 'FromToByAction', 'SampledAnimation'):
-            rows[-1]['floatAnimation'] = reality_animation.constraints(symbol)
+            rows[-1]['animationValues'] = [v for v in reality_animation.VALUES if reality_animation.constraints(symbol, v)]
         if framework == 'ARKit' and symbol['identifier']['precise'] in anchors:
             rows[-1]['arkit_anchor'] = True
         if framework == 'Symbols':

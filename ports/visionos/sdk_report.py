@@ -209,6 +209,42 @@ def exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'RealityKit double vector and quaternion animation values': [
+        's:17RealityFoundation16SampledAnimationVAASdRszrlE6framesSaySdGvp',
+        's:17RealityFoundation16SampledAnimationVAASo10simd_quatfaRszrlE6framesSayAEGvp',
+        's:17RealityFoundation16SampledAnimationVAAs5SIMD2VySfGRszrlE6framesSayAFGvp',
+        's:17RealityFoundation16SampledAnimationVAAs5SIMD3VySfGRszrlE6framesSayAFGvp',
+        's:17RealityFoundation16SampledAnimationVAAs5SIMD4VySfGRszrlE6framesSayAFGvp',
+        's:17RealityFoundation17FromToByAnimationVAASdRszrlE7byValueSdSgvp',
+        's:17RealityFoundation17FromToByAnimationVAASdRszrlE7toValueSdSgvp',
+        's:17RealityFoundation17FromToByAnimationVAASdRszrlE9fromValueSdSgvp',
+        's:17RealityFoundation17FromToByAnimationVAASo10simd_quatfaRszrlE7byValueAESgvp',
+        's:17RealityFoundation17FromToByAnimationVAASo10simd_quatfaRszrlE7toValueAESgvp',
+        's:17RealityFoundation17FromToByAnimationVAASo10simd_quatfaRszrlE9fromValueAESgvp',
+        's:17RealityFoundation17FromToByAnimationVAAs5SIMD2VySfGRszrlE7byValueAFSgvp',
+        's:17RealityFoundation17FromToByAnimationVAAs5SIMD2VySfGRszrlE7toValueAFSgvp',
+        's:17RealityFoundation17FromToByAnimationVAAs5SIMD2VySfGRszrlE9fromValueAFSgvp',
+        's:17RealityFoundation17FromToByAnimationVAAs5SIMD3VySfGRszrlE7byValueAFSgvp',
+        's:17RealityFoundation17FromToByAnimationVAAs5SIMD3VySfGRszrlE7toValueAFSgvp',
+        's:17RealityFoundation17FromToByAnimationVAAs5SIMD3VySfGRszrlE9fromValueAFSgvp',
+        's:17RealityFoundation17FromToByAnimationVAAs5SIMD4VySfGRszrlE7byValueAFSgvp',
+        's:17RealityFoundation17FromToByAnimationVAAs5SIMD4VySfGRszrlE7toValueAFSgvp',
+        's:17RealityFoundation17FromToByAnimationVAAs5SIMD4VySfGRszrlE9fromValueAFSgvp',
+    ],
+    'RealityKit copied transform frames': [
+        's:17RealityFoundation16SampledAnimationVA2A9TransformVRszrlE6framesSayAEGvp',
+    ],
+    'RealityKit joint name and channel round trip': [
+        's:17RealityFoundation17FromToByAnimationVA2A15JointTransformsVRszrlE10jointNames4name15isScaleAnimated0l8RotationN00l11TranslationN04from2to2by8duration6timing0L8Additive10bindTarget10blendLayer10repeatMode8fillMode9trimStart7trimEnd12trimDuration6offset5delay5speedACyAEGSaySSG_SSS3bAESgA1_A1_SdAA0F14TimingFunctionVSbAA04BindX0OSgs5Int32VAA0F10RepeatModeOAA0F8FillModeVSdSgA13_A13_S2dSftcfc',
+        's:17RealityFoundation17FromToByAnimationVA2A15JointTransformsVRszrlE10jointNamesSaySSGvp',
+        's:17RealityFoundation17FromToByAnimationVA2A15JointTransformsVRszrlE15isScaleAnimatedSbvp',
+        's:17RealityFoundation17FromToByAnimationVA2A15JointTransformsVRszrlE18isRotationAnimatedSbvp',
+        's:17RealityFoundation17FromToByAnimationVA2A15JointTransformsVRszrlE21isTranslationAnimatedSbvp',
+    ],
+    'RealityKit blend shape names and empty array': [
+        's:17RealityFoundation17FromToByAnimationVA2A17BlendShapeWeightsVRszrlE11weightNames4name4from2to2by8duration6timing10isAdditive10bindTarget10blendLayer10repeatMode04fillY09trimStart7trimEnd12trimDuration6offset5delay5speedACyAEGSaySSG_SSAESgA2ZSdAA0F14TimingFunctionVSbAA04BindU0OSgs5Int32VAA0f6RepeatY0OAA0f4FillY0VSdSgA10_A10_S2dSftcfc',
+        's:17RealityFoundation17FromToByAnimationVA2A17BlendShapeWeightsVRszrlE11weightNamesSaySSGvp',
+    ],
     'Spatial double angle functions': [
         's:7Spatial3cosySdSo7SPAngleaF',
         's:7Spatial3sinySdSo7SPAngleaF',

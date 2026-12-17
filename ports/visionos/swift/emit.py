@@ -1187,6 +1187,7 @@ def reason(row, owner, types):
            and not (row.get('material_list') and p == '[any Material]')
            and p not in row.get('ui_params', ())
            and p not in row.get('spatial_types', ())
+           and not (row.get('string_list') and p == '[String]')
            and not (row.get('mesh_skeleton') and p in ('[String]', '[Int?]?'))
            and not (row.get('mesh_text') and p in mesh_inputs.TEXT_ENUMS)
            and not (row.get('keyboard_type') and p == 'UIKit.UIKeyboardType')
@@ -1203,6 +1204,8 @@ def reason(row, owner, types):
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
+    if row.get('string_list') and result == '[String]':
+        return None
     if row.get('optional_labels') or result == row.get('live_binding'):
         return None
     if row.get('pixel_buffer') or row.get('custom_mirror') or row.get('tuple_fields') or row.get('optional_provider'):
@@ -1477,6 +1480,10 @@ def qualify_platform_types(row, module):
                        'any MTLTexture': 'any Metal.MTLTexture',
                        '(any MTLTexture)?': '(any Metal.MTLTexture)?',
                        '(any MTLBuffer)?': '(any Metal.MTLBuffer)?'})
+        # Only platform bindings have the Swift string-list adapter. Share the
+        # same retained UTF-8 transport for named joints and resource parameters.
+        if row.get('result') == '[String]' or '[String]' in row['parameters']:
+            row = dict(row, string_list=True)
         # Unsafe mip/slice constructors require separate range and lifetime checks.
         if row.get('name', '').startswith('ComputeGraphResource.BufferInfo.init('):
             inputs['any MTLBuffer'] = 'any Metal.MTLBuffer'
@@ -2658,7 +2665,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'byte {sw}')
                     call.append(f'(byte){variable}')
                     sw = f'{sw} == 0 ? .default : .high'
-                elif (row.get('mesh_skeleton') or row.get('swiftui_text')) and typ == '[String]':
+                elif (row.get('string_list') or row.get('mesh_skeleton') or row.get('swiftui_text')) and typ == '[String]':
                     steps.append(f'using var list{i} = global::SwiftBindings.SwiftUI.StringLabels.Pack({variable});')
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     pinvoke_params.append(f'SwiftHandle {sw}')
@@ -3066,6 +3073,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'vsbRetain(VSBUpdateStream({code}))'
                 elif row.get('tracking_set') and not setter:
                     code = f'vsbPackArray(Array({code}))'
+                elif ret == '[String]' and row.get('string_list'):
+                    code = f'vsbRetain({code})'
                 elif row.get('optional_labels'):
                     code = f'({code}).map {{ vsbRetain($0) }}'
                 elif element := value_array(ret):
@@ -3229,6 +3238,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = f'new {managed_type}(data, static item => new {managed_name(element)}(item))'
                 elif anchor := row.get('anchor_type'):
                     value = f'new AnchorUpdateSequence<{anchor}>(data, static item => new {anchor}(item))'
+                elif ret == '[String]' and row.get('string_list'):
+                    value = 'global::SwiftBindings.SwiftUI.StringLabels.Read(data)'
                 elif row.get('optional_labels'):
                     value = 'data == 0 ? null : StringLabels.Read(data)'
                 elif row.get('pixel_formats'):
