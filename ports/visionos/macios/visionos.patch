@@ -7332,10 +7332,10 @@ index 0000000000000000000000000000000000000000..0f561c3cdd5c36a62581f4e97d51ed93
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..16fdf576ff0f14336ceaa10c665a94422b178a8a
+index 0000000000000000000000000000000000000000..c328b023c0e9b955ab844739a11e3078c6026009
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,128 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
@@ -7354,6 +7354,7 @@ index 0000000000000000000000000000000000000000..16fdf576ff0f14336ceaa10c665a9442
 +                throw new ArgumentException ("Expected a native GCDevice.", nameof (value));
 +            return result;
 +        }
++        internal static NSCharacterSet AdoptCharacterSet (nint retained) => Runtime.GetNSObject<NSCharacterSet> (retained, owns: true)!;
 +        internal static NSLocale AdoptLocale (nint retained) => Runtime.GetNSObject<NSLocale> (retained, owns: true)!;
 +        internal static NSCalendar AdoptCalendar (nint retained) => Runtime.GetNSObject<NSCalendar> (retained, owns: true)!;
 +        internal static NSTimeZone AdoptTimeZone (nint retained) => Runtime.GetNSObject<NSTimeZone> (retained, owns: true)!;
@@ -8760,10 +8761,10 @@ index 0000000000000000000000000000000000000000..aef6003ee3146f54650a3e6a15cd70fd
 +}
 diff --git a/visionos/WindowProbe/DiscoveredTypes.cs b/visionos/WindowProbe/DiscoveredTypes.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..fc4ebd67aa44560e55fadb3f7edbc5b65cd94908
+index 0000000000000000000000000000000000000000..b4185c2160692c868326a0140bb93148922ad957
 --- /dev/null
 +++ b/visionos/WindowProbe/DiscoveredTypes.cs
-@@ -0,0 +1,1340 @@
+@@ -0,0 +1,1386 @@
 +using LineHeight = SwiftBindings.Foundation.AttributedStringLineHeight;
 +using System.Numerics;
 +using Foundation;
@@ -8924,6 +8925,51 @@ index 0000000000000000000000000000000000000000..fc4ebd67aa44560e55fadb3f7edbc5b6
 +            catch (ObjectDisposedException) { }
 +            Console.WriteLine ("macios RealityKit child path identity PASS");
 +        }
++    }
++
++    [System.Runtime.Versioning.SupportedOSPlatform ("visionos26.0")]
++    [System.Runtime.CompilerServices.MethodImpl (System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
++    static AnyView MakeWidgetBackground (AnyView view, out WeakReference target) {
++        using var placement = ContainerBackgroundPlacement.Widget;
++        using var second = ContainerBackgroundPlacement.Widget;
++        if (!ContainerBackgroundPlacement.AreEqual (placement, second) || placement.HashValue != second.HashValue)
++            throw new Exception ("Unexpected widget placement");
++        using var tint = SwiftBindings.SwiftUI.Color.Blue;
++        using var style = AnyShapeStyle.Create (tint);
++        using var center = Alignment.Center;
++        using var styled = view.ContainerBackground (style, placement);
++        var sentinel = new ApplicationException ("Widget background failure");
++        try {
++            using var unexpected = styled.ContainerBackground (placement, center, () => throw sentinel);
++            throw new Exception ("Background exception swallowed");
++        } catch (ApplicationException e) when (ReferenceEquals (sentinel, e)) { }
++        int calls = 0;
++        object token = new ();
++        target = new (token);
++        var result = styled.ContainerBackground (placement, center, () => {
++            calls++;
++            GC.KeepAlive (token);
++            return Text.CreateVerbatim ("蓝色");
++        });
++        if (calls != 1) throw new Exception ($"Expected one background, got {calls}");
++        return result;
++    }
++
++    static void CheckWidgetBackground () {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) return;
++        using var label = Text.CreateVerbatim ("Widget");
++        using var view = label.AsAnyView ();
++        using var content = MakeWidgetBackground (view, out var target);
++        label.Dispose ();
++        view.Dispose ();
++        GC.Collect ();
++        GC.WaitForPendingFinalizers ();
++        GC.Collect ();
++        if (target.IsAlive) throw new Exception ("Widget background callback leaked");
++        using var host = new UIHostingController (content);
++        var measured = host.SizeThatFits (new CGSize (360, 160));
++        if (measured.Width <= 0 || measured.Height <= 0) throw new Exception ("Lost widget content");
++        Console.WriteLine ("macios SwiftUI widget background PASS");
 +    }
 +
 +    static void CheckLineHeight () {
@@ -10086,6 +10132,7 @@ index 0000000000000000000000000000000000000000..fc4ebd67aa44560e55fadb3f7edbc5b6
 +        CheckEntityInputs ();
 +        CheckEntityPaths ();
 +        CheckLineHeight ();
++        CheckWidgetBackground ();
 +        CheckNullableGeometry ();
 +        CheckMaterialAliases ();
 +        CheckTupleValues ();
@@ -14547,10 +14594,10 @@ index 0000000000000000000000000000000000000000..28944f8f125c0db4d7b7fd632f8edbfd
 +}
 diff --git a/visionos/WindowProbe/ViewActions.cs b/visionos/WindowProbe/ViewActions.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f5e7ba4f354f9d323916b946fc7f2f2f40adfed3
+index 0000000000000000000000000000000000000000..5d9d96dfbfc15acdf4125ea372fd5ad8db976a96
 --- /dev/null
 +++ b/visionos/WindowProbe/ViewActions.cs
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,312 @@
 +using CoreGraphics;
 +using System.Runtime.CompilerServices;
 +using SwiftBindings.SwiftUI;
@@ -14625,7 +14672,25 @@ index 0000000000000000000000000000000000000000..f5e7ba4f354f9d323916b946fc7f2f2f
 +        using var space = LocalCoordinateSpace.Create ();
 +        using var phases = KeyPressPhases.Down;
 +        using var keyboard = view.OnKeyPress (phases, Track ("key press").Key);
-+        using var point = keyboard.OnTapGesture (1, space, Track ("point tap").Receive);
++        using var allowed = Foundation.NSCharacterSet.FromString ("a访🔎");
++        using var digits = Foundation.NSCharacterSet.DecimalDigits;
++        using var letters = Foundation.NSCharacterSet.Letters;
++        using var ascii = Foundation.NSCharacterSet.FromRange (new Foundation.NSRange ('0', 10));
++        using var rejected = allowed.InvertedSet;
++        using var bitmap = allowed.GetBitmapRepresentation ();
++        using var restored = Foundation.NSCharacterSet.FromBitmap (bitmap);
++        if (!allowed.Contains ('访') || !allowed.Contains (0x1F50E) || allowed.Contains ('z') ||
++            !allowed.HasMemberInPlane (1) || rejected.Contains ('a') || !rejected.Contains ('9') ||
++            !letters.Contains ('访') || !digits.IsSupersetOf (ascii) || !restored.IsSupersetOf (allowed) ||
++            !allowed.IsSupersetOf (restored)) throw new Exception ("Unexpected character set membership");
++        using var filtered = keyboard.OnKeyPress (allowed, phases, Track ("filtered key press").Key);
++        allowed.Dispose ();
++        try {
++            using var invalid = keyboard.OnKeyPress (allowed, phases, _ => KeyPressResult.Handled);
++            throw new Exception ("Disposed character set accepted");
++        } catch (ObjectDisposedException) { }
++        Console.WriteLine ("macios Unicode key filter PASS");
++        using var point = filtered.OnTapGesture (1, space, Track ("point tap").Receive);
 +        using var continuous = point.OnContinuousHover (space, Track ("continuous hover").Receive);
 +        using var adjustable = continuous.AccessibilityAdjustableAction (Track ("adjustable").Receive);
 +        using var scroll = adjustable.AccessibilityScrollAction (Track ("scroll").Receive);
@@ -14800,6 +14865,7 @@ index 0000000000000000000000000000000000000000..f5e7ba4f354f9d323916b946fc7f2f2f
 +                if (input.TryGetValue (name, out var callback) && !callback.IsAlive)
 +                    throw new Exception ("Lost input callback before attachment " + name);
 +            if (!target.IsAlive || !input["namespace"].IsAlive || !input["adjustable"].IsAlive || !input["point tap"].IsAlive || !input["key press"].IsAlive ||
++                !input["filtered key press"].IsAlive ||
 +                (input.TryGetValue ("world", out var world) && !world.IsAlive))
 +                throw new Exception ("Callback released before SwiftUI attached");
 +            parent.AddChildViewController (child);
@@ -15061,7 +15127,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..20766410b7de6378fbdc787bb0190abddc51fa92
+index 0000000000000000000000000000000000000000..3d032d7726005b32dcc2c881f6081fe277678fa9
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,594 @@
@@ -15397,7 +15463,7 @@ index 0000000000000000000000000000000000000000..20766410b7de6378fbdc787bb0190abd
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'RealityKit typed component accessors', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -15661,7 +15727,7 @@ index 0000000000000000000000000000000000000000..20766410b7de6378fbdc787bb0190abd
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..80cb986358b72d7e2921eafa6ac1856f4f7b46c7
+index 0000000000000000000000000000000000000000..ea2128bc706a3da78af6ce442ead1d0a5ea12ead
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,367 @@
@@ -15995,7 +16061,7 @@ index 0000000000000000000000000000000000000000..80cb986358b72d7e2921eafa6ac1856f
 +                run(app, identifier, device, markers, 'workload-hosted')
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
-+                           'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'RealityKit typed component accessors', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
++                           'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
 +                           'presentation layer copy and release', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays',
 +                           'ARKit provider streams and release', 'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
@@ -16836,10 +16902,10 @@ index 0000000000000000000000000000000000000000..e2b7f0673d692352482e8d3ed36b7c9e
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e481fed37a7fa8928b442af0326ae67e0ac348ce
+index 0000000000000000000000000000000000000000..8d9379bfed00ece9c56b3cbbc7f8732ac893e9ab
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,7585 @@
+@@ -0,0 +1,7678 @@
 +{
 +  "c:objc(cs)AVAudioSession": [
 +    "AVFoundation.AVAudioSession"
@@ -17798,6 +17864,99 @@ index 0000000000000000000000000000000000000000..e481fed37a7fa8928b442af0326ae67e
 +  ],
 +  "c:objc(cs)NSCalendar(py)weekdaySymbols": [
 +    "Foundation.NSCalendar.get_WeekdaySymbols"
++  ],
++  "c:objc(cs)NSCharacterSet": [
++    "Foundation.NSCharacterSet"
++  ],
++  "c:objc(cs)NSCharacterSet(cm)characterSetWithBitmapRepresentation:": [
++    "Foundation.NSCharacterSet.FromBitmap"
++  ],
++  "c:objc(cs)NSCharacterSet(cm)characterSetWithCharactersInString:": [
++    "Foundation.NSCharacterSet.FromString"
++  ],
++  "c:objc(cs)NSCharacterSet(cm)characterSetWithContentsOfFile:": [
++    "Foundation.NSCharacterSet.FromFile"
++  ],
++  "c:objc(cs)NSCharacterSet(cm)characterSetWithRange:": [
++    "Foundation.NSCharacterSet.FromRange"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)URLFragmentAllowedCharacterSet": [
++    "Foundation.NSCharacterSet.get_UrlFragmentAllowed"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)URLHostAllowedCharacterSet": [
++    "Foundation.NSCharacterSet.get_UrlHostAllowed"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)URLPasswordAllowedCharacterSet": [
++    "Foundation.NSCharacterSet.get_UrlPasswordAllowed"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)URLPathAllowedCharacterSet": [
++    "Foundation.NSCharacterSet.get_UrlPathAllowed"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)URLQueryAllowedCharacterSet": [
++    "Foundation.NSCharacterSet.get_UrlQueryAllowed"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)URLUserAllowedCharacterSet": [
++    "Foundation.NSCharacterSet.get_UrlUserAllowed"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)alphanumericCharacterSet": [
++    "Foundation.NSCharacterSet.get_Alphanumerics"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)capitalizedLetterCharacterSet": [
++    "Foundation.NSCharacterSet.get_Capitalized"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)controlCharacterSet": [
++    "Foundation.NSCharacterSet.get_Controls"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)decimalDigitCharacterSet": [
++    "Foundation.NSCharacterSet.get_DecimalDigits"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)decomposableCharacterSet": [
++    "Foundation.NSCharacterSet.get_Decomposables"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)illegalCharacterSet": [
++    "Foundation.NSCharacterSet.get_Illegals"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)letterCharacterSet": [
++    "Foundation.NSCharacterSet.get_Letters"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)lowercaseLetterCharacterSet": [
++    "Foundation.NSCharacterSet.get_LowercaseLetters"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)newlineCharacterSet": [
++    "Foundation.NSCharacterSet.get_Newlines"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)nonBaseCharacterSet": [
++    "Foundation.NSCharacterSet.get_Marks"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)punctuationCharacterSet": [
++    "Foundation.NSCharacterSet.get_Punctuation"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)symbolCharacterSet": [
++    "Foundation.NSCharacterSet.get_Symbols"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)uppercaseLetterCharacterSet": [
++    "Foundation.NSCharacterSet.get_UppercaseLetters"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)whitespaceAndNewlineCharacterSet": [
++    "Foundation.NSCharacterSet.get_WhitespaceAndNewlines"
++  ],
++  "c:objc(cs)NSCharacterSet(cpy)whitespaceCharacterSet": [
++    "Foundation.NSCharacterSet.get_Whitespaces"
++  ],
++  "c:objc(cs)NSCharacterSet(im)hasMemberInPlane:": [
++    "Foundation.NSCharacterSet.HasMemberInPlane"
++  ],
++  "c:objc(cs)NSCharacterSet(im)isSupersetOfSet:": [
++    "Foundation.NSCharacterSet.IsSupersetOf"
++  ],
++  "c:objc(cs)NSCharacterSet(im)longCharacterIsMember:": [
++    "Foundation.NSCharacterSet.Contains"
++  ],
++  "c:objc(cs)NSCharacterSet(py)bitmapRepresentation": [
++    "Foundation.NSCharacterSet.GetBitmapRepresentation"
++  ],
++  "c:objc(cs)NSCharacterSet(py)invertedSet": [
++    "Foundation.NSCharacterSet.get_InvertedSet"
 +  ],
 +  "c:objc(cs)NSCoder": [
 +    "Foundation.NSCoder"
@@ -24872,7 +25031,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..322008938d568db37c2e2ce132641159a155c9fe
+index 0000000000000000000000000000000000000000..21f5d1553e5c10744682019ffa2f7c858ed9d2f6
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4666 @@
@@ -27913,6 +28072,7 @@ index 0000000000000000000000000000000000000000..322008938d568db37c2e2ce132641159
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10labelStyleyQrqd__AA05LabelE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10lineHeightyQr10Foundation16AttributedStringV8CoreTextE04LineE0VSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10monospacedyQrSbF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10onKeyPress10characters6phases6actionQr10Foundation12CharacterSetV_AA0eF0V6PhasesVAL6ResultOALctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10onKeyPress4keys6phases6actionQrShyAA0E10EquivalentVG_AA0eF0V6PhasesVAL6ResultOALctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10onKeyPress6phases6actionQrAA0eF0V6PhasesV_AH6ResultOAHctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10onKeyPress_6actionQrAA0E10EquivalentV_AA0eF0V6ResultOyctF",
@@ -28282,6 +28442,8 @@ index 0000000000000000000000000000000000000000..322008938d568db37c2e2ce132641159
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19accessibilityHidden_9isEnabledAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSb_SbtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19accessibilityHiddenyAA15ModifiedContentVyxAA31AccessibilityAttachmentModifierVGSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19allowedDynamicRangeyQrAA5ImageV0eF0VSgF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE19containerBackground3for9alignment7contentQrAA09ContainerE9PlacementV_AA9AlignmentVqd__yXEtAaBRd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE19containerBackground_3forQrqd___AA09ContainerE9PlacementVtAA10ShapeStyleRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19defaultScrollAnchor_3forQrAA9UnitPointVSg_AA0eF4RoleVtF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19defaultScrollAnchoryQrAA9UnitPointVSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19focusEffectDisabledyQrSbF",
@@ -28658,7 +28820,6 @@ index 0000000000000000000000000000000000000000..322008938d568db37c2e2ce132641159
 +      "pending": [
 +        "SwiftUI:s:7SwiftUI4ViewP4body4BodyQzvp",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE03tabC13CustomizationyQrAA7BindingVyAA03TabcE0VGSgF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10onKeyPress10characters6phases6actionQr10Foundation12CharacterSetV_AA0eF0V6PhasesVAL6ResultOALctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11contextMenu16forSelectionType4menu13primaryActionQrqd__m_qd_0_Shyqd__GcyAHcSgtSHRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11layoutValue3key5valueQrqd__m_0E0Qyd__tAA06LayoutE3KeyRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11manipulable15coordinateSpace10operations7inertia9isEnabled9onChangedQrqd___AA11ManipulableO9OperationV3SetVAK7InertiaVSbyAK5EventVcSgtAA010CoordinateF8ProtocolRd__lF",
@@ -28679,8 +28840,6 @@ index 0000000000000000000000000000000000000000..322008938d568db37c2e2ce132641159
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16reorderContainer3for6itemID9isEnabled4moveQrqd__m_s7KeyPathCyqd__qd_0_GSbyAA17ReorderDifferenceVyqd_0_AA37ReorderableSingleCollectionIdentifierVGctSHRd_0_s8SendableRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE16reorderContainer3for9isEnabled4moveQrqd__m_SbyAA17ReorderDifferenceVy2IDQyd__AA37ReorderableSingleCollectionIdentifierVGcts12IdentifiableRd__s8SendableAKRQlF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE17dropConfigurationyQrAA04DropE0VAA0F7SessionVcF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE19containerBackground3for9alignment7contentQrAA09ContainerE9PlacementV_AA9AlignmentVqd__yXEtAaBRd__lF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE19containerBackground_3forQrqd___AA09ContainerE9PlacementVtAA10ShapeStyleRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE19manipulationGesture8updating15coordinateSpace10operations7inertia9isEnabled9onChangedQrAA7BindingVyAA11ManipulableO0E5StateVG_qd__AN9OperationV3SetVAN7InertiaVSbyAN5EventVcSgtAA010CoordinateH8ProtocolRd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE20asyncImageURLSessionyQrSo12NSURLSessionCF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE20fileDialogURLEnabledyQr10Foundation9PredicateVyAE3URLV_QPGF",
@@ -29842,20 +30001,20 @@ index 0000000000000000000000000000000000000000..daf7c30d859115041dfc7d8eea4b5919
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..21c2abc55add4eb13bfee7656061d101be2c8128
+index 0000000000000000000000000000000000000000..dd44c5db8f2de89638da37b497b0861bfd31381b
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 69
++  "packRevision": 70
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..ece6e815f4b688d27def9ae89111254508321511
+index 0000000000000000000000000000000000000000..dc4baaba86a98149293c4cc2c9cf6f846c270bec
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,2298 @@
+@@ -0,0 +1,2330 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -30307,6 +30466,38 @@ index 0000000000000000000000000000000000000000..ece6e815f4b688d27def9ae891112545
 +      "run",
 +      "runUntilDate:",
 +      "runMode:beforeDate:"
++    ],
++    "NSCharacterSet": [
++      "alphanumericCharacterSet",
++      "capitalizedLetterCharacterSet",
++      "characterSetWithBitmapRepresentation:",
++      "characterSetWithCharactersInString:",
++      "characterSetWithContentsOfFile:",
++      "characterSetWithRange:",
++      "controlCharacterSet",
++      "decimalDigitCharacterSet",
++      "decomposableCharacterSet",
++      "illegalCharacterSet",
++      "letterCharacterSet",
++      "lowercaseLetterCharacterSet",
++      "newlineCharacterSet",
++      "nonBaseCharacterSet",
++      "punctuationCharacterSet",
++      "symbolCharacterSet",
++      "uppercaseLetterCharacterSet",
++      "whitespaceAndNewlineCharacterSet",
++      "whitespaceCharacterSet",
++      "bitmapRepresentation",
++      "hasMemberInPlane:",
++      "invertedSet",
++      "isSupersetOfSet:",
++      "longCharacterIsMember:",
++      "URLFragmentAllowedCharacterSet",
++      "URLHostAllowedCharacterSet",
++      "URLPasswordAllowedCharacterSet",
++      "URLPathAllowedCharacterSet",
++      "URLQueryAllowedCharacterSet",
++      "URLUserAllowedCharacterSet"
 +    ],
 +    "NSAttributedString": [
 +      "initWithString:",
