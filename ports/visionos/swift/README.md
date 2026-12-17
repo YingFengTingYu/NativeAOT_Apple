@@ -170,6 +170,32 @@ using var changed = active.SymbolEffect(bounce, value: 42);
 
 省略 `options` 时传入 Swift 的默认配置。用 `SymbolEffectTransition.CreateSymbolEffect` 创建视图转场，用 `ContentTransition.CreateSymbolEffect` 创建内容转场。效果的四种适用范围分别对应四个 C# 接口，生成器用当前 SDK 的协议关系和 Swift 6 编译检查确定每种用法的最低系统版本。例如，visionOS 1 支持离散的 `BounceSymbolEffect`，作为持续效果使用时需要 visionOS 2。已释放的效果或选项不能再次传给修饰符。
 
+### 富文本格式与逐行绘制
+
+以下代码需要在主线程运行。使用 `KerningRange` 限制已设置的字距，未设置字距的文本仍由字体决定间距。`Constrain` 通过同一个 Swift 约束对单个字距进行求值，方便检查上下限。
+
+```csharp
+using var text = Text.CreateVerbatim("North\n海洋\nSouth");
+using var view = text.AsAnyView();
+if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+{
+    var range = new KerningRange(-1.25, 3);
+    using var constrained = view.AttributedTextFormattingDefinition(range);
+    using var byType = view.AttributedTextFormattingScope(TextAttributeScope.SwiftUI);
+    using var byPath = view.AttributedTextFormattingPath(TextAttributeScope.Foundation);
+}
+if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
+{
+    using var renderer = new TextLineRenderer(new TextLineStyle(1), new TextLineStyle(0.6, 4, 0));
+    using var lines = view.TextRenderer(renderer);
+    host.RootView = lines;
+}
+```
+
+`AttributedTextFormattingScope` 传入属性作用域类型，`AttributedTextFormattingPath` 传入键路径。两者都可选择 Foundation、SwiftUI 或 UIKit。`AttributedTextFormattingDefinition` 当前特化为字距约束。三个入口在 Swift 端分别调用对应的系统重载。
+
+`TextLineRenderer` 按顺序重复使用每行样式。每个样式依次指定透明度、水平偏移和垂直偏移，偏移以点为单位，不修改布局尺寸。Swift 在绘制线程中使用复制的样式，释放 C# 渲染器后视图仍能绘制。需要读取 `DrawCount` 和 `LastLineCount` 时，请保留渲染器到首帧之后。
+
 ## SwiftUI 协议参数
 
 `viewProtocols` 选择可传给 SwiftUI 的协议。生成器读取当前 SDK 中公开、无条件的遵循关系，按精确的 Self 类型匹配协议扩展中的静态工厂。C# 接口只接受 SDK 提供的原生实例。将它们传给修饰符后，可以释放参数，SwiftUI 会保留结果需要的值。多个约束相近的重载通过 `BackgroundInsettable`、`ContainerShapeRounded` 等名称区分。

@@ -114,6 +114,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                 if 'Symbols' not in frameworks:
                     raise ValueError('SwiftUI symbol effects require the Symbols framework')
                 reserved.update(symbol_effects.SELECTORS)
+            if spec.get('textRendering'):
+                import text_rendering
+                if name != 'SwiftUI' or 'AnyView' not in (types or ()):
+                    raise ValueError('Text rendering requires SwiftUI.AnyView')
+                reserved.update((text_rendering.FORMAT, text_rendering.RENDER))
             if spec.get('environmentKeys'):
                 import environment_keys
                 if name != 'SwiftUI' or not spec.get('scenes') or 'EnvironmentValues' not in (types or ()):
@@ -148,6 +153,8 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('adapters'):
                 from adapters import append
                 append(emitter, name, rows, spec['adapters'], types, spec.get('scenes'))
+            if spec.get('textRendering'):
+                text_rendering.append(emitter, rows)
             if spec.get('environmentKeys'):
                 environment_keys.append(emitter, rows)
             if spec.get('reorderableRows'):
