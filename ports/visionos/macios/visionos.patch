@@ -1519,10 +1519,10 @@ index 0000000000000000000000000000000000000000..24f9cf416b0f2122c6e789b7cc8ef3fb
 +</Project>
 diff --git a/visionos/EventProbe/Program.cs b/visionos/EventProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7957ddb472c09344591a9e7196d1a1bb7e3484c6
+index 0000000000000000000000000000000000000000..1350181c54efd754c5f851407625c3d96aa8733c
 --- /dev/null
 +++ b/visionos/EventProbe/Program.cs
-@@ -0,0 +1,683 @@
+@@ -0,0 +1,762 @@
 +using System.Numerics;
 +using System.Runtime.CompilerServices;
 +using SwiftBindings.RealityKit;
@@ -2012,6 +2012,84 @@ index 0000000000000000000000000000000000000000..7957ddb472c09344591a9e7196d1a1bb
 +        }
 +    }
 +
++    static void Silence (string path) {
++        using var file = new BinaryWriter (File.Create (path));
++        const int rate = 48000, bytes = rate * 2;
++        file.Write ("RIFF"u8);
++        file.Write (36 + bytes);
++        file.Write ("WAVEfmt "u8);
++        file.Write (16);
++        file.Write ((short) 1);
++        file.Write ((short) 1);
++        file.Write (rate);
++        file.Write (rate * 2);
++        file.Write ((short) 2);
++        file.Write ((short) 16);
++        file.Write ("data"u8);
++        file.Write (bytes);
++        file.Write (new byte[bytes]);
++    }
++
++    [System.Runtime.Versioning.SupportedOSPlatform ("visionos2.0")]
++    async Task CheckAudio () {
++        using var first = new AudioSampleStream (1, 8192);
++        using var second = new AudioSampleStream (1, 8192);
++        first.Write (new float[8192]);
++        second.Write (new float[8192]);
++        string file = System.IO.Path.Combine (System.IO.Path.GetTempPath (), Guid.NewGuid ().ToString ("N") + ".wav");
++        Silence (file);
++        AudioGeneratorController? ready = null, playing = null;
++        AudioPlaybackController? scheduled = null;
++        try {
++            await MainThread.InvokeAsync (() => {
++                using var config = AudioGeneratorConfiguration.Create ();
++                ready = root.PrepareAudio (config, first);
++                using var attached = ready.Entity;
++                using var copy = ready.Configuration;
++                if (attached?.Id != root.Id || copy.LayoutTag != config.LayoutTag || ready.IsPlaying)
++                    throw new Exception ("Invalid prepared generator");
++                try {
++                    using var duplicate = root.PlayAudio (config, first);
++                    throw new Exception ("Two consumers accepted for one stream");
++                } catch (InvalidOperationException) { }
++                ready.Play ();
++                playing = root.PlayAudio (config, second);
++                if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) {
++                    using var resource = AudioResource.LoadFile (file);
++                    using var at = AudioTime.FromNow (TimeSpan.FromMilliseconds (150));
++                    scheduled = root.PlayAudio (resource, at);
++                    using var owner = scheduled.Entity;
++                    using var sound = scheduled.Resource;
++                    if (owner?.Id != root.Id || !AudioResource.AreEqual (sound, resource))
++                        throw new Exception ("Incorrect scheduled audio source");
++                }
++            });
++            await Until (() => first.ConsumedFrames > 0 && second.ConsumedFrames > 0, "No PCM consumed");
++            Console.WriteLine ($"RealityKit audio consumed prepared={first.ConsumedFrames} playing={second.ConsumedFrames}");
++            if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) {
++                await Until (() => scheduled!.IsPlaying, "No scheduled playback");
++                await Until (() => !scheduled!.IsPlaying, "Scheduled resource did not finish");
++                Console.WriteLine ("macios RealityKit scheduled audio resource and completion PASS");
++            }
++            if (first.Write (new float[128]) != 128) throw new Exception ("PCM buffer failed to drain");
++            first.Dispose ();
++            await MainThread.InvokeAsync (() => {
++                ready!.Stop ();
++                playing!.Stop ();
++            });
++            await Until (() => !ready!.IsPlaying && !playing!.IsPlaying, "Generator did not stop");
++            Console.WriteLine ("macios RealityKit generator render, stop and release PASS");
++        } finally {
++            await MainThread.InvokeAsync (() => {
++                root.StopAllAudio ();
++                ready?.Dispose ();
++                playing?.Dispose ();
++                scheduled?.Dispose ();
++            });
++            File.Delete (file);
++        }
++    }
++
 +    async Task CheckSceneClock () {
 +        AnimationClock clock = null!;
 +        double first = 0;
@@ -2158,6 +2236,7 @@ index 0000000000000000000000000000000000000000..7957ddb472c09344591a9e7196d1a1bb
 +            await CheckSceneClock ();
 +            await CheckQueryAndMotion ();
 +            await CheckCharacter ();
++            if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) await CheckAudio ();
 +            await Until (() => animationBodies == completions, "Animations did not finish");
 +            await Until (() => direct >= 3 && published >= 3, "Direct or Combine delivery failed");
 +            await MainThread.InvokeAsync (() => {
@@ -8227,6 +8306,38 @@ index 0000000000000000000000000000000000000000..0f9fea5a97913dbfb5105eb57bf3b682
 +        Console.WriteLine ("macios RealityKit animation clock, custom timebase and handoff PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/AudioSources.cs b/visionos/WindowProbe/AudioSources.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..dfd9800545fa68c6cb8ddc14270cb303f973e77c
+--- /dev/null
++++ b/visionos/WindowProbe/AudioSources.cs
+@@ -0,0 +1,26 @@
++using SwiftBindings.RealityKit;
++
++static class AudioSources {
++    public static void Check () {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) return;
++        using var options = AudioGeneratorConfiguration.Create (mixGroupName: "测试");
++        if (options.MixGroupName != "测试" || options.LayoutTag != AudioGeneratorConfiguration.Mono)
++            throw new Exception ("Audio generator defaults");
++        options.LayoutTag = AudioGeneratorConfiguration.Stereo;
++        if (options.LayoutTag != AudioGeneratorConfiguration.Stereo) throw new Exception ("Audio layout changed");
++        using var source = new AudioSampleStream (2, 3);
++        if (source.Write ([0, 0, 0, 0]) != 2 || source.Write ([0, 0, 0, 0]) != 1 ||
++            source.Write ([0, 0]) != 0 || source.ConsumedFrames != 0)
++            throw new Exception ("Audio frame count");
++        try { source.Write ([0]); throw new Exception ("Incomplete stereo frame"); }
++        catch (ArgumentException) { }
++        source.Dispose ();
++        try { source.Write ([0, 0]); throw new Exception ("Write after disposal"); }
++        catch (ObjectDisposedException) { }
++        using var now = AudioTime.FromNow (TimeSpan.Zero);
++        using var sample = new AudioTime (1024, 48000);
++        try { using var invalid = new AudioTime (0, double.NaN); throw new Exception ("Audio clock allowed invalid rate"); }
++        catch (ArgumentOutOfRangeException) { }
++        Console.WriteLine ("macios RealityKit audio layouts, PCM capacity and lifetime PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/Builders.cs b/visionos/WindowProbe/Builders.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..31da23663a4772c8b252acc389e4227965b7b32c
@@ -11752,10 +11863,10 @@ index 0000000000000000000000000000000000000000..2ec8d2ba13470c236e7011034ab169f7
 +}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d3edfb702beaa8c6b241dd2faa74d0bb771c15d2
+index 0000000000000000000000000000000000000000..98a87e80f8c17882b6a6398778bce9bbcd9981e4
 --- /dev/null
 +++ b/visionos/WindowProbe/Hosting.cs
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,213 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -11948,6 +12059,7 @@ index 0000000000000000000000000000000000000000..d3edfb702beaa8c6b241dd2faa74d0bb
 +                await MainThread.InvokeAsync (SceneServices.Check);
 +                await MainThread.InvokeAsync (EntityMotion.Check);
 +                await ComponentData.Check ();
++                await MainThread.InvokeAsync (AudioSources.Check);
 +            } finally {
 +                await MainThread.InvokeAsync (() => {
 +                    host.WillMoveToParentViewController (null);
@@ -16812,10 +16924,10 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..c4ae1f2eb743c2e2c77e2574bc03876fac729a66
+index 0000000000000000000000000000000000000000..6cdfe72c9053efc1f4b1b3d2a0006b5c01830545
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,647 @@
+@@ -0,0 +1,648 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -17198,7 +17310,7 @@ index 0000000000000000000000000000000000000000..c4ae1f2eb743c2e2c77e2574bc03876f
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -17233,6 +17345,7 @@ index 0000000000000000000000000000000000000000..c4ae1f2eb743c2e2c77e2574bc03876f
 +                                          'RealityKit root and child collection mutation',
 +                                          'RealityKit coordinate conversions',
 +                                          'RealityKit component queries and iterator ownership',
++                                          'RealityKit generator render, stop and release', 'RealityKit scheduled audio resource and completion',
 +                                          'RealityKit character collision callback and release', 'RealityKit scene synchronization property', 'RealityKit opaque scene ancestor',
 +                                          'RealityKit scene timebase', 'RealityKit timed transform and matrix motion',
 +                                          'RealityKit attachments, placeholder and animation',
@@ -17465,7 +17578,7 @@ index 0000000000000000000000000000000000000000..c4ae1f2eb743c2e2c77e2574bc03876f
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..56e117dcb901ea96badd03e7ce03b5df34a91fb3
+index 0000000000000000000000000000000000000000..3740a1db8ec8b3b601791f32c198eb4c9422734b
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,378 @@
@@ -17801,7 +17914,7 @@ index 0000000000000000000000000000000000000000..56e117dcb901ea96badd03e7ce03b5df
 +                run(app, identifier, device, ['installed SwiftUI ' + name.lower()], 'workload-' + name.lower())
 +            elif simulator and name == 'Hosted':
 +                markers = ['installed SwiftUI hosting', 'SwiftUI appearance callbacks and release', 'Unicode key filter', 'SwiftUI input callback retention and release',
-+                           'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation',
++                           'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation',
 +                           'SwiftUI secure decoder and factory release', 'SwiftUI synchronous content and factory release',
 +                           'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release',
 +                           'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
@@ -26780,7 +26893,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..368ceb481af8f4292a572c4c082c4382f7b0534c
+index 0000000000000000000000000000000000000000..813bc2b1671d8b74bacf31f5e923cca5b4a52378
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4656 @@
@@ -28309,6 +28422,7 @@ index 0000000000000000000000000000000000000000..368ceb481af8f4292a572c4c082c4382
 +        "RealityKit:s:17RealityFoundation6EntityC12WriteOptionsV9hashValueSivp",
 +        "RealityKit:s:17RealityFoundation6EntityC12ambientAudioAA07AmbientE9ComponentVSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12channelAudioAA07ChannelE9ComponentVSgvp",
++        "RealityKit:s:17RealityFoundation6EntityC12prepareAudio13configuration_AA0E19GeneratorControllerCAA0eG13ConfigurationV_s5Int32VSpy10ObjectiveC8ObjCBoolVG_SPySo0E9TimeStampVGs6UInt32VSpySo0E10BufferListVGtctKF",
 +        "RealityKit:s:17RealityFoundation6EntityC12prepareAudioyAA0E18PlaybackControllerCAA0E8ResourceCF",
 +        "RealityKit:s:17RealityFoundation6EntityC12spatialAudioAA07SpatialE9ComponentVSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC12stopAllAudioyyF",
@@ -28406,16 +28520,15 @@ index 0000000000000000000000000000000000000000..368ceb481af8f4292a572c4c082c4382
 +        "RealityKit:s:17RealityFoundation6EntityC9isEnabledSbvp",
 +        "RealityKit:s:17RealityFoundation6EntityC9loadModel10contentsOf8withNameAA0eC0C0B03URLV_SSSgtKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC9loadModel5named2inAA0eC0CSS_So8NSBundleCSgtKFZ",
++        "RealityKit:s:17RealityFoundation6EntityC9playAudio13configuration_AA0E19GeneratorControllerCAA0eG13ConfigurationV_s5Int32VSpy10ObjectiveC8ObjCBoolVG_SPySo0E9TimeStampVGs6UInt32VSpySo0E10BufferListVGtctKF",
++        "RealityKit:s:17RealityFoundation6EntityC9playAudio_2atAA0E18PlaybackControllerCAA0E8ResourceC_So11AVAudioTimeCtKF",
 +        "RealityKit:s:17RealityFoundation6EntityC9playAudioyAA0E18PlaybackControllerCAA0E8ResourceCF",
 +        "RealityKit:s:17RealityFoundation6EntityC9transform4fromSo23SPProjectiveTransform3DaAC_tKF",
 +        "RealityKit:s:17RealityFoundation6EntityCACycfc",
 +        "RealityKit:s:17RealityFoundation6EntityCyACSgAA10BindTargetO0C4PathVcip"
 +      ],
 +      "pending": [
-+        "RealityKit:s:17RealityFoundation6EntityC0A3KitE26accessibilityCustomActionsSay0B023LocalizedStringResourceVGvp",
-+        "RealityKit:s:17RealityFoundation6EntityC12prepareAudio13configuration_AA0E19GeneratorControllerCAA0eG13ConfigurationV_s5Int32VSpy10ObjectiveC8ObjCBoolVG_SPySo0E9TimeStampVGs6UInt32VSpySo0E10BufferListVGtctKF",
-+        "RealityKit:s:17RealityFoundation6EntityC9playAudio13configuration_AA0E19GeneratorControllerCAA0eG13ConfigurationV_s5Int32VSpy10ObjectiveC8ObjCBoolVG_SPySo0E9TimeStampVGs6UInt32VSpySo0E10BufferListVGtctKF",
-+        "RealityKit:s:17RealityFoundation6EntityC9playAudio_2atAA0E18PlaybackControllerCAA0E8ResourceC_So11AVAudioTimeCtKF"
++        "RealityKit:s:17RealityFoundation6EntityC0A3KitE26accessibilityCustomActionsSay0B023LocalizedStringResourceVGvp"
 +      ]
 +    }
 +  },
@@ -31745,13 +31858,13 @@ index 0000000000000000000000000000000000000000..dc61b1a2c780e5107b0196ea7ccd2ee1
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..40a678b67a3f7de4aa749a7b2ff2b23522cae595
+index 0000000000000000000000000000000000000000..5be23a6b5cb668a47935f108a06543359088b981
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 87
++  "packRevision": 88
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
