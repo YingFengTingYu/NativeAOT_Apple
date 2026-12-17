@@ -1519,10 +1519,10 @@ index 0000000000000000000000000000000000000000..24f9cf416b0f2122c6e789b7cc8ef3fb
 +</Project>
 diff --git a/visionos/EventProbe/Program.cs b/visionos/EventProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1350181c54efd754c5f851407625c3d96aa8733c
+index 0000000000000000000000000000000000000000..ec1801019f9e3b023b09481abcbe5e27cfcd5065
 --- /dev/null
 +++ b/visionos/EventProbe/Program.cs
-@@ -0,0 +1,762 @@
+@@ -0,0 +1,789 @@
 +using System.Numerics;
 +using System.Runtime.CompilerServices;
 +using SwiftBindings.RealityKit;
@@ -1573,8 +1573,35 @@ index 0000000000000000000000000000000000000000..1350181c54efd754c5f851407625c3d9
 +        counter++;
 +    }
 +
++    static void CheckRootAnchors (RealityViewContent content) {
++        using var first = AnchorEntity.CreateWorld (Vector3.Zero);
++        using var second = AnchorEntity.CreateWorld (new Vector3 (0.1f, 0, 0));
++        using var a = first.AsEntity ();
++        using var b = second.AsEntity ();
++        using var ordinary = Entity.Create ();
++        content.Add (a);
++        content.Add (ordinary);
++        content.Add (b);
++        var snapshot = content.GetRootAnchors ();
++        try {
++            content.Remove (a);
++            content.Remove (ordinary);
++            content.Remove (b);
++            if (snapshot.Length != 2 || content.GetRootAnchors ().Length != 0)
++                throw new Exception ("Wrong anchor filtering or removal");
++            using var oldFirst = snapshot[0].AsEntity ();
++            using var oldSecond = snapshot[1].AsEntity ();
++            if (oldFirst.Id != a.Id || oldSecond.Id != b.Id)
++                throw new Exception ("Anchor snapshot changed after removal");
++        } finally {
++            foreach (var anchor in snapshot) anchor.Dispose ();
++        }
++        Console.WriteLine ("macios RealityView root anchor filtering and release PASS");
++    }
++
 +    static void CheckCollections (RealityViewContent content) {
 +        MainThread.VerifyAccess ();
++        CheckRootAnchors (content);
 +        IRealityViewContent generic = content;
 +        using var a = Entity.Create ();
 +        using var b = Entity.Create ();
@@ -11905,10 +11932,10 @@ index 0000000000000000000000000000000000000000..2ec8d2ba13470c236e7011034ab169f7
 +}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..bc67029e4e33a9024f061e2edd5c47be2eb88b90
+index 0000000000000000000000000000000000000000..24aa48a9c56f13110a8cafa4277b911fcfe5e23f
 --- /dev/null
 +++ b/visionos/WindowProbe/Hosting.cs
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,215 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -12103,6 +12130,7 @@ index 0000000000000000000000000000000000000000..bc67029e4e33a9024f061e2edd5c47be
 +                await ComponentData.Check ();
 +                await MainThread.InvokeAsync (AudioSources.Check);
 +                await MainThread.InvokeAsync (TrackedAnchors.Check);
++                await MainThread.InvokeAsync (SceneAnchors.Check);
 +            } finally {
 +                await MainThread.InvokeAsync (() => {
 +                    host.WillMoveToParentViewController (null);
@@ -15360,6 +15388,35 @@ index 0000000000000000000000000000000000000000..ba955b3e1a4f45c525fe610d6cafd7b6
 +        Console.WriteLine ("macios display frames and release PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/SceneAnchors.cs b/visionos/WindowProbe/SceneAnchors.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..278941efa392fe72fa35db72e27ccc08792072ac
+--- /dev/null
++++ b/visionos/WindowProbe/SceneAnchors.cs
+@@ -0,0 +1,23 @@
++using SwiftBindings.RealityKit;
++using System.Numerics;
++
++static class SceneAnchors {
++    public static void Check () {
++        using var plain = Entity.Create ();
++        using var unrelated = AnchoringReference.FromEntity (plain);
++        if (unrelated != null) throw new Exception ("A plain entity cannot conform to HasAnchoring");
++        ulong id;
++        AnchoringReference value;
++        using (var anchor = AnchorEntity.CreateWorld (Vector3.Zero))
++        using (var native = anchor.AsEntity ()) {
++            id = native.Id;
++            value = AnchoringReference.FromEntity (native) ?? throw new Exception ("Missing anchoring conformance");
++        }
++        using var retained = value.AsEntity ();
++        value.Dispose ();
++        if (retained.Id != id) throw new Exception ("Anchor identity lost");
++        try { using var stale = value.AsEntity (); throw new Exception ("Disposed reference reused"); }
++        catch (ObjectDisposedException) { }
++        Console.WriteLine ("macios RealityKit HasAnchoring cast and ownership PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/SceneServices.cs b/visionos/WindowProbe/SceneServices.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..c64551489afabcf7a8adec657157ee88be1d74ff
@@ -16679,21 +16736,24 @@ index 0000000000000000000000000000000000000000..32a4f5031746f6eeaad5ee4459f36797
 +</Project>
 diff --git a/visionos/access_constraints.py b/visionos/access_constraints.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..11f0dc8cc1b08b74d31c1e874c572e810f0a4fe8
+index 0000000000000000000000000000000000000000..5321b999fe8ecb0b617f01e2ef087480265aaf39
 --- /dev/null
 +++ b/visionos/access_constraints.py
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,135 @@
 +"""Audit public construction separately from the existence of individual member mappings."""
 +from pathlib import Path
 +import re
 +import subprocess
 +import tempfile
++import sys
 +
 +from build import MINIMUM, RUNTIME, TARGETS, XCODE_SDK
 +
++sys.path.insert(1, str(RUNTIME / 'ports/visionos/macios'))
++from access_summary import INVALID_INIT, breakdown
++
 +BRIDGE = RUNTIME / 'artifacts/obj/apple/visionos-swift'
 +ANCHORS = 'Scene.AnchorCollection.'
-+INVALID_INIT = 'Foundation:c:objc(cs)NSNotification(im)init'
 +SOURCE = """import RealityKit
 +@MainActor func check(_ scene: RealityKit.Scene, _ existing: RealityKit.Scene.AnchorCollection) {
 +    _ = existing.startIndex
@@ -16722,10 +16782,12 @@ index 0000000000000000000000000000000000000000..11f0dc8cc1b08b74d31c1e874c572e81
 +    # Ignore formatting, local names and internal constructor implementation.
 +    declaration = r'\bpublic\s+sealed\s+partial\s+class\s+SceneAnchorCollection\b'
 +    constructor = r'\binternal\s+SceneAnchorCollection\s*\(\s*nint\s+\w+\s*\)'
-+    for pattern in (declaration, constructor):
-+        bridge, count = re.subn(pattern, '', bridge)
-+        if count != 1:
-+            raise ValueError('Review managed SceneAnchorCollection declaration on ' + rid)
++    # A second partial declaration can provide members but cannot supply a
++    # receiver. Still reject any extra constructor, return type or callback.
++    bridge, declarations = re.subn(declaration, '', bridge)
++    bridge, constructors = re.subn(constructor, '', bridge)
++    if not declarations or constructors != 1:
++        raise ValueError('Review managed SceneAnchorCollection declaration on ' + rid)
 +    if re.search(r'\bSceneAnchorCollection\b', bridge):
 +        raise ValueError('Review managed SceneAnchorCollection acquisition on ' + rid)
 +
@@ -16749,7 +16811,7 @@ index 0000000000000000000000000000000000000000..11f0dc8cc1b08b74d31c1e874c572e81
 +            diagnostics(result)
 +    return dict(kind='no-public-collection', floors=floors, diagnostics=list(ERRORS.values()),
 +                message='Swift 编译器拒绝读取 Scene.anchors 和直接构造 Scene.AnchorCollection。'
-+                        '当前生成的 C# 接口没有公开获取该集合的入口。Entity.Anchor 只能查询单个实体的锚点。')
++                        '当前没有公开获取该集合的入口。RealityViewContent.GetRootAnchors() 可单独读取视图根锚点快照。')
 +
 +
 +def annotate(doc):
@@ -16786,24 +16848,29 @@ index 0000000000000000000000000000000000000000..11f0dc8cc1b08b74d31c1e874c572e81
 +    entries = restricted(doc)
 +    if not entries:
 +        return ''
-+    mapped = sum(all(t['status'] != 'pending' for t in row['targets'].values()) for row in entries.values())
++    counts = breakdown(doc)
 +    lines = ['## 公开调用限制', '',
-+             f'以下 {len(entries)} 个成员中有 {mapped} 个已生成映射，{len(entries) - mapped} 个仍待绑定。'
-+             '这里单独检查调用前提，保留原始映射状态和总数。', '']
++             f"已映射的成员中，{counts['mappedWithoutAccessRestriction']} 个未发现下列限制，"
++             f"{counts['mappedWithInputRestriction']} 个写入参数受限，"
++             f"{counts['mappedWithoutPublicReceiver']} 个无法从公开 API 获取接收对象。", '',
++             f"未映射的成员中，{counts['invalidInitializers']} 个由平台明确禁止调用，"
++             f"{counts['unmapped']} 个仍需补充绑定。平台禁止的声明保留在原始缺口清单中。", '']
 +    groups = {}
 +    for key, row in sorted(entries.items()):
 +        for rid, target in sorted(row['targets'].items()):
 +            if info := target.get('access'):
-+                group = info['message'], tuple(info.get('floors', [])), tuple(info.get('diagnostics', []))
++                group = info['kind'], info['message'], tuple(info.get('floors', [])), tuple(info.get('diagnostics', []))
 +                groups.setdefault(group, {}).setdefault((key, row['name'], target['status']), []).append(rid)
-+    for (message, floors, errors), members in groups.items():
++    for (kind, message, floors, errors), members in groups.items():
 +        lines += [message, '']
 +        if floors:
 +            lines += ['已验证部署版本 ' + '、'.join(f'visionOS {v}' for v in floors) + '。', '',
 +                      '```text', *errors, '```', '']
 +        for (key, name, status), targets in members.items():
 +            label = '待绑定' if status == 'pending' else '已有映射，缺少公开入口'
-+            if name == 'Entity.accessibilityCustomActions' and status != 'pending':
++            if kind == 'invalid-initializer':
++                label = '平台禁止调用，未映射'
++            elif kind == 'localized-action-keys' and status != 'pending':
 +                label = '已有映射，写入参数受限'
 +            lines += [f'- `{name}` · {label} · {", ".join(targets)}', f'  - `` {key} ``']
 +        lines.append('')
@@ -17007,7 +17074,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..1dd760086fcdffdadce63d690e4da472eeb194bc
+index 0000000000000000000000000000000000000000..10cc170ce6a7558cb35cbbd9b8e85d36ed4b6fc1
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,663 @@
@@ -17393,7 +17460,7 @@ index 0000000000000000000000000000000000000000..1dd760086fcdffdadce63d690e4da472
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -17440,7 +17507,7 @@ index 0000000000000000000000000000000000000000..1dd760086fcdffdadce63d690e4da472
 +        if rid == 'visionossimulator-arm64':
 +            run(app, identifier, device, ['SwiftUI discovered animation and accessibility members',
 +                                          'SwiftUI and RealityView body snapshots and release',
-+                                          'RealityKit root and child collection mutation',
++                                          'RealityView root anchor filtering and release', 'RealityKit root and child collection mutation',
 +                                          'RealityKit coordinate conversions',
 +                                          'RealityKit component queries and iterator ownership',
 +                                          'RealityKit generator render, stop and release', 'RealityKit scheduled audio resource and completion',
@@ -17676,7 +17743,7 @@ index 0000000000000000000000000000000000000000..1dd760086fcdffdadce63d690e4da472
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..db24bf34fe265033ec375b6ea131375c9b783a5f
+index 0000000000000000000000000000000000000000..de6bd272c6f9e7562b8e6a84ad0596b7143326c6
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,378 @@
@@ -18012,7 +18079,7 @@ index 0000000000000000000000000000000000000000..db24bf34fe265033ec375b6ea131375c
 +                run(app, identifier, device, ['installed SwiftUI ' + name.lower()], 'workload-' + name.lower())
 +            elif simulator and name == 'Hosted':
 +                markers = ['installed SwiftUI hosting', 'SwiftUI appearance callbacks and release', 'Unicode key filter', 'SwiftUI input callback retention and release',
-+                           'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation',
++                           'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation',
 +                           'SwiftUI secure decoder and factory release', 'SwiftUI synchronous content and factory release',
 +                           'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release',
 +                           'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
@@ -26991,10 +27058,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..61045a50adfa73ddd24e16a0aa8649c44af5b131
+index 0000000000000000000000000000000000000000..68e64e170d9cf171aa4ebf1a878eb52c8cdeba81
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4654 @@
+@@ -0,0 +1,4652 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -28826,13 +28893,21 @@ index 0000000000000000000000000000000000000000..61045a50adfa73ddd24e16a0aa8649c4
 +        "RealityKit:s:17RealityFoundation5SceneC12commandQueueSo010MTLCommandE0_pSgvp",
 +        "RealityKit:s:17RealityFoundation5SceneC12performQueryyAA0E6ResultVyAA6EntityCGAA0gE0VF",
 +        "RealityKit:s:17RealityFoundation5SceneC13ancestorSpaceQrSgvp",
++        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV10replaceAllyySayAA12HasAnchoring_pGF",
++        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV10replaceAllyyxSTRzAA12HasAnchoring7ElementRpzlF",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV10startIndexSivp",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV11descriptionSSvp",
++        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV12makeIteratorAA6EntityC05ChildE0V08IndexingG0Vy__AEGyF",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV5index5afterS2i_tF",
++        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV6append10contentsOfySayAA12HasAnchoring_pG_tF",
++        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV6append10contentsOfyx_tSTRzAA12HasAnchoring7ElementRpzlF",
++        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV6appendyyAA12HasAnchoring_pF",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV6remove2atySi_tF",
++        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV6removeyyAA12HasAnchoring_pF",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV8endIndexSivp",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV9removeAll12keepCapacityySb_tF",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV9removeAllyyF",
++        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionVyAA12HasAnchoring_pSicip",
 +        "RealityKit:s:17RealityFoundation5SceneC22synchronizationServiceAA015SynchronizationE0_pSgvp",
 +        "RealityKit:s:17RealityFoundation5SceneC2eeoiySbAC_ACtFZ",
 +        "RealityKit:s:17RealityFoundation5SceneC2ids6UInt64Vvp",
@@ -28849,16 +28924,6 @@ index 0000000000000000000000000000000000000000..61045a50adfa73ddd24e16a0aa8649c4
 +        "RealityKit:s:17RealityFoundation5SceneC9subscribe2to2on13componentType_7Combine11Cancellable_pxm_AA11EventSource_pSgAA9Component_pXpSgyxctAA0K0RzlF",
 +        "RealityKit:s:17RealityFoundation5SceneC9subscribe2to2on_7Combine11Cancellable_pxm_AA11EventSource_pSgyxctAA0I0RzlF",
 +        "RealityKit:s:17RealityFoundation5SceneC9transform4fromSo23SPProjectiveTransform3DaAC_tKF"
-+      ],
-+      "pending": [
-+        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV10replaceAllyySayAA12HasAnchoring_pGF",
-+        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV10replaceAllyyxSTRzAA12HasAnchoring7ElementRpzlF",
-+        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV12makeIteratorAA6EntityC05ChildE0V08IndexingG0Vy__AEGyF",
-+        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV6append10contentsOfySayAA12HasAnchoring_pG_tF",
-+        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV6append10contentsOfyx_tSTRzAA12HasAnchoring7ElementRpzlF",
-+        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV6appendyyAA12HasAnchoring_pF",
-+        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV6removeyyAA12HasAnchoring_pF",
-+        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionVyAA12HasAnchoring_pSicip"
 +      ]
 +    }
 +  },
@@ -31651,10 +31716,10 @@ index 0000000000000000000000000000000000000000..61045a50adfa73ddd24e16a0aa8649c4
 +}
 diff --git a/visionos/host.py b/visionos/host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..dc61b1a2c780e5107b0196ea7ccd2ee1794939c0
+index 0000000000000000000000000000000000000000..036c73e6df9cc318a30a8a349f01f8ce1a20939f
 --- /dev/null
 +++ b/visionos/host.py
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,298 @@
 +"""Join verified macios projections using the same priority list as NativeAOT_Apple."""
 +import argparse
 +from hashlib import sha256
@@ -31887,7 +31952,7 @@ index 0000000000000000000000000000000000000000..dc61b1a2c780e5107b0196ea7ccd2ee1
 +    lines = [f"# visionOS {doc['sdk']} 应用宿主绑定", "",
 +             f"共 {doc['total']} 个公开成员，已映射 {doc['total'] - doc['pending']} 个，待绑定 {doc['pending']} 个。",
 +             "按两个 SDK 的符号 ID 去重。任一适用目标缺失即列为待绑定。仅有类型声明的项单列，未计入成员数。",
-+             "数字反映公开接口映射，行为测试单独记录。可查看[待绑定声明](pending.md)和[逐符号结果](coverage.json)。", "",
++             "数字反映公开接口映射，行为测试单独记录。可查看[公开调用限制](#公开调用限制)、[待绑定声明](pending.md)和[逐符号结果](coverage.json)。", "",
 +             "泛型成员只计入已实现的映射。可查阅[Swift 泛型和扩展约束](swift-generics.md)中的原始声明与 C# 入口。", "",
 +             "查看[按签名分组的缺口](signature-gaps.md)，了解重复出现的类型、约束和生成器诊断。", "",
 +             "另见 [CompositorServices 原生引用](compositor-usage.md)。这些引用不计入 C# 映射。", "",
@@ -31925,6 +31990,7 @@ index 0000000000000000000000000000000000000000..dc61b1a2c780e5107b0196ea7ccd2ee1
 +    swift = {rid: read(OBJ / rid / 'swift-inventory.json') for rid in TARGETS}
 +    doc = collect(read(SHARED / 'host-api.json'), headers, swift, verified_adapters(), tested_hosting_selectors())
 +    access_constraints.annotate(doc)
++    doc['accessSummary'] = access_constraints.breakdown(doc)
 +    REPORT.mkdir(parents=True, exist_ok=True)
 +    (REPORT / 'coverage.json').write_text(json.dumps(doc, sort_keys=True, indent=2) + '\n')
 +    (REPORT / 'pending.md').write_text(pending_report(doc))
@@ -31954,13 +32020,13 @@ index 0000000000000000000000000000000000000000..dc61b1a2c780e5107b0196ea7ccd2ee1
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..478eb77599ec0267d5051cd9d6f1cb9608578177
+index 0000000000000000000000000000000000000000..ed5da6464c5f0173d8907b40690871cfeeafa06b
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 89
++  "packRevision": 90
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -36022,15 +36088,15 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +```
 diff --git a/visionos/test_access_constraints.py b/visionos/test_access_constraints.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..867e697f96c9f7d0e61a9875967a95a8327ab341
+index 0000000000000000000000000000000000000000..4ead369224ca863b997a571ecf19cf0dc7daa7e1
 --- /dev/null
 +++ b/visionos/test_access_constraints.py
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,79 @@
 +"""Only recognized compiler diagnostics establish a restriction on a public binding."""
 +from types import SimpleNamespace
 +from unittest import TestCase, mock
 +
-+from access_constraints import (ERRORS, INVALID_INIT, SOURCE, TARGETS, annotate, check_projection,
++from access_constraints import (ERRORS, INVALID_INIT, SOURCE, TARGETS, annotate, breakdown, check_projection,
 +                                diagnostics, report, restricted)
 +
 +
@@ -36051,7 +36117,10 @@ index 0000000000000000000000000000000000000000..867e697f96c9f7d0e61a9875967a95a8
 +        source = ('public sealed partial class SceneAnchorCollection : IDisposable {\n'
 +                  '    internal SceneAnchorCollection (nint value) { }\n}')
 +        check_projection(source, 'device')
-+        for change in [source.replace('internal', 'public'), source + 'public SceneAnchorCollection? Create();',
++        partial = ' public sealed partial class SceneAnchorCollection { public void Append() {} }'
++        check_projection(source + partial, 'device')
++        for change in [source + partial.replace('void Append()', 'SceneAnchorCollection(int id)'),
++                       source.replace('internal', 'public'), source + 'public SceneAnchorCollection? Create();',
 +                       source + 'public Action<SceneAnchorCollection> Callback { get; }']:
 +            with self.assertRaisesRegex(ValueError, 'SceneAnchorCollection'):
 +                check_projection(change, 'device')
@@ -36068,11 +36137,13 @@ index 0000000000000000000000000000000000000000..867e697f96c9f7d0e61a9875967a95a8
 +        members[INVALID_INIT]['module'] = 'Foundation'
 +        doc = dict(members=members)
 +        with mock.patch('access_constraints.BRIDGE'), mock.patch(
-+                'access_constraints.anchor_access', side_effect=lambda rid, _: dict(message='missing ' + rid)) as check:
++                'access_constraints.anchor_access', side_effect=lambda rid, _: dict(kind='no-public-collection', message='missing ' + rid)) as check:
 +            annotate(doc)
 +        self.assertEqual(check.call_count, len(TARGETS))
 +        self.assertEqual(set(restricted(doc)), {'one', 'two', 'three', INVALID_INIT})
-+        self.assertIn('4 个成员中有 1 个已生成映射，3 个仍待绑定', report(doc))
++        self.assertEqual(breakdown(doc), dict(mappedWithoutAccessRestriction=0, mappedWithInputRestriction=0,
++                                              mappedWithoutPublicReceiver=1, invalidInitializers=1, unmapped=3))
++        self.assertIn('1 个由平台明确禁止调用，3 个仍需补充绑定', report(doc))
 +        self.assertIn('NSNotification.FromName', report(doc))
 +        for rid in TARGETS:
 +            target = members['three']['targets'][rid]
@@ -36080,11 +36151,21 @@ index 0000000000000000000000000000000000000000..867e697f96c9f7d0e61a9875967a95a8
 +            self.assertEqual(target['status'], 'swift-wrapper')
 +            self.assertEqual(target['detail'], 'GetIndex')
 +
++    def test_invalid_header_on_one_target_does_not_mask_a_missing_binding(self):
++        first, second = TARGETS
++        doc = dict(members={INVALID_INIT: dict(module='Foundation', name='NSNotification.init', targets={
++            first: dict(status='pending', detail='invalid-initializer (NSNotification.h)'),
++            second: dict(status='pending', detail='unbound')})})
++        annotate(doc)
++        self.assertEqual(breakdown(doc)['invalidInitializers'], 0)
++        self.assertEqual(breakdown(doc)['unmapped'], 1)
++
 +    def test_localized_actions_keep_a_separate_input_limitation(self):
 +        doc = dict(members={'actions': dict(module='RealityKit', name='Entity.accessibilityCustomActions',
 +                   targets={rid: dict(status='swift-wrapper', detail='Entity.AccessibilityCustomActions')
 +                            for rid in TARGETS})})
 +        annotate(doc)
++        self.assertEqual(breakdown(doc)['mappedWithInputRestriction'], 1)
 +        self.assertIn('写入参数受限', report(doc))
 +        self.assertNotIn('缺少公开入口', report(doc))
 +        for info in restricted(doc)['actions']['targets'].values():
