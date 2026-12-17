@@ -9,6 +9,17 @@ class ReportTests(unittest.TestCase):
         self.row = dict(kind='objective-c.method', declaration='- (void)draw;',
                         status='available', introduced='1.0.0')
 
+    def test_payload_evidence_requires_exact_declarations_and_success(self):
+        from sdk_report import payload_exercised
+        import json
+        import hashlib
+        batch = {'c:class': 'MTRExample', 'c:property': 'NSNumber * value'}
+        digest = hashlib.sha256(json.dumps(batch, sort_keys=True).encode()).hexdigest()
+        line = f'macios Matter payloads 2 {digest} PASS'
+        self.assertEqual(set(payload_exercised(batch, line)), set(batch))
+        self.assertFalse(payload_exercised(batch, line[:-5]))
+        self.assertFalse(payload_exercised({**batch, 'c:property': 'NSString * value'}, line))
+
     def test_stale_swift_inventory_rejected(self):
         from sdk_report import verify_swift_inventory
         import hashlib

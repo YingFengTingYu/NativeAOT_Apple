@@ -695,6 +695,16 @@ def field_exercised(members, contents):
     return {'c:@' + symbol: marker for symbol in members}
 
 
+def payload_exercised(members, contents):
+    # The probe emits its declaration digest after every payload was
+    # constructed and every accessor was exercised on the simulator.
+    digest = hashlib.sha256(json.dumps(members, sort_keys=True).encode()).hexdigest()
+    marker = f'Matter payloads {len(members)} {digest}'
+    if 'macios ' + marker + ' PASS' not in contents:
+        return {}
+    return {key: marker for key in members}
+
+
 def window_exercised(obj):
     receipt = obj / 'hosting.sha256'
     if not receipt.is_file():
@@ -717,6 +727,9 @@ def window_exercised(obj):
     fields = obj / 'field-members.json'
     if fields.is_file():
         exercised.update(field_exercised(read(fields), contents))
+    payloads = obj / 'payload-members.json'
+    if payloads.is_file():
+        exercised.update(payload_exercised(read(payloads), contents))
     return exercised
 
 
