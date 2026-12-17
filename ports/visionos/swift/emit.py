@@ -2336,6 +2336,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             copies = []
             if not can_import:
                 steps.append('/*guard:' + symbol + '*/')
+            if row.get('meshCreation') == 'CreateIndexed':
+                steps.extend(['ArgumentNullException.ThrowIfNull(arg0);', 'ArgumentNullException.ThrowIfNull(arg1);',
+                              'foreach (uint index in arg1) if (index >= (uint)arg0.Length) throw new ArgumentOutOfRangeException(nameof(arg1));'])
             if module == 'CompositorServices' and owner == 'LayerRenderer.Configuration' and setter:
                 if row['name'].endswith('.defaultDepthRange'):
                     steps.append('if (!(value.X > value.Y && value.Y > 0 && float.IsFinite(value.Y))) throw new ArgumentOutOfRangeException(nameof(value));')
@@ -2997,6 +3000,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         sw = f'input{i}'
                 if row.get('menu_builder') or ('preview_fields' in row and typ == 'String'):
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                if row.get('meshCreation') == 'CreateFromSequence':
+                    # Preserve the Sequence overload, even for array-backed input.
+                    sw = f'AnySequence({sw})'
                 if row.get('writable_text') and i == 1:
                     sw = f'({sw}).map(VSBTextDocument.init)'
                 if row.get('drag_text'):

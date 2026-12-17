@@ -139,6 +139,8 @@ def swift_inventory(inventories):
                     raise ValueError('Incomplete Swift import evidence for ' + key)
                 target.update(status=value['status'], detail=value['managed'], requires=value.get('requires'))
                 specialization = value.get('builderSpecialization')
+                if 'meshElement' in value:
+                    specialization = {'Element': value['meshElement']}
                 if 'animationValue' in value:
                     specialization = {'Value': value['animationValue']}
                 # Previous archives recorded the concrete type only on the

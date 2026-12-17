@@ -145,6 +145,8 @@ def inventory(graph, minimum):
                          required_conformance=self_constraint(symbol, 'conformance'),
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
                          status=availability(symbol, minimum)))
+        if path[0] == 'MeshBuffer' and len(path) == 2 and kind == 'init':
+            rows[-1]['meshGenerics'] = (symbol.get('swiftGenerics', {}), symbol.get('swiftExtension', {}))
         if path[0] in ('FromToByAnimation', 'FromToByAction', 'SampledAnimation'):
             rows[-1]['animationValues'] = [v for v in reality_animation.VALUES if reality_animation.constraints(symbol, v)]
         if framework == 'ARKit' and symbol['identifier']['precise'] in anchors:

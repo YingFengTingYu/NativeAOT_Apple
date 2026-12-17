@@ -68,6 +68,123 @@ def aliases(rows, selection):
         yield row
 
 
+ELEMENTS = {
+    **{t: f's:s{len(t)}{t}V' for t in ('Int8', 'UInt8', 'Int16', 'UInt16', 'Int32', 'UInt32')},
+    **{f'SIMD{n}<Float>': f's:s5SIMD{n}V' for n in (2, 3, 4)},
+    'MeshJointInfluence': 's:17RealityFoundation18MeshJointInfluenceV', 'Float': 's:Sf', 'Double': 's:Sd',
+}
+
+
+def initializer(row):
+    # Every overload uses Element in the array signature. Only the two
+    # generic constraint sets distinguish one specialization from another.
+    generic, extension = row.get('meshGenerics', ({}, {}))
+    if extension.get('typeKind') != 'swift.struct' or extension.get('extendedModule') != 'RealityFoundation':
+        return
+    conditions = extension.get('constraints', [])
+    if len(conditions) != 1:
+        return
+    element = conditions[0]['rhs']
+    if element not in ELEMENTS:
+        return
+    same = ('sameType', 'Element', element, ELEMENTS[element])
+    def key(c):
+        return c['kind'], c['lhs'], c['rhs'], c.get('rhsPrecise')
+    if key(conditions[0]) != same:
+        return
+    signatures = {
+        'init(_ array: [Element])': 'Create',
+        'init(elements: [Element], indices: [UInt32])': 'CreateIndexed',
+        f'init<S>(_ sequence: S) where S : Sequence, S.Element == {element}': 'CreateFromSequence',
+    }
+    operation = signatures.get(row['declaration'].strip())
+    if not operation:
+        return
+    params = [('Element', 0, 0)]
+    expected = {same}
+    if operation == 'CreateFromSequence':
+        params.append(('S', 1, 0))
+        expected.update({('conformance', 'S', 'Sequence', 's:ST'),
+                         ('sameType', 'S.Element', element, ELEMENTS[element])})
+    if ([(p['name'], p['depth'], p['index']) for p in generic.get('parameters', [])] == params
+            and {key(c) for c in generic.get('constraints', [])} == expected):
+        return element, operation
+
+
+def add_initializers(emitter, rows, types, elements):
+    if not elements:
+        return
+    if len(set(elements)) != len(elements) or set(elements) - ELEMENTS.keys():
+        raise ValueError('Unsupported or duplicate MeshBuffer element')
+    owners = {}
+    for alias in aliases(rows, types):
+        element = ALIASES[alias['path'][-1]]
+        # Several named aliases share SIMD3<Float>. Count the SDK initializer
+        # only on the canonical owner, retaining all other alias helpers.
+        # An alias can be newer than the generic specialization. For
+        # example, MeshBuffers.UVs requires visionOS 27 but MeshBuffer of
+        # SIMD4<Float> can be constructed on earlier systems.
+        if alias['status'] == 'available' and (element not in owners or alias['name'] == 'MeshBuffers.Positions'):
+            owners[element] = alias
+    initializers = {}
+    for row in rows:
+        if (row['path'][0] != 'MeshBuffer' or len(row['path']) != 2 or row['kind'] != 'init'
+                or row['status'] not in ('available', 'introduced-later')):
+            continue
+        key = initializer(row)
+        if not key:
+            continue
+        if key in initializers:
+            raise ValueError('Ambiguous MeshBuffer initializer ' + row['id'])
+        initializers[key] = row
+    for element in elements:
+        native = f'MeshBuffer<{element}>'
+        if element in owners:
+            info = owners[element]
+            owner = info['name']
+            emitter.managed.append('public sealed partial class ' + managed_name(owner) + ' {')
+        else:
+            owner = 'MeshBuffer' + {'SIMD4<Float>': 'Vector4'}.get(element, element)
+            info = dict(name=owner, specializedType=native, declaration='')
+            emitter.managed.append(f'''public sealed class {owner} : IDisposable {{
+    internal SwiftHandle Handle {{ get; }}
+    internal {owner}(nint retained) => Handle = new SwiftHandle(retained);
+    public void Dispose() => Handle.Dispose();''')
+            for prop, typ, decl in [('count', 'Int', 'let count: Int'), ('elements', f'[{element}]', 'var elements: [Element] { get }')]:
+                if not any(r['name'] == 'MeshBuffer.' + prop and r['declaration'].strip() == decl and r['status'] == 'available'
+                           for r in rows):
+                    raise ValueError('Missing mesh buffer accessor ' + prop)
+                key = owner + '.' + prop
+                method = dict(id=key, path=[owner, prop], kind='property', name=key, parameters=[],
+                              declaration=decl, result=typ, generic=False)
+                entry = dict(module='RealityKit', name=key, id=key)
+                emitter.member('RealityKit', owner, info, method, prop.capitalize(), entry)
+                emitter.specializations.append(entry)
+        for operation in ('Create', 'CreateIndexed', 'CreateFromSequence'):
+            source = initializers.get((element, operation))
+            if not source:
+                raise ValueError(f'Missing MeshBuffer<{element}>.{operation}')
+            args = [f'[{element}]'] + (['[UInt32]'] if operation == 'CreateIndexed' else [])
+            lowered = dict(source, parameters=args, generic=False, swift_result=native, meshCreation=operation)
+            if source['status'] == 'introduced-later':
+                lowered['requires'] = source['introduced']
+            entry = dict(module='RealityKit', name=source['name'], id=source['id'], meshElement=element)
+            if operation == 'Create' and element in owners:
+                # Promote the existing, now precisely identified alias import.
+                helper, = [h for h in emitter.specializations if h['id'] == owner + '.init(_:)']
+                emitter.specializations.remove(helper)
+                # Availability analysis mutates this very object after
+                # compilation. Do not copy it and lose the resulting guard.
+                helper.update(entry)
+                entry = helper
+                if source['status'] != 'available':
+                    raise ValueError('Review new availability for existing mesh helper ' + owner)
+            else:
+                emitter.member('RealityKit', owner, info, lowered, operation, entry)
+            emitter.report.append(entry)
+        emitter.managed.append('}')
+
+
 def add_values(emitter, rows, types):
     # Concrete helper overloads are not additional symbol graph declarations.
     available = {(r['name'], r['kind'], r['declaration'].strip()) for r in rows if r['status'] == 'available'}
@@ -96,9 +213,10 @@ def add_values(emitter, rows, types):
         emitter.managed.append('}')
 
 
-def append_buffers(emitter, rows, types):
+def append_buffers(emitter, rows, types, elements=()):
     emitter.managed.append('namespace SwiftBindings.RealityKit {')
     add_values(emitter, rows, types)
+    add_initializers(emitter, rows, types, elements)
     add_semantics(emitter, rows)
     add_map(emitter)
     for index, owner in enumerate(CONTAINERS):

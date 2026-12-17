@@ -2,7 +2,7 @@ import unittest
 
 from emit import Emitter
 from generate import decorate_managed
-from reality_buffers import ALIASES, SEMANTICS, add_semantics, add_values, aliases
+from reality_buffers import ALIASES, SEMANTICS, add_semantics, add_values, aliases, initializer
 
 
 class MeshBufferTests(unittest.TestCase):
@@ -19,6 +19,30 @@ class MeshBufferTests(unittest.TestCase):
                     dict(self.row, status='unavailable')]:
             with self.assertRaisesRegex(ValueError, 'mesh buffer alias'):
                 list(aliases([bad], selected))
+
+    def test_mesh_initializer_is_identified_by_both_generic_contexts(self):
+        same = dict(kind='sameType', lhs='Element', rhs='Int8', rhsPrecise='s:s4Int8V')
+        parameters = [dict(name='Element', depth=0, index=0)]
+        extension = dict(typeKind='swift.struct', extendedModule='RealityFoundation', constraints=[same])
+        generic = dict(parameters=parameters, constraints=[same])
+        array = dict(declaration='init(_ array: [Element])', meshGenerics=(generic, extension))
+        self.assertEqual(initializer(array), ('Int8', 'Create'))
+        indexed = dict(array, declaration='init(elements: [Element], indices: [UInt32])')
+        self.assertEqual(initializer(indexed), ('Int8', 'CreateIndexed'))
+        self.assertIsNone(initializer(dict(indexed, declaration='init(elements: [Element], indices: [Int32])')))
+        sequence = dict(kind='conformance', lhs='S', rhs='Sequence', rhsPrecise='s:ST')
+        generic = dict(parameters=parameters + [dict(name='S', depth=1, index=0)],
+                       constraints=[same, sequence, dict(same, lhs='S.Element')])
+        row = dict(declaration='init<S>(_ sequence: S) where S : Sequence, S.Element == Int8',
+                   meshGenerics=(generic, extension))
+        self.assertEqual(initializer(row), ('Int8', 'CreateFromSequence'))
+        for bad in [dict(extension, extendedModule='Other'),
+                    dict(extension, constraints=[dict(same, rhsPrecise='s:s5UInt8V')])]:
+            self.assertIsNone(initializer(dict(row, meshGenerics=(generic, bad))))
+        for bad in [dict(generic, constraints=[same, sequence, dict(same, lhs='S.Element', rhs='UInt8')]),
+                    dict(generic, constraints=[same, dict(sequence, rhsPrecise='s:Sl'), dict(same, lhs='S.Element')]),
+                    dict(generic, parameters=parameters + [dict(name='S', depth=0, index=1)])]:
+            self.assertIsNone(initializer(dict(row, meshGenerics=(bad, extension))))
 
     def test_closed_helpers_do_not_inflate_sdk_coverage(self):
         rows = [self.row]

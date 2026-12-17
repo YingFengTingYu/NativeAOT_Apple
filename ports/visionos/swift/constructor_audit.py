@@ -99,8 +99,9 @@ def check_calls(sil, linked, rows):
         material = (row['module'] == 'RealityKit' and row['status'] == 'swift-wrapper'
                     and row['name'] in reality_materials.CONSTRUCTORS)
         entity = row['module'] == 'RealityKit' and row['name'] in reality_entities.CONSTRUCTORS
+        mesh = row['module'] == 'RealityKit' and row.get('meshElement') and row['name'].startswith('MeshBuffer.init(')
         animation = row.get('animationValue') and '.init(' in row['name']
-        if row['module'] != 'SwiftUI' and not (spatial or material or entity or animation):
+        if row['module'] != 'SwiftUI' and not (spatial or material or entity or mesh or animation):
             continue
         if row['status'] not in ('swift-wrapper', 'adapter'):
             continue
@@ -154,7 +155,7 @@ def check_calls(sil, linked, rows):
             target, body = matches[0]
             verified[key] = dict(entryPoint=entry, body=body, swiftModifier=target)
             continue
-        if not (spatial or material or entity or animation or row.get('contentBuilder')) and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
+        if not (spatial or material or entity or mesh or animation or row.get('contentBuilder')) and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
                                        'ForEach.init(', 'VStack.init(', 'ScrollView.init(',
                                        'ScrollPosition.init(', 'TabViewCustomization.init()',
                                        'Button.init(', 'TextField.init(', 'NavigationStack.init(', 'GeometryReader.init(', 'GeometryReader3D.init(')):

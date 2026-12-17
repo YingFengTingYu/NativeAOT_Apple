@@ -287,7 +287,7 @@ def generate(target, output, module, sources, frameworks, bridge):
                 from text_input import append_content_types
                 append_content_types(emitter, target.inspect('UIKit'))
             if spec.get('meshBuffers'):
-                append_buffers(emitter, rows, set(types))
+                append_buffers(emitter, rows, set(types), spec.get('meshElements', ()))
             if spec.get('entityCollections'):
                 from reality_collections import append_collections
                 append_collections(emitter, rows)

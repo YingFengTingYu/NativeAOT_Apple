@@ -32,6 +32,8 @@ def audit(target, output, spec):
     managed = imports(report)
     animations = {s['module'] + ':' + s['id']: s['animationValue'] for s in report['symbols']
                   if s.get('animationValue') and s['status'] in BOUND}
+    meshes = {s['module'] + ':' + s['id']: (s['meshElement'], s['managed'].split('.')[-1])
+              for s in report['symbols'] if s.get('meshElement') and s['status'] in BOUND}
     statuses = {s['module'] + ':' + s['id']: s['status'] for s in report['symbols']}
     diagnostics = {s['module'] + ':' + s['id']: s['diagnostic'] for s in report['symbols'] if 'diagnostic' in s}
     requires = {s['module'] + ':' + s['id']: s['requires'] for s in report['symbols'] if 'requires' in s}
@@ -55,6 +57,11 @@ def audit(target, output, spec):
                     raise ValueError(f'Unexpected {state} import: {key}')
                 state = 'bound' if state == 'available' and key not in requires else 'bound-later'
                 found[key] = managed[key]
+                if key in meshes:
+                    import reality_buffers
+                    if (reality_buffers.initializer(row) != meshes[key] or
+                            meshes[key][0] not in config.get('meshElements', ())):
+                        raise ValueError('Incorrect mesh array or sequence overload for ' + key)
                 if key in animations:
                     # Re-evaluate the original graph's same-type constraints. A
                     # wrapper's own specialization metadata is not independent evidence.
@@ -85,6 +92,8 @@ def audit(target, output, spec):
     for row in report['symbols']:
         if row.get('builderSpecialization') and row['status'] in BOUND:
             declarations[row['module'] + ':' + row['id']]['specialization'] = row['builderSpecialization']
+        if row.get('meshElement') and row['status'] in BOUND:
+            declarations[row['module'] + ':' + row['id']]['specialization'] = {'Element': row['meshElement']}
         if row.get('animationValue') and row['status'] in BOUND:
             declarations[row['module'] + ':' + row['id']]['specialization'] = {'Value': row['animationValue']}
     for key, call in overloads.items():
