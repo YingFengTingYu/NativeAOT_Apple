@@ -3117,10 +3117,10 @@ index 0000000000000000000000000000000000000000..ec1801019f9e3b023b09481abcbe5e27
 +}
 diff --git a/visionos/Exports.cs b/visionos/Exports.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..128a27b99e20f629133fb8c1ab657507a11e734e
+index 0000000000000000000000000000000000000000..9acc566f50c5cf0eae34b1187db78f105b6e766b
 --- /dev/null
 +++ b/visionos/Exports.cs
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,203 @@
 +// Read the product metadata without loading any target code into the host.
 +using System.Collections.Generic;
 +using System.IO;
@@ -3198,9 +3198,12 @@ index 0000000000000000000000000000000000000000..128a27b99e20f629133fb8c1ab657507
 +
 +        var targets = new List<MethodDefinitionHandle> ();
 +        SwiftExports.Calls (pe, md, method, out _, targets);
-+        return targets.Select (md.GetMethodDefinition).Single (target =>
++        var helpers = targets.Select (md.GetMethodDefinition).Where (target =>
 +            target.GetDeclaringType () == method.GetDeclaringType () &&
-+            md.GetString (target.Name).StartsWith ("_", StringComparison.Ordinal));
++            md.GetString (target.Name).StartsWith ("_", StringComparison.Ordinal)).ToArray ();
++        if (helpers.Length != 1)
++            throw new InvalidOperationException ($"Expected one dispatch helper for {owner}.{selector}, found {helpers.Length}");
++        return helpers[0];
 +    }
 +
 +    public static void Write (PEReader pe, MetadataReader md, string output) {
@@ -3892,10 +3895,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..11b4605a5ca0a2970b6cbfd11391d3cb47f58988
+index 0000000000000000000000000000000000000000..0967a4f9037fe84773d1ae465c6eca0432f710a9
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,370 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4025,6 +4028,18 @@ index 0000000000000000000000000000000000000000..11b4605a5ca0a2970b6cbfd11391d3cb
 +每个来源保留独立状态，任意一项更新都会驱动视图重建。调用者负责在主线程
 +创建和释放持有的绑定。图像资源构造重载在应用的主包中按资源名称查找图像，
 +系统符号重载使用 systemImage。多来源 Picker 的选择值当前限定为 String。
++
++## 原生协议视图
++
++可用 `using var drag = ObjCRuntime.Runtime.GetINativeObject<UIKit.IUITextDraggable> (textView.Handle, false);`
++取得现有 UIKit 对象的协议接口。运行时先检查原生协议一致性，协议包装器独立管理对原生对象的引用。
++例如用 `IUITextDroppable` 读取拖放状态，用 `IUITextPasteConfigurationSupporting` 指定粘贴内容类型，
++用 `IUIMenuLeaf` 编辑菜单标题。通过 `Foundation.INSCopying.Copy (0)` 使用默认内存区并接收副本。
++类型和成员来自 macios 的 UIKit、共享 xkit、Foundation、AVFoundation 与 WebKit 定义。
++
++`native-protocols.json` 列的是可从 C# 调用的原生协议。可供应用自行实现的代理模型及反向回调另由
++`protocols.json` 和静态注册器校验。仅有类方法的项目提供者、特征定义和弹出框背景协议需要进一步
++验证类级派发。当前拖放测试检查空闲状态和代理初值，外部拖入及系统粘贴授权仍需交互验收。
 +
 +## GameController 物理输入
 +
@@ -5301,10 +5316,10 @@ index 0000000000000000000000000000000000000000..7aa9fce72765f1fd55c75335664c3e86
 +</plist>
 diff --git a/visionos/RegistrarProbe/Input.cs b/visionos/RegistrarProbe/Input.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a70a956cb0db184902b8835a5f907303d80233f
+index 0000000000000000000000000000000000000000..dedcf417eaef97ca1bde6ee84b7e8bc3c538051a
 --- /dev/null
 +++ b/visionos/RegistrarProbe/Input.cs
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,165 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -5318,6 +5333,49 @@ index 0000000000000000000000000000000000000000..7a70a956cb0db184902b8835a5f90730
 +    [DllImport ("__Internal")] static extern nint ProbeCreatePressEvent (nint recognizer);
 +
 +    [DllImport ("__Internal")] static extern nint ProbeCreateMenuBuilder ();
++
++    static void CheckTextProtocols (UIWindow window) {
++        using var text = new UITextView ();
++        window.RootViewController!.View!.AddSubview (text);
++        try {
++            // UIView exposes the category methods without declaring runtime protocol
++            // conformance on the simulator. Ask a registered conforming element.
++            using var accessible = new UIAccessibilityElement (text);
++            using var identity = Runtime.GetINativeObject<IUIAccessibilityIdentification> (accessible.Handle, false)!;
++            identity.AccessibilityIdentifier = "vision-text";
++            if (identity.AccessibilityIdentifier != "vision-text") throw new Exception ("Text identity");
++            using var traits = Runtime.GetINativeObject<IUITraitEnvironment> (text.Handle, false)!;
++            if (traits.TraitCollection.Handle == NativeHandle.Zero) throw new Exception ("Text traits");
++            using var drag = Runtime.GetINativeObject<IUITextDraggable> (text.Handle, false)!;
++            using var drop = Runtime.GetINativeObject<IUITextDroppable> (text.Handle, false)!;
++            using var paste = Runtime.GetINativeObject<IUITextPasteConfigurationSupporting> (text.Handle, false)!;
++            if (drag.TextDragActive || drop.TextDropActive || drag.TextDragDelegate != null ||
++                drop.TextDropDelegate != null || paste.PasteDelegate != null)
++                throw new Exception ("Unexpected initial text interactions");
++            using var configuration = new UIPasteConfiguration (["public.plain-text"]);
++            paste.PasteConfiguration = configuration;
++            GC.Collect ();
++            if (paste.PasteConfiguration?.AcceptableTypeIdentifiers is not ["public.plain-text"])
++                throw new Exception ("Paste content types");
++            using var label = new UILabel ();
++            using var dynamicType = Runtime.GetINativeObject<IUIContentSizeCategoryAdjusting> (label.Handle, false)!;
++            dynamicType.AdjustsFontForContentSizeCategory = true;
++            if (!dynamicType.AdjustsFontForContentSizeCategory) throw new Exception ("Content size adaptation");
++            using var action = UIAction.Create ("Original", null, "edit", _ => { });
++            using var leaf = Runtime.GetINativeObject<IUIMenuLeaf> (action.Handle, false)!;
++            leaf.Title = "Updated";
++            if (leaf.Title != "Updated" || action.Title != "Updated") throw new Exception ("UIMenuLeaf title");
++            using var copying = Runtime.GetINativeObject<INSCopying> (action.Handle, false)!;
++            using var copy = copying.Copy (0);
++            if (copy is not UIAction clone || clone.Title != "Updated" || clone.Handle == action.Handle)
++                throw new Exception ("Menu copy");
++            leaf.Title = "Original";
++            if (clone.Title != "Updated") throw new Exception ("Shared menu state");
++            Console.WriteLine ("macios text view protocols, menu leaf and native copy PASS");
++        } finally {
++            text.RemoveFromSuperview ();
++        }
++    }
 +
 +    static void CheckMenu (UIView view) {
 +        using var builder = Runtime.GetINativeObject<IUIMenuBuilder> (ProbeCreateMenuBuilder (), owns: true)!;
@@ -5354,6 +5412,7 @@ index 0000000000000000000000000000000000000000..7a70a956cb0db184902b8835a5f90730
 +        };
 +        window.RootViewController!.View!.AddSubview (view);
 +        try {
++            CheckTextProtocols (window);
 +            CheckMenu (view);
 +            view.AddGestureRecognizer (tap);
 +            if (tap.View != view || view.GestureRecognizers?.Contains (tap) != true ||
@@ -8512,10 +8571,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..98bb6d41e5b324a8b2055ec1ec420db5547d0778
+index 0000000000000000000000000000000000000000..649004529193cb1cb67e702f165c0f7311f379e8
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1744 @@
+@@ -0,0 +1,1769 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -8751,7 +8810,9 @@ index 0000000000000000000000000000000000000000..98bb6d41e5b324a8b2055ec1ec420db5
 +    }
 +    // UIKit shares Auto Layout declarations with AppKit in macios' xkit.cs.
 +    if (framework == "UIKit")
-+        interfaces.AddRange (shared.Where (i => types.ContainsKey (i.Identifier.Text)));
++        interfaces.AddRange (shared.Where (i => types.ContainsKey (i.Identifier.Text) ||
++            (nativeProtocols.TryGetValue (framework, out var sharedProtocols) &&
++             sharedProtocols.ContainsKey (i.Identifier.Text))));
 +    var filterContracts = new Dictionary<string, InterfaceDeclarationSyntax> ();
 +    if (framework == "CoreImage") {
 +        // Upstream gives protocols a suffix to coexist with its convenience
@@ -8783,7 +8844,7 @@ index 0000000000000000000000000000000000000000..98bb6d41e5b324a8b2055ec1ec420db5
 +    api.WriteLine ($"namespace {managedNamespace} {{");
 +    if (framework == "UIKit") {
 +        var delegates = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ();
-+        foreach (var handler in new [] { "UICompletionHandler", "UIActionHandler", "UIDeferredMenuElementCompletionHandler",
++        foreach (var handler in new [] { "UITextAttributesConversionHandler", "UICompletionHandler", "UIActionHandler", "UIDeferredMenuElementCompletionHandler",
 +                 "UIDeferredMenuElementProviderHandler", "UIMenuElementProviderCreateHandler", "UIMenuElementProviderCompletion" })
 +            api.WriteLine (ActiveSyntax (delegates.Single (d => d.Identifier.Text == handler)).NormalizeWhitespace ().ToFullString ());
 +    }
@@ -8807,7 +8868,9 @@ index 0000000000000000000000000000000000000000..98bb6d41e5b324a8b2055ec1ec420db5
 +        foreach (var handler in new [] { "WKNavigationDelegateShouldGoToBackForwardListItemCallback",
 +                 "WKNavigationDelegateWillSubmitFormCallback", "WKWebViewFetchDataHandler",
 +                 "WKWebViewRestoreDataHandler", "WKJavascriptEvaluationResult",
-+                 "WKUIDelegateRequestGeolocationPermissionCallback" })
++                 "WKUIDelegateRequestGeolocationPermissionCallback", "WKWebExtensionTabCallback",
++                 "WKWebExtensionTabDetectLocaleCallback", "WKWebExtensionTabDuplicateCallback",
++                 "WKWebExtensionTabTakeSnapshotCallback", "WKWebExtensionWindowCallback" })
 +            api.WriteLine (ActiveSyntax (delegates.Single (d => d.Identifier.Text == handler)).NormalizeWhitespace ().ToFullString ());
 +    }
 +    if (framework == "Foundation") {
@@ -8962,7 +9025,10 @@ index 0000000000000000000000000000000000000000..98bb6d41e5b324a8b2055ec1ec420db5
 +            // while Clang records a property with a distinct name (loaded).
 +            var shape = properties.GetValueOrDefault ($"{framework}.{nativeName}.{selector}");
 +            if (candidates.Length == 0 && shape != null)
-+                candidates = decl.Members.Where (m => m is PropertyDeclarationSyntax && Export (m) == shape.Getter).ToArray ();
++                candidates = decl.Members.Where (m =>
++                    (m is PropertyDeclarationSyntax || (shape.ReadOnly && m is MethodDeclarationSyntax method &&
++                     method.ParameterList.Parameters.Count == 0 && !Attributes (method).Any (a => a.Name.ToString () == "Static"))) &&
++                    Export (m) == shape.Getter).ToArray ();
 +            if (candidates.Length == 0)
 +                candidates = categoryMembers [selector].ToArray ();
 +            // Some SDKs spell the getter and setter as independent methods
@@ -8984,12 +9050,25 @@ index 0000000000000000000000000000000000000000..98bb6d41e5b324a8b2055ec1ec420db5
 +            }
 +            foreach (var member in candidates) {
 +                var trimmed = member;
++                // Resolve the xkit platform alias and use the existing non-generic
++                // ordered set for the native UITextRange collection.
++                if (nativeName == "NSTextAttachmentLayout" && member is MethodDeclarationSyntax image &&
++                    image.ReturnType.ToString () == "Image")
++                    trimmed = image.WithReturnType (IdentifierName ("UIImage"));
++                if (nativeName == "NSCopying" && member is MethodDeclarationSyntax copy &&
++                    selector == "copyWithZone:" && copy.ParameterList.Parameters.Single ().Type?.ToString () == "NSZone") {
++                    // NSZone is an opaque pointer. Pass zero for the default zone.
++                    var zoneHandle = copy.ParameterList.Parameters.Single ();
++                    trimmed = copy.ReplaceNode (zoneHandle, zoneHandle.WithType (IdentifierName ("IntPtr")).WithAttributeLists (default));
++                }
 +                if (member is PropertyDeclarationSyntax { AccessorList: { } accessors } property) {
 +                    var supportedAccessors = accessors.Accessors.Where (a =>
 +                        !(shape?.ReadOnly == true && a.IsKind (SyntaxKind.SetAccessorDeclaration) &&
 +                            !selectors.Contains (BoundSelector (a) ?? "set" + char.ToUpperInvariant (selector [0]) + selector.Substring (1) + ":")) &&
 +                        !a.AttributeLists.SelectMany (l => l.Attributes).Any (attribute => attribute.Name.ToString () == "NotImplemented"));
 +                    trimmed = property.WithAccessorList (accessors.WithAccessors (List (supportedAccessors)));
++                    if (nativeName == "UITextSearchAggregator" && property.Type.ToString () == "NSOrderedSet<UITextRange>")
++                        trimmed = ((PropertyDeclarationSyntax) trimmed).WithType (IdentifierName ("NSOrderedSet"));
 +                }
 +                // macios only provides these getters. Require writable
 +                // properties on both targets before exposing the SDK setters.
@@ -9046,6 +9125,11 @@ index 0000000000000000000000000000000000000000..98bb6d41e5b324a8b2055ec1ec420db5
 +                }
 +                var attributes = SelectAttributes (member, "Export", "Static", "DesignatedInitializer",
 +                    "NullAllowed", "Abstract", "Internal", "Sealed", "New", "ThreadSafe");
++                if (nativeName == "NSCopying" && selector == "copyWithZone:")
++                    attributes = attributes.AddRange (SelectAttributes (member, "Release"));
++                if ((nativeName, selector) is ("UITextPasteConfigurationSupporting", "pasteDelegate")
++                    or ("UITextDraggable", "textDragDelegate") or ("UITextDroppable", "textDropDelegate"))
++                    attributes = attributes.Add (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("Transient")))));
 +                // The upstream convenience wrapper uses an internal initializer.
 +                // Expose the public native initializer directly on visionOS.
 +                if (nativeName == "AVSpeechUtterance" && selector == "initWithString:" && member is MethodDeclarationSyntax speech) {
@@ -21885,7 +21969,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..c7e308eb02d1455e4b7eb43c88e37b3420e22780
+index 0000000000000000000000000000000000000000..2775196ab33f30362730831dfc46c178da11e43b
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,728 @@
@@ -22455,7 +22539,7 @@ index 0000000000000000000000000000000000000000..c7e308eb02d1455e4b7eb43c88e37b34
 +                                      'five detached managed delegates collected',
 +                                      'Metal compiler failure and function lookup', 'Metal function array and nil',
 +                                      'Metal managed compute dispatch and readback',
-+                                      'Metal retained protocol returns and release', 'named configuration parity', 'presentation layer copy and release', 'layer delegate drawing and native action', 'WebKit server trust ownership', 'NSError provider blocks and release', 'activity delegates and continuation streams', 'WebKit guarded immersive delegate', 'native touch fixture and responder dispatch', 'native press fixture and typed set', 'native menu builder array callback', 'guarded style and native orientation mask', 'secure restoration and identifier paths', 'restoration protocol and release', 'UIKit shortcut parity', 'explicit application callbacks', 'explicit activity callbacks', 'optional selectors', 'intent callback and id result', 'explicit lifecycle dispatch',
++                                      'Metal retained protocol returns and release', 'named configuration parity', 'presentation layer copy and release', 'layer delegate drawing and native action', 'WebKit server trust ownership', 'NSError provider blocks and release', 'activity delegates and continuation streams', 'WebKit guarded immersive delegate', 'native touch fixture and responder dispatch', 'native press fixture and typed set', 'text view protocols, menu leaf and native copy', 'native menu builder array callback', 'guarded style and native orientation mask', 'secure restoration and identifier paths', 'restoration protocol and release', 'UIKit shortcut parity', 'explicit application callbacks', 'explicit activity callbacks', 'optional selectors', 'intent callback and id result', 'explicit lifecycle dispatch',
 +                                      'managed delegate release', 'copied error block and release', 'nil scene audio', 'deferred native completions and release'], 'registrar')
 +        inputs = HERE / 'RegistrarProbe/obj/Release' / (FRAMEWORK + '-visionos') / rid / 'visionos.registrar.inputs'
 +        host, = STAGE.glob('packs/*/*/tools/registrar/AppRegistrar.dll')
@@ -24838,10 +24922,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5899c7ec9
+index 0000000000000000000000000000000000000000..f2772ad9c4ee20f824dea16ea19227015caf6c74
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,167941 @@
+@@ -0,0 +1,169215 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -173270,6 +173354,13 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +    "UIKit.UICollectionViewController.get_UseLayoutToLayoutNavigationTransitions",
 +    "UIKit.UICollectionViewController.set_UseLayoutToLayoutNavigationTransitions"
 +  ],
++  "c:objc(cs)UICollectionViewDropPlaceholder": [
++    "UIKit.UICollectionViewDropPlaceholder"
++  ],
++  "c:objc(cs)UICollectionViewDropPlaceholder(py)previewParametersProvider": [
++    "UIKit.UICollectionViewDropPlaceholder.get_PreviewParametersProvider",
++    "UIKit.UICollectionViewDropPlaceholder.set_PreviewParametersProvider"
++  ],
 +  "c:objc(cs)UICollectionViewDropProposal": [
 +    "UIKit.UICollectionViewDropProposal"
 +  ],
@@ -174756,6 +174847,12 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  ],
 +  "c:objc(cs)UIDragPreview(py)view": [
 +    "UIKit.UIDragPreview.get_View"
++  ],
++  "c:objc(cs)UIDragPreviewParameters": [
++    "UIKit.UIDragPreviewParameters"
++  ],
++  "c:objc(cs)UIDragPreviewTarget": [
++    "UIKit.UIDragPreviewTarget"
 +  ],
 +  "c:objc(cs)UIDropInteraction": [
 +    "UIKit.UIDropInteraction"
@@ -179639,6 +179736,21 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +    "UIKit.UISplitViewController.get_ViewControllers",
 +    "UIKit.UISplitViewController.set_ViewControllers"
 +  ],
++  "c:objc(cs)UISpringLoadedInteraction": [
++    "UIKit.UISpringLoadedInteraction"
++  ],
++  "c:objc(cs)UISpringLoadedInteraction(im)initWithActivationHandler:": [
++    "UIKit.UISpringLoadedInteraction..ctor"
++  ],
++  "c:objc(cs)UISpringLoadedInteraction(im)initWithInteractionBehavior:interactionEffect:activationHandler:": [
++    "UIKit.UISpringLoadedInteraction..ctor"
++  ],
++  "c:objc(cs)UISpringLoadedInteraction(py)interactionBehavior": [
++    "UIKit.UISpringLoadedInteraction.get_InteractionBehavior"
++  ],
++  "c:objc(cs)UISpringLoadedInteraction(py)interactionEffect": [
++    "UIKit.UISpringLoadedInteraction.get_InteractionEffect"
++  ],
 +  "c:objc(cs)UISpringTimingParameters": [
 +    "UIKit.UISpringTimingParameters"
 +  ],
@@ -180731,6 +180843,13 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +    "UIKit.UITableViewController.get_TableView",
 +    "UIKit.UITableViewController.set_TableView"
 +  ],
++  "c:objc(cs)UITableViewDropPlaceholder": [
++    "UIKit.UITableViewDropPlaceholder"
++  ],
++  "c:objc(cs)UITableViewDropPlaceholder(py)previewParametersProvider": [
++    "UIKit.UITableViewDropPlaceholder.get_PreviewParametersProvider",
++    "UIKit.UITableViewDropPlaceholder.set_PreviewParametersProvider"
++  ],
 +  "c:objc(cs)UITableViewDropProposal": [
 +    "UIKit.UITableViewDropProposal"
 +  ],
@@ -180819,6 +180938,18 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  "c:objc(cs)UITapGestureRecognizer(py)numberOfTouchesRequired": [
 +    "UIKit.UITapGestureRecognizer.get_NumberOfTouchesRequired",
 +    "UIKit.UITapGestureRecognizer.set_NumberOfTouchesRequired"
++  ],
++  "c:objc(cs)UITargetedDragPreview": [
++    "UIKit.UITargetedDragPreview"
++  ],
++  "c:objc(cs)UITargetedDragPreview(cm)previewForURL:target:": [
++    "UIKit.UITargetedDragPreview.GetPreview"
++  ],
++  "c:objc(cs)UITargetedDragPreview(cm)previewForURL:title:target:": [
++    "UIKit.UITargetedDragPreview.GetPreview"
++  ],
++  "c:objc(cs)UITargetedDragPreview(im)retargetedPreviewWithTarget:": [
++    "UIKit.UITargetedDragPreview.GetRetargetedPreview"
 +  ],
 +  "c:objc(cs)UITargetedPreview": [
 +    "UIKit.UITargetedPreview"
@@ -185546,6 +185677,21 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  ],
 +  "c:objc(pl)AVContentKeyRecipient(py)mayRequireContentKeysForMediaDataProcessing": [
 +    "AVFoundation.IAVContentKeyRecipient.get_MayRequireContentKeysForMediaDataProcessing"
++  ],
++  "c:objc(pl)AVFragmentMinding": [
++    "AVFoundation.IAVFragmentMinding"
++  ],
++  "c:objc(pl)AVFragmentMinding(py)associatedWithFragmentMinder": [
++    "AVFoundation.IAVFragmentMinding.IsAssociatedWithFragmentMinder"
++  ],
++  "c:objc(pl)AVMetricEventStreamPublisher": [
++    "AVFoundation.IAVMetricEventStreamPublisher"
++  ],
++  "c:objc(pl)AVMetricEventStreamSubscriber": [
++    "AVFoundation.IAVMetricEventStreamSubscriber"
++  ],
++  "c:objc(pl)AVMetricEventStreamSubscriber(im)publisher:didReceiveEvent:": [
++    "AVFoundation.IAVMetricEventStreamSubscriber.DidReceiveEvent"
 +  ],
 +  "c:objc(pl)AVQueuedSampleBufferRendering": [
 +    "AVFoundation.IAVQueuedSampleBufferRendering"
@@ -191269,6 +191415,51 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  "c:objc(pl)MTLVisibleFunctionTable(im)setFunctions:withRange:": [
 +    "Metal.IMTLVisibleFunctionTable.SetFunctions"
 +  ],
++  "c:objc(pl)NSCollectionLayoutContainer": [
++    "UIKit.INSCollectionLayoutContainer"
++  ],
++  "c:objc(pl)NSCollectionLayoutContainer(py)contentInsets": [
++    "UIKit.INSCollectionLayoutContainer.get_ContentInsets"
++  ],
++  "c:objc(pl)NSCollectionLayoutContainer(py)contentSize": [
++    "UIKit.INSCollectionLayoutContainer.get_ContentSize"
++  ],
++  "c:objc(pl)NSCollectionLayoutContainer(py)effectiveContentInsets": [
++    "UIKit.INSCollectionLayoutContainer.get_EffectiveContentInsets"
++  ],
++  "c:objc(pl)NSCollectionLayoutContainer(py)effectiveContentSize": [
++    "UIKit.INSCollectionLayoutContainer.get_EffectiveContentSize"
++  ],
++  "c:objc(pl)NSCollectionLayoutEnvironment": [
++    "UIKit.INSCollectionLayoutEnvironment"
++  ],
++  "c:objc(pl)NSCollectionLayoutEnvironment(py)container": [
++    "UIKit.INSCollectionLayoutEnvironment.get_Container"
++  ],
++  "c:objc(pl)NSCollectionLayoutEnvironment(py)traitCollection": [
++    "UIKit.INSCollectionLayoutEnvironment.get_TraitCollection"
++  ],
++  "c:objc(pl)NSCopying": [
++    "Foundation.INSCopying"
++  ],
++  "c:objc(pl)NSCopying(im)copyWithZone:": [
++    "Foundation.INSCopying.Copy"
++  ],
++  "c:objc(pl)NSDiscardableContent": [
++    "Foundation.INSDiscardableContent"
++  ],
++  "c:objc(pl)NSDiscardableContent(im)beginContentAccess": [
++    "Foundation.INSDiscardableContent.BeginContentAccess"
++  ],
++  "c:objc(pl)NSDiscardableContent(im)discardContentIfPossible": [
++    "Foundation.INSDiscardableContent.DiscardContentIfPossible"
++  ],
++  "c:objc(pl)NSDiscardableContent(im)endContentAccess": [
++    "Foundation.INSDiscardableContent.EndContentAccess"
++  ],
++  "c:objc(pl)NSDiscardableContent(im)isContentDiscarded": [
++    "Foundation.INSDiscardableContent.get_IsContentDiscarded"
++  ],
 +  "c:objc(pl)NSFileProviderChangeObserver": [
 +    "FileProvider.INSFileProviderChangeObserver"
 +  ],
@@ -191506,6 +191697,94 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  "c:objc(pl)NSFileProviderTestingOperation(py)type": [
 +    "FileProvider.INSFileProviderTestingOperation.get_Type"
 +  ],
++  "c:objc(pl)NSItemProviderWriting": [
++    "Foundation.INSItemProviderWriting"
++  ],
++  "c:objc(pl)NSItemProviderWriting(im)loadDataWithTypeIdentifier:forItemProviderCompletionHandler:": [
++    "Foundation.INSItemProviderWriting.LoadData"
++  ],
++  "c:objc(pl)NSLocking": [
++    "Foundation.INSLocking"
++  ],
++  "c:objc(pl)NSLocking(im)lock": [
++    "Foundation.INSLocking.Lock"
++  ],
++  "c:objc(pl)NSLocking(im)unlock": [
++    "Foundation.INSLocking.Unlock"
++  ],
++  "c:objc(pl)NSProgressReporting": [
++    "Foundation.INSProgressReporting"
++  ],
++  "c:objc(pl)NSProgressReporting(py)progress": [
++    "Foundation.INSProgressReporting.get_Progress"
++  ],
++  "c:objc(pl)NSTextAttachmentLayout": [
++    "UIKit.INSTextAttachmentLayout"
++  ],
++  "c:objc(pl)NSTextAttachmentLayout(im)attachmentBoundsForAttributes:location:textContainer:proposedLineFragment:position:": [
++    "UIKit.INSTextAttachmentLayout.GetAttachmentBounds"
++  ],
++  "c:objc(pl)NSTextAttachmentLayout(im)imageForBounds:attributes:location:textContainer:": [
++    "UIKit.INSTextAttachmentLayout.GetImageForBounds"
++  ],
++  "c:objc(pl)NSTextAttachmentLayout(im)viewProviderForParentView:location:textContainer:": [
++    "UIKit.INSTextAttachmentLayout.GetViewProvider"
++  ],
++  "c:objc(pl)NSTextElementProvider": [
++    "UIKit.INSTextElementProvider"
++  ],
++  "c:objc(pl)NSTextElementProvider(im)adjustedRangeFromRange:forEditingTextSelection:": [
++    "UIKit.INSTextElementProvider.AdjustedRange"
++  ],
++  "c:objc(pl)NSTextElementProvider(im)enumerateTextElementsFromLocation:options:usingBlock:": [
++    "UIKit.INSTextElementProvider.EnumerateTextElements"
++  ],
++  "c:objc(pl)NSTextElementProvider(im)locationFromLocation:withOffset:": [
++    "UIKit.INSTextElementProvider.GetLocation"
++  ],
++  "c:objc(pl)NSTextElementProvider(im)offsetFromLocation:toLocation:": [
++    "UIKit.INSTextElementProvider.GetOffset"
++  ],
++  "c:objc(pl)NSTextElementProvider(im)replaceContentsInRange:withTextElements:": [
++    "UIKit.INSTextElementProvider.ReplaceContents"
++  ],
++  "c:objc(pl)NSTextElementProvider(im)synchronizeToBackingStore:": [
++    "UIKit.INSTextElementProvider.Synchronize"
++  ],
++  "c:objc(pl)NSTextElementProvider(py)documentRange": [
++    "UIKit.INSTextElementProvider.get_DocumentRange"
++  ],
++  "c:objc(pl)NSTextLayoutOrientationProvider": [
++    "UIKit.INSTextLayoutOrientationProvider"
++  ],
++  "c:objc(pl)NSTextLayoutOrientationProvider(py)layoutOrientation": [
++    "UIKit.INSTextLayoutOrientationProvider.get_LayoutOrientation"
++  ],
++  "c:objc(pl)NSTextLocation": [
++    "UIKit.INSTextLocation"
++  ],
++  "c:objc(pl)NSTextLocation(im)compare:": [
++    "UIKit.INSTextLocation.Compare"
++  ],
++  "c:objc(pl)NSTextLocation(im)isEqual:": [
++    "UIKit.INSTextLocation.IsEqual"
++  ],
++  "c:objc(pl)NSTextLocation(py)hash": [
++    "UIKit.INSTextLocation.GetNativeHash"
++  ],
++  "c:objc(pl)NSTextStorageObserving": [
++    "UIKit.INSTextStorageObserving"
++  ],
++  "c:objc(pl)NSTextStorageObserving(im)performEditingTransactionForTextStorage:usingBlock:": [
++    "UIKit.INSTextStorageObserving.PerformEditingTransaction"
++  ],
++  "c:objc(pl)NSTextStorageObserving(im)processEditingForTextStorage:edited:range:changeInLength:invalidatedRange:": [
++    "UIKit.INSTextStorageObserving.ProcessEditing"
++  ],
++  "c:objc(pl)NSTextStorageObserving(py)textStorage": [
++    "UIKit.INSTextStorageObserving.get_TextStorage",
++    "UIKit.INSTextStorageObserving.set_TextStorage"
++  ],
 +  "c:objc(pl)NSUserActivityDelegate": [
 +    "Foundation.NSUserActivityDelegate",
 +    "Foundation.INSUserActivityDelegate"
@@ -191656,6 +191935,50 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  "c:objc(pl)TKSmartCardUserInteractionDelegate(im)validationKeyPressedInUserInteraction:": [
 +    "CryptoTokenKit.ITKSmartCardUserInteractionDelegate.ValidationKeyPressed"
 +  ],
++  "c:objc(pl)UIAccessibilityContainerDataTableCell": [
++    "UIKit.IUIAccessibilityContainerDataTableCell"
++  ],
++  "c:objc(pl)UIAccessibilityContainerDataTableCell(im)accessibilityColumnRange": [
++    "UIKit.IUIAccessibilityContainerDataTableCell.GetAccessibilityColumnRange"
++  ],
++  "c:objc(pl)UIAccessibilityContainerDataTableCell(im)accessibilityRowRange": [
++    "UIKit.IUIAccessibilityContainerDataTableCell.GetAccessibilityRowRange"
++  ],
++  "c:objc(pl)UIAccessibilityContentSizeCategoryImageAdjusting": [
++    "UIKit.IUIAccessibilityContentSizeCategoryImageAdjusting"
++  ],
++  "c:objc(pl)UIAccessibilityContentSizeCategoryImageAdjusting(py)adjustsImageSizeForAccessibilityContentSizeCategory": [
++    "UIKit.IUIAccessibilityContentSizeCategoryImageAdjusting.get_AdjustsImageSizeForAccessibilityContentSizeCategory",
++    "UIKit.IUIAccessibilityContentSizeCategoryImageAdjusting.set_AdjustsImageSizeForAccessibilityContentSizeCategory"
++  ],
++  "c:objc(pl)UIAccessibilityIdentification": [
++    "UIKit.IUIAccessibilityIdentification"
++  ],
++  "c:objc(pl)UIAccessibilityIdentification(py)accessibilityIdentifier": [
++    "UIKit.IUIAccessibilityIdentification.get_AccessibilityIdentifier",
++    "UIKit.IUIAccessibilityIdentification.set_AccessibilityIdentifier"
++  ],
++  "c:objc(pl)UIAccessibilityReadingContent": [
++    "UIKit.IUIAccessibilityReadingContent"
++  ],
++  "c:objc(pl)UIAccessibilityReadingContent(im)accessibilityAttributedContentForLineNumber:": [
++    "UIKit.IUIAccessibilityReadingContent.GetAccessibilityAttributedContent"
++  ],
++  "c:objc(pl)UIAccessibilityReadingContent(im)accessibilityAttributedPageContent": [
++    "UIKit.IUIAccessibilityReadingContent.GetAccessibilityAttributedPageContent"
++  ],
++  "c:objc(pl)UIAccessibilityReadingContent(im)accessibilityContentForLineNumber:": [
++    "UIKit.IUIAccessibilityReadingContent.GetAccessibilityContent"
++  ],
++  "c:objc(pl)UIAccessibilityReadingContent(im)accessibilityFrameForLineNumber:": [
++    "UIKit.IUIAccessibilityReadingContent.GetAccessibilityFrame"
++  ],
++  "c:objc(pl)UIAccessibilityReadingContent(im)accessibilityLineNumberForPoint:": [
++    "UIKit.IUIAccessibilityReadingContent.GetAccessibilityLineNumber"
++  ],
++  "c:objc(pl)UIAccessibilityReadingContent(im)accessibilityPageContent": [
++    "UIKit.IUIAccessibilityReadingContent.GetAccessibilityPageContent"
++  ],
 +  "c:objc(pl)UIActivityItemsConfigurationProviding": [
 +    "UIKit.IUIActivityItemsConfigurationProviding"
 +  ],
@@ -191786,6 +192109,69 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +    "UIKit.UIApplicationDelegate.get_Window",
 +    "UIKit.UIApplicationDelegate.set_Window"
 +  ],
++  "c:objc(pl)UICollectionViewDataSourcePrefetching": [
++    "UIKit.IUICollectionViewDataSourcePrefetching"
++  ],
++  "c:objc(pl)UICollectionViewDataSourcePrefetching(im)collectionView:cancelPrefetchingForItemsAtIndexPaths:": [
++    "UIKit.IUICollectionViewDataSourcePrefetching.CancelPrefetching"
++  ],
++  "c:objc(pl)UICollectionViewDataSourcePrefetching(im)collectionView:prefetchItemsAtIndexPaths:": [
++    "UIKit.IUICollectionViewDataSourcePrefetching.PrefetchItems"
++  ],
++  "c:objc(pl)UICollectionViewDropCoordinator": [
++    "UIKit.IUICollectionViewDropCoordinator"
++  ],
++  "c:objc(pl)UICollectionViewDropCoordinator(im)dropItem:intoItemAtIndexPath:rect:": [
++    "UIKit.IUICollectionViewDropCoordinator.DropItemIntoItem"
++  ],
++  "c:objc(pl)UICollectionViewDropCoordinator(im)dropItem:toItemAtIndexPath:": [
++    "UIKit.IUICollectionViewDropCoordinator.DropItemToItem"
++  ],
++  "c:objc(pl)UICollectionViewDropCoordinator(im)dropItem:toPlaceholder:": [
++    "UIKit.IUICollectionViewDropCoordinator.DropItemToPlaceholder"
++  ],
++  "c:objc(pl)UICollectionViewDropCoordinator(im)dropItem:toTarget:": [
++    "UIKit.IUICollectionViewDropCoordinator.DropItemToTarget"
++  ],
++  "c:objc(pl)UICollectionViewDropCoordinator(py)destinationIndexPath": [
++    "UIKit.IUICollectionViewDropCoordinator.get_DestinationIndexPath"
++  ],
++  "c:objc(pl)UICollectionViewDropCoordinator(py)items": [
++    "UIKit.IUICollectionViewDropCoordinator.get_Items"
++  ],
++  "c:objc(pl)UICollectionViewDropCoordinator(py)proposal": [
++    "UIKit.IUICollectionViewDropCoordinator.get_Proposal"
++  ],
++  "c:objc(pl)UICollectionViewDropCoordinator(py)session": [
++    "UIKit.IUICollectionViewDropCoordinator.get_Session"
++  ],
++  "c:objc(pl)UICollectionViewDropItem": [
++    "UIKit.IUICollectionViewDropItem"
++  ],
++  "c:objc(pl)UICollectionViewDropItem(py)dragItem": [
++    "UIKit.IUICollectionViewDropItem.get_DragItem"
++  ],
++  "c:objc(pl)UICollectionViewDropItem(py)previewSize": [
++    "UIKit.IUICollectionViewDropItem.get_PreviewSize"
++  ],
++  "c:objc(pl)UICollectionViewDropItem(py)sourceIndexPath": [
++    "UIKit.IUICollectionViewDropItem.get_SourceIndexPath"
++  ],
++  "c:objc(pl)UICollectionViewDropPlaceholderContext": [
++    "UIKit.IUICollectionViewDropPlaceholderContext"
++  ],
++  "c:objc(pl)UICollectionViewDropPlaceholderContext(im)commitInsertionWithDataSourceUpdates:": [
++    "UIKit.IUICollectionViewDropPlaceholderContext.CommitInsertion"
++  ],
++  "c:objc(pl)UICollectionViewDropPlaceholderContext(im)deletePlaceholder": [
++    "UIKit.IUICollectionViewDropPlaceholderContext.DeletePlaceholder"
++  ],
++  "c:objc(pl)UICollectionViewDropPlaceholderContext(im)setNeedsCellUpdate": [
++    "UIKit.IUICollectionViewDropPlaceholderContext.SetNeedsCellUpdate"
++  ],
++  "c:objc(pl)UICollectionViewDropPlaceholderContext(py)dragItem": [
++    "UIKit.IUICollectionViewDropPlaceholderContext.get_DragItem"
++  ],
 +  "c:objc(pl)UIContentConfiguration": [
 +    "UIKit.IUIContentConfiguration"
 +  ],
@@ -191812,6 +192198,13 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  ],
 +  "c:objc(pl)UIContentContainer(py)preferredContentSize": [
 +    "UIKit.IUIContentContainer.get_PreferredContentSize"
++  ],
++  "c:objc(pl)UIContentSizeCategoryAdjusting": [
++    "UIKit.IUIContentSizeCategoryAdjusting"
++  ],
++  "c:objc(pl)UIContentSizeCategoryAdjusting(py)adjustsFontForContentSizeCategory": [
++    "UIKit.IUIContentSizeCategoryAdjusting.get_AdjustsFontForContentSizeCategory",
++    "UIKit.IUIContentSizeCategoryAdjusting.set_AdjustsFontForContentSizeCategory"
 +  ],
 +  "c:objc(pl)UIContentView": [
 +    "UIKit.IUIContentView"
@@ -191860,6 +192253,80 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  "c:objc(pl)UICoordinateSpace(py)bounds": [
 +    "UIKit.IUICoordinateSpace.get_Bounds"
 +  ],
++  "c:objc(pl)UIDataSourceModelAssociation": [
++    "UIKit.IUIDataSourceModelAssociation"
++  ],
++  "c:objc(pl)UIDataSourceModelAssociation(im)indexPathForElementWithModelIdentifier:inView:": [
++    "UIKit.IUIDataSourceModelAssociation.GetIndexPath"
++  ],
++  "c:objc(pl)UIDataSourceModelAssociation(im)modelIdentifierForElementAtIndexPath:inView:": [
++    "UIKit.IUIDataSourceModelAssociation.GetModelIdentifier"
++  ],
++  "c:objc(pl)UIDataSourceTranslating": [
++    "UIKit.IUIDataSourceTranslating"
++  ],
++  "c:objc(pl)UIDataSourceTranslating(im)dataSourceIndexPathForPresentationIndexPath:": [
++    "UIKit.IUIDataSourceTranslating.GetDataSourceIndexPath"
++  ],
++  "c:objc(pl)UIDataSourceTranslating(im)dataSourceSectionIndexForPresentationSectionIndex:": [
++    "UIKit.IUIDataSourceTranslating.GetDataSourceSectionIndex"
++  ],
++  "c:objc(pl)UIDataSourceTranslating(im)performUsingPresentationValues:": [
++    "UIKit.IUIDataSourceTranslating.PerformUsingPresentationValues"
++  ],
++  "c:objc(pl)UIDataSourceTranslating(im)presentationIndexPathForDataSourceIndexPath:": [
++    "UIKit.IUIDataSourceTranslating.GetPresentationIndexPath"
++  ],
++  "c:objc(pl)UIDataSourceTranslating(im)presentationSectionIndexForDataSourceSectionIndex:": [
++    "UIKit.IUIDataSourceTranslating.GetPresentationSectionIndex"
++  ],
++  "c:objc(pl)UIDragAnimating": [
++    "UIKit.IUIDragAnimating"
++  ],
++  "c:objc(pl)UIDragAnimating(im)addAnimations:": [
++    "UIKit.IUIDragAnimating.AddAnimations"
++  ],
++  "c:objc(pl)UIDragAnimating(im)addCompletion:": [
++    "UIKit.IUIDragAnimating.AddCompletion"
++  ],
++  "c:objc(pl)UIDragDropSession": [
++    "UIKit.IUIDragDropSession"
++  ],
++  "c:objc(pl)UIDragDropSession(im)canLoadObjectsOfClass:": [
++    "UIKit.IUIDragDropSession.CanLoadObjects"
++  ],
++  "c:objc(pl)UIDragDropSession(im)hasItemsConformingToTypeIdentifiers:": [
++    "UIKit.IUIDragDropSession.HasConformingItems"
++  ],
++  "c:objc(pl)UIDragDropSession(im)locationInView:": [
++    "UIKit.IUIDragDropSession.LocationInView"
++  ],
++  "c:objc(pl)UIDragDropSession(py)allowsMoveOperation": [
++    "UIKit.IUIDragDropSession.get_AllowsMoveOperation"
++  ],
++  "c:objc(pl)UIDragDropSession(py)items": [
++    "UIKit.IUIDragDropSession.get_Items"
++  ],
++  "c:objc(pl)UIDragDropSession(py)restrictedToDraggingApplication": [
++    "UIKit.IUIDragDropSession.get_RestrictedToDraggingApplication"
++  ],
++  "c:objc(pl)UIDragSession": [
++    "UIKit.IUIDragSession"
++  ],
++  "c:objc(pl)UIDragSession(py)localContext": [
++    "UIKit.IUIDragSession.get_LocalContext",
++    "UIKit.IUIDragSession.set_LocalContext"
++  ],
++  "c:objc(pl)UIDropSession": [
++    "UIKit.IUIDropSession"
++  ],
++  "c:objc(pl)UIDropSession(py)localDragSession": [
++    "UIKit.IUIDropSession.get_LocalDragSession"
++  ],
++  "c:objc(pl)UIDropSession(py)progressIndicatorStyle": [
++    "UIKit.IUIDropSession.get_ProgressIndicatorStyle",
++    "UIKit.IUIDropSession.set_ProgressIndicatorStyle"
++  ],
 +  "c:objc(pl)UIEditMenuInteractionAnimating": [
 +    "UIKit.IUIEditMenuInteractionAnimating"
 +  ],
@@ -191868,6 +192335,12 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  ],
 +  "c:objc(pl)UIEditMenuInteractionAnimating(im)addCompletion:": [
 +    "UIKit.IUIEditMenuInteractionAnimating.AddCompletion"
++  ],
++  "c:objc(pl)UIFocusAnimationContext": [
++    "UIKit.IUIFocusAnimationContext"
++  ],
++  "c:objc(pl)UIFocusAnimationContext(py)duration": [
++    "UIKit.IUIFocusAnimationContext.get_Duration"
 +  ],
 +  "c:objc(pl)UIFocusEnvironment": [
 +    "UIKit.IUIFocusEnvironment"
@@ -191887,6 +192360,43 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  "c:objc(pl)UIFocusItem(py)frame": [
 +    "UIKit.IUIFocusItem.get_Frame"
 +  ],
++  "c:objc(pl)UIFocusItemContainer": [
++    "UIKit.IUIFocusItemContainer"
++  ],
++  "c:objc(pl)UIFocusItemContainer(im)focusItemsInRect:": [
++    "UIKit.IUIFocusItemContainer.GetFocusItems"
++  ],
++  "c:objc(pl)UIFocusItemContainer(py)coordinateSpace": [
++    "UIKit.IUIFocusItemContainer.get_CoordinateSpace"
++  ],
++  "c:objc(pl)UIFocusItemScrollableContainer": [
++    "UIKit.IUIFocusItemScrollableContainer"
++  ],
++  "c:objc(pl)UIFocusItemScrollableContainer(py)contentOffset": [
++    "UIKit.IUIFocusItemScrollableContainer.get_ContentOffset",
++    "UIKit.IUIFocusItemScrollableContainer.set_ContentOffset"
++  ],
++  "c:objc(pl)UIFocusItemScrollableContainer(py)contentSize": [
++    "UIKit.IUIFocusItemScrollableContainer.get_ContentSize"
++  ],
++  "c:objc(pl)UIFocusItemScrollableContainer(py)visibleSize": [
++    "UIKit.IUIFocusItemScrollableContainer.get_VisibleSize"
++  ],
++  "c:objc(pl)UIGuidedAccessRestrictionDelegate": [
++    "UIKit.IUIGuidedAccessRestrictionDelegate"
++  ],
++  "c:objc(pl)UIGuidedAccessRestrictionDelegate(im)detailTextForGuidedAccessRestrictionWithIdentifier:": [
++    "UIKit.IUIGuidedAccessRestrictionDelegate.GetDetailTextForGuidedAccessRestriction"
++  ],
++  "c:objc(pl)UIGuidedAccessRestrictionDelegate(im)guidedAccessRestrictionWithIdentifier:didChangeState:": [
++    "UIKit.IUIGuidedAccessRestrictionDelegate.GuidedAccessRestrictionChangedState"
++  ],
++  "c:objc(pl)UIGuidedAccessRestrictionDelegate(im)textForGuidedAccessRestrictionWithIdentifier:": [
++    "UIKit.IUIGuidedAccessRestrictionDelegate.GetTextForGuidedAccessRestriction"
++  ],
++  "c:objc(pl)UIGuidedAccessRestrictionDelegate(py)guidedAccessRestrictionIdentifiers": [
++    "UIKit.IUIGuidedAccessRestrictionDelegate.get_GetGuidedAccessRestrictionIdentifiers"
++  ],
 +  "c:objc(pl)UIInteraction": [
 +    "UIKit.IUIInteraction"
 +  ],
@@ -191898,6 +192408,12 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  ],
 +  "c:objc(pl)UIInteraction(py)view": [
 +    "UIKit.IUIInteraction.get_View"
++  ],
++  "c:objc(pl)UIItemProviderPresentationSizeProviding": [
++    "UIKit.IUIItemProviderPresentationSizeProviding"
++  ],
++  "c:objc(pl)UIItemProviderPresentationSizeProviding(py)preferredPresentationSizeForItemProvider": [
++    "UIKit.IUIItemProviderPresentationSizeProviding.get_PreferredPresentationSizeForItemProvider"
 +  ],
 +  "c:objc(pl)UIKeyInput": [
 +    "UIKit.IUIKeyInput"
@@ -191911,12 +192427,44 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  "c:objc(pl)UIKeyInput(py)hasText": [
 +    "UIKit.IUIKeyInput.get_HasText"
 +  ],
++  "c:objc(pl)UILargeContentViewerItem": [
++    "UIKit.IUILargeContentViewerItem"
++  ],
++  "c:objc(pl)UILargeContentViewerItem(py)largeContentImage": [
++    "UIKit.IUILargeContentViewerItem.get_LargeContentImage"
++  ],
++  "c:objc(pl)UILargeContentViewerItem(py)largeContentImageInsets": [
++    "UIKit.IUILargeContentViewerItem.get_LargeContentImageInsets"
++  ],
++  "c:objc(pl)UILargeContentViewerItem(py)largeContentTitle": [
++    "UIKit.IUILargeContentViewerItem.get_LargeContentTitle"
++  ],
++  "c:objc(pl)UILargeContentViewerItem(py)scalesLargeContentImage": [
++    "UIKit.IUILargeContentViewerItem.get_ScalesLargeContentImage"
++  ],
++  "c:objc(pl)UILargeContentViewerItem(py)showsLargeContentViewer": [
++    "UIKit.IUILargeContentViewerItem.get_ShowsLargeContentViewer"
++  ],
 +  "c:objc(pl)UILayoutGuideAspectFitting": [
 +    "UIKit.IUILayoutGuideAspectFitting"
 +  ],
 +  "c:objc(pl)UILayoutGuideAspectFitting(py)aspectRatio": [
 +    "UIKit.IUILayoutGuideAspectFitting.get_AspectRatio",
 +    "UIKit.IUILayoutGuideAspectFitting.set_AspectRatio"
++  ],
++  "c:objc(pl)UILetterformAwareAdjusting": [
++    "UIKit.IUILetterformAwareAdjusting"
++  ],
++  "c:objc(pl)UILetterformAwareAdjusting(py)sizingRule": [
++    "UIKit.IUILetterformAwareAdjusting.get_SizingRule",
++    "UIKit.IUILetterformAwareAdjusting.set_SizingRule"
++  ],
++  "c:objc(pl)UILookToDictateCapable": [
++    "UIKit.IUILookToDictateCapable"
++  ],
++  "c:objc(pl)UILookToDictateCapable(py)lookToDictateEnabled": [
++    "UIKit.IUILookToDictateCapable.get_LookToDictateEnabled",
++    "UIKit.IUILookToDictateCapable.set_LookToDictateEnabled"
 +  ],
 +  "c:objc(pl)UIMenuBuilder": [
 +    "UIKit.IUIMenuBuilder"
@@ -191993,6 +192541,54 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  "c:objc(pl)UIMenuBuilder(py)system": [
 +    "UIKit.IUIMenuBuilder.get_System"
 +  ],
++  "c:objc(pl)UIMenuLeaf": [
++    "UIKit.IUIMenuLeaf"
++  ],
++  "c:objc(pl)UIMenuLeaf(im)performWithSender:target:": [
++    "UIKit.IUIMenuLeaf.Target"
++  ],
++  "c:objc(pl)UIMenuLeaf(py)attributes": [
++    "UIKit.IUIMenuLeaf.get_Attributes",
++    "UIKit.IUIMenuLeaf.set_Attributes"
++  ],
++  "c:objc(pl)UIMenuLeaf(py)discoverabilityTitle": [
++    "UIKit.IUIMenuLeaf.get_DiscoverabilityTitle",
++    "UIKit.IUIMenuLeaf.set_DiscoverabilityTitle"
++  ],
++  "c:objc(pl)UIMenuLeaf(py)image": [
++    "UIKit.IUIMenuLeaf.get_Image",
++    "UIKit.IUIMenuLeaf.set_Image"
++  ],
++  "c:objc(pl)UIMenuLeaf(py)preferredImageVisibility": [
++    "UIKit.IUIMenuLeaf.get_PreferredImageVisibility",
++    "UIKit.IUIMenuLeaf.set_PreferredImageVisibility"
++  ],
++  "c:objc(pl)UIMenuLeaf(py)presentationSourceItem": [
++    "UIKit.IUIMenuLeaf.get_PresentationSourceItem"
++  ],
++  "c:objc(pl)UIMenuLeaf(py)repeatBehavior": [
++    "UIKit.IUIMenuLeaf.get_RepeatBehavior",
++    "UIKit.IUIMenuLeaf.set_RepeatBehavior"
++  ],
++  "c:objc(pl)UIMenuLeaf(py)selectedImage": [
++    "UIKit.IUIMenuLeaf.get_SelectedImage",
++    "UIKit.IUIMenuLeaf.set_SelectedImage"
++  ],
++  "c:objc(pl)UIMenuLeaf(py)sender": [
++    "UIKit.IUIMenuLeaf.get_Sender"
++  ],
++  "c:objc(pl)UIMenuLeaf(py)state": [
++    "UIKit.IUIMenuLeaf.get_State",
++    "UIKit.IUIMenuLeaf.set_State"
++  ],
++  "c:objc(pl)UIMenuLeaf(py)subtitle": [
++    "UIKit.IUIMenuLeaf.get_Subtitle",
++    "UIKit.IUIMenuLeaf.set_Subtitle"
++  ],
++  "c:objc(pl)UIMenuLeaf(py)title": [
++    "UIKit.IUIMenuLeaf.get_Title",
++    "UIKit.IUIMenuLeaf.set_Title"
++  ],
 +  "c:objc(pl)UIMutableTraits": [
 +    "UIKit.IUIMutableTraits"
 +  ],
@@ -192015,6 +192611,148 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  "c:objc(pl)UIMutableTraits(py)verticalSizeClass": [
 +    "UIKit.IUIMutableTraits.get_VerticalSizeClass",
 +    "UIKit.IUIMutableTraits.set_VerticalSizeClass"
++  ],
++  "c:objc(pl)UIPasteConfigurationSupporting": [
++    "UIKit.IUIPasteConfigurationSupporting"
++  ],
++  "c:objc(pl)UIPasteConfigurationSupporting(im)canPasteItemProviders:": [
++    "UIKit.IUIPasteConfigurationSupporting.CanPaste"
++  ],
++  "c:objc(pl)UIPasteConfigurationSupporting(im)pasteItemProviders:": [
++    "UIKit.IUIPasteConfigurationSupporting.Paste"
++  ],
++  "c:objc(pl)UIPasteConfigurationSupporting(py)pasteConfiguration": [
++    "UIKit.IUIPasteConfigurationSupporting.get_PasteConfiguration",
++    "UIKit.IUIPasteConfigurationSupporting.set_PasteConfiguration"
++  ],
++  "c:objc(pl)UIPointerInteractionAnimating": [
++    "UIKit.IUIPointerInteractionAnimating"
++  ],
++  "c:objc(pl)UIPointerInteractionAnimating(im)addAnimations:": [
++    "UIKit.IUIPointerInteractionAnimating.AddAnimations"
++  ],
++  "c:objc(pl)UIPointerInteractionAnimating(im)addCompletion:": [
++    "UIKit.IUIPointerInteractionAnimating.AddCompletion"
++  ],
++  "c:objc(pl)UIPopoverPresentationControllerSourceItem": [
++    "UIKit.IUIPopoverPresentationControllerSourceItem"
++  ],
++  "c:objc(pl)UIPopoverPresentationControllerSourceItem(im)frameInView:": [
++    "UIKit.IUIPopoverPresentationControllerSourceItem.GetFrame"
++  ],
++  "c:objc(pl)UIPreviewActionItem": [
++    "UIKit.IUIPreviewActionItem"
++  ],
++  "c:objc(pl)UIPreviewActionItem(py)title": [
++    "UIKit.IUIPreviewActionItem.get_Title"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions": [
++    "UIKit.IUIResponderStandardEditActions"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)alignCenter:": [
++    "UIKit.IUIResponderStandardEditActions.AlignCenter"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)alignJustified:": [
++    "UIKit.IUIResponderStandardEditActions.AlignJustified"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)alignLeft:": [
++    "UIKit.IUIResponderStandardEditActions.AlignLeft"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)alignRight:": [
++    "UIKit.IUIResponderStandardEditActions.AlignRight"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)copy:": [
++    "UIKit.IUIResponderStandardEditActions.Copy"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)cut:": [
++    "UIKit.IUIResponderStandardEditActions.Cut"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)decreaseSize:": [
++    "UIKit.IUIResponderStandardEditActions.DecreaseSize"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)delete:": [
++    "UIKit.IUIResponderStandardEditActions.Delete"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)duplicate:": [
++    "UIKit.IUIResponderStandardEditActions.Duplicate"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)export:": [
++    "UIKit.IUIResponderStandardEditActions.Export"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)find:": [
++    "UIKit.IUIResponderStandardEditActions.Find"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)findAndReplace:": [
++    "UIKit.IUIResponderStandardEditActions.FindAndReplace"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)findNext:": [
++    "UIKit.IUIResponderStandardEditActions.FindNext"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)findPrevious:": [
++    "UIKit.IUIResponderStandardEditActions.FindPrevious"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)increaseSize:": [
++    "UIKit.IUIResponderStandardEditActions.IncreaseSize"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)makeTextWritingDirectionLeftToRight:": [
++    "UIKit.IUIResponderStandardEditActions.MakeTextWritingDirectionLeftToRight"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)makeTextWritingDirectionRightToLeft:": [
++    "UIKit.IUIResponderStandardEditActions.MakeTextWritingDirectionRightToLeft"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)move:": [
++    "UIKit.IUIResponderStandardEditActions.Move"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)newFromPasteboard:": [
++    "UIKit.IUIResponderStandardEditActions.NewFromPasteboard"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)paste:": [
++    "UIKit.IUIResponderStandardEditActions.Paste"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)pasteAndGo:": [
++    "UIKit.IUIResponderStandardEditActions.PasteAndGo"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)pasteAndMatchStyle:": [
++    "UIKit.IUIResponderStandardEditActions.PasteAndMatchStyle"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)pasteAndSearch:": [
++    "UIKit.IUIResponderStandardEditActions.PasteAndSearch"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)performClose:": [
++    "UIKit.IUIResponderStandardEditActions.PerformClose"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)print:": [
++    "UIKit.IUIResponderStandardEditActions.Print"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)rename:": [
++    "UIKit.IUIResponderStandardEditActions.Rename"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)select:": [
++    "UIKit.IUIResponderStandardEditActions.Select"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)selectAll:": [
++    "UIKit.IUIResponderStandardEditActions.SelectAll"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)toggleBoldface:": [
++    "UIKit.IUIResponderStandardEditActions.ToggleBoldface"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)toggleInspector:": [
++    "UIKit.IUIResponderStandardEditActions.ToggleInspector"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)toggleItalics:": [
++    "UIKit.IUIResponderStandardEditActions.ToggleItalics"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)toggleSidebar:": [
++    "UIKit.IUIResponderStandardEditActions.ToggleSidebar"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)toggleUnderline:": [
++    "UIKit.IUIResponderStandardEditActions.ToggleUnderline"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)updateTextAttributesWithConversionHandler:": [
++    "UIKit.IUIResponderStandardEditActions.UpdateTextAttributes"
++  ],
++  "c:objc(pl)UIResponderStandardEditActions(im)useSelectionForFind:": [
++    "UIKit.IUIResponderStandardEditActions.UseSelectionForFind"
 +  ],
 +  "c:objc(pl)UISceneDelegate": [
 +    "UIKit.UISceneDelegate",
@@ -192116,6 +192854,76 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +    "UIKit.IUIScrollViewDelegate.DraggingStarted",
 +    "UIKit.UIScrollViewDelegate.DraggingStarted"
 +  ],
++  "c:objc(pl)UISearchSuggestion": [
++    "UIKit.IUISearchSuggestion"
++  ],
++  "c:objc(pl)UISearchSuggestion(py)iconImage": [
++    "UIKit.IUISearchSuggestion.GetIconImage"
++  ],
++  "c:objc(pl)UISearchSuggestion(py)localizedAttributedSuggestion": [
++    "UIKit.IUISearchSuggestion.get_LocalizedAttributedSuggestion"
++  ],
++  "c:objc(pl)UISearchSuggestion(py)localizedDescription": [
++    "UIKit.IUISearchSuggestion.GetLocalizedDescription"
++  ],
++  "c:objc(pl)UISearchSuggestion(py)localizedSuggestion": [
++    "UIKit.IUISearchSuggestion.get_LocalizedSuggestion"
++  ],
++  "c:objc(pl)UISearchSuggestion(py)representedObject": [
++    "UIKit.IUISearchSuggestion.get_RepresentedObject",
++    "UIKit.IUISearchSuggestion.set_RepresentedObject"
++  ],
++  "c:objc(pl)UISearchTextFieldPasteItem": [
++    "UIKit.IUISearchTextFieldPasteItem"
++  ],
++  "c:objc(pl)UISearchTextFieldPasteItem(im)setSearchTokenResult:": [
++    "UIKit.IUISearchTextFieldPasteItem.SetSearchTokenResult"
++  ],
++  "c:objc(pl)UIShapeProvider": [
++    "UIKit.IUIShapeProvider"
++  ],
++  "c:objc(pl)UIShapeProvider(im)resolvedShapeInContext:": [
++    "UIKit.IUIShapeProvider.CreateResolvedShape"
++  ],
++  "c:objc(pl)UISpringLoadedInteractionBehavior": [
++    "UIKit.IUISpringLoadedInteractionBehavior"
++  ],
++  "c:objc(pl)UISpringLoadedInteractionBehavior(im)interactionDidFinish:": [
++    "UIKit.IUISpringLoadedInteractionBehavior.InteractionDidFinish"
++  ],
++  "c:objc(pl)UISpringLoadedInteractionBehavior(im)shouldAllowInteraction:withContext:": [
++    "UIKit.IUISpringLoadedInteractionBehavior.ShouldAllowInteraction"
++  ],
++  "c:objc(pl)UISpringLoadedInteractionContext": [
++    "UIKit.IUISpringLoadedInteractionContext"
++  ],
++  "c:objc(pl)UISpringLoadedInteractionContext(im)locationInView:": [
++    "UIKit.IUISpringLoadedInteractionContext.LocationInView"
++  ],
++  "c:objc(pl)UISpringLoadedInteractionContext(py)state": [
++    "UIKit.IUISpringLoadedInteractionContext.get_State"
++  ],
++  "c:objc(pl)UISpringLoadedInteractionContext(py)targetItem": [
++    "UIKit.IUISpringLoadedInteractionContext.get_TargetItem",
++    "UIKit.IUISpringLoadedInteractionContext.set_TargetItem"
++  ],
++  "c:objc(pl)UISpringLoadedInteractionContext(py)targetView": [
++    "UIKit.IUISpringLoadedInteractionContext.get_TargetView",
++    "UIKit.IUISpringLoadedInteractionContext.set_TargetView"
++  ],
++  "c:objc(pl)UISpringLoadedInteractionEffect": [
++    "UIKit.IUISpringLoadedInteractionEffect"
++  ],
++  "c:objc(pl)UISpringLoadedInteractionEffect(im)interaction:didChangeWithContext:": [
++    "UIKit.IUISpringLoadedInteractionEffect.DidChange"
++  ],
++  "c:objc(pl)UISpringLoadedInteractionSupporting": [
++    "UIKit.IUISpringLoadedInteractionSupporting"
++  ],
++  "c:objc(pl)UISpringLoadedInteractionSupporting(py)springLoaded": [
++    "UIKit.IUISpringLoadedInteractionSupporting.get_SpringLoaded",
++    "UIKit.IUISpringLoadedInteractionSupporting.set_SpringLoaded"
++  ],
 +  "c:objc(pl)UIStateRestoring": [
 +    "UIKit.IUIStateRestoring"
 +  ],
@@ -192133,6 +192941,193 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  ],
 +  "c:objc(pl)UIStateRestoring(py)restorationParent": [
 +    "UIKit.IUIStateRestoring.get_RestorationParent"
++  ],
++  "c:objc(pl)UITabBarControllerSidebarAnimating": [
++    "UIKit.IUITabBarControllerSidebarAnimating"
++  ],
++  "c:objc(pl)UITabBarControllerSidebarAnimating(im)addAnimations:": [
++    "UIKit.IUITabBarControllerSidebarAnimating.AddAnimations"
++  ],
++  "c:objc(pl)UITabBarControllerSidebarAnimating(im)addCompletion:": [
++    "UIKit.IUITabBarControllerSidebarAnimating.AddCompletion"
++  ],
++  "c:objc(pl)UITableViewDataSourcePrefetching": [
++    "UIKit.IUITableViewDataSourcePrefetching"
++  ],
++  "c:objc(pl)UITableViewDataSourcePrefetching(im)tableView:cancelPrefetchingForRowsAtIndexPaths:": [
++    "UIKit.IUITableViewDataSourcePrefetching.CancelPrefetching"
++  ],
++  "c:objc(pl)UITableViewDataSourcePrefetching(im)tableView:prefetchRowsAtIndexPaths:": [
++    "UIKit.IUITableViewDataSourcePrefetching.PrefetchRows"
++  ],
++  "c:objc(pl)UITableViewDropCoordinator": [
++    "UIKit.IUITableViewDropCoordinator"
++  ],
++  "c:objc(pl)UITableViewDropCoordinator(im)dropItem:intoRowAtIndexPath:rect:": [
++    "UIKit.IUITableViewDropCoordinator.DropItemIntoRow"
++  ],
++  "c:objc(pl)UITableViewDropCoordinator(im)dropItem:toPlaceholder:": [
++    "UIKit.IUITableViewDropCoordinator.DropItemToPlaceholder"
++  ],
++  "c:objc(pl)UITableViewDropCoordinator(im)dropItem:toRowAtIndexPath:": [
++    "UIKit.IUITableViewDropCoordinator.DropItemToRow"
++  ],
++  "c:objc(pl)UITableViewDropCoordinator(im)dropItem:toTarget:": [
++    "UIKit.IUITableViewDropCoordinator.DropItemToTarget"
++  ],
++  "c:objc(pl)UITableViewDropCoordinator(py)destinationIndexPath": [
++    "UIKit.IUITableViewDropCoordinator.get_DestinationIndexPath"
++  ],
++  "c:objc(pl)UITableViewDropCoordinator(py)items": [
++    "UIKit.IUITableViewDropCoordinator.get_Items"
++  ],
++  "c:objc(pl)UITableViewDropCoordinator(py)proposal": [
++    "UIKit.IUITableViewDropCoordinator.get_Proposal"
++  ],
++  "c:objc(pl)UITableViewDropCoordinator(py)session": [
++    "UIKit.IUITableViewDropCoordinator.get_Session"
++  ],
++  "c:objc(pl)UITableViewDropItem": [
++    "UIKit.IUITableViewDropItem"
++  ],
++  "c:objc(pl)UITableViewDropItem(py)dragItem": [
++    "UIKit.IUITableViewDropItem.get_DragItem"
++  ],
++  "c:objc(pl)UITableViewDropItem(py)previewSize": [
++    "UIKit.IUITableViewDropItem.get_PreviewSize"
++  ],
++  "c:objc(pl)UITableViewDropItem(py)sourceIndexPath": [
++    "UIKit.IUITableViewDropItem.get_SourceIndexPath"
++  ],
++  "c:objc(pl)UITableViewDropPlaceholderContext": [
++    "UIKit.IUITableViewDropPlaceholderContext"
++  ],
++  "c:objc(pl)UITableViewDropPlaceholderContext(im)commitInsertionWithDataSourceUpdates:": [
++    "UIKit.IUITableViewDropPlaceholderContext.CommitInsertion"
++  ],
++  "c:objc(pl)UITableViewDropPlaceholderContext(im)deletePlaceholder": [
++    "UIKit.IUITableViewDropPlaceholderContext.DeletePlaceholder"
++  ],
++  "c:objc(pl)UITableViewDropPlaceholderContext(py)dragItem": [
++    "UIKit.IUITableViewDropPlaceholderContext.get_DragItem"
++  ],
++  "c:objc(pl)UITextCursorView": [
++    "UIKit.IUITextCursorView"
++  ],
++  "c:objc(pl)UITextCursorView(im)resetBlinkAnimation": [
++    "UIKit.IUITextCursorView.ResetBlinkAnimation"
++  ],
++  "c:objc(pl)UITextCursorView(py)blinking": [
++    "UIKit.IUITextCursorView.get_Blinking",
++    "UIKit.IUITextCursorView.set_Blinking"
++  ],
++  "c:objc(pl)UITextDragDelegate": [
++    "UIKit.IUITextDragDelegate"
++  ],
++  "c:objc(pl)UITextDragDelegate(im)textDraggableView:dragPreviewForLiftingItem:session:": [
++    "UIKit.IUITextDragDelegate.GetPreviewForLiftingItem"
++  ],
++  "c:objc(pl)UITextDragDelegate(im)textDraggableView:dragSessionDidEnd:withOperation:": [
++    "UIKit.IUITextDragDelegate.DragSessionDidEnd"
++  ],
++  "c:objc(pl)UITextDragDelegate(im)textDraggableView:dragSessionWillBegin:": [
++    "UIKit.IUITextDragDelegate.DragSessionWillBegin"
++  ],
++  "c:objc(pl)UITextDragDelegate(im)textDraggableView:itemsForDrag:": [
++    "UIKit.IUITextDragDelegate.GetItemsForDrag"
++  ],
++  "c:objc(pl)UITextDragDelegate(im)textDraggableView:willAnimateLiftWithAnimator:session:": [
++    "UIKit.IUITextDragDelegate.WillAnimateLift"
++  ],
++  "c:objc(pl)UITextDragRequest": [
++    "UIKit.IUITextDragRequest"
++  ],
++  "c:objc(pl)UITextDragRequest(py)dragRange": [
++    "UIKit.IUITextDragRequest.get_DragRange"
++  ],
++  "c:objc(pl)UITextDragRequest(py)dragSession": [
++    "UIKit.IUITextDragRequest.get_DragSession"
++  ],
++  "c:objc(pl)UITextDragRequest(py)existingItems": [
++    "UIKit.IUITextDragRequest.get_ExistingItems"
++  ],
++  "c:objc(pl)UITextDragRequest(py)selected": [
++    "UIKit.IUITextDragRequest.get_Selected"
++  ],
++  "c:objc(pl)UITextDragRequest(py)suggestedItems": [
++    "UIKit.IUITextDragRequest.get_SuggestedItems"
++  ],
++  "c:objc(pl)UITextDraggable": [
++    "UIKit.IUITextDraggable"
++  ],
++  "c:objc(pl)UITextDraggable(py)textDragActive": [
++    "UIKit.IUITextDraggable.get_TextDragActive"
++  ],
++  "c:objc(pl)UITextDraggable(py)textDragDelegate": [
++    "UIKit.IUITextDraggable.get_TextDragDelegate",
++    "UIKit.IUITextDraggable.set_TextDragDelegate"
++  ],
++  "c:objc(pl)UITextDraggable(py)textDragInteraction": [
++    "UIKit.IUITextDraggable.get_TextDragInteraction"
++  ],
++  "c:objc(pl)UITextDraggable(py)textDragOptions": [
++    "UIKit.IUITextDraggable.get_TextDragOptions",
++    "UIKit.IUITextDraggable.set_TextDragOptions"
++  ],
++  "c:objc(pl)UITextDropDelegate": [
++    "UIKit.IUITextDropDelegate"
++  ],
++  "c:objc(pl)UITextDropDelegate(im)textDroppableView:dropSessionDidEnd:": [
++    "UIKit.IUITextDropDelegate.DropSessionDidEnd"
++  ],
++  "c:objc(pl)UITextDropDelegate(im)textDroppableView:dropSessionDidEnter:": [
++    "UIKit.IUITextDropDelegate.DropSessionDidEnter"
++  ],
++  "c:objc(pl)UITextDropDelegate(im)textDroppableView:dropSessionDidExit:": [
++    "UIKit.IUITextDropDelegate.DropSessionDidExit"
++  ],
++  "c:objc(pl)UITextDropDelegate(im)textDroppableView:dropSessionDidUpdate:": [
++    "UIKit.IUITextDropDelegate.DropSessionDidUpdate"
++  ],
++  "c:objc(pl)UITextDropDelegate(im)textDroppableView:previewForDroppingAllItemsWithDefault:": [
++    "UIKit.IUITextDropDelegate.GetPreviewForDroppingAllItems"
++  ],
++  "c:objc(pl)UITextDropDelegate(im)textDroppableView:proposalForDrop:": [
++    "UIKit.IUITextDropDelegate.GetProposalForDrop"
++  ],
++  "c:objc(pl)UITextDropDelegate(im)textDroppableView:willBecomeEditableForDrop:": [
++    "UIKit.IUITextDropDelegate.WillBecomeEditable"
++  ],
++  "c:objc(pl)UITextDropDelegate(im)textDroppableView:willPerformDrop:": [
++    "UIKit.IUITextDropDelegate.WillPerformDrop"
++  ],
++  "c:objc(pl)UITextDropRequest": [
++    "UIKit.IUITextDropRequest"
++  ],
++  "c:objc(pl)UITextDropRequest(py)dropPosition": [
++    "UIKit.IUITextDropRequest.get_DropPosition"
++  ],
++  "c:objc(pl)UITextDropRequest(py)dropSession": [
++    "UIKit.IUITextDropRequest.get_DropSession"
++  ],
++  "c:objc(pl)UITextDropRequest(py)sameView": [
++    "UIKit.IUITextDropRequest.get_SameView"
++  ],
++  "c:objc(pl)UITextDropRequest(py)suggestedProposal": [
++    "UIKit.IUITextDropRequest.get_SuggestedProposal"
++  ],
++  "c:objc(pl)UITextDroppable": [
++    "UIKit.IUITextDroppable"
++  ],
++  "c:objc(pl)UITextDroppable(py)textDropActive": [
++    "UIKit.IUITextDroppable.get_TextDropActive"
++  ],
++  "c:objc(pl)UITextDroppable(py)textDropDelegate": [
++    "UIKit.IUITextDroppable.get_TextDropDelegate",
++    "UIKit.IUITextDroppable.set_TextDropDelegate"
++  ],
++  "c:objc(pl)UITextDroppable(py)textDropInteraction": [
++    "UIKit.IUITextDroppable.get_TextDropInteraction"
 +  ],
 +  "c:objc(pl)UITextInput": [
 +    "UIKit.IUITextInput"
@@ -192391,6 +193386,139 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +    "UIKit.IUITextInputTraits.get_WritingToolsBehavior",
 +    "UIKit.IUITextInputTraits.set_WritingToolsBehavior"
 +  ],
++  "c:objc(pl)UITextPasteConfigurationSupporting": [
++    "UIKit.IUITextPasteConfigurationSupporting"
++  ],
++  "c:objc(pl)UITextPasteConfigurationSupporting(py)pasteDelegate": [
++    "UIKit.IUITextPasteConfigurationSupporting.get_PasteDelegate",
++    "UIKit.IUITextPasteConfigurationSupporting.set_PasteDelegate"
++  ],
++  "c:objc(pl)UITextPasteDelegate": [
++    "UIKit.IUITextPasteDelegate"
++  ],
++  "c:objc(pl)UITextPasteDelegate(im)textPasteConfigurationSupporting:combineItemAttributedStrings:forRange:": [
++    "UIKit.IUITextPasteDelegate.CombineItemAttributedStrings"
++  ],
++  "c:objc(pl)UITextPasteDelegate(im)textPasteConfigurationSupporting:performPasteOfAttributedString:toRange:": [
++    "UIKit.IUITextPasteDelegate.PerformPaste"
++  ],
++  "c:objc(pl)UITextPasteDelegate(im)textPasteConfigurationSupporting:shouldAnimatePasteOfAttributedString:toRange:": [
++    "UIKit.IUITextPasteDelegate.ShouldAnimatePaste"
++  ],
++  "c:objc(pl)UITextPasteDelegate(im)textPasteConfigurationSupporting:transformPasteItem:": [
++    "UIKit.IUITextPasteDelegate.TransformPasteItem"
++  ],
++  "c:objc(pl)UITextPasteItem": [
++    "UIKit.IUITextPasteItem"
++  ],
++  "c:objc(pl)UITextPasteItem(im)setAttachmentResult:": [
++    "UIKit.IUITextPasteItem.SetAttachmentResult"
++  ],
++  "c:objc(pl)UITextPasteItem(im)setAttributedStringResult:": [
++    "UIKit.IUITextPasteItem.SetAttributedStringResult"
++  ],
++  "c:objc(pl)UITextPasteItem(im)setDefaultResult": [
++    "UIKit.IUITextPasteItem.SetDefaultResult"
++  ],
++  "c:objc(pl)UITextPasteItem(im)setNoResult": [
++    "UIKit.IUITextPasteItem.SetNoResult"
++  ],
++  "c:objc(pl)UITextPasteItem(im)setStringResult:": [
++    "UIKit.IUITextPasteItem.SetStringResult"
++  ],
++  "c:objc(pl)UITextPasteItem(py)defaultAttributes": [
++    "UIKit.IUITextPasteItem.get_DefaultAttributes"
++  ],
++  "c:objc(pl)UITextPasteItem(py)itemProvider": [
++    "UIKit.IUITextPasteItem.get_ItemProvider"
++  ],
++  "c:objc(pl)UITextPasteItem(py)localObject": [
++    "UIKit.IUITextPasteItem.get_LocalObject"
++  ],
++  "c:objc(pl)UITextSearchAggregator": [
++    "UIKit.IUITextSearchAggregator"
++  ],
++  "c:objc(pl)UITextSearchAggregator(im)finishedSearching": [
++    "UIKit.IUITextSearchAggregator.FinishedSearching"
++  ],
++  "c:objc(pl)UITextSearchAggregator(im)foundRange:forSearchString:inDocument:": [
++    "UIKit.IUITextSearchAggregator.GetFoundRange"
++  ],
++  "c:objc(pl)UITextSearchAggregator(im)invalidate": [
++    "UIKit.IUITextSearchAggregator.Invalidate"
++  ],
++  "c:objc(pl)UITextSearchAggregator(im)invalidateFoundRange:inDocument:": [
++    "UIKit.IUITextSearchAggregator.Invalidate"
++  ],
++  "c:objc(pl)UITextSearchAggregator(py)allFoundRanges": [
++    "UIKit.IUITextSearchAggregator.get_AllFoundRanges"
++  ],
++  "c:objc(pl)UITextSearching": [
++    "UIKit.IUITextSearching"
++  ],
++  "c:objc(pl)UITextSearching(im)clearAllDecoratedFoundText": [
++    "UIKit.IUITextSearching.ClearAllDecoratedFoundText"
++  ],
++  "c:objc(pl)UITextSearching(im)compareFoundRange:toRange:inDocument:": [
++    "UIKit.IUITextSearching.Compare"
++  ],
++  "c:objc(pl)UITextSearching(im)compareOrderFromDocument:toDocument:": [
++    "UIKit.IUITextSearching.CompareOrder"
++  ],
++  "c:objc(pl)UITextSearching(im)decorateFoundTextRange:inDocument:usingStyle:": [
++    "UIKit.IUITextSearching.Decorate"
++  ],
++  "c:objc(pl)UITextSearching(im)performTextSearchWithQueryString:usingOptions:resultAggregator:": [
++    "UIKit.IUITextSearching.PerformTextSearch"
++  ],
++  "c:objc(pl)UITextSearching(im)replaceAllOccurrencesOfQueryString:usingOptions:withText:": [
++    "UIKit.IUITextSearching.ReplaceAllOccurrences"
++  ],
++  "c:objc(pl)UITextSearching(im)replaceFoundTextInRange:inDocument:withText:": [
++    "UIKit.IUITextSearching.ReplaceFoundText"
++  ],
++  "c:objc(pl)UITextSearching(im)scrollRangeToVisible:inDocument:": [
++    "UIKit.IUITextSearching.ScrollRangeToVisible"
++  ],
++  "c:objc(pl)UITextSearching(im)shouldReplaceFoundTextInRange:inDocument:withText:": [
++    "UIKit.IUITextSearching.ShouldReplaceFoundText"
++  ],
++  "c:objc(pl)UITextSearching(im)willHighlightFoundTextRange:inDocument:": [
++    "UIKit.IUITextSearching.WillHighlight"
++  ],
++  "c:objc(pl)UITextSearching(py)selectedTextRange": [
++    "UIKit.IUITextSearching.get_SelectedTextRange"
++  ],
++  "c:objc(pl)UITextSearching(py)selectedTextSearchDocument": [
++    "UIKit.IUITextSearching.get_SelectedTextSearchDocument"
++  ],
++  "c:objc(pl)UITextSearching(py)supportsTextReplacement": [
++    "UIKit.IUITextSearching.get_SupportsTextReplacement"
++  ],
++  "c:objc(pl)UITextSelectionHandleView": [
++    "UIKit.IUITextSelectionHandleView"
++  ],
++  "c:objc(pl)UITextSelectionHandleView(im)preferredFrameForRect:": [
++    "UIKit.IUITextSelectionHandleView.GetPreferredFrame"
++  ],
++  "c:objc(pl)UITextSelectionHandleView(py)customShape": [
++    "UIKit.IUITextSelectionHandleView.get_CustomShape",
++    "UIKit.IUITextSelectionHandleView.set_CustomShape"
++  ],
++  "c:objc(pl)UITextSelectionHandleView(py)direction": [
++    "UIKit.IUITextSelectionHandleView.get_Direction",
++    "UIKit.IUITextSelectionHandleView.set_Direction"
++  ],
++  "c:objc(pl)UITextSelectionHandleView(py)vertical": [
++    "UIKit.IUITextSelectionHandleView.get_Vertical"
++  ],
++  "c:objc(pl)UITextSelectionHighlightView": [
++    "UIKit.IUITextSelectionHighlightView"
++  ],
++  "c:objc(pl)UITextSelectionHighlightView(py)selectionRects": [
++    "UIKit.IUITextSelectionHighlightView.get_SelectionRects",
++    "UIKit.IUITextSelectionHighlightView.set_SelectionRects"
++  ],
 +  "c:objc(pl)UITextViewDelegate": [
 +    "UIKit.UITextViewDelegate",
 +    "UIKit.IUITextViewDelegate"
@@ -192479,6 +193607,42 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +    "UIKit.IUITextViewDelegate.WritingToolsWillBegin",
 +    "UIKit.UITextViewDelegate.WritingToolsWillBegin"
 +  ],
++  "c:objc(pl)UITimingCurveProvider": [
++    "UIKit.IUITimingCurveProvider"
++  ],
++  "c:objc(pl)UITimingCurveProvider(py)cubicTimingParameters": [
++    "UIKit.IUITimingCurveProvider.get_CubicTimingParameters"
++  ],
++  "c:objc(pl)UITimingCurveProvider(py)springTimingParameters": [
++    "UIKit.IUITimingCurveProvider.get_SpringTimingParameters"
++  ],
++  "c:objc(pl)UITimingCurveProvider(py)timingCurveType": [
++    "UIKit.IUITimingCurveProvider.get_TimingCurveType"
++  ],
++  "c:objc(pl)UITraitChangeObservable": [
++    "UIKit.IUITraitChangeObservable"
++  ],
++  "c:objc(pl)UITraitChangeObservable(im)registerForTraitChanges:withAction:": [
++    "UIKit.IUITraitChangeObservable.RegisterForTraitChanges"
++  ],
++  "c:objc(pl)UITraitChangeObservable(im)registerForTraitChanges:withHandler:": [
++    "UIKit.IUITraitChangeObservable.RegisterForTraitChanges"
++  ],
++  "c:objc(pl)UITraitChangeObservable(im)registerForTraitChanges:withTarget:action:": [
++    "UIKit.IUITraitChangeObservable.RegisterForTraitChanges"
++  ],
++  "c:objc(pl)UITraitChangeObservable(im)unregisterForTraitChanges:": [
++    "UIKit.IUITraitChangeObservable.UnregisterForTraitChanges"
++  ],
++  "c:objc(pl)UITraitChangeRegistration": [
++    "UIKit.IUITraitChangeRegistration"
++  ],
++  "c:objc(pl)UITraitEnvironment": [
++    "UIKit.IUITraitEnvironment"
++  ],
++  "c:objc(pl)UITraitEnvironment(py)traitCollection": [
++    "UIKit.IUITraitEnvironment.get_TraitCollection"
++  ],
 +  "c:objc(pl)UITraitOverrides": [
 +    "UIKit.IUITraitOverrides"
 +  ],
@@ -192487,6 +193651,44 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  ],
 +  "c:objc(pl)UITraitOverrides(im)removeTrait:": [
 +    "UIKit.IUITraitOverrides.RemoveTrait"
++  ],
++  "c:objc(pl)UIUserActivityRestoring": [
++    "UIKit.IUIUserActivityRestoring"
++  ],
++  "c:objc(pl)UIUserActivityRestoring(im)restoreUserActivityState:": [
++    "UIKit.IUIUserActivityRestoring.RestoreUserActivityState"
++  ],
++  "c:objc(pl)UIViewAnimating": [
++    "UIKit.IUIViewAnimating"
++  ],
++  "c:objc(pl)UIViewAnimating(im)finishAnimationAtPosition:": [
++    "UIKit.IUIViewAnimating.FinishAnimation"
++  ],
++  "c:objc(pl)UIViewAnimating(im)pauseAnimation": [
++    "UIKit.IUIViewAnimating.PauseAnimation"
++  ],
++  "c:objc(pl)UIViewAnimating(im)startAnimation": [
++    "UIKit.IUIViewAnimating.StartAnimation"
++  ],
++  "c:objc(pl)UIViewAnimating(im)startAnimationAfterDelay:": [
++    "UIKit.IUIViewAnimating.StartAnimation"
++  ],
++  "c:objc(pl)UIViewAnimating(im)stopAnimation:": [
++    "UIKit.IUIViewAnimating.StopAnimation"
++  ],
++  "c:objc(pl)UIViewAnimating(py)fractionComplete": [
++    "UIKit.IUIViewAnimating.get_FractionComplete",
++    "UIKit.IUIViewAnimating.set_FractionComplete"
++  ],
++  "c:objc(pl)UIViewAnimating(py)reversed": [
++    "UIKit.IUIViewAnimating.get_Reversed",
++    "UIKit.IUIViewAnimating.set_Reversed"
++  ],
++  "c:objc(pl)UIViewAnimating(py)running": [
++    "UIKit.IUIViewAnimating.get_Running"
++  ],
++  "c:objc(pl)UIViewAnimating(py)state": [
++    "UIKit.IUIViewAnimating.get_State"
 +  ],
 +  "c:objc(pl)UIViewControllerTransitionCoordinator": [
 +    "UIKit.IUIViewControllerTransitionCoordinator"
@@ -192523,6 +193725,21 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  ],
 +  "c:objc(pl)UIViewControllerTransitionCoordinatorContext(py)transitionDuration": [
 +    "UIKit.IUIViewControllerTransitionCoordinatorContext.get_TransitionDuration"
++  ],
++  "c:objc(pl)UIViewImplicitlyAnimating": [
++    "UIKit.IUIViewImplicitlyAnimating"
++  ],
++  "c:objc(pl)UIViewImplicitlyAnimating(im)addAnimations:": [
++    "UIKit.IUIViewImplicitlyAnimating.AddAnimations"
++  ],
++  "c:objc(pl)UIViewImplicitlyAnimating(im)addAnimations:delayFactor:": [
++    "UIKit.IUIViewImplicitlyAnimating.AddAnimations"
++  ],
++  "c:objc(pl)UIViewImplicitlyAnimating(im)addCompletion:": [
++    "UIKit.IUIViewImplicitlyAnimating.AddCompletion"
++  ],
++  "c:objc(pl)UIViewImplicitlyAnimating(im)continueAnimationWithTimingParameters:durationFactor:": [
++    "UIKit.IUIViewImplicitlyAnimating.ContinueAnimation"
 +  ],
 +  "c:objc(pl)UIWindowSceneDelegate": [
 +    "UIKit.UIWindowSceneDelegate",
@@ -192684,6 +193901,12 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +    "WebKit.IWKNavigationDelegate.ContentProcessDidTerminate",
 +    "WebKit.WKNavigationDelegate.ContentProcessDidTerminate"
 +  ],
++  "c:objc(pl)WKScriptMessageHandlerWithReply": [
++    "WebKit.IWKScriptMessageHandlerWithReply"
++  ],
++  "c:objc(pl)WKScriptMessageHandlerWithReply(im)userContentController:didReceiveScriptMessage:replyHandler:": [
++    "WebKit.IWKScriptMessageHandlerWithReply.DidReceiveScriptMessage"
++  ],
 +  "c:objc(pl)WKUIDelegate": [
 +    "WebKit.WKUIDelegate",
 +    "WebKit.IWKUIDelegate"
@@ -192781,6 +194004,141 @@ index 0000000000000000000000000000000000000000..f8b2da195d8dd6d5dd3030305dca4cf5
 +  ],
 +  "c:objc(pl)WKURLSchemeTask(py)request": [
 +    "WebKit.IWKURLSchemeTask.get_Request"
++  ],
++  "c:objc(pl)WKWebExtensionTab": [
++    "WebKit.IWKWebExtensionTab"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)activateForWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.Activate"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)closeForWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.Close"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)detectWebpageLocaleForWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.DetectWebpageLocale"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)duplicateUsingConfiguration:forWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.Duplicate"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)goBackForWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.GoBack"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)goForwardForWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.GoForward"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)indexInWindowForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.GetIndexInWindow"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)isLoadingCompleteForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.IsLoadingComplete"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)isMutedForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.IsMuted"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)isPinnedForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.IsPinned"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)isPlayingAudioForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.IsPlayingAudio"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)isReaderModeActiveForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.IsReaderModeActive"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)isReaderModeAvailableForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.IsReaderModeAvailable"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)isSelectedForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.IsSelected"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)loadURL:forWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.LoadUrl"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)parentTabForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.GetParentTab"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)pendingURLForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.GetPendingUrl"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)reloadFromOrigin:forWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.ReloadFromOrigin"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)setMuted:forWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.SetMuted"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)setParentTab:forWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.SetParentTab"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)setPinned:forWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.SetPinned"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)setReaderModeActive:forWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.SetReaderModeActive"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)setSelected:forWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.SetSelected"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)setZoomFactor:forWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.SetZoomFactor"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)shouldBypassPermissionsForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.ShouldBypassPermissions"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)shouldGrantPermissionsOnUserGestureForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.ShouldGrantPermissionsOnUserGesture"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)sizeForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.GetSize"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)takeSnapshotUsingConfiguration:forWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionTab.TakeSnapshot"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)titleForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.GetTitle"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)urlForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.GetUrl"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)webViewForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.GetWebView"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)windowForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.GetWindow"
++  ],
++  "c:objc(pl)WKWebExtensionTab(im)zoomFactorForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionTab.GetZoomFactor"
++  ],
++  "c:objc(pl)WKWebExtensionWindow": [
++    "WebKit.IWKWebExtensionWindow"
++  ],
++  "c:objc(pl)WKWebExtensionWindow(im)activeTabForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionWindow.ActiveTab"
++  ],
++  "c:objc(pl)WKWebExtensionWindow(im)closeForWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionWindow.Close"
++  ],
++  "c:objc(pl)WKWebExtensionWindow(im)focusForWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionWindow.Focus"
++  ],
++  "c:objc(pl)WKWebExtensionWindow(im)frameForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionWindow.GetFrame"
++  ],
++  "c:objc(pl)WKWebExtensionWindow(im)isPrivateForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionWindow.IsPrivate"
++  ],
++  "c:objc(pl)WKWebExtensionWindow(im)setFrame:forWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionWindow.SetFrame"
++  ],
++  "c:objc(pl)WKWebExtensionWindow(im)setWindowState:forWebExtensionContext:completionHandler:": [
++    "WebKit.IWKWebExtensionWindow.SetWindowState"
++  ],
++  "c:objc(pl)WKWebExtensionWindow(im)tabsForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionWindow.GetTabs"
++  ],
++  "c:objc(pl)WKWebExtensionWindow(im)windowStateForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionWindow.GetWindowState"
++  ],
++  "c:objc(pl)WKWebExtensionWindow(im)windowTypeForWebExtensionContext:": [
++    "WebKit.IWKWebExtensionWindow.GetWindowType"
 +  ]
 +}
 diff --git a/visionos/field-frameworks.json b/visionos/field-frameworks.json
@@ -198973,20 +200331,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..7bb815209eeb21d966cba6fc3df3fd007a004ec5
+index 0000000000000000000000000000000000000000..3c2219510428851ae72f0e8d3d9a3598c651468c
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 142
++  "packRevision": 143
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..859d6e78ff2d0e207b9519f277430753d47e6c2f
+index 0000000000000000000000000000000000000000..a4451378231b1773db7efc37c81b68e35d230571
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,23151 @@
+@@ -0,0 +1,23170 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -205259,6 +206617,25 @@ index 0000000000000000000000000000000000000000..859d6e78ff2d0e207b9519f277430753
 +      "indentsAccessories",
 +      "accessories",
 +      "separatorLayoutGuide"
++    ],
++    "UIDragPreviewTarget": [],
++    "UIDragPreviewParameters": [],
++    "UISpringLoadedInteraction": [
++      "initWithActivationHandler:",
++      "initWithInteractionBehavior:interactionEffect:activationHandler:",
++      "interactionBehavior",
++      "interactionEffect"
++    ],
++    "UITableViewDropPlaceholder": [
++      "previewParametersProvider"
++    ],
++    "UICollectionViewDropPlaceholder": [
++      "previewParametersProvider"
++    ],
++    "UITargetedDragPreview": [
++      "previewForURL:target:",
++      "previewForURL:title:target:",
++      "retargetedPreviewWithTarget:"
 +    ]
 +  },
 +  "QuartzCore": {
@@ -222150,10 +223527,10 @@ index 0000000000000000000000000000000000000000..d948058b893ff1dd84c04c02e4fef910
 +}
 diff --git a/visionos/native-protocols.json b/visionos/native-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e412f46999d89c4c241112213ba07ede5b944843
+index 0000000000000000000000000000000000000000..b19f880e98abcc6644e4af1b259c0f18ae1fbb4c
 --- /dev/null
 +++ b/visionos/native-protocols.json
-@@ -0,0 +1,2386 @@
+@@ -0,0 +1,2864 @@
 +{
 +  "UIKit": {
 +    "UILayoutGuideAspectFitting": [
@@ -222357,6 +223734,406 @@ index 0000000000000000000000000000000000000000..e412f46999d89c4c241112213ba07ede
 +      "unobscuredContentRect",
 +      "insertDictationResultPlaceholder",
 +      "insertAdaptiveImageGlyph:replacementRange:"
++    ],
++    "NSCollectionLayoutContainer": [
++      "contentInsets",
++      "contentSize",
++      "effectiveContentInsets",
++      "effectiveContentSize"
++    ],
++    "NSCollectionLayoutEnvironment": [
++      "container",
++      "traitCollection"
++    ],
++    "NSTextAttachmentLayout": [
++      "attachmentBoundsForAttributes:location:textContainer:proposedLineFragment:position:",
++      "imageForBounds:attributes:location:textContainer:",
++      "viewProviderForParentView:location:textContainer:"
++    ],
++    "NSTextElementProvider": [
++      "adjustedRangeFromRange:forEditingTextSelection:",
++      "documentRange",
++      "enumerateTextElementsFromLocation:options:usingBlock:",
++      "locationFromLocation:withOffset:",
++      "offsetFromLocation:toLocation:",
++      "replaceContentsInRange:withTextElements:",
++      "synchronizeToBackingStore:"
++    ],
++    "NSTextLayoutOrientationProvider": [
++      "layoutOrientation"
++    ],
++    "NSTextLocation": [
++      "compare:",
++      "hash",
++      "isEqual:"
++    ],
++    "NSTextStorageObserving": [
++      "performEditingTransactionForTextStorage:usingBlock:",
++      "processEditingForTextStorage:edited:range:changeInLength:invalidatedRange:",
++      "textStorage"
++    ],
++    "UIAccessibilityContainerDataTableCell": [
++      "accessibilityColumnRange",
++      "accessibilityRowRange"
++    ],
++    "UIAccessibilityContentSizeCategoryImageAdjusting": [
++      "adjustsImageSizeForAccessibilityContentSizeCategory"
++    ],
++    "UIAccessibilityIdentification": [
++      "accessibilityIdentifier"
++    ],
++    "UIAccessibilityReadingContent": [
++      "accessibilityAttributedContentForLineNumber:",
++      "accessibilityAttributedPageContent",
++      "accessibilityContentForLineNumber:",
++      "accessibilityFrameForLineNumber:",
++      "accessibilityLineNumberForPoint:",
++      "accessibilityPageContent"
++    ],
++    "UICollectionViewDataSourcePrefetching": [
++      "collectionView:cancelPrefetchingForItemsAtIndexPaths:",
++      "collectionView:prefetchItemsAtIndexPaths:"
++    ],
++    "UICollectionViewDropCoordinator": [
++      "destinationIndexPath",
++      "dropItem:intoItemAtIndexPath:rect:",
++      "dropItem:toItemAtIndexPath:",
++      "dropItem:toPlaceholder:",
++      "dropItem:toTarget:",
++      "items",
++      "proposal",
++      "session"
++    ],
++    "UICollectionViewDropItem": [
++      "dragItem",
++      "previewSize",
++      "sourceIndexPath"
++    ],
++    "UIContentSizeCategoryAdjusting": [
++      "adjustsFontForContentSizeCategory"
++    ],
++    "UIDataSourceModelAssociation": [
++      "indexPathForElementWithModelIdentifier:inView:",
++      "modelIdentifierForElementAtIndexPath:inView:"
++    ],
++    "UIDataSourceTranslating": [
++      "dataSourceIndexPathForPresentationIndexPath:",
++      "dataSourceSectionIndexForPresentationSectionIndex:",
++      "performUsingPresentationValues:",
++      "presentationIndexPathForDataSourceIndexPath:",
++      "presentationSectionIndexForDataSourceSectionIndex:"
++    ],
++    "UIDragAnimating": [
++      "addAnimations:",
++      "addCompletion:"
++    ],
++    "UIDragDropSession": [
++      "allowsMoveOperation",
++      "canLoadObjectsOfClass:",
++      "hasItemsConformingToTypeIdentifiers:",
++      "items",
++      "locationInView:",
++      "restrictedToDraggingApplication"
++    ],
++    "UIFocusAnimationContext": [
++      "duration"
++    ],
++    "UIFocusItemContainer": [
++      "coordinateSpace",
++      "focusItemsInRect:"
++    ],
++    "UIGuidedAccessRestrictionDelegate": [
++      "detailTextForGuidedAccessRestrictionWithIdentifier:",
++      "guidedAccessRestrictionIdentifiers",
++      "guidedAccessRestrictionWithIdentifier:didChangeState:",
++      "textForGuidedAccessRestrictionWithIdentifier:"
++    ],
++    "UIItemProviderPresentationSizeProviding": [
++      "preferredPresentationSizeForItemProvider"
++    ],
++    "UILargeContentViewerItem": [
++      "largeContentImage",
++      "largeContentImageInsets",
++      "largeContentTitle",
++      "scalesLargeContentImage",
++      "showsLargeContentViewer"
++    ],
++    "UILetterformAwareAdjusting": [
++      "sizingRule"
++    ],
++    "UILookToDictateCapable": [
++      "lookToDictateEnabled"
++    ],
++    "UIMenuLeaf": [
++      "attributes",
++      "discoverabilityTitle",
++      "image",
++      "performWithSender:target:",
++      "preferredImageVisibility",
++      "presentationSourceItem",
++      "repeatBehavior",
++      "selectedImage",
++      "sender",
++      "state",
++      "subtitle",
++      "title"
++    ],
++    "UIPasteConfigurationSupporting": [
++      "canPasteItemProviders:",
++      "pasteConfiguration",
++      "pasteItemProviders:"
++    ],
++    "UIPointerInteractionAnimating": [
++      "addAnimations:",
++      "addCompletion:"
++    ],
++    "UIPopoverPresentationControllerSourceItem": [
++      "frameInView:"
++    ],
++    "UIPreviewActionItem": [
++      "title"
++    ],
++    "UIResponderStandardEditActions": [
++      "alignCenter:",
++      "alignJustified:",
++      "alignLeft:",
++      "alignRight:",
++      "copy:",
++      "cut:",
++      "decreaseSize:",
++      "delete:",
++      "duplicate:",
++      "export:",
++      "find:",
++      "findAndReplace:",
++      "findNext:",
++      "findPrevious:",
++      "increaseSize:",
++      "makeTextWritingDirectionLeftToRight:",
++      "makeTextWritingDirectionRightToLeft:",
++      "move:",
++      "newFromPasteboard:",
++      "paste:",
++      "pasteAndGo:",
++      "pasteAndMatchStyle:",
++      "pasteAndSearch:",
++      "performClose:",
++      "print:",
++      "rename:",
++      "select:",
++      "selectAll:",
++      "toggleBoldface:",
++      "toggleInspector:",
++      "toggleItalics:",
++      "toggleSidebar:",
++      "toggleUnderline:",
++      "updateTextAttributesWithConversionHandler:",
++      "useSelectionForFind:"
++    ],
++    "UISearchSuggestion": [
++      "iconImage",
++      "localizedAttributedSuggestion",
++      "localizedDescription",
++      "localizedSuggestion",
++      "representedObject"
++    ],
++    "UIShapeProvider": [
++      "resolvedShapeInContext:"
++    ],
++    "UISpringLoadedInteractionBehavior": [
++      "interactionDidFinish:",
++      "shouldAllowInteraction:withContext:"
++    ],
++    "UISpringLoadedInteractionContext": [
++      "locationInView:",
++      "state",
++      "targetItem",
++      "targetView"
++    ],
++    "UISpringLoadedInteractionEffect": [
++      "interaction:didChangeWithContext:"
++    ],
++    "UISpringLoadedInteractionSupporting": [
++      "springLoaded"
++    ],
++    "UITabBarControllerSidebarAnimating": [
++      "addAnimations:",
++      "addCompletion:"
++    ],
++    "UITableViewDataSourcePrefetching": [
++      "tableView:cancelPrefetchingForRowsAtIndexPaths:",
++      "tableView:prefetchRowsAtIndexPaths:"
++    ],
++    "UITableViewDropCoordinator": [
++      "destinationIndexPath",
++      "dropItem:intoRowAtIndexPath:rect:",
++      "dropItem:toPlaceholder:",
++      "dropItem:toRowAtIndexPath:",
++      "dropItem:toTarget:",
++      "items",
++      "proposal",
++      "session"
++    ],
++    "UITableViewDropItem": [
++      "dragItem",
++      "previewSize",
++      "sourceIndexPath"
++    ],
++    "UITextCursorView": [
++      "blinking",
++      "resetBlinkAnimation"
++    ],
++    "UITextDragRequest": [
++      "dragRange",
++      "dragSession",
++      "existingItems",
++      "selected",
++      "suggestedItems"
++    ],
++    "UITextDraggable": [
++      "textDragActive",
++      "textDragDelegate",
++      "textDragInteraction",
++      "textDragOptions"
++    ],
++    "UITextDropRequest": [
++      "dropPosition",
++      "dropSession",
++      "sameView",
++      "suggestedProposal"
++    ],
++    "UITextPasteItem": [
++      "defaultAttributes",
++      "itemProvider",
++      "localObject",
++      "setAttachmentResult:",
++      "setAttributedStringResult:",
++      "setDefaultResult",
++      "setNoResult",
++      "setStringResult:"
++    ],
++    "UITextSearchAggregator": [
++      "allFoundRanges",
++      "finishedSearching",
++      "foundRange:forSearchString:inDocument:",
++      "invalidate",
++      "invalidateFoundRange:inDocument:"
++    ],
++    "UITextSearching": [
++      "clearAllDecoratedFoundText",
++      "compareFoundRange:toRange:inDocument:",
++      "compareOrderFromDocument:toDocument:",
++      "decorateFoundTextRange:inDocument:usingStyle:",
++      "performTextSearchWithQueryString:usingOptions:resultAggregator:",
++      "replaceAllOccurrencesOfQueryString:usingOptions:withText:",
++      "replaceFoundTextInRange:inDocument:withText:",
++      "scrollRangeToVisible:inDocument:",
++      "selectedTextRange",
++      "selectedTextSearchDocument",
++      "shouldReplaceFoundTextInRange:inDocument:withText:",
++      "supportsTextReplacement",
++      "willHighlightFoundTextRange:inDocument:"
++    ],
++    "UITextSelectionHandleView": [
++      "customShape",
++      "direction",
++      "preferredFrameForRect:",
++      "vertical"
++    ],
++    "UITextSelectionHighlightView": [
++      "selectionRects"
++    ],
++    "UITraitChangeObservable": [
++      "registerForTraitChanges:withAction:",
++      "registerForTraitChanges:withHandler:",
++      "registerForTraitChanges:withTarget:action:",
++      "unregisterForTraitChanges:"
++    ],
++    "UIUserActivityRestoring": [
++      "restoreUserActivityState:"
++    ],
++    "UIViewAnimating": [
++      "finishAnimationAtPosition:",
++      "fractionComplete",
++      "pauseAnimation",
++      "reversed",
++      "running",
++      "startAnimation",
++      "startAnimationAfterDelay:",
++      "state",
++      "stopAnimation:"
++    ],
++    "UICollectionViewDropPlaceholderContext": [
++      "commitInsertionWithDataSourceUpdates:",
++      "deletePlaceholder",
++      "dragItem",
++      "setNeedsCellUpdate"
++    ],
++    "UIDragSession": [
++      "localContext"
++    ],
++    "UIDropSession": [
++      "localDragSession",
++      "progressIndicatorStyle"
++    ],
++    "UIFocusItemScrollableContainer": [
++      "contentOffset",
++      "contentSize",
++      "visibleSize"
++    ],
++    "UISearchTextFieldPasteItem": [
++      "setSearchTokenResult:"
++    ],
++    "UITableViewDropPlaceholderContext": [
++      "commitInsertionWithDataSourceUpdates:",
++      "deletePlaceholder",
++      "dragItem"
++    ],
++    "UITextPasteConfigurationSupporting": [
++      "pasteDelegate"
++    ],
++    "UIViewImplicitlyAnimating": [
++      "addAnimations:",
++      "addAnimations:delayFactor:",
++      "addCompletion:",
++      "continueAnimationWithTimingParameters:durationFactor:"
++    ],
++    "UITextDroppable": [
++      "textDropActive",
++      "textDropDelegate",
++      "textDropInteraction"
++    ],
++    "UITraitChangeRegistration": [],
++    "UITraitEnvironment": [
++      "traitCollection"
++    ],
++    "UITimingCurveProvider": [
++      "cubicTimingParameters",
++      "springTimingParameters",
++      "timingCurveType"
++    ],
++    "UITextDragDelegate": [
++      "textDraggableView:dragPreviewForLiftingItem:session:",
++      "textDraggableView:dragSessionDidEnd:withOperation:",
++      "textDraggableView:dragSessionWillBegin:",
++      "textDraggableView:itemsForDrag:",
++      "textDraggableView:willAnimateLiftWithAnimator:session:"
++    ],
++    "UITextDropDelegate": [
++      "textDroppableView:dropSessionDidEnd:",
++      "textDroppableView:dropSessionDidEnter:",
++      "textDroppableView:dropSessionDidExit:",
++      "textDroppableView:dropSessionDidUpdate:",
++      "textDroppableView:previewForDroppingAllItemsWithDefault:",
++      "textDroppableView:proposalForDrop:",
++      "textDroppableView:willBecomeEditableForDrop:",
++      "textDroppableView:willPerformDrop:"
++    ],
++    "UITextPasteDelegate": [
++      "textPasteConfigurationSupporting:combineItemAttributedStrings:forRange:",
++      "textPasteConfigurationSupporting:performPasteOfAttributedString:toRange:",
++      "textPasteConfigurationSupporting:shouldAnimatePasteOfAttributedString:toRange:",
++      "textPasteConfigurationSupporting:transformPasteItem:"
 +    ]
 +  },
 +  "WebKit": {
@@ -222366,6 +224143,56 @@ index 0000000000000000000000000000000000000000..e412f46999d89c4c241112213ba07ede
 +      "didReceiveData:",
 +      "didReceiveResponse:",
 +      "request"
++    ],
++    "WKScriptMessageHandlerWithReply": [
++      "userContentController:didReceiveScriptMessage:replyHandler:"
++    ],
++    "WKWebExtensionTab": [
++      "activateForWebExtensionContext:completionHandler:",
++      "closeForWebExtensionContext:completionHandler:",
++      "detectWebpageLocaleForWebExtensionContext:completionHandler:",
++      "duplicateUsingConfiguration:forWebExtensionContext:completionHandler:",
++      "goBackForWebExtensionContext:completionHandler:",
++      "goForwardForWebExtensionContext:completionHandler:",
++      "indexInWindowForWebExtensionContext:",
++      "isLoadingCompleteForWebExtensionContext:",
++      "isMutedForWebExtensionContext:",
++      "isPinnedForWebExtensionContext:",
++      "isPlayingAudioForWebExtensionContext:",
++      "isReaderModeActiveForWebExtensionContext:",
++      "isReaderModeAvailableForWebExtensionContext:",
++      "isSelectedForWebExtensionContext:",
++      "loadURL:forWebExtensionContext:completionHandler:",
++      "parentTabForWebExtensionContext:",
++      "pendingURLForWebExtensionContext:",
++      "reloadFromOrigin:forWebExtensionContext:completionHandler:",
++      "setMuted:forWebExtensionContext:completionHandler:",
++      "setParentTab:forWebExtensionContext:completionHandler:",
++      "setPinned:forWebExtensionContext:completionHandler:",
++      "setReaderModeActive:forWebExtensionContext:completionHandler:",
++      "setSelected:forWebExtensionContext:completionHandler:",
++      "setZoomFactor:forWebExtensionContext:completionHandler:",
++      "shouldBypassPermissionsForWebExtensionContext:",
++      "shouldGrantPermissionsOnUserGestureForWebExtensionContext:",
++      "sizeForWebExtensionContext:",
++      "takeSnapshotUsingConfiguration:forWebExtensionContext:completionHandler:",
++      "titleForWebExtensionContext:",
++      "urlForWebExtensionContext:",
++      "webViewForWebExtensionContext:",
++      "windowForWebExtensionContext:",
++      "zoomFactorForWebExtensionContext:"
++    ],
++    "WKWebExtensionWindow": [
++      "activeTabForWebExtensionContext:",
++      "closeForWebExtensionContext:completionHandler:",
++      "focusForWebExtensionContext:completionHandler:",
++      "frameForWebExtensionContext:",
++      "isPrivateForWebExtensionContext:",
++      "setFrame:forWebExtensionContext:completionHandler:",
++      "setWindowState:forWebExtensionContext:completionHandler:",
++      "tabsForWebExtensionContext:",
++      "windowStateForWebExtensionContext:",
++      "windowTypeForWebExtensionContext:"
 +    ]
 +  },
 +  "QuartzCore": {
@@ -223168,7 +224995,14 @@ index 0000000000000000000000000000000000000000..e412f46999d89c4c241112213ba07ede
 +      "readyForMoreMediaData",
 +      "stopRequestingMediaData",
 +      "hasSufficientMediaDataForReliablePlaybackStart"
-+    ]
++    ],
++    "AVFragmentMinding": [
++      "associatedWithFragmentMinder"
++    ],
++    "AVMetricEventStreamSubscriber": [
++      "publisher:didReceiveEvent:"
++    ],
++    "AVMetricEventStreamPublisher": []
 +  },
 +  "CoreHaptics": {
 +    "CHHapticDeviceCapability": [
@@ -224537,6 +226371,27 @@ index 0000000000000000000000000000000000000000..e412f46999d89c4c241112213ba07ede
 +      "mediaPlayPauseButtonTintColor",
 +      "mediaPlay",
 +      "mediaPause"
++    ]
++  },
++  "Foundation": {
++    "NSDiscardableContent": [
++      "beginContentAccess",
++      "discardContentIfPossible",
++      "endContentAccess",
++      "isContentDiscarded"
++    ],
++    "NSItemProviderWriting": [
++      "loadDataWithTypeIdentifier:forItemProviderCompletionHandler:"
++    ],
++    "NSLocking": [
++      "lock",
++      "unlock"
++    ],
++    "NSProgressReporting": [
++      "progress"
++    ],
++    "NSCopying": [
++      "copyWithZone:"
 +    ]
 +  }
 +}

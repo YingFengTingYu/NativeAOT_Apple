@@ -13,6 +13,19 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'text view protocols, menu leaf and native copy': [
+        'c:objc(pl)NSCopying(im)copyWithZone:',
+        'c:objc(pl)UIAccessibilityIdentification(py)accessibilityIdentifier',
+        'c:objc(pl)UIContentSizeCategoryAdjusting(py)adjustsFontForContentSizeCategory',
+        'c:objc(pl)UIMenuLeaf(py)title',
+        'c:objc(pl)UIPasteConfigurationSupporting(py)pasteConfiguration',
+        'c:objc(pl)UITextDraggable(py)textDragActive',
+        'c:objc(pl)UITextDraggable(py)textDragDelegate',
+        'c:objc(pl)UITextDroppable(py)textDropActive',
+        'c:objc(pl)UITextDroppable(py)textDropDelegate',
+        'c:objc(pl)UITextPasteConfigurationSupporting(py)pasteDelegate',
+        'c:objc(pl)UITraitEnvironment(py)traitCollection',
+    ],
     'CoreAudioTypes linear PCM constant': [
         'c:@Ea@kAudioFormatLinearPCM@kAudioFormatLinearPCM',
     ],
