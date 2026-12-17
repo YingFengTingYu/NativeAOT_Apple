@@ -137,6 +137,35 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'same SDK'):
             compare(new, old, **allow)
 
+    def test_host_expansion_is_limited_to_a_whole_named_framework(self):
+        from catalog import render
+        before = report()
+        after = deepcopy(before)
+        key = 'CompositorServices:c:@F@cp_view_get_transform'
+        after['members'][key] = dict(module='CompositorServices', name='LayerRenderer.Drawable.View.transform',
+                                     targets={'device': dict(status='swift-wrapper', detail='LayerView.Transform')})
+        after['total'] += 1
+        options = dict(allow_new_host_frameworks=['CompositorServices'])
+        self.assertEqual(compare(before, after, **options), {'CompositorServices': 1})
+        self.assertIn(key, render(after, before, **options))
+        for scope in ('swift', 'headers'):
+            with self.assertRaisesRegex(ValueError, 'same SDK'):
+                compare(dict(before, scope=scope), dict(after, scope=scope), **options)
+        for flags in ({}, dict(allow_new_swift_frameworks=['CompositorServices']),
+                      dict(allow_new_host_frameworks=['Other'])):
+            with self.assertRaisesRegex(ValueError, 'same SDK'):
+                compare(before, after, **flags)
+        changed = deepcopy(after)
+        changed['members']['CompositorServices:extra'] = after['members'][key]
+        changed['total'] += 1
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(after, changed, **options)
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(after, before, **options)
+        targets(after)['device']['status'] = 'pending'
+        with self.assertRaisesRegex(ValueError, 'became pending'):
+            compare(before, after, **options)
+
     def test_allow_only_whole_new_header_frameworks(self):
         from catalog import render
         old = dict(report(), scope='headers')

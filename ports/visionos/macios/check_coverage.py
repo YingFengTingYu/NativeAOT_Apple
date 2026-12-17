@@ -45,11 +45,13 @@ def corrected_ray_constructor(before, after, key, rid):
     return updated
 
 
-def compare(previous, current, *, allow_new_header_frameworks=False, allow_new_swift_frameworks=()):
+def compare(previous, current, *, allow_new_header_frameworks=False, allow_new_swift_frameworks=(),
+            allow_new_host_frameworks=()):
     catalog.validate(previous)
     catalog.validate(current)
     catalog.same_surface(previous, current, allow_new_header_frameworks=allow_new_header_frameworks,
-                         allow_new_swift_frameworks=allow_new_swift_frameworks)
+                         allow_new_swift_frameworks=allow_new_swift_frameworks,
+                         allow_new_host_frameworks=allow_new_host_frameworks)
     before, after = previous['members'], current['members']
     gained = Counter(after[key]['module'] for key in after.keys() - before.keys() if not catalog.pending(after[key]))
     losses = []
@@ -118,7 +120,8 @@ def compare(previous, current, *, allow_new_header_frameworks=False, allow_new_s
     return gained
 
 
-def check(previous, current, *, allow_new_header_frameworks=False, allow_new_swift_frameworks=()):
+def check(previous, current, *, allow_new_header_frameworks=False, allow_new_swift_frameworks=(),
+          allow_new_host_frameworks=()):
     settings = set()
     for scope, load in [('host', lambda p: catalog.load(p / 'host/coverage.json')),
                         ('swift', catalog.load_swift), ('headers', catalog.load_headers)]:
@@ -127,7 +130,8 @@ def check(previous, current, *, allow_new_header_frameworks=False, allow_new_swi
         if len(settings) != 1:
             raise ValueError('Inconsistent SDK or deployment target across audit reports')
         counts = compare(old, new, allow_new_header_frameworks=allow_new_header_frameworks,
-                         allow_new_swift_frameworks=allow_new_swift_frameworks)
+                         allow_new_swift_frameworks=allow_new_swift_frameworks,
+                         allow_new_host_frameworks=allow_new_host_frameworks)
         if new['total'] > old['total']:
             added = new['members'].keys() - old['members'].keys()
             print(f'Additional public {scope} symbols', dict(sorted(Counter(new['members'][k]['module'] for k in added).items())))
@@ -141,11 +145,14 @@ if __name__ == '__main__':
     parser.add_argument('current', type=Path)
     parser.add_argument('--allow-new-header-frameworks', action='store_true',
                         help='Allow new header frameworks while checking all earlier symbols')
+    parser.add_argument('--allow-new-host-framework', dest='host_frameworks', action='append', default=[],
+                        help='Include a new host framework by exact name (repeatable)')
     parser.add_argument('--allow-new-swift-framework', dest='swift_frameworks', action='append', default=[],
                         help='Include this new Swift framework when comparing inventories (repeatable)')
     args = parser.parse_args()
     try:
         check(args.previous, args.current, allow_new_header_frameworks=args.allow_new_header_frameworks,
-              allow_new_swift_frameworks=args.swift_frameworks)
+              allow_new_swift_frameworks=args.swift_frameworks,
+              allow_new_host_frameworks=args.host_frameworks)
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, str(error) + '\n')

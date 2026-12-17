@@ -170,4 +170,6 @@ python3 ports/visionos/macios/check_coverage.py ./previous-api ../macios-visiono
 
 首次把 Swift 框架纳入符号清单时，给 `check_coverage.py`、`catalog.py --swift` 和 `assemble.py --previous …` 加上 `--allow-new-swift-framework Symbols` 可与上一版报告对比。参数可以重复，每次只指定一个新增框架。已有框架的符号集合和适用目标必须一致，原有映射和最低版本仍会逐项核验。宿主和头文件清单不受此选项影响。
 
+如果同时将一个全新的 Swift 框架纳入宿主清单，例如首次加入 CompositorServices，在比较两份报告时同时指定 `--allow-new-host-framework CompositorServices --allow-new-swift-framework CompositorServices`。两个选项分别控制宿主与 Swift 符号清单。它们不会允许已有框架更改符号集合、目标或最低版本。后续版本比较时无需这两个选项。
+
 首次把新框架纳入头文件审计时，可以给 `check_coverage.py` 和 `catalog.py --headers --previous …` 加上 `--allow-new-header-frameworks`。此选项只允许增加旧清单中完全没有的框架。对比脚本会分框架列出新增的公开符号总数。原有框架的符号、适用目标和已绑定能力仍按原规则检查，宿主和 Swift 的对比条件保持不变。

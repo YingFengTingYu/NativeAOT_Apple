@@ -74,7 +74,7 @@ def workload_files(obj, version, framework, targets):
     return files
 
 
-def api_files(obj, previous, version, sdk, targets, *, allow_new_swift_frameworks=()):
+def api_files(obj, previous, version, sdk, targets, *, allow_new_swift_frameworks=(), allow_new_host_frameworks=()):
     host = catalog.load(obj / 'host/coverage.json')
     files = {}
     for name, read, suffix in [('api', catalog.load, 'host/coverage.json'),
@@ -84,9 +84,11 @@ def api_files(obj, previous, version, sdk, targets, *, allow_new_swift_framework
             raise ValueError('Mismatched SDK or deployment target for ' + name)
         prior = read(previous / suffix) if previous else None
         if prior is not None:
-            compare(prior, current, allow_new_swift_frameworks=allow_new_swift_frameworks)
+            compare(prior, current, allow_new_swift_frameworks=allow_new_swift_frameworks,
+                    allow_new_host_frameworks=allow_new_host_frameworks)
         files[f'visionos-{name}.html'] = catalog.render(
-            dict(current, workload=version), prior, allow_new_swift_frameworks=allow_new_swift_frameworks).encode()
+            dict(current, workload=version), prior, allow_new_swift_frameworks=allow_new_swift_frameworks,
+            allow_new_host_frameworks=allow_new_host_frameworks).encode()
     for report in ('coverage.json', 'coverage.md', 'pending.md', 'signature-gaps.md', 'swift-generics.md',
                    'compositor-usage.md', 'compositor-usage.json'):
         files['host/' + report] = (obj / 'host' / report).read_bytes()
@@ -181,7 +183,7 @@ def quickstart(host, version, sdk, xcode, tfm, targets):
             f'dotnet publish examples/TextTransfer -c Release -r {rid} -o "$PWD/out/{rid}"' for rid in targets)).encode()
 
 
-def assemble(macios, output, previous, verify=False, *, allow_new_swift_frameworks=()):
+def assemble(macios, output, previous, verify=False, *, allow_new_swift_frameworks=(), allow_new_host_frameworks=()):
     sys.path.insert(0, str(macios.resolve() / 'visionos'))
     from build import FRAMEWORK, OBJ, PACK_VERSION, RUNTIME, SDK, TARGETS, XCODE_SDK
     from check_workload import guide_projects
@@ -201,7 +203,8 @@ def assemble(macios, output, previous, verify=False, *, allow_new_swift_framewor
         for name in ('Program.cs', 'README.md', sample + '.csproj'):
             files['examples/' + sample + '/' + name] = (HERE / sample / name).read_bytes()
     reports, host = api_files(OBJ, previous, PACK_VERSION, XCODE_SDK, TARGETS,
-                              allow_new_swift_frameworks=allow_new_swift_frameworks)
+                              allow_new_swift_frameworks=allow_new_swift_frameworks,
+                              allow_new_host_frameworks=allow_new_host_frameworks)
     receipt = dict(workload=PACK_VERSION, tfm=tfm, xcodeSDK=XCODE_SDK, selected=host['total'], pending=host['pending'])
     reports['release.json'] = (json.dumps(receipt, indent=2) + '\n').encode()
     files.update({'api/' + name: data for name, data in reports.items()})
@@ -219,7 +222,10 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, help='Destination directory, defaults to visionos/obj')
     parser.add_argument('--verify', action='store_true',
                         help='Test private CLI installation and publish sample apps before replacing the bundle')
+    parser.add_argument('--allow-new-host-framework', dest='host_frameworks', action='append', default=[],
+                        help='Include a new host framework by exact name (repeatable)')
     parser.add_argument('--allow-new-swift-framework', dest='swift_frameworks', action='append', default=[],
                         help='Include this new Swift framework when comparing inventories (repeatable)')
     args = parser.parse_args()
-    assemble(args.macios, args.output, args.previous, args.verify, allow_new_swift_frameworks=args.swift_frameworks)
+    assemble(args.macios, args.output, args.previous, args.verify, allow_new_swift_frameworks=args.swift_frameworks,
+             allow_new_host_frameworks=args.host_frameworks)
