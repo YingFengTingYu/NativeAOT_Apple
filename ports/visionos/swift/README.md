@@ -1555,6 +1555,18 @@ using var snapshot = body.GetBody();
 
 运行 `python3 ports/visionos/swift/check_view_bodies.py --device "$VISION_SIM"` 可以验证两种目标的 Swift 编译，以及模拟器上四种构造方式、动画、导出和回调释放。省略 `--device` 只检查编译。加入 `--optimized` 可用与工作负载相同的 Swift 优化参数复查引用计数和释放时机。macios 的 `EventProbe` 还会从 C# 检查已释放对象、附件和弱引用回收。
 
+## 按名称写入 Reality 文件组件
+
+从 visionOS 27 起，`EntityComponentSet.SetRepresentation` 接受带模块名的组件名称和 JSON 字符串。Swift 桥接会按 JSON 的结构编码这些数据，支持布尔值、带符号和无符号的 64 位整数、双精度浮点数、字符串、空值、数组和对象。使用标准 JSON 值，避免依赖自定义 Swift 编码策略。无效 JSON 和 RealityKit 拒绝的组件名会导致 `InvalidOperationException`。
+
+```csharp
+using var components = entity.Components;
+components.SetRepresentation("MyApp.Cargo", """{"label":"火星🚀","sizes":[2,-5,4]}""");
+await entity.WriteAsync(fileUrl);
+```
+
+[Apple 的组件写入说明](https://developer.apple.com/documentation/realitykit/entity/componentset/set%28qualifiedcomponentname%3Arepresentation%3A%29)要求名称和字段对应加载端的组件类型。写入不会向当前实体添加运行时组件。先在加载端注册同名的 Swift 组件，再读取文件。运行 `python3 ports/visionos/swift/check_component_data.py --device "$VISION_SIM"` 会为两个目标编译桥接代码，在模拟器里检查文件重新加载后的字段值和两类错误输入。macios 的独立 C# 窗口测试还会检查写出文件里的 UTF-8 数据。
+
 ## RealityKit 实体参数和角色移动
 
 `Entity.Parameters` 的类型参数对应 Swift 的 `BindableData`。当前 SDK 声明的 10 种类型可用 `float`、`double`、`System.Numerics` 下的 `Vector2`、`Vector3`、`Vector4`、`Quaternion`、RealityKit 的 `Transform`、`bool`、`nint` 和 `string` 读写。请在主线程使用。下面的示例假设已有 `entity`。
