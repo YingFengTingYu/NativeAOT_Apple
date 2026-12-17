@@ -924,6 +924,17 @@ class NestedTypeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             enum_payload({'entry': '%1 = init_enum_data_addr %4, #Blend.fixed!enumelt'}, {'entry'}, row)
 
+    def test_toggles_preserve_bool_selection_and_distinct_image_overloads(self):
+        from content_builders import shape
+        text = ('nonisolated init<S, C>(_ title: S, image: ImageResource, sources: C, '
+                'isOn: KeyPath<C.Element, Binding<Bool>>) where S : StringProtocol, C : RandomAccessCollection')
+        params = ['S', 'ImageResource', 'C', 'KeyPath<C.Element, Binding<Bool>>']
+        row = item(['Toggle', 'init(_:image:sources:isOn:)'], 'init', text, 'Toggle', params)
+        self.assertEqual(('Toggle', [('_', 'String'), ('image', 'ImageResource'), ('sources', 'PickerSources'),
+                                     ('isOn', 'PickerKeyPath')]), shape(row, {'Toggle'}))
+        self.assertIsNone(shape(dict(row, parameters=[*params[:3], 'Binding<Bool>']), {'Toggle'}))
+        self.assertIsNone(shape(dict(row, declaration=text.replace('Binding<Bool>', 'Binding<Int>')), {'Toggle'}))
+
     def test_picker_requires_exact_multi_source_binding_and_keypath(self):
         from content_builders import shape
         text = ('nonisolated init<C>(sources: C, selection: KeyPath<C.Element, Binding<SelectionValue>>, '

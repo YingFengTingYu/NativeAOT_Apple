@@ -126,12 +126,12 @@ private struct VSBPresentationItem: Identifiable {
 }
 
 // Observe each source independently. A change from SwiftUI or managed
-// code rebuilds the picker, without retaining the observer in a cycle.
-@MainActor private final class VSBPickerStates: ObservableObject {
+// code rebuilds the control, without retaining the observer in a cycle.
+@MainActor private final class VSBSelectionStates<Value>: ObservableObject {
     private var subscriptions: [AnyCancellable] = []
-    let sources: [VSBStringState]
+    let sources: [VSBObservedState<Value>]
 
-    init(_ sources: [VSBStringState]) {
+    init(_ sources: [VSBObservedState<Value>]) {
         self.sources = sources
         subscriptions = sources.map { source in
             source.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
@@ -139,9 +139,9 @@ private struct VSBPresentationItem: Identifiable {
     }
 }
 
-@MainActor private struct VSBPickerContent: SwiftUI.View {
-    @ObservedObject var states: VSBPickerStates
-    let content: @MainActor ([Binding<String>]) -> AnyView
+@MainActor private struct VSBSelectionContent<Value>: SwiftUI.View {
+    @ObservedObject var states: VSBSelectionStates<Value>
+    let content: @MainActor ([Binding<Value>]) -> AnyView
 
     var body: some SwiftUI.View {
         let items = states.sources.map { source in
