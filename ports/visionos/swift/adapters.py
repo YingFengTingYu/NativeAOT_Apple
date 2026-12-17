@@ -14,6 +14,22 @@ BODIES = {
 }
 
 
+def document_providers(template):
+    """One AOT-safe cancellation and completion path, with separate unmanaged entry points per payload."""
+    variants = [
+        ('Url', 'SwiftFoundationUrl', 'a URL', 'global::Foundation.ObjCHandle url',
+         'global::Foundation.SwiftFoundation.Borrow(result)', 'global::Foundation.SwiftFoundation.Borrow(null)',
+         'global::Foundation.SwiftFoundation.AdoptUrl(value)'),
+        ('Data', 'byte[]', 'a regular file snapshot', '[In] byte[] bytes, nint size',
+         'result ?? [], result?.Length ?? -1', '[], -1', 'SwiftHandle.ReadValues<byte>(value)'),
+    ]
+    for label, result, doc, signature, argument, empty, finish in variants:
+        yield (template.replace('@Provider@', 'Document' + label + 'Provider')
+               .replace('@Payload@', result).replace('@summary@', doc).replace('@native@', label.lower())
+               .replace('@parameter@', signature).replace('@argument@', argument)
+               .replace('@empty@', empty).replace('@finish@', finish))
+
+
 def append(emitter, name, rows, mapping, selection, scene_settings=None):
     by_name = {}
     for row in rows:
@@ -53,7 +69,8 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
         focus.append(emitter)
         for adapter in ('Scenes', 'LayerFrames', 'TextState', 'Button', 'SearchTokens', 'Rotors', 'Geometry', 'ViewQuery', 'Effects', 'Triggers', 'Preferences', 'ViewTasks', 'DocumentURL', 'Drag', 'Providers', 'FocusedText', 'EnvironmentText'):
             source += '\n' + (HERE / (adapter + '.swift')).read_text()
-            managed += '\n' + (HERE / (adapter + '.cs.in')).read_text()
+            code = (HERE / (adapter + '.cs.in')).read_text()
+            managed += '\n' + ('\n'.join(document_providers(code)) if adapter == 'DocumentURL' else code)
     # A single wrapper may use several declarations at different SDK floors.
     introduction = re.compile(r'@introduced\(([^@\n]+)\)@')
     guarded = {item for group in introduction.findall(source) for item in group.split('|')}

@@ -9,6 +9,20 @@ VALUE_VIEWS = {'Button', 'Label', 'ProgressView', 'ContentUnavailableView', 'Sha
 
 
 def document_button(labels, parameters, text):
+    if labels == ['_', 'for', 'contentType', 'prepareDocument']:
+        if len(parameters) != 4 or parameters[1:] != ['D.Type', 'UTType?', '() async throws -> D?']:
+            return None
+        title = parameters[0]
+        titles = {'LocalizedStringResource': '_ title: LocalizedStringResource',
+                  'LocalizedStringKey': '_ title: LocalizedStringKey',
+                  'some StringProtocol': '_ title: some StringProtocol', 'Text?': '_ label: Text? = nil'}
+        tail = (', for documentType: D.Type = D.self, contentType: UTType? = nil, '
+                'prepareDocument: @escaping () async throws -> D? = { nil }) where D : ReferenceFileDocument')
+        if (title not in titles or text.strip().removeprefix('@export(implementation) ') !=
+                'nonisolated init<D>(' + titles[title] + tail):
+            return None
+        return 'NewDocumentButton', list(zip(labels, ['String' if title == 'some StringProtocol' else title,
+                                                      'ReferenceDataDocument', 'UTType?', 'DocumentDataProvider']))
     if len(parameters) < 2 or labels[:2] != ['_', 'contentType']:
         return None
     title, content, *rest = parameters
@@ -100,11 +114,19 @@ def append(emitter, rows, owners):
         symbol = 'vsbbuilder' + hashlib.sha256(row['id'].encode()).hexdigest()[:16]
         result = tab_builders.FAMILIES[tab[1]['Value']] if tab else 'AnyView'
         method = 'Create' + (result if tab else owner)
+        data_document = ('for', 'ReferenceDataDocument') in parameters
+        if data_document:
+            method = 'CreateNewDataDocumentButton'
         state = None
         formals, abi, native, steps, args, setup, inputs = [], [], [], [], [], [], []
         for index, (label, kind) in enumerate(parameters):
             var = 'title' if label == '_' else label
-            if kind == 'DocumentUrlProvider':
+            if kind == 'ReferenceDataDocument':
+                inputs.append('for: VSBReferenceDataDocument.self')
+                continue
+            if kind == 'DocumentDataProvider':
+                var = 'prepareDocument'
+            elif kind == 'DocumentUrlProvider':
                 var = 'prepareDocumentUrl'
             elif kind in ('UTType', 'UTType?'):
                 var = 'contentType'
@@ -173,6 +195,12 @@ def append(emitter, rows, owners):
                 state = local
                 inputs.append(prefix + 'binding')
                 continue
+            if kind == 'DocumentDataProvider':
+                formals.append(f'DocumentDataProvider {var}')
+                args.append(f'{var}.Handle')
+                setup.append(f'let {local} = vsbBorrow({raw}, VSBDocumentDataProvider.self).value')
+                inputs.append(prefix + '{ try await ' + local + '.document() }')
+                continue
             if kind == 'DocumentUrlProvider':
                 formals.append(f'DocumentUrlProvider {var}')
                 args.append(f'{var}.Handle')
@@ -222,6 +250,8 @@ def append(emitter, rows, owners):
         entry = dict(module='SwiftUI', id=row['id'], name=row['name'], contentBuilder=True,
                      managed='SwiftBindings.SwiftUI.ViewFactory.' + method, status='swift-wrapper',
                      imports={'call': dict(method=symbol, entryPoint='@' + symbol + '@')})
+        if data_document:
+            entry['builderSpecialization'] = {'D': 'VSBReferenceDataDocument'}
         if tab:
             entry['builderSpecialization'] = tab[1]
         if 'Binding<SelectionValue>' in row['parameters']:

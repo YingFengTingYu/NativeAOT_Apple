@@ -78,6 +78,23 @@ class ContentBuilders(unittest.TestCase):
         self.assertIn('role?.Handle ?? SwiftHandle.Nil', self.emitter.managed[1])
         self.assertIsNone(shape(dict(row, parameters=['Text?', '@MainActor () -> Void', '() -> Label']), ['Button']))
 
+    def test_reference_document_requires_throwing_optional_snapshot_and_protocol(self):
+        row = dict(name='NewDocumentButton.init(_:for:contentType:prepareDocument:)', kind='init', id='ref',
+                   status='introduced-later', introduced='2.0.0',
+                   parameters=['Text?', 'D.Type', 'UTType?', '() async throws -> D?'],
+                   declaration='nonisolated init<D>(_ label: Text? = nil, for documentType: D.Type = D.self, '
+                               'contentType: UTType? = nil, prepareDocument: @escaping () async throws -> D? = { nil }) '
+                               'where D : ReferenceFileDocument')
+        append(self.emitter, [row], ['NewDocumentButton'])
+        self.assertIn('for: VSBReferenceDataDocument.self', self.emitter.swift[0])
+        self.assertIn('prepareDocument: { try await item3.document() }', self.emitter.swift[0])
+        self.assertIn('DocumentDataProvider prepareDocument', self.emitter.managed[1])
+        self.assertEqual(self.emitter.report[0]['builderSpecialization'], {'D': 'VSBReferenceDataDocument'})
+        for old, new in [('ReferenceFileDocument', 'FileDocument'), ('@escaping ', ''),
+                         ('async throws', 'async'), ('-> D?', '-> D')]:
+            change = dict(row, declaration=row['declaration'].replace(old, new))
+            self.assertIsNone(shape(change, ['NewDocumentButton']))
+
     def test_document_button_copies_provider_before_async_closure(self):
         row = dict(name='NewDocumentButton.init(_:contentType:source:_:)', kind='init', id='doc',
                    status='introduced-later', introduced='27.0',

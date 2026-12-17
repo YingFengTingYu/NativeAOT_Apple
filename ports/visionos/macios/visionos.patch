@@ -13389,10 +13389,10 @@ index 0000000000000000000000000000000000000000..043501a1c16dea38b1b94d47736a32c7
 +}
 diff --git a/visionos/WindowProbe/DocumentPreparation.cs b/visionos/WindowProbe/DocumentPreparation.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c6594bfb31da1ea646ea5c5d15f075321e1bfa81
+index 0000000000000000000000000000000000000000..c6c46ade3a62f02872bac10e945181ce56d057a9
 --- /dev/null
 +++ b/visionos/WindowProbe/DocumentPreparation.cs
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,152 @@
 +using System.Runtime.CompilerServices;
 +using Foundation;
 +using SwiftBindings.SwiftUI;
@@ -13465,7 +13465,75 @@ index 0000000000000000000000000000000000000000..c6594bfb31da1ea646ea5c5d15f07532
 +        return weak;
 +    }
 +
++    sealed class Bytes {
++        public int Calls;
++        public readonly TaskCompletionSource Entered = new (TaskCreationOptions.RunContinuationsAsynchronously);
++        public readonly byte[] Data = [0, 97, 255, 1, 0];
++
++        public async Task<byte[]?> Prepare (CancellationToken token) {
++            var n = Interlocked.Increment (ref Calls);
++            if (n == 1) {
++                Entered.SetResult ();
++                await Task.Delay (Timeout.InfiniteTimeSpan, token);
++            }
++            await Task.Yield ();
++            return n switch {
++                2 => Data,
++                3 => [],
++                4 => null,
++                5 => throw new IOException ("准备数据出错"),
++                _ => throw new InvalidOperationException ("Unexpected document invocation")
++            };
++        }
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static async Task<WeakReference> ExerciseData () {
++        var target = new Bytes ();
++        var weak = new WeakReference (target);
++        using var provider = new DocumentDataProvider (target.Prepare);
++        await MainThread.InvokeAsync (() => {
++            if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) throw new PlatformNotSupportedException ();
++            using var type = UTType.Data;
++            using var key = LocalizedStringKey.Create ("新文件");
++            using var resource = new LocalizedStringResource ("新文件");
++            using var label = Text.CreateVerbatim ("新文件");
++            using var a = ViewFactory.CreateNewDataDocumentButton ("新文件", type, provider);
++            using var b = ViewFactory.CreateNewDataDocumentButtonLocalized (key, null, provider);
++            using var c = ViewFactory.CreateNewDataDocumentButtonResource (resource, type, provider);
++            using var d = ViewFactory.CreateNewDataDocumentButton (label, type, provider);
++        });
++        using var cancel = new CancellationTokenSource ();
++        var slow = provider.PrepareAsync (cancel.Token);
++        await target.Entered.Task.WaitAsync (TimeSpan.FromSeconds (5));
++        var data = await provider.PrepareAsync ().WaitAsync (TimeSpan.FromSeconds (5));
++        target.Data[1] = 0;
++        if (data is not [0, 97, 255, 1, 0]) throw new Exception ("Lost binary snapshot");
++        if (await provider.PrepareAsync () is not []) throw new Exception ("Empty file became nil");
++        if (await provider.PrepareAsync () != null) throw new Exception ("Nil file became empty");
++        try {
++            await provider.PrepareAsync ();
++            throw new Exception ("Expected document callback failure");
++        } catch (IOException error) when (error.Message == "准备数据出错") { }
++        provider.Dispose ();
++        cancel.Cancel ();
++        try {
++            await slow.WaitAsync (TimeSpan.FromSeconds (5));
++            throw new Exception ("Cancellation did not reach the data provider");
++        } catch (OperationCanceledException error) when (error.CancellationToken == cancel.Token) { }
++        return weak;
++    }
++
 +    internal static async Task Check () {
++        var snapshot = await ExerciseData ();
++        for (int i = 0; i < 80 && snapshot.IsAlive; i++) {
++            await Task.Delay (25);
++            GC.Collect ();
++            GC.WaitForPendingFinalizers ();
++            GC.Collect ();
++        }
++        if (snapshot.IsAlive) throw new Exception ("Reference file preparation callback still retained");
++        Console.WriteLine ("macios SwiftUI reference document bytes cancellation and release PASS");
 +        var weak = await Exercise ();
 +        for (int i = 0; i < 80 && weak.IsAlive; i++) {
 +            await Task.Delay (25);
@@ -20613,7 +20681,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..681604f99a6845a7a6305976e10b9500d312b37f
+index 0000000000000000000000000000000000000000..4940fd580419a0cf5b44af269a6de3516dd6d296
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,726 @@
@@ -21021,7 +21089,7 @@ index 0000000000000000000000000000000000000000..681604f99a6845a7a6305976e10b9500
 +               'MetalKit vertex descriptor and format conversions', 'QuartzCore frame ranges matrices and clock',
 +               'replicated layer and collection matrices', 'SwiftUI protocol color equality', 'SwiftUI fifteen gradient factories',
 +               'SwiftUI style schedule and text factory calls', 'SwiftUI four gradient host sizes', 'SwiftUI mesh gradient copy and writeback',
-+               'SwiftUI document button source constructors', 'SwiftUI document URL overlap cancellation error and release',
++               'SwiftUI reference document bytes cancellation and release', 'SwiftUI document button source constructors', 'SwiftUI document URL overlap cancellation error and release',
 +               'ImageIO URL data decode and lifetime', 'RealityKit asynchronous image source',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -174780,13 +174848,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..2cdca3f77b89acc0b0fc4174cd860976cd751d04
+index 0000000000000000000000000000000000000000..633b8232b68df51204b73b5bf0ca0651b5ac2ae3
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 130
++  "packRevision": 131
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -199681,10 +199749,10 @@ index 0000000000000000000000000000000000000000..b1f1f75ac4c8e870f0a93784a6e5a2c5
 +    suggest(parser.parse_args().classes)
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d0657575670946e870a83b4747aeea033cad40e4
+index 0000000000000000000000000000000000000000..edcb5025b4b63f4e108bcb441b73c0ea118f0710
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,588 @@
+@@ -0,0 +1,592 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import hashlib
@@ -200134,7 +200202,11 @@ index 0000000000000000000000000000000000000000..d0657575670946e870a83b4747aeea03
 +                    tab = spec == plan[1] and record['managed'].split('.')[-1].startswith('Create' + family)
 +                elif record['name'].startswith('TabView.init('):
 +                    tab = spec == tab_builders.view_plan(text.strip()) and record['managed'].endswith('.CreateTabView')
-+            if not swiftui or not (picker or progress or tab) or spec != declaration.get('specialization'):
++            document = (record['name'] == 'NewDocumentButton.init(_:for:contentType:prepareDocument:)' and
++                        spec == {'D': 'VSBReferenceDataDocument'} and text.strip().endswith('where D : ReferenceFileDocument') and
++                        'prepareDocument: @escaping () async throws -> D?' in text and
++                        record['managed'].split('.')[-1].startswith('CreateNewDataDocumentButton'))
++            if not swiftui or not (picker or progress or tab or document) or spec != declaration.get('specialization'):
 +                raise ValueError('Mismatched SwiftUI constructor specialization for ' + key)
 +        mesh = record.get('meshElement')
 +        if mesh:

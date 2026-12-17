@@ -393,6 +393,12 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'SwiftUI reference document bytes cancellation and release': [
+        's:7SwiftUI17NewDocumentButtonVA2A4TextVRszrlE_3for11contentType07prepareD0ACyAEG10Foundation23LocalizedStringResourceV_qd__m07UniformI11Identifiers6UTTypeVSgqd__SgyYaKctcAA013ReferenceFileD0Rd__lufc',
+        's:7SwiftUI17NewDocumentButtonVA2A4TextVRszrlE_3for11contentType07prepareD0ACyAEGAA18LocalizedStringKeyV_qd__m07UniformI11Identifiers6UTTypeVSgqd__SgyYaKctcAA013ReferenceFileD0Rd__lufc',
+        's:7SwiftUI17NewDocumentButtonVA2A4TextVRszrlE_3for11contentType07prepareD0ACyAEGAESg_qd__m07UniformI11Identifiers6UTTypeVSgqd__SgyYaKctcAA013ReferenceFileD0Rd__lufc',
+        's:7SwiftUI17NewDocumentButtonVA2A4TextVRszrlE_3for11contentType07prepareD0ACyAEGqd_0__qd__m07UniformI11Identifiers6UTTypeVSgqd__SgyYaKctcAA013ReferenceFileD0Rd__SyRd_0_r0_lufc',
+    ],
     'spatial world gesture and listener release': [
         's:7Spatial17CoordinateSpace3DPA2A014WorldReferenceB5SpaceVRszrlE05worldE0AEvpZ',
         's:7SwiftUI19SpatialEventGestureV17coordinateSpace3DACx_tc0C0010CoordinateG1DRzlufc',
