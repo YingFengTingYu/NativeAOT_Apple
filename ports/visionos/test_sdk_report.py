@@ -17,6 +17,10 @@ class ReportTests(unittest.TestCase):
         digest = hashlib.sha256(json.dumps(batch, sort_keys=True).encode()).hexdigest()
         line = f'macios Matter payloads 2 {digest} PASS'
         self.assertEqual(set(payload_exercised(batch, line)), set(batch))
+        self.assertFalse(payload_exercised(batch, line, 'Core Image factories'))
+        factories = line.replace('Matter payloads', 'Core Image factories')
+        self.assertEqual(set(payload_exercised(batch, factories, 'Core Image factories')), set(batch))
+        self.assertFalse(payload_exercised(batch, factories))
         self.assertFalse(payload_exercised(batch, line[:-5]))
         self.assertFalse(payload_exercised({**batch, 'c:property': 'NSString * value'}, line))
 

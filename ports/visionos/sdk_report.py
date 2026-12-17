@@ -393,6 +393,12 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'Core Image typed inputs and render': [
+        'c:objc(pl)CIAreaReductionFilter(py)extent',
+        'c:objc(pl)CIAreaReductionFilter(py)inputImage',
+        'c:objc(pl)CIGaussianBlur(py)inputImage',
+        'c:objc(pl)CIGaussianBlur(py)radius',
+    ],
     'SwiftUI reference document bytes cancellation and release': [
         's:7SwiftUI17NewDocumentButtonVA2A4TextVRszrlE_3for11contentType07prepareD0ACyAEG10Foundation23LocalizedStringResourceV_qd__m07UniformI11Identifiers6UTTypeVSgqd__SgyYaKctcAA013ReferenceFileD0Rd__lufc',
         's:7SwiftUI17NewDocumentButtonVA2A4TextVRszrlE_3for11contentType07prepareD0ACyAEGAA18LocalizedStringKeyV_qd__m07UniformI11Identifiers6UTTypeVSgqd__SgyYaKctcAA013ReferenceFileD0Rd__lufc',
@@ -759,11 +765,11 @@ def field_exercised(members, contents):
     return {'c:@' + symbol: marker for symbol in members}
 
 
-def payload_exercised(members, contents):
-    # The probe emits its declaration digest after every payload was
-    # constructed and every accessor was exercised on the simulator.
+def payload_exercised(members, contents, suite='Matter payloads'):
+    # Only the specific batch named by the receipt can claim a successful
+    # exercise. Filter factory receipts do not certify every property.
     digest = hashlib.sha256(json.dumps(members, sort_keys=True).encode()).hexdigest()
-    marker = f'Matter payloads {len(members)} {digest}'
+    marker = f'{suite} {len(members)} {digest}'
     if 'macios ' + marker + ' PASS' not in contents:
         return {}
     return {key: marker for key in members}
@@ -794,6 +800,9 @@ def window_exercised(obj):
     payloads = obj / 'payload-members.json'
     if payloads.is_file():
         exercised.update(payload_exercised(read(payloads), contents))
+    filters = obj / 'filter-members.json'
+    if filters.is_file():
+        exercised.update(payload_exercised(read(filters), contents, 'Core Image factories'))
     return exercised
 
 
