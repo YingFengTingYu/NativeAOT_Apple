@@ -37,6 +37,16 @@ def accessors():
 
 TYPED = accessors()
 OWNER = 'SwiftBindings.RealityKit.EntityComponentSet.'
+OBSERVABLE_OWNER = 'SwiftBindings.RealityKit.EntityObservableComponents.'
+OBSERVABLE = {
+    'Get': Access('subscript(_:)', 'subscript<T>(type: T.Type) -> T? where T : Component { get set }',
+                  'Component', 'C.self'),
+    'GetAnimated': Access('subscript(_:)', 'subscript<T>(componentType: T.Type) -> T? where T : '
+                          + ANIMATED + ' { get set }', ANIMATED, 'C.self'),
+}
+ACCESSORS = {OWNER: TYPED, OBSERVABLE_OWNER: OBSERVABLE}
+PROPERTIES = {'Entity.ComponentSet.' + x.suffix for x in TYPED.values()}
+PROPERTIES.update('Entity.Observable.Components.' + x.suffix for x in OBSERVABLE.values())
 
 
 def abi_signature(member, signature):
@@ -53,7 +63,7 @@ def abi_signature(member, signature):
     return signature[:-len(expected)] + f'{base}({after}A.Type) -> A?'
 
 
-def swift_wrapper(access, token, read):
+def swift_wrapper(access, token, read, owner='Entity.ComponentSet'):
     # Open the concrete metatype under the constraint of this overload.
     # A missing component is success with a nil output, unlike an invalid type.
     pointer = 'UnsafeMutableRawPointer'
@@ -73,7 +83,7 @@ def swift_wrapper(access, token, read):
     return f'''@MainActor public func {token}(_ raw: {pointer}, _ key: {pointer}, {argument}) -> UInt8 {{
     {initialize}{kind}
     func accessValue<C: RealityKit.{access.constraint}>(_: C.Type) -> UInt8 {{
-        let storage = vsbBorrow(raw, Entity.ComponentSet.self)
+        let storage = vsbBorrow(raw, {owner}.self)
         {body}
         return 1
     }}
@@ -81,12 +91,12 @@ def swift_wrapper(access, token, read):
 }}'''
 
 
-def managed_wrapper(member, token, read):
+def managed_wrapper(member, token, read, owner='EntityComponentSet'):
     function = member if read else 'Set' + member[3:]
     argument = 'out nint result' if read else 'SwiftHandle item'
     passed = 'out nint result' if read else 'value?.ComponentHandle ?? SwiftHandle.Nil'
     returns = '\n        return result == 0 ? null : T.FromRetained(result);' if read else ''
-    return f'''public sealed partial class EntityComponentSet {{
+    return f'''public sealed partial class {owner} {{
     [DllImport("__Internal", EntryPoint = "@{token}@")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
     private static extern byte {token}(SwiftHandle handle, SwiftHandle type, {argument});
@@ -103,16 +113,19 @@ def managed_wrapper(member, token, read):
 
 def append_typed(emitter, rows, entries):
     from reality_components import component_member
-    for member, access in TYPED.items():
-        row = component_member(rows, access.suffix, access.declaration)
-        entry = entries[row['id']]
-        if 'managed' in entry or 'imports' in entry:
-            raise ValueError('Duplicate typed component projection ' + row['name'])
-        entry.update(status='swift-wrapper', managed=OWNER + member, imports={})
-        floor = row['introduced'] if row['status'] == 'introduced-later' else None
-        for role in ('get', 'set'):
-            token = 'vsbcomp' + role + member[3:].lower()
-            entry['imports'][role] = dict(method=token, entryPoint='@' + token + '@')
-            emitter.wrappers[len(emitter.swift)] = token, entry, floor
-            emitter.swift.append(swift_wrapper(access, token, role == 'get'))
-            emitter.managed.append(managed_wrapper(member, token, role == 'get'))
+    for prefix, accessors in ACCESSORS.items():
+        observed = prefix == OBSERVABLE_OWNER
+        owner = 'Entity.Observable.Components' if observed else 'Entity.ComponentSet'
+        for member, access in accessors.items():
+            row = component_member(rows, access.suffix, access.declaration, owner)
+            entry = entries[row['id']]
+            if 'managed' in entry or 'imports' in entry:
+                raise ValueError('Duplicate typed component projection ' + row['name'])
+            entry.update(status='swift-wrapper', managed=prefix + member, imports={})
+            floor = row['introduced'] if row['status'] == 'introduced-later' else None
+            for role in ('get', 'set'):
+                token = ('vsbobservablecomp' if observed else 'vsbcomp') + role + member[3:].lower()
+                entry['imports'][role] = dict(method=token, entryPoint='@' + token + '@')
+                emitter.wrappers[len(emitter.swift)] = token, entry, floor
+                emitter.swift.append(swift_wrapper(access, token, role == 'get', owner))
+                emitter.managed.append(managed_wrapper(member, token, role == 'get', owner.replace('.', '')))

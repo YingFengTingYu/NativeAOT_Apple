@@ -1503,6 +1503,17 @@ static void Cancelled() => Console.WriteLine("Cancelled");
 
 ## RealityKit 组件
 
+visionOS 26 起，可以从 `entity.Observable.Components` 读取或更新可观察的组件。请分别保留并释放 `Observable` 和 `Components` 的包装对象。普通泛型下标对应 `Get<T>()` 与 `Set<T>(value)`，支持隐式动画的内置组件另有 `GetAnimated<T>()` 和 `SetAnimated<T>(value)`。不满足 Swift 动画约束的组件会抛出 `ArgumentException`。值为 `null` 表示移除，已经读出的快照继续有效。
+
+```csharp
+using var observed = entity.Observable;
+using var components = observed.Components;
+using var opacity = OpacityComponent.CreateOpacity(0.625f);
+components.SetAnimated(opacity);
+using var snapshot = components.Get<OpacityComponent>();
+components.SetAnimated<OpacityComponent>(null);
+```
+
 生成器读取两个 SDK 符号图中遵循 `RealityKit.Component` 的公开具体类型，给共有类型生成 `IComponent<T>` 实现和 `ComponentType` 属性。只在真机 SDK 中出现的声明仍保留在对应目标的报告里。使用组件前请检查当前系统版本。操作实体和组件集合时需在主线程执行。
 
 ```csharp

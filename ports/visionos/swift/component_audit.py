@@ -3,7 +3,7 @@ import re
 
 from event_audit import demangle
 from reality_components import MEMBERS
-from typed_components import TYPED, abi_signature
+from typed_components import PROPERTIES, abi_signature
 
 
 def component_signatures(symbols):
@@ -13,7 +13,7 @@ def component_signatures(symbols):
 
 def component_calls(functions, linked, rows):
     names = {'Entity.ComponentSet.' + suffix for suffix, _, _, _ in MEMBERS}
-    names.update('Entity.ComponentSet.' + item.suffix for item in TYPED.values())
+    names.update(PROPERTIES)
     paths = {}
     symbols = set()
     for row in rows:
@@ -40,7 +40,7 @@ def component_calls(functions, linked, rows):
                 for callee in re.findall(r' = function_ref @(\$s\S+) : ', functions[body]):
                     if callee.startswith(entry) and callee in functions:
                         queue.append(callee)
-                    elif 'ComponentSet' in callee and 'Reality' in callee:
+                    elif 'Reality' in callee and ('ComponentSet' in callee or 'Observable' in callee and 'Components' in callee):
                         calls.append((body, callee))
                         symbols.add(callee)
             symbols.add(target)

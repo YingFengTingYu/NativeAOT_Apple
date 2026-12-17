@@ -62,8 +62,8 @@ MEMBERS = [
 ]
 
 
-def component_member(rows, suffix, signature):
-    name = 'Entity.ComponentSet.' + suffix
+def component_member(rows, suffix, signature, owner='Entity.ComponentSet'):
+    name = owner + '.' + suffix
     matches = [r for r in rows if r['name'] == name and r['declaration'].strip() == signature
                and r['status'] in ('available', 'introduced-later')]
     if len(matches) != 1:
