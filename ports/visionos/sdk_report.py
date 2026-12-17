@@ -13,6 +13,41 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'PDFKit page identity and removal': [
+        'c:objc(cs)PDFDocument(im)init',
+        'c:objc(cs)PDFPage(im)init',
+        'c:objc(cs)PDFDocument(im)insertPage:atIndex:',
+        'c:objc(cs)PDFDocument(py)pageCount',
+        'c:objc(cs)PDFDocument(im)pageAtIndex:',
+        'c:objc(cs)PDFDocument(im)indexForPage:',
+        'c:objc(cs)PDFDocument(im)removePageAtIndex:',
+    ],
+    'GameplayKit edges and SpriteKit node': [
+        'c:objc(cs)GKGraphNode(im)addConnectionsToNodes:bidirectional:',
+        'c:objc(cs)GKGraphNode(py)connectedNodes',
+        'c:objc(cs)GKGraphNode(im)removeConnectionsToNodes:bidirectional:',
+        'c:objc(cs)SKNode(im)init',
+        'c:objc(cs)SKNode(py)position',
+        'c:objc(cs)SKNode(py)zPosition',
+    ],
+    'CoreBluetooth UUID and HealthKit length': [
+        'c:objc(cs)CBUUID(cm)UUIDWithString:',
+        'c:objc(cs)CBUUID(py)data',
+        'c:objc(cs)CBUUID(cm)UUIDWithData:',
+        'c:objc(cs)CBUUID(py)UUIDString',
+        'c:objc(cs)HKUnit(cm)meterUnit',
+        'c:objc(cs)HKUnit(cm)unitFromString:',
+        'c:objc(cs)HKQuantity(cm)quantityWithUnit:doubleValue:',
+        'c:objc(cs)HKQuantity(im)isCompatibleWithUnit:',
+        'c:objc(cs)HKQuantity(im)doubleValueForUnit:',
+    ],
+    'CoreML configuration MapKit camera Vision point': [
+        'c:objc(cs)MLModelConfiguration(py)computeUnits',
+        'c:objc(cs)MKMapCamera(py)heading',
+        'c:objc(cs)MKMapCamera(py)centerCoordinateDistance',
+        'c:objc(cs)VNPoint(im)initWithX:y:',
+        'c:objc(cs)VNPoint(im)distanceToPoint:',
+    ],
     'notification provider and interruption level': [
         'c:objc(cs)UNMutableNotificationContent(py)interruptionLevel',
         'c:objc(cs)UNNotificationContent(im)contentByUpdatingWithProvider:error:',
