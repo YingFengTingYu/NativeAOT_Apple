@@ -13,6 +13,36 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'Metal compiler failure and function lookup': [
+        'c:objc(pl)MTLDevice(im)newLibraryWithSource:options:error:',
+        'c:objc(pl)MTLLibrary(py)functionNames',
+        'c:objc(pl)MTLLibrary(im)newFunctionWithName:',
+        'c:objc(pl)MTLFunction(py)name',
+        'c:objc(pl)MTLFunction(py)functionType',
+    ],
+    'Metal function array and nil': [
+        'c:objc(cs)MTLRenderPipelineFunctionsDescriptor(py)vertexAdditionalBinaryFunctions',
+    ],
+    'Metal managed compute dispatch and readback': [
+        'c:objc(pl)MTLDevice(im)newComputePipelineStateWithFunction:error:',
+        'c:objc(pl)MTLDevice(im)newBufferWithLength:options:',
+        'c:objc(pl)MTLDevice(im)newCommandQueue',
+        'c:objc(pl)MTLCommandQueue(im)commandBuffer',
+        'c:objc(pl)MTLCommandBuffer(im)computeCommandEncoder',
+        'c:objc(pl)MTLComputePipelineState(py)threadExecutionWidth',
+        'c:objc(pl)MTLComputePipelineState(py)maxTotalThreadsPerThreadgroup',
+        'c:objc(pl)MTLBuffer(py)length',
+        'c:objc(pl)MTLBuffer(im)contents',
+        'c:objc(pl)MTLResource(py)storageMode',
+        'c:objc(pl)MTLComputeCommandEncoder(im)setComputePipelineState:',
+        'c:objc(pl)MTLComputeCommandEncoder(im)setBuffer:offset:atIndex:',
+        'c:objc(pl)MTLComputeCommandEncoder(im)dispatchThreadgroups:threadsPerThreadgroup:',
+        'c:objc(pl)MTLCommandEncoder(im)endEncoding',
+        'c:objc(pl)MTLCommandBuffer(im)commit',
+        'c:objc(pl)MTLCommandBuffer(im)waitUntilCompleted',
+        'c:objc(pl)MTLCommandBuffer(py)status',
+        'c:objc(pl)MTLCommandBuffer(py)error',
+    ],
     'mutable collection projections': [
         'c:objc(cs)NSMutableDictionary(im)addEntriesFromDictionary:',
         'c:objc(cs)NSMutableSet(im)initWithCapacity:',
