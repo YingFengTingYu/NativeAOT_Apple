@@ -1395,6 +1395,7 @@ TRACKING_INPUTS = {
     'UIKit.UIFont': ('global::UIKit.UIFont', 'Borrow'),
     'Foundation.NSAttributedString': ('global::Foundation.NSAttributedString', 'Borrow'),
     'CoreGraphics.CGImage': ('global::CoreGraphics.CGImage', 'BorrowImage'),
+    'ImageIO.CGImageSource': ('global::ImageIO.CGImageSource', 'BorrowImageSource'),
     'CoreVideo.CVPixelBuffer': ('global::CoreVideo.CVPixelBuffer', 'BorrowPixels'),
     'GameController.GCDevice': ('global::GameController.IGCDevice', 'BorrowDevice'),
     'any Metal.MTLTexture': ('global::Metal.IMTLTexture', 'BorrowTexture'),
@@ -1460,7 +1461,8 @@ def qualify_platform_types(row, module):
     # different ownership and must go through the result adapters.
     inputs = {}
     if module == 'RealityKit' and 'async' in row.get('declaration', '').split():
-        inputs = {'CGImage': 'CoreGraphics.CGImage', '[CGImage]': '[CoreGraphics.CGImage]',
+        inputs = {'CGImageSource': 'ImageIO.CGImageSource',
+                  'CGImage': 'CoreGraphics.CGImage', '[CGImage]': '[CoreGraphics.CGImage]',
                   'any GCDevice': 'GameController.GCDevice', 'any MTLTexture': 'any Metal.MTLTexture'}
     return dict(row, sdk_projection=True, parameters=[inputs.get(t, qualify(t)) for t in row['parameters']],
                 result=qualify(row['result']))
@@ -2751,6 +2753,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         copies.append(f'let array{i} = {sw}')
                         sw = f'array{i}'
                 elif typ in TRACKING_INPUTS:
+                    framework = typ.removeprefix('any ').split('.')[0]
+                    if 'import ' + framework not in self.swift:
+                        self.swift.append('import ' + framework)
                     swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                     pinvoke_params.append(f'global::Foundation.ObjCHandle {sw}')
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')

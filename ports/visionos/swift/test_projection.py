@@ -1972,6 +1972,8 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIn('SwiftFoundation.BorrowImage(image)', ''.join(emitter.managed))
         for other in ('SwiftUI', 'ARKit'):
             self.assertEqual(qualify_platform_types(row, other)['parameters'], ['[CGImage]'])
+        source = qualify_platform_types(dict(row, parameters=['CGImageSource']), 'RealityKit')
+        self.assertEqual(['ImageIO.CGImageSource'], source['parameters'])
         result = qualify_platform_types(dict(row, result='CGImage'), 'RealityKit')
         self.assertEqual('CGImage', result['result'])
 

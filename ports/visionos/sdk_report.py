@@ -65,7 +65,13 @@ def exercised(obj):
             if 'macios ' + marker + ' PASS' in contents for key in ids}
 
 
-SWIFT_EXERCISES = {
+WINDOW_EXERCISES = {
+    'ImageIO URL data decode and lifetime': [
+        'c:@F@CGImageSourceCreateWithData', 'c:@F@CGImageSourceCreateWithURL',
+        'c:@F@CGImageSourceCreateImageAtIndex', 'c:@F@CGImageSourceGetCount', 'c:@F@CGImageSourceGetTypeID'],
+    'RealityKit asynchronous image source': [
+        's:17RealityFoundation26ImagePresentationComponentV11imageSourceACSo07CGImageG3Refa_tYaKcfc',
+        's:17RealityFoundation26ImagePresentationComponentV06screenC9Dimensions5SIMD2VySfGvp'],
     'SwiftUI graphics context color matrix': [
         's:7SwiftUI11ColorMatrixV2eeoiySbAC_ACtFZ', 's:7SwiftUI11ColorMatrixVACycfc',
         's:7SwiftUI11ColorMatrixV2r1Sfvp', 's:7SwiftUI15GraphicsContextV6FilterV11colorMatrixyAeA05ColorG0VFZ'],
@@ -100,7 +106,7 @@ def window_exercised(obj):
     if digest.hexdigest() != receipt.read_text().strip():
         return {}
     contents = log.read_text(errors='replace')
-    return {key: marker for marker, ids in SWIFT_EXERCISES.items()
+    return {key: marker for marker, ids in WINDOW_EXERCISES.items()
             if 'macios ' + marker + ' PASS' in contents for key in ids}
 
 
@@ -201,7 +207,9 @@ def report(index, obj, output, *, record=False):
     host = read(obj / 'host/coverage.json')
     candidates = {(r['framework'], r['owner'] + '.' + r['selector'], r['isStatic'])
                   for r in read(obj / 'candidates.json')}
-    tested = {'clang': exercised(obj), 'swift': window_exercised(obj)}
+    tested = {'clang': exercised(obj), 'swift': {}}
+    for key, marker in window_exercised(obj).items():
+        tested['clang' if key.startswith('c:') else 'swift'][key] = marker
     output.mkdir(exist_ok=True, parents=True)
     totals, snapshot = {}, {}
     for rid in TARGETS:

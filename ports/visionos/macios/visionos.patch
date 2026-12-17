@@ -5485,10 +5485,10 @@ index 0000000000000000000000000000000000000000..681b09d43677ae71aaf1bd3b19ad8fef
 +}
 diff --git a/visionos/Runtime.cs b/visionos/Runtime.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b4def17d1b10c3a92c4b80f3c63ab0600163287a
+index 0000000000000000000000000000000000000000..7196a8cd7ca669f6ea5f8fbf7aa1f621f337ae6e
 --- /dev/null
 +++ b/visionos/Runtime.cs
-@@ -0,0 +1,439 @@
+@@ -0,0 +1,444 @@
 +// Minimal visionOS integration for macios-generated direct wrappers and UIControl's event proxy.
 +#nullable enable
 +using System.Collections.Generic;
@@ -5515,6 +5515,7 @@ index 0000000000000000000000000000000000000000..b4def17d1b10c3a92c4b80f3c63ab060
 +        internal const string SecurityLibrary = "__Internal";
 +        internal const string CoreVideoLibrary = "__Internal";
 +        internal const string CoreGraphicsLibrary = "__Internal";
++        internal const string ImageIOLibrary = "__Internal";
 +        internal const string CoreFoundationLibrary = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
 +    }
 +
@@ -5659,6 +5660,10 @@ index 0000000000000000000000000000000000000000..b4def17d1b10c3a92c4b80f3c63ab060
 +            if (typeof (T) == typeof (CoreVideo.CVPixelBuffer)) {
 +                CheckCoreFoundationType<T> (ptr, owns, (nuint) CoreVideo.CVPixelBuffer.GetTypeID ());
 +                return (T) (INativeObject) new CoreVideo.CVPixelBuffer (ptr, owns);
++            }
++            if (typeof (T) == typeof (ImageIO.CGImageSource)) {
++                CheckCoreFoundationType<T> (ptr, owns, (nuint) ImageIO.CGImageSource.GetTypeID ());
++                return (T) (INativeObject) new ImageIO.CGImageSource (ptr, owns);
 +            }
 +            if (typeof (T) == typeof (CoreGraphics.CGImage)) {
 +                CheckCoreFoundationType<T> (ptr, owns, CGImageGetTypeID ());
@@ -7108,10 +7113,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..56133e2ca65eecebd48469557640d4b9b8eec8bf
+index 0000000000000000000000000000000000000000..1b32b07f4b15721ea9e5588511eb55032bd847e2
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1131 @@
+@@ -0,0 +1,1177 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -7939,6 +7944,52 @@ index 0000000000000000000000000000000000000000..56133e2ca65eecebd48469557640d4b9
 +support.WriteLine (ActiveSyntax (cgImage.WithAttributeLists (default).WithMembers (List (imageMembers))).NormalizeWhitespace ().ToFullString ());
 +support.WriteLine ("}");
 +
++// Reuse the ImageIO declarations and CF ownership from macios. The public
++// overloads accept raw ImageIO options dictionaries, including future keys.
++var imageSource = Read ("ImageIO/CGImageSource").DescendantNodes ().OfType<ClassDeclarationSyntax> ()
++    .Single (c => c.Identifier.Text == "CGImageSource");
++var sourceMembers = imageSource.Members.Where (m => m switch {
++    ConstructorDeclarationSyntax ctor => ctor.ParameterList.Parameters.FirstOrDefault ()?.Type?.ToString () == "NativeHandle",
++    MethodDeclarationSyntax method => method.Identifier.Text is
++        "GetTypeID" or "CGImageSourceGetCount" or "CGImageSourceCreateWithData" or
++        "CGImageSourceCreateWithURL" or "CGImageSourceCreateImageAtIndex",
++    _ => false,
++}).Select (m => m is ConstructorDeclarationSyntax ? m.WithAttributeLists (default) :
++    m.WithAttributeLists (SelectAttributes (m, "DllImport")));
++support.WriteLine ("namespace ImageIO { using CoreFoundation; using CoreGraphics;");
++support.WriteLine (ActiveSyntax (imageSource.WithAttributeLists (default).WithMembers (List (sourceMembers))).NormalizeWhitespace ().ToFullString ());
++support.WriteLine ("""
++public partial class CGImageSource {
++    public static CGImageSource? FromData (NSData data, NSDictionary? options = null) {
++        var handle = CGImageSourceCreateWithData (data.GetNonNullHandle (nameof (data)), options.GetHandle ());
++        GC.KeepAlive (data);
++        GC.KeepAlive (options);
++        return handle == 0 ? null : new CGImageSource (handle, true);
++    }
++    public static CGImageSource? FromUrl (NSUrl url, NSDictionary? options = null) {
++        var handle = CGImageSourceCreateWithURL (url.GetNonNullHandle (nameof (url)), options.GetHandle ());
++        GC.KeepAlive (url);
++        GC.KeepAlive (options);
++        return handle == 0 ? null : new CGImageSource (handle, true);
++    }
++    public nint ImageCount {
++        get {
++            var count = CGImageSourceGetCount (GetCheckedHandle ());
++            GC.KeepAlive (this);
++            return count;
++        }
++    }
++    public CGImage? CreateImage (int index, NSDictionary? options = null) {
++        if (index < 0 || index >= ImageCount) throw new ArgumentOutOfRangeException (nameof (index));
++        var handle = CGImageSourceCreateImageAtIndex (GetCheckedHandle (), index, options.GetHandle ());
++        GC.KeepAlive (this);
++        GC.KeepAlive (options);
++        return handle == 0 ? null : new CGImage (handle, true);
++    }
++}
++}
++""");
++
 +// Share the actual Core Graphics wrappers with macios. The framework owns
 +// the +0 references returned by layer getters and delegate arguments.
 +support.WriteLine ("namespace CoreGraphics { using CoreFoundation;");
@@ -8245,10 +8296,10 @@ index 0000000000000000000000000000000000000000..56133e2ca65eecebd48469557640d4b9
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5b8c91d720d8a072968bd7d134df8f90127df897
+index 0000000000000000000000000000000000000000..8ec5009aa7eec99a20ba637e13b301f8f920b6dd
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,138 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
@@ -8260,6 +8311,7 @@ index 0000000000000000000000000000000000000000..5b8c91d720d8a072968bd7d134df8f90
 +    internal static class SwiftFoundation {
 +        internal static ObjCHandle Borrow (NSObject? value) => value is null ? ObjCHandle.Nil : new ObjCHandle (value);
 +        internal static ObjCHandle BorrowImage (global::CoreGraphics.CGImage value) => new (value);
++        internal static ObjCHandle BorrowImageSource (global::ImageIO.CGImageSource value) => new (value);
 +        internal static ObjCHandle BorrowPixels (global::CoreVideo.CVPixelBuffer value) => new (value);
 +        internal static ObjCHandle BorrowTexture (global::Metal.IMTLTexture value) {
 +            var result = new ObjCHandle (value);
@@ -8388,10 +8440,10 @@ index 0000000000000000000000000000000000000000..5b8c91d720d8a072968bd7d134df8f90
 +}
 diff --git a/visionos/SwiftExports.cs b/visionos/SwiftExports.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f0059034d3e288c0639379357ef1775a836be316
+index 0000000000000000000000000000000000000000..63ee7aac7c945bbdc50424d6d511da1dfd1ca128
 --- /dev/null
 +++ b/visionos/SwiftExports.cs
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,154 @@
 +// Inspect the IL of the product, without executing or loading visionOS code.
 +using System.Collections.Generic;
 +using System.IO;
@@ -8478,6 +8530,32 @@ index 0000000000000000000000000000000000000000..f0059034d3e288c0639379357ef1775a
 +        return calls;
 +    }
 +
++    // Prove a direct public import or a call to a specific P/Invoke MethodDef.
++    // String matches in the source or an unused private DllImport are insufficient.
++    static IEnumerable<object> NativeCalls (PEReader pe, MetadataReader md) {
++        foreach (var handle in md.TypeDefinitions) {
++            var type = md.GetTypeDefinition (handle);
++            if (!Visible (md, type) || !type.GetMethods ().Any (h =>
++                (md.GetMethodDefinition (h).Attributes & MethodAttributes.PinvokeImpl) != 0))
++                continue;
++            var owner = FullName (md, type);
++            if (owner.StartsWith ("SwiftBindings.", StringComparison.Ordinal)) continue;
++            foreach (var item in type.GetMethods ()) {
++                var method = md.GetMethodDefinition (item);
++                if ((method.Attributes & MethodAttributes.MemberAccessMask) != MethodAttributes.Public) continue;
++                var targets = new List<MethodDefinitionHandle> { item };
++                Calls (pe, md, method, out _, targets);
++                foreach (var target in targets.Distinct ()) {
++                    var entry = md.GetMethodDefinition (target);
++                    if ((entry.Attributes & MethodAttributes.PinvokeImpl) == 0) continue;
++                    var import = entry.GetImport ();
++                    if (md.GetString (md.GetModuleReference (import.Module).Name) != "__Internal") continue;
++                    yield return new { member = owner + "." + md.GetString (method.Name), symbol = md.GetString (import.Name) };
++                }
++            }
++        }
++    }
++
 +    public static void Write (PEReader pe, MetadataReader md, string output) {
 +        var members = new HashSet<string> ();
 +        var imports = new Dictionary<string, string> ();
@@ -8517,7 +8595,7 @@ index 0000000000000000000000000000000000000000..f0059034d3e288c0639379357ef1775a
 +                }
 +            }
 +        }
-+        File.WriteAllText (output, JsonSerializer.Serialize (new { members, imports, callers }));
++        File.WriteAllText (output, JsonSerializer.Serialize (new { members, imports, callers, nativeCalls = NativeCalls (pe, md) }));
 +    }
 +}
 diff --git a/visionos/UIKit.visionos.cs.in b/visionos/UIKit.visionos.cs.in
@@ -11457,12 +11535,13 @@ index 0000000000000000000000000000000000000000..bfb6d647f9c6384ae29c6a722c99b67e
 +}
 diff --git a/visionos/WindowProbe/Discovery.cs b/visionos/WindowProbe/Discovery.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..fa590f5ac3727ea8e2fca087b35ee80e23312300
+index 0000000000000000000000000000000000000000..25602f89e1568e283fd3fe1e0e916dac9a7ba3f2
 --- /dev/null
 +++ b/visionos/WindowProbe/Discovery.cs
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,120 @@
 +using Foundation;
 +using CoreGraphics;
++using ImageIO;
 +using SwiftBindings.SwiftUI;
 +using RK = SwiftBindings.RealityKit;
 +
@@ -11489,6 +11568,39 @@ index 0000000000000000000000000000000000000000..fa590f5ac3727ea8e2fca087b35ee80e
 +        return data.ToArray ();
 +    }
 +
++    [System.Runtime.Versioning.SupportedOSPlatform ("visionos26.0")]
++    static Task<RK.ImagePresentationComponent> ReadImage () {
++        const string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
++        var bytes = Convert.FromBase64String (png);
++        using var data = NSData.FromArray (bytes);
++        using var source = CGImageSource.FromData (data) ?? throw new Exception ("Missing image source");
++        using var image = source.CreateImage (0) ?? throw new Exception ("ImageIO failed to decode PNG");
++        if (source.ImageCount != 1 || image.Width != 1 || image.Height != 1)
++            throw new Exception ("Invalid ImageIO dimensions");
++        try {
++            using var invalid = source.CreateImage (1);
++            throw new Exception ("Accepted an invalid image index");
++        } catch (ArgumentOutOfRangeException) { }
++        using (var alias = ObjCRuntime.Runtime.GetINativeObject<CGImageSource> (source.Handle, false)) {
++            if (alias == null || alias.ImageCount != 1 || ReferenceEquals (alias, source))
++                throw new Exception ("Wrong CF image source ownership");
++        }
++        var path = System.IO.Path.Combine (System.IO.Path.GetTempPath (), Guid.NewGuid () + ".png");
++        try {
++            File.WriteAllBytes (path, bytes);
++            using var url = NSUrl.FromFilePath (path);
++            using var file = CGImageSource.FromUrl (url);
++            if (file?.ImageCount != 1) throw new Exception ("File image source missing");
++            file.Dispose ();
++            try {
++                _ = file.ImageCount;
++                throw new Exception ("Disposed image source still readable");
++            } catch (ObjectDisposedException) { }
++        } finally { File.Delete (path); }
++        Console.WriteLine ("macios ImageIO URL data decode and lifetime PASS");
++        return RK.ImagePresentationComponent.CreateImageSourceAsync (source);
++    }
++
 +    internal static async Task Check () {
 +        try {
 +            if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) return;
@@ -11500,6 +11612,7 @@ index 0000000000000000000000000000000000000000..fa590f5ac3727ea8e2fca087b35ee80e
 +            using var filter = GraphicsContextFilter.ColorMatrix (matrix);
 +            Console.WriteLine ("macios SwiftUI graphics context color matrix PASS");
 +
++            var presentation = ReadImage ();
 +            Task<RK.TextureResource> single, array;
 +            using (var space = CGColorSpace.CreateDeviceRGB ())
 +            using (var bitmap = new CGBitmapContext (0, 32, 16, 8, 128, space, CGImageAlphaInfo.PremultipliedLast))
@@ -11518,6 +11631,10 @@ index 0000000000000000000000000000000000000000..fa590f5ac3727ea8e2fca087b35ee80e
 +                task = RK.AudioFileResource.CreateFromConfigurationAsync (wave, settings);
 +            // The bridge must take a snapshot before returning to managed code.
 +            GC.Collect ();
++            using var component = await presentation.WaitAsync (TimeSpan.FromSeconds (10));
++            if (component.ScreenImageDimension != System.Numerics.Vector2.One)
++                throw new Exception ($"Wrong screen image dimensions {component.ScreenImageDimension}");
++            Console.WriteLine ("macios RealityKit asynchronous image source PASS");
 +            using var texture = await single.WaitAsync (TimeSpan.FromSeconds (10));
 +            using var slices = await array.WaitAsync (TimeSpan.FromSeconds (10));
 +            await UIKit.MainThread.InvokeAsync (() => {
@@ -17706,10 +17823,10 @@ index 0000000000000000000000000000000000000000..5321b999fe8ecb0b617f01e2ef087480
 +    return '\n'.join(lines) + '\n'
 diff --git a/visionos/audit.py b/visionos/audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..948c2744475b2020b275e825d252133a9fdb6d74
+index 0000000000000000000000000000000000000000..9bb7d1fa468c6f05116259dc3c20236c50c0b05c
 --- /dev/null
 +++ b/visionos/audit.py
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,139 @@
 +"""Cross-check published macios metadata against each Clang symbol graph."""
 +from collections import Counter, defaultdict
 +import json
@@ -17797,6 +17914,21 @@ index 0000000000000000000000000000000000000000..948c2744475b2020b275e825d252133a
 +    return {row['id']: row['exports'] for row in rows if 'exports' in row}
 +
 +
++def match_functions(rows, evidence, spec):
++    calls = {(item['symbol'], item['member']) for item in evidence}
++    found = {}
++    for row in rows:
++        names = spec.get(row['framework'], {})
++        if row['kind'] != 'func' or row['status'] != 'available' or row['name'] not in names:
++            continue
++        member = names[row['name']]
++        if (row['name'], member) in calls:
++            found[row['id']] = row['exports'] = [member]
++    if len(found) != sum(map(len, spec.values())):
++        raise ValueError('Missing native entry point or public call in audited function bindings')
++    return found
++
++
 +def audit(update=False):
 +    catalog = json.loads((OBJ / 'headers-index.json').read_text())
 +    exports = json.loads((OBJ / 'exports.json').read_text())
@@ -17805,10 +17937,13 @@ index 0000000000000000000000000000000000000000..948c2744475b2020b275e825d252133a
 +    wrappers = json.loads((OBJ / 'wrappers.json').read_text())
 +    consumed = json.loads((HERE / 'native-protocols.json').read_text())
 +    namespaces = json.loads((HERE / 'namespaces.json').read_text())
++    functions = json.loads((HERE / 'functions.json').read_text())
++    evidence = json.loads((OBJ / 'swift-exports.json').read_text())['nativeCalls']
 +    surface = None
 +    for rid in TARGETS:
 +        rows = catalog[rid]['symbols']
 +        projected = match(rows, exports, selected, protocols, wrappers, consumed, namespaces)
++        projected.update(match_functions(rows, evidence, functions))
 +        if surface is not None and projected != surface:
 +            raise ValueError('The projection maps to different Clang IDs or exports across targets')
 +        surface = projected
@@ -17903,10 +18038,10 @@ index 0000000000000000000000000000000000000000..717188e5034d902249ac254632fb64d2
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..04414683299caf6e646f3423bda45dd91286e2f2
+index 0000000000000000000000000000000000000000..d3092f8ae80d78a0f62f154f12429dab700393d5
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,669 @@
+@@ -0,0 +1,674 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -18295,6 +18430,7 @@ index 0000000000000000000000000000000000000000..04414683299caf6e646f3423bda45dd9
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'SwiftUI graphics context color matrix', 'RealityKit asynchronous audio resource ownership',
 +               'RealityKit asynchronous texture slices and ownership',
++               'ImageIO URL data decode and lifetime', 'RealityKit asynchronous image source',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
 +    try:
@@ -18313,6 +18449,10 @@ index 0000000000000000000000000000000000000000..04414683299caf6e646f3423bda45dd9
 +        raise ValueError('Simulator guard counted as a real tracked anchor constructor')
 +    for app, expected in [(device, True), (simulator, False)]:
 +        names = subprocess.check_output(['xcrun', 'nm', '-u', app / 'WindowProbe'], text=True).splitlines()
++        image_imports = json.loads((HERE / 'functions.json').read_text())['ImageIO']
++        missing = {'_' + name for name in image_imports} - set(names)
++        if missing:
++            raise ValueError(f'Missing ImageIO Mach-O imports in {app}: {sorted(missing)}')
 +        if ('_' + symbol in names) != expected:
 +            raise ValueError('Incorrect tracked anchor constructor imports in ' + str(app))
 +    print('Tracked anchor device-only Mach-O import PASS', flush=True)
@@ -19878,11 +20018,167 @@ index 0000000000000000000000000000000000000000..2e4af3b389fcb6dc980c90c8017e58cc
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..816bdab5af56331f6407adc8946b06c83573d380
+index 0000000000000000000000000000000000000000..5bd2c969c9b06d9fee6aff450bb15061578a8c66
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,9666 @@
+@@ -0,0 +1,9822 @@
 +{
++  "c:@F@CGBitmapContextCreate": [
++    "CoreGraphics.CGBitmapContext..ctor"
++  ],
++  "c:@F@CGBitmapContextCreateImage": [
++    "CoreGraphics.CGBitmapContext.ToImage"
++  ],
++  "c:@F@CGBitmapContextGetBytesPerRow": [
++    "CoreGraphics.CGBitmapContext.get_BytesPerRow"
++  ],
++  "c:@F@CGBitmapContextGetData": [
++    "CoreGraphics.CGBitmapContext.get_Data"
++  ],
++  "c:@F@CGBitmapContextGetHeight": [
++    "CoreGraphics.CGBitmapContext.get_Height"
++  ],
++  "c:@F@CGBitmapContextGetWidth": [
++    "CoreGraphics.CGBitmapContext.get_Width"
++  ],
++  "c:@F@CGColorCreateSRGB": [
++    "CoreGraphics.CGColor.CreateSrgb"
++  ],
++  "c:@F@CGColorGetAlpha": [
++    "CoreGraphics.CGColor.get_Alpha"
++  ],
++  "c:@F@CGColorGetColorSpace": [
++    "CoreGraphics.CGColor.get_ColorSpace"
++  ],
++  "c:@F@CGColorGetComponents": [
++    "CoreGraphics.CGColor.get_Components"
++  ],
++  "c:@F@CGColorGetNumberOfComponents": [
++    "CoreGraphics.CGColor.get_NumberOfComponents"
++  ],
++  "c:@F@CGColorSpaceCreateDeviceRGB": [
++    "CoreGraphics.CGColorSpace.CreateDeviceRGB"
++  ],
++  "c:@F@CGColorSpaceGetNumberOfComponents": [
++    "CoreGraphics.CGColorSpace.get_Components"
++  ],
++  "c:@F@CGContextClearRect": [
++    "CoreGraphics.CGContext.ClearRect"
++  ],
++  "c:@F@CGContextFillRect": [
++    "CoreGraphics.CGContext.FillRect"
++  ],
++  "c:@F@CGContextRestoreGState": [
++    "CoreGraphics.CGContext.RestoreState"
++  ],
++  "c:@F@CGContextSaveGState": [
++    "CoreGraphics.CGContext.SaveState"
++  ],
++  "c:@F@CGContextSetFillColorWithColor": [
++    "CoreGraphics.CGContext.SetFillColor"
++  ],
++  "c:@F@CGContextSetRGBFillColor": [
++    "CoreGraphics.CGContext.SetFillColor"
++  ],
++  "c:@F@CGImageGetBitsPerComponent": [
++    "CoreGraphics.CGImage.get_BitsPerComponent"
++  ],
++  "c:@F@CGImageGetBitsPerPixel": [
++    "CoreGraphics.CGImage.get_BitsPerPixel"
++  ],
++  "c:@F@CGImageGetBytesPerRow": [
++    "CoreGraphics.CGImage.get_BytesPerRow"
++  ],
++  "c:@F@CGImageGetHeight": [
++    "CoreGraphics.CGImage.get_Height"
++  ],
++  "c:@F@CGImageGetWidth": [
++    "CoreGraphics.CGImage.get_Width"
++  ],
++  "c:@F@CGImageSourceCreateImageAtIndex": [
++    "ImageIO.CGImageSource.CreateImage"
++  ],
++  "c:@F@CGImageSourceCreateWithData": [
++    "ImageIO.CGImageSource.FromData"
++  ],
++  "c:@F@CGImageSourceCreateWithURL": [
++    "ImageIO.CGImageSource.FromUrl"
++  ],
++  "c:@F@CGImageSourceGetCount": [
++    "ImageIO.CGImageSource.get_ImageCount"
++  ],
++  "c:@F@CGImageSourceGetTypeID": [
++    "ImageIO.CGImageSource.GetTypeID"
++  ],
++  "c:@F@CGPathAddEllipseInRect": [
++    "CoreGraphics.CGPath.AddEllipseInRect"
++  ],
++  "c:@F@CGPathAddRect": [
++    "CoreGraphics.CGPath.AddRect"
++  ],
++  "c:@F@CGPathCreateMutable": [
++    "CoreGraphics.CGPath..ctor"
++  ],
++  "c:@F@CGPathGetBoundingBox": [
++    "CoreGraphics.CGPath.get_BoundingBox"
++  ],
++  "c:@F@CGPathIsEmpty": [
++    "CoreGraphics.CGPath.get_IsEmpty"
++  ],
++  "c:@F@CVPixelBufferGetBaseAddress": [
++    "CoreVideo.CVPixelBuffer.get_BaseAddress"
++  ],
++  "c:@F@CVPixelBufferGetBaseAddressOfPlane": [
++    "CoreVideo.CVPixelBuffer.GetBaseAddress"
++  ],
++  "c:@F@CVPixelBufferGetBytesPerRow": [
++    "CoreVideo.CVPixelBuffer.get_BytesPerRow"
++  ],
++  "c:@F@CVPixelBufferGetBytesPerRowOfPlane": [
++    "CoreVideo.CVPixelBuffer.GetBytesPerRowOfPlane"
++  ],
++  "c:@F@CVPixelBufferGetDataSize": [
++    "CoreVideo.CVPixelBuffer.get_DataSize"
++  ],
++  "c:@F@CVPixelBufferGetHeight": [
++    "CoreVideo.CVPixelBuffer.get_Height"
++  ],
++  "c:@F@CVPixelBufferGetHeightOfPlane": [
++    "CoreVideo.CVPixelBuffer.GetHeightOfPlane"
++  ],
++  "c:@F@CVPixelBufferGetPixelFormatType": [
++    "CoreVideo.CVPixelBuffer.get_PixelFormatType"
++  ],
++  "c:@F@CVPixelBufferGetPlaneCount": [
++    "CoreVideo.CVPixelBuffer.get_PlaneCount"
++  ],
++  "c:@F@CVPixelBufferGetTypeID": [
++    "CoreVideo.CVPixelBuffer.GetTypeID"
++  ],
++  "c:@F@CVPixelBufferGetWidth": [
++    "CoreVideo.CVPixelBuffer.get_Width"
++  ],
++  "c:@F@CVPixelBufferGetWidthOfPlane": [
++    "CoreVideo.CVPixelBuffer.GetWidthOfPlane"
++  ],
++  "c:@F@CVPixelBufferIsPlanar": [
++    "CoreVideo.CVPixelBuffer.get_IsPlanar"
++  ],
++  "c:@F@CVPixelBufferLockBaseAddress": [
++    "CoreVideo.CVPixelBuffer.Lock"
++  ],
++  "c:@F@CVPixelBufferUnlockBaseAddress": [
++    "CoreVideo.CVPixelBuffer.Unlock"
++  ],
++  "c:@F@MTLCreateSystemDefaultDevice": [
++    "Metal.MTLDevice.get_SystemDefault"
++  ],
++  "c:@F@SecTrustGetCertificateCount": [
++    "Security.SecTrust.get_Count"
++  ],
++  "c:@F@SecTrustGetTypeID": [
++    "Security.SecTrust.GetTypeID"
++  ],
 +  "c:objc(cs)AVAudioApplication": [
 +    "AVFoundation.AVAudioApplication"
 +  ],
@@ -29548,6 +29844,76 @@ index 0000000000000000000000000000000000000000..816bdab5af56331f6407adc8946b06c8
 +    "WebKit.IWKURLSchemeTask.get_Request"
 +  ]
 +}
+diff --git a/visionos/functions.json b/visionos/functions.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..eef9f72ef62629f8848a2c07c108be79d663054a
+--- /dev/null
++++ b/visionos/functions.json
+@@ -0,0 +1,64 @@
++{
++  "CoreGraphics": {
++    "CGBitmapContextCreate": "CoreGraphics.CGBitmapContext..ctor",
++    "CGBitmapContextCreateImage": "CoreGraphics.CGBitmapContext.ToImage",
++    "CGBitmapContextGetBytesPerRow": "CoreGraphics.CGBitmapContext.get_BytesPerRow",
++    "CGBitmapContextGetData": "CoreGraphics.CGBitmapContext.get_Data",
++    "CGBitmapContextGetHeight": "CoreGraphics.CGBitmapContext.get_Height",
++    "CGBitmapContextGetWidth": "CoreGraphics.CGBitmapContext.get_Width",
++    "CGColorCreateSRGB": "CoreGraphics.CGColor.CreateSrgb",
++    "CGColorGetAlpha": "CoreGraphics.CGColor.get_Alpha",
++    "CGColorGetColorSpace": "CoreGraphics.CGColor.get_ColorSpace",
++    "CGColorGetComponents": "CoreGraphics.CGColor.get_Components",
++    "CGColorGetNumberOfComponents": "CoreGraphics.CGColor.get_NumberOfComponents",
++    "CGColorSpaceCreateDeviceRGB": "CoreGraphics.CGColorSpace.CreateDeviceRGB",
++    "CGColorSpaceGetNumberOfComponents": "CoreGraphics.CGColorSpace.get_Components",
++    "CGContextClearRect": "CoreGraphics.CGContext.ClearRect",
++    "CGContextFillRect": "CoreGraphics.CGContext.FillRect",
++    "CGContextRestoreGState": "CoreGraphics.CGContext.RestoreState",
++    "CGContextSaveGState": "CoreGraphics.CGContext.SaveState",
++    "CGContextSetFillColorWithColor": "CoreGraphics.CGContext.SetFillColor",
++    "CGContextSetRGBFillColor": "CoreGraphics.CGContext.SetFillColor",
++    "CGImageGetBitsPerComponent": "CoreGraphics.CGImage.get_BitsPerComponent",
++    "CGImageGetBitsPerPixel": "CoreGraphics.CGImage.get_BitsPerPixel",
++    "CGImageGetBytesPerRow": "CoreGraphics.CGImage.get_BytesPerRow",
++    "CGImageGetHeight": "CoreGraphics.CGImage.get_Height",
++    "CGImageGetWidth": "CoreGraphics.CGImage.get_Width",
++    "CGPathAddEllipseInRect": "CoreGraphics.CGPath.AddEllipseInRect",
++    "CGPathAddRect": "CoreGraphics.CGPath.AddRect",
++    "CGPathCreateMutable": "CoreGraphics.CGPath..ctor",
++    "CGPathGetBoundingBox": "CoreGraphics.CGPath.get_BoundingBox",
++    "CGPathIsEmpty": "CoreGraphics.CGPath.get_IsEmpty"
++  },
++  "CoreVideo": {
++    "CVPixelBufferGetBaseAddress": "CoreVideo.CVPixelBuffer.get_BaseAddress",
++    "CVPixelBufferGetBaseAddressOfPlane": "CoreVideo.CVPixelBuffer.GetBaseAddress",
++    "CVPixelBufferGetBytesPerRow": "CoreVideo.CVPixelBuffer.get_BytesPerRow",
++    "CVPixelBufferGetBytesPerRowOfPlane": "CoreVideo.CVPixelBuffer.GetBytesPerRowOfPlane",
++    "CVPixelBufferGetDataSize": "CoreVideo.CVPixelBuffer.get_DataSize",
++    "CVPixelBufferGetHeight": "CoreVideo.CVPixelBuffer.get_Height",
++    "CVPixelBufferGetHeightOfPlane": "CoreVideo.CVPixelBuffer.GetHeightOfPlane",
++    "CVPixelBufferGetPixelFormatType": "CoreVideo.CVPixelBuffer.get_PixelFormatType",
++    "CVPixelBufferGetPlaneCount": "CoreVideo.CVPixelBuffer.get_PlaneCount",
++    "CVPixelBufferGetTypeID": "CoreVideo.CVPixelBuffer.GetTypeID",
++    "CVPixelBufferGetWidth": "CoreVideo.CVPixelBuffer.get_Width",
++    "CVPixelBufferGetWidthOfPlane": "CoreVideo.CVPixelBuffer.GetWidthOfPlane",
++    "CVPixelBufferIsPlanar": "CoreVideo.CVPixelBuffer.get_IsPlanar",
++    "CVPixelBufferLockBaseAddress": "CoreVideo.CVPixelBuffer.Lock",
++    "CVPixelBufferUnlockBaseAddress": "CoreVideo.CVPixelBuffer.Unlock"
++  },
++  "ImageIO": {
++    "CGImageSourceCreateImageAtIndex": "ImageIO.CGImageSource.CreateImage",
++    "CGImageSourceCreateWithData": "ImageIO.CGImageSource.FromData",
++    "CGImageSourceCreateWithURL": "ImageIO.CGImageSource.FromUrl",
++    "CGImageSourceGetCount": "ImageIO.CGImageSource.get_ImageCount",
++    "CGImageSourceGetTypeID": "ImageIO.CGImageSource.GetTypeID"
++  },
++  "Metal": {
++    "MTLCreateSystemDefaultDevice": "Metal.MTLDevice.get_SystemDefault"
++  },
++  "Security": {
++    "SecTrustGetCertificateCount": "Security.SecTrust.get_Count",
++    "SecTrustGetTypeID": "Security.SecTrust.GetTypeID"
++  }
++}
 diff --git a/visionos/gaps.py b/visionos/gaps.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145162860d3
@@ -29729,10 +30095,10 @@ index 0000000000000000000000000000000000000000..e6e1afa5bcc663520c99dece1dc28b8f
 +    print(f'bgen emitted {len(sources)} sources, selected types verified')
 diff --git a/visionos/headers.py b/visionos/headers.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e2fad1ce0
+index 0000000000000000000000000000000000000000..979a0721fd92a8107620052fc1fffba71dfc5896
 --- /dev/null
 +++ b/visionos/headers.py
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,270 @@
 +"""Check the projection against both Apple SDKs, preserving distinct symbol IDs."""
 +import json
 +import re
@@ -29897,6 +30263,9 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +
 +def validate():
 +    selected = json.loads((HERE / 'members.json').read_text())
++    # C-only modules still need an independent symbol graph for each target.
++    for module in json.loads((HERE / 'functions.json').read_text()):
++        selected.setdefault(module, {})
 +    for source in ('protocols.json', 'native-protocols.json'):
 +        for module, models in json.loads((HERE / source).read_text()).items():
 +            if selected[module].keys() & models.keys():
@@ -29921,7 +30290,14 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +            output = OBJ / 'headers.json'
 +            clang = ['xcrun', 'clang', '-target', triple, '-isysroot', sysroot, '-extract-api',
 +                     '-x', 'objective-c-header', '-fobjc-arc', '-fblocks', '-o', output]
-+            subprocess.run([*clang, *sorted(headers.glob('*.h'))], check=True)
++            inputs = sorted(headers.glob('*.h'))
++            # Security's protocol headers need the umbrella's typedefs. Keep
++            # every header as a direct extract-api input.
++            umbrella = headers / (module + '.h')
++            if not owners and umbrella in inputs:
++                inputs.remove(umbrella)
++                inputs.insert(0, umbrella)
++            subprocess.run([*clang, *inputs], check=True)
 +            symbols = json.loads(output.read_text())['symbols']
 +            items = list(records(symbols, module))
 +            items.extend(reexported_symbols(module, reexports.get(module, {}), items, headers, sysroot, clang, output))
@@ -35199,13 +35575,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ddb105ef893531895c9c5cf3215349657eecab8
+index 0000000000000000000000000000000000000000..617d3f24f775306dff98d1e1ec947f6fa4165f26
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 100
++  "packRevision": 101
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -40016,10 +40392,10 @@ index 0000000000000000000000000000000000000000..4ead369224ca863b997a571ecf19cf0d
 +            self.assertEqual(info['access']['kind'], 'localized-action-keys')
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a9d42a3188babe2b8f8fc3496e936b36b8e0fb10
+index 0000000000000000000000000000000000000000..d6e7ca83b73801ce592c06666c83c90c23595d5f
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,780 @@
+@@ -0,0 +1,795 @@
 +import json
 +import subprocess
 +import unittest
@@ -40154,6 +40530,21 @@ index 0000000000000000000000000000000000000000..a9d42a3188babe2b8f8fc3496e936b36
 +                         {"Mode": {"On": 1, "Plus": 2}})
 +        self.assertEqual(versions, {"UIKit.Mode": "2.0", "UIKit.Mode.Plus": "2.1.1"})
 +        self.assertEqual(evaluate.call_args.kwargs["minimums"], {"ModeOn": "2.0", "ModePlus": "2.1.1"})
++
++
++class FunctionTests(unittest.TestCase):
++    def test_requires_public_call_and_available_function(self):
++        from audit import match_functions
++        item = dict(id='c:@F@Test', framework='ImageIO', name='Test', kind='func', status='available')
++        spec = {'ImageIO': {'Test': 'ImageIO.Source.Load'}}
++        imports = [dict(symbol='Test', member='ImageIO.Source.Load')]
++        self.assertEqual(match_functions([item.copy()], imports, spec),
++                         {'c:@F@Test': ['ImageIO.Source.Load']})
++        for row, calls in [(item, []), (item, [dict(imports[0], member='ImageIO.Source.Other')]),
++                           (dict(item, status='introduced-later'), imports),
++                           (dict(item, kind='var'), imports), (dict(item, framework='Other'), imports)]:
++            with self.assertRaises(ValueError):
++                match_functions([row], calls, spec)
 +
 +
 +class AuditTests(unittest.TestCase):
