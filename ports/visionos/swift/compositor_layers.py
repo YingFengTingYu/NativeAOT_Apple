@@ -114,6 +114,21 @@ MEMBERS['DefaultCompositorLayerConfiguration.makeConfiguration(capabilities:conf
     'DefaultCompositorLayerConfiguration.MakeConfiguration', {'call': 'vsbdefaultlayermake'})
 
 
+FRAME = RENDERER + 'Frame.'
+MEMBERS[RENDERER + 'queryNextFrame()'] = (
+    'func queryNextFrame() -> LayerRenderer.Frame?', 'LayerRenderer.QueryNextFrame', {'call': 'vsbqueryframe'})
+MEMBERS[FRAME + 'predictTiming()'] = (
+    'func predictTiming() -> LayerRenderer.Frame.Timing?', 'LayerSubmission.TryPredictTiming', {'call': 'vsbpredictframe'})
+MEMBERS[FRAME + 'queryDrawables()'] = (
+    'func queryDrawables() -> [LayerRenderer.Drawable]', 'LayerSubmission.QueryDrawables', {'call': 'vsbquerydrawables'})
+for phase in ('startUpdate', 'endUpdate', 'startSubmission', 'endSubmission'):
+    MEMBERS[FRAME + phase + '()'] = ('func ' + phase + '()', 'LayerSubmission.' + phase[0].upper() + phase[1:],
+                                    {'call': 'vsb' + phase.lower()})
+MEMBERS[DRAW + 'encodePresent(commandBuffer:)'] = (
+    'func encodePresent(commandBuffer command_buffer: any MTLCommandBuffer)',
+    'LayerSubmission.EncodePresent', {'call': 'vsbencodepresent'})
+
+
 CONTEXT = DRAW + 'RenderContext.'
 ADD_CONTEXT = DRAW + 'addRenderContext(commandBuffer:)'
 MEMBERS[ADD_CONTEXT] = (
@@ -131,7 +146,7 @@ def append_drawables(emitter, rows, types):
     if not DEPENDENCIES.issubset(types):
         raise ValueError('Missing compositor view or timing types')
     raw_values(emitter, rows, types)
-    templates = ['LayerContext', 'ConfiguredLayer', 'LayerViews', 'LayerRenderer', 'LayerTracking', 'LayerFrameUpdate']
+    templates = ['LayerSubmission', 'LayerContext', 'ConfiguredLayer', 'LayerViews', 'LayerRenderer', 'LayerTracking', 'LayerFrameUpdate']
     swift = '\n'.join((HERE / (t + '.swift')).read_text() for t in templates)
     managed = '\n'.join((HERE / (t + '.cs.in')).read_text() for t in templates)
     floor, = [r['introduced'] for r in rows if r['name'] == ADD_CONTEXT and
@@ -159,7 +174,7 @@ def append_drawables(emitter, rows, types):
         swift += f"""
 // wrapper:{token}
 public func {token}(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {{
-    vsbRetain(VSBLayerDrawable.read(raw).timing!.{name})
+    vsbRetain(VSBLayerTiming.readTimer(raw).timing!.{name})
 }}
 """
         managed = managed.replace('/*times*/', f"""
@@ -265,7 +280,9 @@ def native_target(key, role):
         if role == 'call' and name in ('cp_layer_renderer_wait_until_running', 'cp_drawable_add_tracking_area',
                                        'cp_frame_get_drawable_target_view_count', 'cp_drawable_add_render_context',
                                        'cp_drawable_render_context_draw_mask_on_stencil_attachment',
-                                       'cp_drawable_render_context_end_encoding'):
+                                       'cp_drawable_render_context_end_encoding', 'cp_frame_start_update',
+                                       'cp_frame_end_update', 'cp_frame_start_submission',
+                                       'cp_frame_end_submission', 'cp_drawable_encode_present'):
             return name
         if role == 'set' and name in ('cp_drawable_get_depth_range', 'cp_layer_renderer_get_render_quality',
                                        'cp_layer_renderer_get_minimum_frame_repeat_count'):

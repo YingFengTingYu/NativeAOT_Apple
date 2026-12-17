@@ -23,7 +23,14 @@ private final class VSBLayerTrackingArea {
     }
 }
 
-private final class VSBLayerDrawable {
+private class VSBLayerTiming {
+    var timing: LayerRenderer.Frame.Timing?
+    static func readTimer(_ raw: UnsafeMutableRawPointer) -> VSBLayerTiming {
+        Unmanaged<VSBLayerTiming>.fromOpaque(raw).takeUnretainedValue()
+    }
+}
+
+private final class VSBLayerDrawable: VSBLayerTiming {
     let drawable: LayerRenderer.Drawable
     let buffer: any MTLCommandBuffer
     let flippedMapsEnabled: Bool
@@ -31,7 +38,6 @@ private final class VSBLayerDrawable {
     // on this drawable, never in independent managed SwiftHandle boxes.
     var views: [LayerRenderer.Drawable.View] = []
     var maps: [Int: LayerRenderer.Drawable.View.TextureMap] = [:]
-    var timing: LayerRenderer.Frame.Timing?
     var resources: [Int: [AnyObject]] = [:]
     let trackingLimit: Int
     var trackingAreas: [UInt64: AnyObject] = [:]

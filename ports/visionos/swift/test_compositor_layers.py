@@ -26,6 +26,23 @@ class LayerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Expected one public compositor'):
             append_drawables(Emitter('Test', set()), [r for r in self.rows if r != mask] + [metal4], DEPENDENCIES)
 
+    def test_explicit_submission_selects_buffer_presentation_and_guards_acquisition(self):
+        query = next(r for r in self.rows if r['name'] == 'LayerRenderer.Frame.queryDrawables()')
+        query.update(status='introduced-later', introduced='26.0.0')
+        present = next(r for r in self.rows if r['name'] == DRAW + 'encodePresent(commandBuffer:)')
+        present.update(id='c:@F@cp_drawable_encode_present')
+        other = dict(present, id='c:@F@cp_drawable_mtl4_encode_present', name=DRAW + 'encodePresent()',
+                     declaration='func encodePresent()')
+        append_drawables(self.emitter, self.rows + [other], DEPENDENCIES)
+        row, = [r for r in self.emitter.report if r['name'].startswith(DRAW + 'encodePresent(')]
+        self.assertEqual(present['id'], row['id'])
+        self.assertEqual('SwiftBindings.CompositorServices.LayerSubmission.EncodePresent', row['managed'])
+        self.assertEqual(['26.0.0'], [floor for token, _, floor in self.emitter.wrappers.values()
+                                      if token == 'vsbquerydrawables'])
+        self.assertEqual(native_target(present['id'], 'call'), 'cp_drawable_encode_present')
+        with self.assertRaisesRegex(ValueError, 'Unsupported compositor projection'):
+            native_target(other['id'], 'call')
+
     def test_signature_and_roles(self):
         append_drawables(self.emitter, self.rows, DEPENDENCIES)
         self.assertEqual(len(self.emitter.report), len(MEMBERS))

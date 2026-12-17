@@ -1635,14 +1635,86 @@ index 0000000000000000000000000000000000000000..7745ae5d0b337cd77b9fe343fc9436f1
 +}
 diff --git a/visionos/CompositorProbe/Draw.cs b/visionos/CompositorProbe/Draw.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8e5caa4457dbf031afdb7f3a6e1f2419d54cd101
+index 0000000000000000000000000000000000000000..92393eee613645a42a77a89a3b8619abf63a3863
 --- /dev/null
 +++ b/visionos/CompositorProbe/Draw.cs
-@@ -0,0 +1,419 @@
+@@ -0,0 +1,491 @@
 +using System.Numerics;
 +using SwiftBindings.CompositorServices;
 +
 +static class CompositorDraw {
++    public static void CheckSubmission (LayerRenderer layer) {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) return;
++        VerifySubmission (layer);
++    }
++
++    [System.Runtime.Versioning.SupportedOSPlatform ("visionos26.0")]
++    static void VerifySubmission (LayerRenderer layer) {
++        var expected = new InvalidOperationException ("Stop encoding and drain the acquired targets");
++        bool recovered = false;
++        for (int attempts = 0; attempts < 100; attempts++) {
++            bool completed;
++            try {
++                completed = layer.QueryNextFrame (frame => {
++                    try {
++                        frame.StartSubmission ();
++                        throw new Exception ("Started before acquiring drawables");
++                    } catch (InvalidOperationException) { }
++                    try {
++                        layer.QueryNextFrame (nested => throw new Exception ("Recursive render callback"));
++                        throw new Exception ("Reentered renderer");
++                    } catch (InvalidOperationException) { }
++                    if (!frame.TryPredictTiming (out var timing)) return;
++                    using var input = timing.OptimalInputTime;
++                    using var deadline = timing.RenderingDeadline;
++                    using var projection = timing.PresentationTime;
++                    if (LayerRendererClockInstant.LessThan (projection, input) ||
++                        LayerRendererClockInstant.LessThan (projection, deadline))
++                        throw new Exception ("Invalid predicted timing");
++                    frame.StartUpdate ();
++                    frame.EndUpdate ();
++                    var count = frame.QueryDrawables ();
++                    if (count == 0) return;
++                    frame.StartSubmission ();
++                    try {
++                        frame.EndSubmission ();
++                        throw new Exception ("Ended without presentation");
++                    } catch (InvalidOperationException) { }
++                    try {
++                        frame.EncodePresent (count, d => throw new Exception ("Bad drawable"));
++                        throw new Exception ("Missing bounds check");
++                    } catch (ArgumentOutOfRangeException) { }
++                    for (nint i = 0; i < count; i++) {
++                        frame.EncodePresent (i, target => {
++                            if (!recovered) throw expected;
++                            if (target.ViewCount < 1 || target.NativeCommandBuffer == 0)
++                                throw new Exception ("No drawable or submission buffer");
++                            target.Clear (0.01, 0.12, 0.2, 0.32, 0.5);
++                        });
++                        try {
++                            frame.EncodePresent (i, d => throw new Exception ("Second presentation"));
++                            throw new Exception ("Duplicate presentation accepted");
++                        } catch (InvalidOperationException) { }
++                    }
++                    frame.EndSubmission ();
++                    try {
++                        frame.EndSubmission ();
++                        throw new Exception ("Ended submission twice");
++                    } catch (InvalidOperationException) { }
++                }, waitForCompletion: true);
++            } catch (InvalidOperationException error) when (ReferenceEquals (error, expected)) {
++                recovered = true;
++                continue;
++            }
++            if (completed && recovered) {
++                Console.WriteLine ("macios installed explicit frame timing, presentation and failure recovery PASS");
++                return;
++            }
++            Thread.Sleep (5);
++        }
++        throw new Exception ("Never acquired a frame after a throwing render callback");
++    }
++
 +    static int checkedFrame;
 +    static int completedContext;
 +
@@ -3820,10 +3892,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..a8c3257637866544fb401c9906c91f434ea12a72
+index 0000000000000000000000000000000000000000..e2659c663e30cc8dce26bb234bd44b5fa380812b
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,340 @@
+@@ -0,0 +1,342 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -3874,6 +3946,8 @@ index 0000000000000000000000000000000000000000..a8c3257637866544fb401c9906c91f43
 +[多窗口示例](template/README.md#按值打开文档窗口)用纯 C# 构建两个 WindowGroup 并组合它们的场景主体。离线测试在模拟器主场景激活后调用示例的打开动作，等待第二个窗口收到指定文档名并触发 OnAppear。此测试不模拟手部输入。所有目标通过后，脚本将七个纯 C# 示例的源代码、项目文件、模板资源和说明写到 `visionos/obj/Examples-<版本>.zip`。
 +
 +[Orbit 示例](template/README.md#让卫星绕行) 在立体窗口中用 RealityKit 渲染轨道和卫星，用 SwiftUI 附件放置标题。离线测试等待 24 帧，读取实体的实际位置并检查相对初始位置的位移。帧数检查只加入临时的模拟器副本。
++
++需要自行控制帧时序时，可在渲染线程调用 `LayerRenderer.QueryNextFrame`。同步回调收到的 `LayerSubmission` 只在本次调用内有效。依次调用 `TryPredictTiming`、`StartUpdate`、`EndUpdate`、`QueryDrawables`、`StartSubmission`，对每个索引各调用一次 `EncodePresent`，最后调用 `EndSubmission`。预测失败或绘制目标数为零时应直接返回。`QueryDrawables` 会等待最佳输入时刻，需要 visionOS 26 及以上。更早系统用 `TryRenderFrame` 走单目标路径。绘制回调抛出异常时会先收尾已取得的目标，再将原异常传回 C#。可参考 [逐帧绘制和异常恢复测试](CompositorProbe/Draw.cs)。
 +
 +[Ocean 示例](template/README.md#用-compositorservices-提交-metal-帧) 从 C# 启动 CompositorLayer。测试在主场景激活时调用示例的打开动作，在渲染线程等待第一帧 Metal 命令缓冲区执行成功。独立的场景测试还会验证两种内容构造器、按字符串传值、跨回调持有、错误恢复、并发保护和渲染器失效。
 +
@@ -22403,10 +22477,10 @@ index 0000000000000000000000000000000000000000..0f45b879f7917f79d8e7340534ffeba2
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e71223d5c2d5716ca0e0db7daac275642eff60e7
+index 0000000000000000000000000000000000000000..0ef18b0679c98afc895a7321d13c7cbbeb30a625
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,408 @@
+@@ -0,0 +1,409 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -22495,6 +22569,7 @@ index 0000000000000000000000000000000000000000..e71223d5c2d5716ca0e0db7daac27564
 +    ShowOcean();
 +};
 +return VisionApplication.Main(home, space,""").replace('                    first = false;', """
++                    if (first) CompositorDraw.CheckSubmission(layer);
 +                    if (first) Console.WriteLine ("macios installed compositor GPU completion PASS");
 +                    first = false;""")
 +
@@ -22756,10 +22831,10 @@ index 0000000000000000000000000000000000000000..e71223d5c2d5716ca0e0db7daac27564
 +                                              'installed spatial event replacement and release',
 +                                              'installed update frame culling', 'installed drawable tracking and hover', 'installed compositor projection, timing and texture maps',
 +                                              'installed render context stencil and encoder lifetime',
-+                                              'installed compositor GPU completion'], 'workload-ocean')
++                                              'installed explicit frame timing, presentation and failure recovery', 'installed compositor GPU completion'], 'workload-ocean')
 +                run(app, identifier, device, ['installed layer configuration rejection', 'installed renderer configuration and topology',
 +                                              'installed update frame culling', 'installed tracking disabled',
-+                                              'installed compositor GPU completion'], 'workload-ocean-rollback',
++                                              'installed explicit frame timing, presentation and failure recovery', 'installed compositor GPU completion'], 'workload-ocean-rollback',
 +                    options=('--reject-layer',))
 +            elif simulator and name == 'Documents':
 +                run(app, identifier, device, ['installed SwiftUI documents'], 'workload-documents', screenshot_delay=3)
@@ -187958,7 +188033,7 @@ index 0000000000000000000000000000000000000000..1cbeb310368ca90659aabbad12abc45f
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..8465e33638e95e9561f76b07bb336a0c85e742e1
+index 0000000000000000000000000000000000000000..9fe463cde9e1e7f74425fab70099cbb8f52ba0a4
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4894 @@
@@ -188953,6 +189028,7 @@ index 0000000000000000000000000000000000000000..8465e33638e95e9561f76b07bb336a0c
 +        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_running",
 +        "CompositorServices:c:@F@cp_drawable_add_render_context",
 +        "CompositorServices:c:@F@cp_drawable_add_tracking_area",
++        "CompositorServices:c:@F@cp_drawable_encode_present",
 +        "CompositorServices:c:@F@cp_drawable_get_depth_range",
 +        "CompositorServices:c:@F@cp_drawable_get_frame_timing",
 +        "CompositorServices:c:@F@cp_drawable_get_presentation_frame_index",
@@ -188961,8 +189037,12 @@ index 0000000000000000000000000000000000000000..8465e33638e95e9561f76b07bb336a0c
 +        "CompositorServices:c:@F@cp_drawable_is_content_capture_protected",
 +        "CompositorServices:c:@F@cp_drawable_render_context_draw_mask_on_stencil_attachment",
 +        "CompositorServices:c:@F@cp_drawable_render_context_end_encoding",
++        "CompositorServices:c:@F@cp_frame_end_submission",
++        "CompositorServices:c:@F@cp_frame_end_update",
 +        "CompositorServices:c:@F@cp_frame_get_drawable_target_view_count",
 +        "CompositorServices:c:@F@cp_frame_get_frame_index",
++        "CompositorServices:c:@F@cp_frame_start_submission",
++        "CompositorServices:c:@F@cp_frame_start_update",
 +        "CompositorServices:c:@F@cp_layer_renderer_get_device",
 +        "CompositorServices:c:@F@cp_layer_renderer_get_minimum_frame_repeat_count",
 +        "CompositorServices:c:@F@cp_layer_renderer_get_render_quality",
@@ -188975,6 +189055,8 @@ index 0000000000000000000000000000000000000000..8465e33638e95e9561f76b07bb336a0c
 +        "CompositorServices:c:@F@cp_view_texture_map_get_slice_index",
 +        "CompositorServices:c:@F@cp_view_texture_map_get_texture_index",
 +        "CompositorServices:c:@F@cp_view_texture_map_get_viewport",
++        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE13predictTimingSo0a1_B9_timing_tVSgyF",
++        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE14queryDrawablesSaySo0A11_drawable_tVGyF",
 +        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE39binocularFrustumMatrixForDrawableTarget08drawableJ010convention16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0Vs5SIMD4VySfGs5SIMD2VySfGtF",
 +        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE39monocularFrustumMatrixForDrawableTarget08drawableJ010convention9viewIndex16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0VSis5SIMD4VySfGs5SIMD2VySfGtF",
 +        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE12deviceAnchor5ARKit06DeviceF0VSgvp",
@@ -189031,6 +189113,7 @@ index 0000000000000000000000000000000000000000..8465e33638e95e9561f76b07bb336a0c
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV38drawableRenderContextRasterSampleCountSivp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV6layoutSo0c1_d1_e1_I0Vvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13configurationAbCE13ConfigurationVvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE14queryNextFrameSo0C8_frame_tVSgyF",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV17minimumResolutions8DurationVvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV3nowAE7InstantVvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV4wait5until9toleranceyAE7InstantV_s8DurationVSgtF",
@@ -189063,19 +189146,11 @@ index 0000000000000000000000000000000000000000..8465e33638e95e9561f76b07bb336a0c
 +        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@cp_tracking_area_render_value"
 +      ],
 +      "pending": [
-+        "CompositorServices:c:@F@cp_drawable_encode_present",
-+        "CompositorServices:c:@F@cp_frame_end_submission",
-+        "CompositorServices:c:@F@cp_frame_end_update",
-+        "CompositorServices:c:@F@cp_frame_start_submission",
-+        "CompositorServices:c:@F@cp_frame_start_update",
-+        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE13predictTimingSo0a1_B9_timing_tVSgyF",
-+        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE14queryDrawablesSaySo0A11_drawable_tVGyF",
 +        "CompositorServices:s:So10cp_frame_tVABycfc",
 +        "CompositorServices:s:So13cp_drawable_tVABycfc",
 +        "CompositorServices:s:So17cp_frame_timing_tVABycfc",
 +        "CompositorServices:s:So18cp_tracking_area_tVABycfc",
 +        "CompositorServices:s:So21cp_view_texture_map_tVABycfc",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE14queryNextFrameSo0C8_frame_tVSgyF",
 +        "CompositorServices:s:So28cp_drawable_render_context_tVABycfc",
 +        "CompositorServices:s:So9cp_view_tVABycfc"
 +      ]
@@ -193162,13 +193237,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..314ea470a72dd528b6186dcce7da6659b48cc3ac
+index 0000000000000000000000000000000000000000..84edb5ab5a5b9256078f4876732f694505d46ac1
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 140
++  "packRevision": 141
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
