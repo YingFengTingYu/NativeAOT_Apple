@@ -8760,10 +8760,11 @@ index 0000000000000000000000000000000000000000..aef6003ee3146f54650a3e6a15cd70fd
 +}
 diff --git a/visionos/WindowProbe/DiscoveredTypes.cs b/visionos/WindowProbe/DiscoveredTypes.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e51253696fef14c2ddf39fb052cf2a7711373c2
+index 0000000000000000000000000000000000000000..fc4ebd67aa44560e55fadb3f7edbc5b65cd94908
 --- /dev/null
 +++ b/visionos/WindowProbe/DiscoveredTypes.cs
-@@ -0,0 +1,1268 @@
+@@ -0,0 +1,1340 @@
++using LineHeight = SwiftBindings.Foundation.AttributedStringLineHeight;
 +using System.Numerics;
 +using Foundation;
 +using CoreGraphics;
@@ -8897,6 +8898,75 @@ index 0000000000000000000000000000000000000000..5e51253696fef14c2ddf39fb052cf2a7
 +            origin.TransformMatrix (null).Translation != new Vector3 (5, 2, -3))
 +            throw new Exception ($"Bad pin alignment {aligned}, {a.PositionRelativeTo (root)}, {b.PositionRelativeTo (root)}");
 +        Console.WriteLine ("macios RealityKit pin alignment and optional matrix PASS");
++    }
++
++    static void CheckEntityPaths () {
++        using var root = Entity.Create ();
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            using var group = Entity.Create ();
++            using var marker = Entity.Create ();
++            group.Name = "Group";
++            marker.Name = "Marker";
++            root.AddChild (group, false);
++            group.AddChild (marker, false);
++            using var path = BindTarget.Entity ("Group");
++            using var nested = path.Entity ("Marker");
++            using var missing = path.Entity ("Unknown");
++            using var child = root[nested] ?? throw new Exception ("Missing nested entity");
++            if (root[missing] != null || child.Name != "Marker") throw new Exception ("Wrong path lookup");
++            child.Name = "Replaced";
++            if (marker.Name != "Replaced" || root[nested] != null) throw new Exception ("Lost entity identity");
++            marker.RemoveFromParent (false);
++            marker.Dispose ();
++            if (child.Name != "Replaced") throw new Exception ("Detached child was not retained");
++            nested.Dispose ();
++            try { using var stale = root[nested]; throw new Exception ("Read disposed path"); }
++            catch (ObjectDisposedException) { }
++            Console.WriteLine ("macios RealityKit child path identity PASS");
++        }
++    }
++
++    static void CheckLineHeight () {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) return;
++        using var environment = EnvironmentValues.Create ();
++        using var tight = LineHeight.Tight;
++        using var normal = LineHeight.Normal;
++        using var loose = LineHeight.Loose;
++        using var variable = LineHeight.Variable;
++        using var leading = LineHeight.Leading (4.5);
++        using var factor = LineHeight.Multiple (1.5);
++        using var small = LineHeight.Exact (28);
++        using var large = LineHeight.Exact (60);
++        foreach (var value in new[] { tight, normal, loose, variable, leading, factor, small, large }) {
++            using var decoded = LineHeight.DecodeJson (value.EncodeJson ());
++            environment.LineHeight = decoded;
++            decoded.Dispose ();
++            using var snapshot = environment.LineHeight ?? throw new Exception ("Lost a line height value");
++            environment.LineHeight = null;
++            if (environment.LineHeight != null || !LineHeight.AreEqual (snapshot, value))
++                throw new Exception ("Line height failed JSON or environment round trip");
++        }
++        using var label = Text.CreateVerbatim ("First\nSecond\nThird");
++        using var view = label.AsAnyView ();
++        using var compact = view.LineHeight (small);
++        using var tall = view.LineHeight (large);
++        using var cleared = view.LineHeight (null);
++        environment.LineHeight = large;
++        using var setting = environment.CaptureLineHeight ();
++        using var inherited = view.Environment (setting);
++        small.Dispose ();
++        large.Dispose ();
++        setting.Dispose ();
++        environment.Dispose ();
++        static double Height (AnyView v) {
++            using var host = new UIHostingController (v);
++            return (double) host.SizeThatFits (new CGSize (440, 500)).Height;
++        }
++        double first = Height (compact), last = Height (tall), original = Height (view);
++        if (last <= first || Height (cleared) != original || Height (inherited) != last)
++            throw new Exception ($"Unexpected SwiftUI text layout {first} to {last}, default {original}, cleared {Height (cleared)}, inherited {Height (inherited)}");
++        Console.WriteLine ($"Line height measured {first} to {last}, default {original}");
++        Console.WriteLine ("macios SwiftUI line height layout and release PASS");
 +    }
 +
 +    static void CheckEntityInputs () {
@@ -10014,6 +10084,8 @@ index 0000000000000000000000000000000000000000..5e51253696fef14c2ddf39fb052cf2a7
 +        CheckComponentSets ();
 +        CheckTypedComponents ();
 +        CheckEntityInputs ();
++        CheckEntityPaths ();
++        CheckLineHeight ();
 +        CheckNullableGeometry ();
 +        CheckMaterialAliases ();
 +        CheckTupleValues ();
@@ -14989,7 +15061,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..645c080062cad1f4692b953ba703429df14a4ba2
+index 0000000000000000000000000000000000000000..20766410b7de6378fbdc787bb0190abddc51fa92
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,594 @@
@@ -15325,7 +15397,7 @@ index 0000000000000000000000000000000000000000..645c080062cad1f4692b953ba703429d
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit typed component accessors', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'RealityKit typed component accessors', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -15589,7 +15661,7 @@ index 0000000000000000000000000000000000000000..645c080062cad1f4692b953ba703429d
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d2b9e5e4f8f905a231962fcbe73cf5ce9f5c97a3
+index 0000000000000000000000000000000000000000..80cb986358b72d7e2921eafa6ac1856f4f7b46c7
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,367 @@
@@ -15923,7 +15995,7 @@ index 0000000000000000000000000000000000000000..d2b9e5e4f8f905a231962fcbe73cf5ce
 +                run(app, identifier, device, markers, 'workload-hosted')
 +            elif simulator and name == 'HelloVision':
 +                markers = ['installed UIKit template', 'native object release', 'subscription release',
-+                           'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit typed component accessors', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
++                           'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'RealityKit typed component accessors', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release',
 +                           'presentation layer copy and release', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays',
 +                           'ARKit provider streams and release', 'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
@@ -24800,7 +24872,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..06d68a562610f14f6db779ee37bb7fceb86193d7
+index 0000000000000000000000000000000000000000..322008938d568db37c2e2ce132641159a155c9fe
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4666 @@
@@ -26419,7 +26491,8 @@ index 0000000000000000000000000000000000000000..06d68a562610f14f6db779ee37bb7fce
 +        "RealityKit:s:17RealityFoundation6EntityC9loadModel5named2inAA0eC0CSS_So8NSBundleCSgtKFZ",
 +        "RealityKit:s:17RealityFoundation6EntityC9playAudioyAA0E18PlaybackControllerCAA0E8ResourceCF",
 +        "RealityKit:s:17RealityFoundation6EntityC9transform4fromSo23SPProjectiveTransform3DaAC_tKF",
-+        "RealityKit:s:17RealityFoundation6EntityCACycfc"
++        "RealityKit:s:17RealityFoundation6EntityCACycfc",
++        "RealityKit:s:17RealityFoundation6EntityCyACSgAA10BindTargetO0C4PathVcip"
 +      ],
 +      "pending": [
 +        "RealityKit:s:17RealityFoundation6EntityC0A3KitE26accessibilityCustomActionsSay0B023LocalizedStringResourceVGvp",
@@ -26434,8 +26507,7 @@ index 0000000000000000000000000000000000000000..06d68a562610f14f6db779ee37bb7fce
 +        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clockAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgtF",
 +        "RealityKit:s:17RealityFoundation6EntityC21defaultAnimationClockyXlvp",
 +        "RealityKit:s:17RealityFoundation6EntityC9playAudio13configuration_AA0E19GeneratorControllerCAA0eG13ConfigurationV_s5Int32VSpy10ObjectiveC8ObjCBoolVG_SPySo0E9TimeStampVGs6UInt32VSpySo0E10BufferListVGtctKF",
-+        "RealityKit:s:17RealityFoundation6EntityC9playAudio_2atAA0E18PlaybackControllerCAA0E8ResourceC_So11AVAudioTimeCtKF",
-+        "RealityKit:s:17RealityFoundation6EntityCyACSgAA10BindTargetO0C4PathVcip"
++        "RealityKit:s:17RealityFoundation6EntityC9playAudio_2atAA0E18PlaybackControllerCAA0E8ResourceC_So11AVAudioTimeCtKF"
 +      ]
 +    }
 +  },
@@ -27520,6 +27592,7 @@ index 0000000000000000000000000000000000000000..06d68a562610f14f6db779ee37bb7fce
 +    "visionos-arm64,visionossimulator-arm64": {
 +      "bound": [
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesV10imageScaleAA5ImageV0F0Ovp",
++        "SwiftUI:s:7SwiftUI17EnvironmentValuesV10lineHeight10Foundation16AttributedStringV8CoreTextE04LineF0VSgvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesV11colorSchemeAA05ColorF0Ovp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesV11controlSizeAA07ControlF0Ovp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesV11descriptionSSvp",
@@ -27642,7 +27715,6 @@ index 0000000000000000000000000000000000000000..06d68a562610f14f6db779ee37bb7fce
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVACycfc"
 +      ],
 +      "pending": [
-+        "SwiftUI:s:7SwiftUI17EnvironmentValuesV10lineHeight10Foundation16AttributedStringV8CoreTextE04LineF0VSgvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE20managedObjectContextSo09NSManagedfG0Cvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAE8editModeAA7BindingVyAA04EditF0OGSgvp",
 +        "SwiftUI:s:7SwiftUI17EnvironmentValuesVAAEy5ValueQzxmc5UIKit014UITraitBridgedC3KeyRzluip",
@@ -27839,6 +27911,7 @@ index 0000000000000000000000000000000000000000..06d68a562610f14f6db779ee37bb7fce
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10gaugeStyleyQrqd__AA05GaugeE0Rd__lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10imageScaleyQrAA5ImageV0E0OF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10labelStyleyQrqd__AA05LabelE0Rd__lF",
++        "SwiftUI:s:7SwiftUI4ViewPAAE10lineHeightyQr10Foundation16AttributedStringV8CoreTextE04LineE0VSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10monospacedyQrSbF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10onKeyPress4keys6phases6actionQrShyAA0E10EquivalentVG_AA0eF0V6PhasesVAL6ResultOALctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10onKeyPress6phases6actionQrAA0eF0V6PhasesV_AH6ResultOAHctF",
@@ -28585,7 +28658,6 @@ index 0000000000000000000000000000000000000000..06d68a562610f14f6db779ee37bb7fce
 +      "pending": [
 +        "SwiftUI:s:7SwiftUI4ViewP4body4BodyQzvp",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE03tabC13CustomizationyQrAA7BindingVyAA03TabcE0VGSgF",
-+        "SwiftUI:s:7SwiftUI4ViewPAAE10lineHeightyQr10Foundation16AttributedStringV8CoreTextE04LineE0VSgF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE10onKeyPress10characters6phases6actionQr10Foundation12CharacterSetV_AA0eF0V6PhasesVAL6ResultOALctF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11contextMenu16forSelectionType4menu13primaryActionQrqd__m_qd_0_Shyqd__GcyAHcSgtSHRd__AaBRd_0_r0_lF",
 +        "SwiftUI:s:7SwiftUI4ViewPAAE11layoutValue3key5valueQrqd__m_0E0Qyd__tAA06LayoutE3KeyRd__lF",
@@ -29770,13 +29842,13 @@ index 0000000000000000000000000000000000000000..daf7c30d859115041dfc7d8eea4b5919
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3426a1a8a6371d9ec579efa4a795a41a42d83596
+index 0000000000000000000000000000000000000000..21c2abc55add4eb13bfee7656061d101be2c8128
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 68
++  "packRevision": 69
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -32651,10 +32723,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b791abf6d8e48d68ce34ae32f01dcc69ff9ddd02
+index 0000000000000000000000000000000000000000..cf6163dfdf06e5d73915a837a67697c1cd1c7b6f
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,427 @@
+@@ -0,0 +1,434 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -32837,13 +32909,20 @@ index 0000000000000000000000000000000000000000..b791abf6d8e48d68ce34ae32f01dcc69
 +
 +
 +def verify_reality_calls(records, declarations, names, field, kind):
++    from reality_queries import ENTITY_PATH
 +    checks = []
 +    for key, record in records.items():
 +        if not key.startswith('RealityKit:') or record['name'] not in names:
 +            continue
-+        proof = declarations.get(key, {}).get(field, {}).get('call', {})
-+        entry = record.get('imports', {}).get('call', {}).get('entryPoint')
++        path = record['name'] == ENTITY_PATH
++        role = 'get' if path else 'call'
++        proof = declarations.get(key, {}).get(field, {}).get(role, {})
++        entry = record.get('imports', {}).get(role, {}).get('entryPoint')
 +        symbol = key.partition(':')[2]
++        if path:
++            if not symbol.endswith('ip') or set(record['imports']) != {'get'}:
++                raise ValueError('Unexpected entity path subscript for ' + key)
++            symbol = symbol[:-1] + 'g'
 +        if (not symbol.startswith('s:') or not entry or proof.get('entryPoint') != entry or
 +                not proof.get('body', '').startswith(entry) or not proof.get('call', '').startswith('$s')):
 +            raise ValueError(f'Missing {kind} evidence for ' + key)
@@ -33717,10 +33796,10 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..cdac58751b595d793c8a4dd4aa5432cf57eeadf1
+index 0000000000000000000000000000000000000000..ab3a4b701ccac59e048ebefc9616c0082dcc70d8
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,683 @@
+@@ -0,0 +1,695 @@
 +import json
 +import subprocess
 +import unittest
@@ -34217,6 +34296,18 @@ index 0000000000000000000000000000000000000000..cdac58751b595d793c8a4dd4aa5432cf
 +                bad = {**proof, field: '$sUnrelated'}
 +                with self.assertRaisesRegex(ValueError, 'mismatched ARKit'):
 +                    verify_provider_calls({key: record}, {key: dict(decl, pixelBufferCall=bad)}, {})
++
++    def test_entity_path_must_call_the_index_getter(self):
++        from swift_audit import verify_scene
++        key = 'RealityKit:s:Pathip'
++        records = {key: dict(name='Entity.subscript(_:)', imports={'get': dict(entryPoint='$sLookup')})}
++        proof = dict(body='$sLookup', entryPoint='$sLookup', signature='$sPathig', call='$sPathig')
++        declarations = {key: dict(sceneCalls=dict(get=proof))}
++        with patch('mesh_audit.signatures_for', lambda names: {n: n for n in names}):
++            verify_scene(records, declarations)
++            proof['call'] = '$sPathis'
++            with self.assertRaisesRegex(ValueError, 'Wrong RealityKit scene dispatch'):
++                verify_scene(records, declarations)
 +
 +    def test_scene_query_requires_its_own_swift_call(self):
 +        from swift_audit import verify_scene
