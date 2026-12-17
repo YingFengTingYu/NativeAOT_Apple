@@ -165,6 +165,14 @@ python3 ports/visionos/macios/catalog.py --headers ../macios-visionos/visionos/o
 
 全量对照请使用主目录说明中的 `sdk_index.py` 和 `sdk_report.py`。它们单独列出各模块的公开符号，包含尚未进入平台生成器的框架。重导出的同一 Clang ID 可能在几个模块出现。请分别读取各语言和目标的统计。
 
+### 在窗口内使用文本、音频与纹理
+
+`UITextView` 支持 `UITextInput` 的富文本范围操作。文本偏移量使用 UTF-16 单元，调用 `GetTextRange` 时使用同一编辑器提供的起止位置。委托类型需标记 `[Register]` 并在使用期间保持强引用。`RegistrarProbe/DeviceDelegates.cs` 还演示了如何从书写工具回调返回 `NSValue[]` 和空数组。
+
+`AVAudioFormat` 和 `AVAudioPcmBuffer` 可以在不请求麦克风权限的情况下创建和检查 PCM 缓冲区。`UNUserNotificationCenter.GetNotificationCategories` 读取应用的通知分类，测试不会修改分类，也不会申请授权或推送消息。
+
+在 `MTKViewDelegate.Draw` 内读取 `CurrentRenderPassDescriptor`，无可用 drawable 时它可以为空。同步调用 `MTKTextureLoader.FromData` 时检查返回的纹理和错误。异步重载会在原生回调中提供纹理，持有到使用结束后再释放。模拟器测试核对两种路径返回的像素尺寸。
+
 ### 使用 CoreMIDI 属性键
 
 CoreMIDI 在创建客户端后才填充部分 `kMIDIProperty` 键。应用需要这些键时，应先创建 `CoreMIDI.MidiClient`，并将它保留到应用退出。SDK 不会自动启动 MIDI 服务。以下客户端不接收设备变更通知。

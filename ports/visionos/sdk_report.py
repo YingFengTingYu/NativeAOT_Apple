@@ -13,6 +13,51 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe/DeviceDelegates.cs.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'TextKit attributed replacement and ranges': [
+        'c:objc(cs)UITextView(im)initWithFrame:textContainer:',
+        'c:objc(cs)UITextView(py)textContainer',
+        'c:objc(cs)UITextView(py)textStorage',
+        'c:objc(cs)NSTextContainer(py)lineFragmentPadding',
+        'c:objc(pl)UITextInput(im)comparePosition:toPosition:',
+        'c:objc(pl)UITextInput(im)attributedTextInRange:',
+        'c:objc(pl)UITextInput(im)replaceRange:withAttributedText:'],
+    'MetalKit synchronous and callback textures': [
+        'c:objc(cs)MTKTextureLoader(im)initWithDevice:',
+        'c:objc(cs)MTKTextureLoader(im)newTextureWithData:options:error:',
+        'c:objc(cs)MTKTextureLoader(im)newTextureWithData:options:completionHandler:',
+        'c:objc(pl)MTLTexture(py)width',
+        'c:objc(pl)MTLTexture(py)height'],
+    'virtual micro gamepad': [
+        'c:objc(cs)GCController(cm)controllerWithMicroGamepad',
+        'c:objc(cs)GCController(py)microGamepad',
+        'c:objc(cs)GCMicroGamepad(py)buttonA',
+        'c:objc(cs)GCMicroGamepad(py)dpad'],
+    'audio route and PCM buffer': [
+        'c:objc(cs)AVAudioFormat(im)initStandardFormatWithSampleRate:channels:',
+        'c:objc(cs)AVAudioPCMBuffer(im)initWithPCMFormat:frameCapacity:',
+        'c:objc(cs)AVAudioPCMBuffer(py)frameCapacity',
+        'c:objc(cs)AVAudioPCMBuffer(py)frameLength',
+        'c:objc(cs)AVAudioBuffer(py)format',
+        'c:objc(cs)AVAudioFormat(py)sampleRate',
+        'c:objc(cs)AVAudioFormat(py)channelCount',
+        'c:objc(cs)AVAudioSession(py)currentRoute',
+        'c:objc(cs)AVAudioSessionRouteDescription(py)inputs',
+        'c:objc(cs)AVAudioSessionRouteDescription(py)outputs'],
+    'notification actions calendar and category callback': [
+        'c:objc(cs)NSDateComponents(py)hour',
+        'c:objc(cs)NSDateComponents(py)minute',
+        'c:objc(cs)UNCalendarNotificationTrigger(cm)triggerWithDateMatchingComponents:repeats:',
+        'c:objc(cs)UNCalendarNotificationTrigger(py)dateComponents',
+        'c:objc(cs)UNNotificationAction(cm)actionWithIdentifier:title:options:',
+        'c:objc(cs)UNNotificationAction(py)identifier',
+        'c:objc(cs)UNNotificationAction(py)title',
+        'c:objc(cs)UNNotificationCategory(cm)categoryWithIdentifier:actions:intentIdentifiers:options:',
+        'c:objc(cs)UNNotificationCategory(py)identifier',
+        'c:objc(cs)UNNotificationCategory(py)actions',
+        'c:objc(cs)UNUserNotificationCenter(im)getNotificationCategoriesWithCompletionHandler:'],
+    'text callback arrays and nil menu': [
+        'c:objc(pl)UITextViewDelegate(im)textView:writingToolsIgnoredRangesInEnclosingRange:',
+        'c:objc(pl)UITextViewDelegate(im)textView:editMenuForTextInRanges:suggestedActions:'],
     'text input view detach and display gamut': [
         'c:objc(cs)UITextView(py)inputView', 'c:objc(cs)UITextView(py)borderStyle',
         'c:objc(cs)UITraitCollection(cm)traitCollectionWithDisplayGamut:', 'c:objc(cs)UITraitCollection(py)displayGamut'],
@@ -28,6 +73,10 @@ EXERCISES = {
         'c:objc(pl)UITextViewDelegate(im)textViewDidChange:',
         'c:objc(pl)UIScrollViewDelegate(im)scrollViewShouldScrollToTop:'],
     'MetalKit draw size color and release': [
+        'c:objc(cs)MTKView(py)currentRenderPassDescriptor',
+        'c:objc(cs)MTLRenderPassDescriptor(py)colorAttachments',
+        'c:objc(cs)MTLRenderPassColorAttachmentDescriptorArray(im)objectAtIndexedSubscript:',
+        'c:objc(cs)MTLRenderPassAttachmentDescriptor(py)texture',
         'c:objc(cs)MTKView(im)draw', 'c:objc(cs)MTKView(py)clearColor',
         'c:objc(pl)MTKViewDelegate(im)drawInMTKView:',
         'c:objc(pl)MTKViewDelegate(im)mtkView:drawableSizeWillChange:'],
