@@ -193,6 +193,29 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'became pending'):
             compare(before, after, **options)
 
+    def test_first_header_fields_require_exact_enum_only_framework(self):
+        old = dict(report(), scope='headers')
+        old['members']['Kit:s:frame']['kind'] = 'enum'
+        new = deepcopy(old)
+        new['members']['Kit:c:@Key'] = dict(module='Kit', name='Key', kind='var',
+                                            targets={'device': dict(status='bgen', detail=['Kit.Key'])})
+        new['total'] += 1
+        for options in ({}, dict(allow_new_header_frameworks=True), dict(allow_new_header_fields=['Other'])):
+            with self.assertRaisesRegex(ValueError, 'same SDK'):
+                compare(old, new, **options)
+        allow = dict(allow_new_header_fields=['Kit'])
+        self.assertEqual(compare(old, new, **allow), {'Kit': 1})
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(new, old, **allow)
+        for kind in ('property', 'func', 'enum'):
+            broken = deepcopy(new)
+            broken['members']['Kit:c:@Key']['kind'] = kind
+            with self.assertRaisesRegex(ValueError, 'same SDK'):
+                compare(old, broken, **allow)
+        old['members']['Kit:s:frame']['kind'] = 'var'
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(old, new, **allow)
+
     def test_allow_only_whole_new_header_frameworks(self):
         from catalog import render
         old = dict(report(), scope='headers')

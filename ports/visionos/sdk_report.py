@@ -265,6 +265,38 @@ def classify(lang, row, names, proof, access, candidate, known):
     return dict(state='generated', managed=names)
 
 
+def summary_text(totals):
+    lines = ['# visionOS SDK 公开符号覆盖', '',
+             '按目标、语言和模块分别统计，每行只计可用或带最低版本要求的符号。'
+             '同一声明可能在不同模块重导出，也可能同时出现在 Clang 和 Swift 中。请勿跨行累加。', '',
+             '“仅生成”指已有绑定和产物审计证据，尚无对应的逐符号模拟器运行记录。'
+             '“模拟器已测”只说明探针触发了对应路径。真机仅验证发布产物。'
+             '“受限”指存在访问限制的映射。以上三类互斥。', '',
+             '每个目标旁的 JSONL 文件列出公开符号 ID、引入版本、托管名称或缺口原因。'
+             '完整原因计数见 [summary.json](summary.json)。']
+    for rid, info in totals.items():
+        lines.extend(['', f"## [{rid}]({rid}.jsonl) · SDK {info['sdk']} ({info['build']})", ''])
+        rows = list(info['summary'].items()) + sorted(info['byModule'].items())
+        lines.extend(['| 语言或模块 | 可用 | 仅生成 | 模拟器已测 | 受限 | 未映射 | 最常见缺口 |',
+                      '| --- | ---: | ---: | ---: | ---: | ---: | --- |'])
+        for module, data in rows:
+            if 'empty' in data:
+                continue
+            counts = Counter(data['eligible'])
+            if not sum(counts.values()):
+                continue
+            if counts.keys() - {'generated', 'simulator-tested', 'restricted', 'unmapped'}:
+                raise ValueError('Unexpected eligible state for ' + module)
+            reasons = data['missingReasons']
+            if sum(reasons.values()) != counts['unmapped']:
+                raise ValueError('Missing reason counts for ' + module)
+            top = max(reasons, key=reasons.get) if reasons and counts['unmapped'] else ''
+            label = f'{top} ({reasons[top]})' if top else ''
+            lines.append(f"| {module} | {sum(counts.values())} | {counts['generated']} | "
+                         f"{counts['simulator-tested']} | {counts['restricted']} | {counts['unmapped']} | {label} |")
+    return '\n'.join(lines) + '\n'
+
+
 def fingerprint(symbols):
     # Freeze IDs and availability, independent of managed support and compiler order.
     data = [(key, item['status'], item['introduced']) for key, item in sorted(symbols.items())]
@@ -326,7 +358,7 @@ def report(index, obj, output, *, record=False):
                 modules[label] = fingerprint(graph['symbols'])
                 other = (read(index / peer / lang / (module + '.json'))['symbols']
                          if (lang, module) in peer_jobs else {})
-                counts, eligible, reasons = Counter(), Counter(), Counter()
+                counts, eligible, reasons, missing = Counter(), Counter(), Counter(), Counter()
                 for precise, row in graph['symbols'].items():
                     key = match_key(lang, module, precise, aliases, reexports)
                     if key in exports:
@@ -335,6 +367,8 @@ def report(index, obj, output, *, record=False):
                     proof = tested[lang].get(precise) if TARGETS[rid][0] == 'xrsimulator' else None
                     candidate = (module, row['name'], '.type.' in row['kind']) in candidates
                     result = classify(lang, row, exports.get(key), proof, access, candidate, gaps.get(key))
+                    if lang == 'clang' and module == 'CoreMIDI' and precise.startswith('c:@kMIDIProperty') and key in exports:
+                        result['requiresClient'] = 'CoreMIDI.MidiClient'
                     if lang == 'swift' and key in exports and key[1] + ':' + precise in specializations:
                         result['specialization'] = specializations[key[1] + ':' + precise]
                     peer_status = other.get(precise, {}).get('status', 'absent')
@@ -345,16 +379,18 @@ def report(index, obj, output, *, record=False):
                         eligible[result['state']] += 1
                         if 'reason' in result:
                             reasons[result['reason']] += 1
+                        if result['state'] == 'unmapped':
+                            missing[result['reason']] += 1
                     stream.write(json.dumps(dict(module=module, language=lang, id=precise,
                                                  name=row['name'], kind=row['kind'], availability=row['status'],
                                                  introduced=row['introduced'], **result), ensure_ascii=False) + '\n')
-                by_module[lang + '/' + module] = dict(all=counts, eligible=eligible, reasons=reasons)
+                by_module[lang + '/' + module] = dict(all=counts, eligible=eligible, reasons=reasons, missingReasons=missing)
         temp.replace(path)
         unmatched = sorted(exports.keys() - matched)
         summary = {}
         for lang in ('clang', 'swift'):
             group = [r for name, r in by_module.items() if name.startswith(lang + '/') and 'empty' not in r]
-            counts = {field: sum((r[field] for r in group), Counter()) for field in ('all', 'eligible', 'reasons')}
+            counts = {field: sum((r[field] for r in group), Counter()) for field in ('all', 'eligible', 'reasons', 'missingReasons')}
             summary[lang] = counts
             print(rid, lang, sum(counts['eligible'].values()), 'eligible module entries', dict(counts['eligible']))
         print(rid, len(unmatched), 'audited exports outside full index')
@@ -367,6 +403,7 @@ def report(index, obj, output, *, record=False):
         BASELINE.write_text(json.dumps(snapshot, sort_keys=True, indent=2) + '\n')
     else:
         compare(read(BASELINE), snapshot)
+    (output / 'summary.md').write_text(summary_text(totals))
     return totals
 
 

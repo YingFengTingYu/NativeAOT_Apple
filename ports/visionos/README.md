@@ -69,7 +69,9 @@ The cache includes the compiler, SDK build, target and extractor hash. Pass
 After running the pinned macios `visionos/check.py` against the same SDK,
 run `python3 ports/visionos/sdk_report.py --obj ../macios-visionos/visionos/obj`.
 The local `visionos-index/coverage` directory contains a per-target JSONL
-file and a summary grouped by language, module, evidence and gap reason.
+file, a machine-readable `summary.json` and a per-framework `summary.md`.
+Each report separates simulator evidence, generated bindings, restrictions
+and unmapped declarations. The JSON data also groups gaps by reason.
 Use the precise ID and module to look up the original declaration. The
 eligible subtotal includes later introductions. The full count retains
 unavailable and deprecated entries. A module entry is counted once per graph.

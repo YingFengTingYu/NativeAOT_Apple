@@ -389,7 +389,7 @@ def with_version(doc, folder):
     return doc
 
 
-def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_new_swift_frameworks=(),
+def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_new_header_fields=(), allow_new_swift_frameworks=(),
                  allow_new_host_frameworks=()):
     before, after = previous['members'], current['members']
     original = {row['module'] for row in before.values()}
@@ -397,11 +397,23 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
     # Swift modules are opt-in by exact name. A new SDK, a disappearing
     # selector or a change within an existing framework still fails below.
     scope = current.get('scope')
-    expansion = all(after[k]['module'] not in original and k.startswith(after[k]['module'] + ':')
-                    and ((scope == 'headers' and allow_new_header_frameworks)
-                         or (scope == 'swift' and after[k]['module'] in allow_new_swift_frameworks)
-                         or (scope in (None, 'host') and after[k]['module'] in allow_new_host_frameworks))
-                    for k in added)
+    kinds = {}
+    for item in before.values():
+        kinds.setdefault(item['module'], set()).add(item.get('kind'))
+
+    def allowed(key):
+        item = after[key]
+        module = item['module']
+        if not key.startswith(module + ':'):
+            return False
+        if module in original:
+            return (scope == 'headers' and module in allow_new_header_fields
+                    and kinds[module] <= {'enum', 'enum.case'} and item.get('kind') == 'var')
+        return ((scope == 'headers' and allow_new_header_frameworks)
+                or (scope == 'swift' and module in allow_new_swift_frameworks)
+                or (scope in (None, 'host') and module in allow_new_host_frameworks))
+
+    expansion = all(allowed(key) for key in added)
     if (current.get('scope') != previous.get('scope')
             or current['sdk'] != previous['sdk'] or current['minimum'] != previous['minimum']
             or not before.keys() <= after.keys() or (added and not expansion)
@@ -409,7 +421,7 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
         raise ValueError('Compare inventories for the same SDK, deployment floor, IDs and targets')
 
 
-def render(current, previous=None, *, allow_new_header_frameworks=False, allow_new_swift_frameworks=(),
+def render(current, previous=None, *, allow_new_header_frameworks=False, allow_new_header_fields=(), allow_new_swift_frameworks=(),
            allow_new_host_frameworks=()):
     validate(current)
     added = []
@@ -417,7 +429,7 @@ def render(current, previous=None, *, allow_new_header_frameworks=False, allow_n
         validate(previous)
         before = previous['members']
         after = current['members']
-        same_surface(previous, current, allow_new_header_frameworks=allow_new_header_frameworks,
+        same_surface(previous, current, allow_new_header_frameworks=allow_new_header_frameworks, allow_new_header_fields=allow_new_header_fields,
                      allow_new_swift_frameworks=allow_new_swift_frameworks,
                      allow_new_host_frameworks=allow_new_host_frameworks)
         added = [key for key in after if (key not in before or pending(before[key])) and not pending(after[key])]
@@ -453,6 +465,8 @@ if __name__ == '__main__':
     parser.add_argument('--previous', type=Path, help='Earlier inventory of the same public symbols')
     parser.add_argument('--allow-new-header-frameworks', action='store_true',
                         help='Permit additions from previously unaudited header frameworks only')
+    parser.add_argument('--allow-new-header-fields', dest='header_fields', action='append', default=[],
+                        help='Add the first audited global variables of a named enum-only framework (repeatable)')
     parser.add_argument('--allow-new-host-framework', dest='host_frameworks', action='append', default=[],
                         help='Include a new host framework by exact name (repeatable)')
     parser.add_argument('--allow-new-swift-framework', dest='swift_frameworks', action='append', default=[],
@@ -463,6 +477,6 @@ if __name__ == '__main__':
     read = load_headers if args.headers else load_swift if args.swift else load
     old = read(args.previous) if args.previous else None
     args.output.write_text(render(read(args.inventory), old,
-                                  allow_new_header_frameworks=args.allow_new_header_frameworks,
+                                  allow_new_header_frameworks=args.allow_new_header_frameworks, allow_new_header_fields=args.header_fields,
                                   allow_new_swift_frameworks=args.swift_frameworks,
                                   allow_new_host_frameworks=args.host_frameworks), encoding='utf-8')

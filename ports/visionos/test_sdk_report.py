@@ -1,13 +1,23 @@
 """Protect SDK denominators, module identity and the boundary of simulator evidence."""
 import unittest
 
-from sdk_report import classify, compare, field_exercised, fingerprint, match_key
+from sdk_report import classify, compare, field_exercised, fingerprint, match_key, summary_text
 
 
 class ReportTests(unittest.TestCase):
     def setUp(self):
         self.row = dict(kind='objective-c.method', declaration='- (void)draw;',
                         status='available', introduced='1.0.0')
+
+    def test_summary_separates_evidence_and_pending(self):
+        row = dict(eligible={'generated': 2, 'simulator-tested': 1, 'restricted': 1, 'unmapped': 4},
+                   missingReasons={'unsupported-owner': 4})
+        doc = dict(sdk='example', build='one', summary={'swift': row}, byModule={'swift/Kit': row})
+        report = summary_text({'sim': doc})
+        self.assertIn('| swift/Kit | 8 | 2 | 1 | 1 | 4 | unsupported-owner (4) |', report)
+        row['eligible']['stale'] = 1
+        with self.assertRaisesRegex(ValueError, 'Unexpected eligible state'):
+            summary_text({'sim': doc})
 
     def test_no_export_never_earns_a_test(self):
         result = classify('clang', self.row, None, 'draw', None, True, None)
