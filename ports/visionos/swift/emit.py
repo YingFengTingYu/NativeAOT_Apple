@@ -125,7 +125,7 @@ def lower_case(row, owner):
     params = spelling[2].removesuffix(')').split(', ')
     if len(params) == 1:
         label, _, payload = params[0].rpartition(': ')
-        if value_array(payload) and (not label or re.fullmatch(r'[A-Za-z]\w*', label)):
+        if (value_array(payload) or payload in numerics.TYPES) and (not label or re.fullmatch(r'[A-Za-z]\w*', label)):
             return dict(row, kind='type.method', result=owner, parameters=[payload])
     if all(re.fullmatch(r'[A-Za-z]\w*: [A-Za-z]\w*(?:\.[A-Za-z]\w*)*', arg) for arg in params):
         return dict(row, kind='type.method', result=owner, parameters=[p.split(': ')[1] for p in params])

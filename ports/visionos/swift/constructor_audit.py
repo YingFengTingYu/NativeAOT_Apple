@@ -192,6 +192,8 @@ def check_calls(sil, linked, rows):
     verified.update(environment_keys.audit(functions, linked, rows))
     verified.update(coordinate_calls(functions, linked, rows))
     verified.update(mesh_calls(functions, linked, rows))
+    import reality_ik
+    verified.update(reality_ik.audit(functions, linked, rows))
     import spatial_input
     verified.update(spatial_input.audit(functions, linked, rows))
     verified.update(compositor_layers.audit(sil, functions, linked, rows))

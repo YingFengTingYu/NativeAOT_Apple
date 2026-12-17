@@ -245,6 +245,12 @@ def generate(target, output, module, sources, frameworks, bridge):
                 if name != 'RealityKit':
                     raise ValueError('Unsupported animation specialization')
                 rows, types = reality_animation.project(rows, types, spec['animationValues'], helpers)
+            if spec.get('ikCollections'):
+                import reality_ik
+                if name != 'RealityKit':
+                    raise ValueError('IK collections require RealityKit')
+                reserved.update(reality_ik.RESERVED)
+                rows = reality_ik.lower(rows)
             emitter.module(name, rows, types, protocols, adapters=reserved,
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()), factory_protocols=spec.get('factoryProtocols', ()))
@@ -298,6 +304,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 append_content_types(emitter, target.inspect('UIKit'))
             if spec.get('meshBuffers'):
                 append_buffers(emitter, rows, set(types), spec.get('meshElements', ()))
+            if spec.get('ikCollections'):
+                reality_ik.append(emitter, rows)
             if spec.get('entityCollections'):
                 from reality_collections import append_collections
                 append_collections(emitter, rows)

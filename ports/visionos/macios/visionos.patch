@@ -15502,6 +15502,155 @@ index 0000000000000000000000000000000000000000..cc459b11b4a79d2d03d5e0d406be51df
 +        }
 +    }
 +}
+diff --git a/visionos/WindowProbe/InverseKinematics.cs b/visionos/WindowProbe/InverseKinematics.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d8f5f55362379c6ce6470a83c5ebe653a4a7cee
+--- /dev/null
++++ b/visionos/WindowProbe/InverseKinematics.cs
+@@ -0,0 +1,143 @@
++using System.Numerics;
++using SwiftBindings.RealityKit;
++
++static class InverseKinematics {
++    static void Reject (Action operation) {
++        try { operation (); }
++        catch (ArgumentOutOfRangeException) { return; }
++        throw new Exception ("Invalid IK index accepted");
++    }
++
++    internal static void Check () {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) throw new PlatformNotSupportedException ();
++        CheckMounted ();
++    }
++
++    [System.Runtime.Versioning.SupportedOSPlatform ("visionos2.0")]
++    static void CheckMounted () {
++        using var identity = Transform.Identity;
++        using var translation = Transform.CreateMatrix (Matrix4x4.CreateTranslation (0, 1, 0));
++        using var root = MeshResourceSkeletonJoint.CreateNameParentIndexInverseBindPoseMatrixRestPoseTransform (
++            "root", null, Matrix4x4.Identity, identity);
++        using var middle = MeshResourceSkeletonJoint.CreateNameParentIndexInverseBindPoseMatrixRestPoseTransform (
++            "middle", 0, Matrix4x4.CreateTranslation (0, -1, 0), translation);
++        using var tip = MeshResourceSkeletonJoint.CreateNameParentIndexInverseBindPoseMatrixRestPoseTransform (
++            "tip", 1, Matrix4x4.CreateTranslation (0, -2, 0), translation);
++        using var skeleton = MeshResourceSkeleton.CreateIdJoints ("chain", [root, middle, tip]);
++        using var rig = IKRig.CreateFor (skeleton);
++        using var joints = rig.Joints;
++        int count = 0;
++        joints.ForEachDescendant ("root", joint => {
++            joint.Active = true;
++            count++;
++        }, inclusive: true);
++        if (count != 3) throw new Exception ("Wrong descendant count");
++        var failure = new InvalidOperationException ("IK update");
++        try {
++            joints.ForEachDescendant ("root", joint => {
++                joint.Active = false;
++                if (joint.Name == "tip") throw failure;
++            });
++            throw new Exception ("Lost IK update exception");
++        } catch (InvalidOperationException e) when (ReferenceEquals (e, failure)) { }
++        using (var edited = joints["middle"])
++            if (edited?.Active != true) throw new Exception ("Partial IK write after failure");
++        using var point = IKRigConstraint.Point ("目标", "tip", Vector3.One);
++        using var constraints = IKRigConstraintsCollection.Create ([point]);
++        {
++            if (joints.Count != 3 || joints.IndexAfter (joints.StartIndex) != 1 ||
++                joints.EndIndex != joints.Count) throw new Exception ("joints indices");
++            using var item = joints[joints.StartIndex];
++            using var id = item.Id;
++            joints[joints.StartIndex] = item;
++            joints[id] = item;
++            joints[item.Name] = item;
++            using var byId = joints[id];
++            using var byName = joints[item.Name];
++            if (!joints.Contains (id) || byId?.Name != item.Name || byName?.Name != item.Name ||
++                joints["不存在"] != null) throw new Exception ("joints keys");
++            Reject (() => joints.IndexAfter (joints.EndIndex));
++            Reject (() => { using var invalid = joints[-1]; });
++            Reject (() => joints[joints.EndIndex] = item);
++        }
++        {
++            if (constraints.Count != 1 || constraints.IndexAfter (constraints.StartIndex) != 1 ||
++                constraints.EndIndex != constraints.Count) throw new Exception ("constraints indices");
++            using var item = constraints[constraints.StartIndex];
++            using var id = item.Id;
++            constraints[constraints.StartIndex] = item;
++            constraints[id] = item;
++            constraints[item.Name] = item;
++            using var byId = constraints[id];
++            using var byName = constraints[item.Name];
++            if (!constraints.Contains (id) || byId?.Name != item.Name || byName?.Name != item.Name ||
++                constraints["不存在"] != null) throw new Exception ("constraints keys");
++            Reject (() => constraints.IndexAfter (constraints.EndIndex));
++            Reject (() => { using var invalid = constraints[-1]; });
++            Reject (() => constraints[constraints.EndIndex] = item);
++        }
++        rig.Joints = joints;
++        rig.Constraints = constraints;
++        using var resource = IKResource.CreateRig (rig);
++        using var entity = Entity.Create ();
++        using var components = entity.Components;
++        using (var component = IKComponent.CreateResource (resource)) {
++            using var empty = component.Solvers;
++            if (empty.IsEmpty) Reject (() => empty.IndexAfter (empty.StartIndex));
++            components.Set (component);
++        }
++        using var mounted = components.Get<IKComponent> () ?? throw new Exception ("IK component missing");
++        using var solvers = mounted.Solvers;
++        if (solvers.Count != 1 || solvers.IndexAfter (solvers.StartIndex) != solvers.EndIndex)
++            throw new Exception ("Expected one mounted solver");
++        using var solver = solvers[solvers.StartIndex];
++        using var solverId = solver.Id;
++        solvers[solvers.StartIndex] = solver;
++        solvers[solverId] = solver;
++        using var matched = solvers[solverId];
++        if (!solvers.Contains (solverId) || matched == null) throw new Exception ("IK solver lookup");
++        using var liveJoints = matched.Joints;
++        using var liveConstraints = matched.Constraints;
++        {
++            if (liveJoints.Count != 3 || liveJoints.IndexAfter (liveJoints.StartIndex) != 1 ||
++                liveJoints.EndIndex != liveJoints.Count) throw new Exception ("liveJoints indices");
++            using var item = liveJoints[liveJoints.StartIndex];
++            using var id = item.Id;
++            liveJoints[liveJoints.StartIndex] = item;
++            liveJoints[id] = item;
++            liveJoints[item.Name] = item;
++            using var byId = liveJoints[id];
++            using var byName = liveJoints[item.Name];
++            if (!liveJoints.Contains (id) || byId?.Name != item.Name || byName?.Name != item.Name ||
++                liveJoints["不存在"] != null) throw new Exception ("liveJoints keys");
++            Reject (() => liveJoints.IndexAfter (liveJoints.EndIndex));
++            Reject (() => { using var invalid = liveJoints[-1]; });
++            Reject (() => liveJoints[liveJoints.EndIndex] = item);
++        }
++        {
++            if (liveConstraints.Count != 1 || liveConstraints.IndexAfter (liveConstraints.StartIndex) != 1 ||
++                liveConstraints.EndIndex != liveConstraints.Count) throw new Exception ("liveConstraints indices");
++            using var item = liveConstraints[liveConstraints.StartIndex];
++            using var id = item.Id;
++            liveConstraints[liveConstraints.StartIndex] = item;
++            liveConstraints[id] = item;
++            liveConstraints[item.Name] = item;
++            using var byId = liveConstraints[id];
++            using var byName = liveConstraints[item.Name];
++            if (!liveConstraints.Contains (id) || byId?.Name != item.Name || byName?.Name != item.Name ||
++                liveConstraints["不存在"] != null) throw new Exception ("liveConstraints keys");
++            Reject (() => liveConstraints.IndexAfter (liveConstraints.EndIndex));
++            Reject (() => { using var invalid = liveConstraints[-1]; });
++            Reject (() => liveConstraints[liveConstraints.EndIndex] = item);
++        }
++        Console.WriteLine ("macios IK collections, solver, writeback and error rollback PASS");
++
++        using var absolute = IKRigConstraintIKOrientationDemandMode.AbsoluteLookAt (Vector3.UnitZ);
++        using var additive = IKRigConstraintIKOrientationDemandMode.AdditiveLookAt (Vector3.UnitX);
++        using var two = MaterialParametersValue.Simd2Float (Vector2.UnitX);
++        using var three = MaterialParametersValue.Simd3Float (Vector3.UnitY);
++        using var four = MaterialParametersValue.Simd4Float (Vector4.UnitZ);
++        using var matrix = MaterialParametersValue.Float4x4 (Matrix4x4.Identity);
++        Console.WriteLine ("macios RealityKit orientation and material SIMD cases PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/LocalizedContent.cs b/visionos/WindowProbe/LocalizedContent.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..8e660704309514d8805e489634abbde6a297527d
@@ -17193,10 +17342,10 @@ index 0000000000000000000000000000000000000000..26f0b6abf068b239c95000d6d624e15c
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e558088ae1636ba77c95a5d71f1a8ca7f4156e4a
+index 0000000000000000000000000000000000000000..b5e0bd0f9e67abfb620516ca0fa789fba7b9964a
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1679 @@
+@@ -0,0 +1,1680 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -18610,6 +18759,7 @@ index 0000000000000000000000000000000000000000..e558088ae1636ba77c95a5d71f1a8ca7
 +}
 +
 +static void CheckRealityCollections () {
++    InverseKinematics.Check ();
 +    using var root = RK.Entity.Create ();
 +    using var first = RK.Entity.Create ();
 +    using var second = RK.Entity.Create ();
@@ -20806,10 +20956,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7e4f712ff8351d04c442a00415bcedee6ca5b3bb
+index 0000000000000000000000000000000000000000..fb10780282dc7c1da4d08f2c67745c362443db7b
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,727 @@
+@@ -0,0 +1,728 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -21204,6 +21354,7 @@ index 0000000000000000000000000000000000000000..7e4f712ff8351d04c442a00415bcedee
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
++               'IK collections, solver, writeback and error rollback', 'RealityKit orientation and material SIMD cases',
 +               'NativeAOT enum names and raw values', 'cross-framework enum metadata and values',
 +               'RealityKit Metal descriptors and resource ownership',
 +               'RealityKit float animation frames and trim', 'RealityKit double vector and quaternion animation values',
@@ -178909,13 +179060,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..ccb3f713d925036768183978382b8bb63d36995c
+index 0000000000000000000000000000000000000000..78ea7439dc10f62d5c07b1b95b0f81a63c41133e
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 132
++  "packRevision": 133
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -205051,10 +205202,10 @@ index 0000000000000000000000000000000000000000..b1f1f75ac4c8e870f0a93784a6e5a2c5
 +    suggest(parser.parse_args().classes)
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..edcb5025b4b63f4e108bcb441b73c0ea118f0710
+index 0000000000000000000000000000000000000000..f0e21c53e3bf3832ced15ff20d217a7d9aeb5ab3
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,592 @@
+@@ -0,0 +1,594 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import hashlib
@@ -205607,6 +205758,8 @@ index 0000000000000000000000000000000000000000..edcb5025b4b63f4e108bcb441b73c0ea
 +            coverage = json.loads((folder / 'coverage.json').read_text())
 +            if coverage['bound'] != current or coverage['minimum'] != MINIMUM:
 +                raise ValueError('Inconsistent Swift symbol graph and macios projection')
++            import reality_ik
++            reality_ik.verify(records, coverage['boundDeclarations'])
 +            import spatial_input
 +            spatial_input.verify(records, coverage['boundDeclarations'])
 +            import compositor_layers
