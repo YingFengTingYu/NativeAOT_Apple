@@ -1,4 +1,6 @@
-# Apple Silicon 上的 visionOS .NET SDK
+# visionOS 原版 SDK 对照基线
+
+新项目请先参阅 [macios 版应用 SDK](../macios/README.md)，它自动引用 `Microsoft.visionOS.dll`。下文保留早期绑定方案和测试。两套工作负载使用同一个标识 `visionos`，请使用各自独立的 CLI 目录和终端会话。
 
 这个实验性工作负载让普通 `Microsoft.NET.Sdk` 项目使用 `net11.0-visionos`。C# 编译器自动引用 `NativeAOT.visionOS.dll`，应用无需引用 WindEngine。`dotnet build` 编译托管代码，`dotnet publish` 运行本仓库的 NativeAOT 和 Xcode，生成已签名的 ARM64 应用。
 

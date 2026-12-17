@@ -1,4 +1,19 @@
-# 在独立目录还原 macios 的 visionOS 实验分支
+# 在 Apple Silicon Mac 上使用 visionOS .NET SDK
+
+从已解压的离线 SDK 根目录打开新的 bash 或 zsh 会话，运行以下命令。首次安装需要与包内说明匹配的 .NET SDK 和带 visionOS 的 Xcode。每次更换终端后，在同一目录重新执行 `source` 即可使用已安装的工作负载。
+
+```sh
+python3 visionos-macios/bootstrap.py --output "$PWD/cli"
+source "$PWD/cli/activate.sh"
+dotnet workload install visionos --source "$VISIONOS_WORKLOAD_FEED" --skip-manifest-update
+dotnet new visionos -n HelloVision
+dotnet publish HelloVision -c Release -r visionossimulator-arm64 -o out/sim
+dotnet publish HelloVision -c Release -r visionos-arm64 -o out/device
+```
+
+`net11.0-visionos` 项目自动引用 `Microsoft.visionOS.dll`。两个发布目录分别包含 `HelloVision.app`。默认临时签名可用于检查真机产物，安装到头显还需开发签名和描述文件。可在离线包内打开 `api/visionos-api.html` 查看宿主成员、适用版本和调用限制。
+
+## 从源码构建应用 SDK
 
 这里保存相对 dotnet/macios 的完整源码差异，包含 bgen 修改、静态注册器、平台绑定、模板、覆盖率基线和测试。NativeAOT 的运行时仍由本仓库提供。上游许可证见 [LICENSE.macios](LICENSE.macios)。
 
@@ -16,7 +31,7 @@ python3 ports/visionos/macios/source.py restore ../macios-visionos
 python3 ports/visionos/macios/source.py restore ../macios-visionos --from-local ../macios
 ```
 
-在安装了匹配的 .NET SDK、Apple 主机构建工具和两套 visionOS SDK 的 Apple Silicon Mac 上运行以下命令。将 `VISION_SIM` 设为已启动的 visionOS 模拟器 UDID。构建版本来自 [Versions.props](../../apple/Versions.props)、还原的 `visionos/manifest.json` 和当前 Xcode。
+在安装了匹配的 .NET SDK、Apple 主机构建工具和两套 visionOS SDK 的 Apple Silicon Mac 上运行以下命令。将 `VISION_SIM` 设为已启动的 visionOS 模拟器 UDID。[Versions.props](../../apple/Versions.props) 设定运行时版本、最低系统版本和原版工作负载修订号。还原的 `visionos/manifest.json` 固定 macios 基线和独立的应用工作负载修订号。两个包都从 Xcode 读取 SDK 版本，修订号可以不同。
 
 ```sh
 export VISIONOS_RUNTIME_ROOT="$PWD"

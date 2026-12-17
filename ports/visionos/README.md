@@ -1,8 +1,6 @@
 # NativeAOT for visionOS
 
-This branch starts at [dotnet/runtime v11.0.0](https://github.com/dotnet/runtime/tree/v11.0.0). It builds arm64 executables for the Apple Vision Pro simulator and device. The [local visionOS SDK](sdk/README.md) provides a project template, platform DLL and application publishing. The lower-level steps below build and test the experimental runtime independently of the workload.
-
-See [the macios source and build instructions](macios/README.md) to reproduce the bgen-based SDK, its static registrar and the standalone C# tests.
+This branch starts at [dotnet/runtime v11.0.0](https://github.com/dotnet/runtime/tree/v11.0.0). It builds arm64 executables for the Apple Vision Pro simulator and device. Use the [macios SDK guide](macios/README.md) to build the application workload, platform assembly, static registrar and independent C# tests. The [earlier SDK](sdk/README.md) provides the comparison baseline. The following steps build and test the runtime independently of the workload.
 
 ## Build on Apple silicon
 

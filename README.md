@@ -1,6 +1,16 @@
 # NativeAOT for Apple platforms
 
-This repository maintains experimental Apple platform ports based on [dotnet/runtime](https://github.com/dotnet/runtime). The current port targets arm64 visionOS devices and the Apple Vision Pro simulator. Use the [local C# workload and project template](ports/visionos/sdk/README.md) for application development. See the [runtime build and simulator guide](ports/visionos/README.md) for the compiler and native libraries.
+This repository maintains experimental Apple platform ports based on [dotnet/runtime](https://github.com/dotnet/runtime). The current port targets arm64 visionOS devices and the Apple Vision Pro simulator. Start with the [visionOS SDK for C# applications](ports/visionos/macios/README.md). It combines this repository’s NativeAOT runtime with macios bindings, a static registrar and Swift interop. The [runtime build guide](ports/visionos/README.md) covers the compiler and native libraries.
+
+A `net11.0-visionos` project automatically references `Microsoft.visionOS.dll`. With the private workload installed and its CLI active, run the following commands **outside the runtime checkout**.
+
+```sh
+dotnet new visionos -n HelloVision
+dotnet publish HelloVision -c Release -r visionossimulator-arm64 -o out/sim
+dotnet publish HelloVision -c Release -r visionos-arm64 -o out/device
+```
+
+Each output contains `HelloVision.app`. Device installation requires a development signature and a matching provisioning profile. The [Swift binding guide](ports/visionos/swift/README.md) describes the supported specializations. The offline SDK includes searchable reports for selected host APIs, Swift declarations and public headers. The [earlier workload](ports/visionos/sdk/README.md) remains available for comparisons.
 
 The Apple build tools live in `ports/apple`. Platform-specific examples and probes live in `ports/visionos`. The original port commit and its .NET upstream ancestry are preserved. To compare local changes with the runtime release, add the upstream remote in a full clone.
 
