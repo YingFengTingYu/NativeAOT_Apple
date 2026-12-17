@@ -117,19 +117,32 @@ def lower_operator(row):
 
 
 def lower_case(row, owner):
-    # The symbol graph omits functionSignature for associated enum values. Only
-    # accept a complete, flat parameter list with simple explicit labels.
+    # Associated values have no functionSignature. Check declaration labels
+    # against the symbol path. Defaults never cross the ABI: callers supply
+    # every argument, including explicit nil and infinity.
     spelling = row['declaration'].strip().partition('(')
     if not spelling[1]:
         return dict(row, kind='type.property', result=owner)
-    params = spelling[2].removesuffix(')').split(', ')
-    if len(params) == 1:
-        label, _, payload = params[0].rpartition(': ')
-        if (value_array(payload) or payload in numerics.TYPES) and (not label or re.fullmatch(r'[A-Za-z]\w*', label)):
-            return dict(row, kind='type.method', result=owner, parameters=[payload])
-    if all(re.fullmatch(r'[A-Za-z]\w*: [A-Za-z]\w*(?:\.[A-Za-z]\w*)*', arg) for arg in params):
-        return dict(row, kind='type.method', result=owner, parameters=[p.split(': ')[1] for p in params])
-    return row
+    if not spelling[2].endswith(')'):
+        return row
+    args = spelling[2][:-1].split(', ')
+    names = labels(row)
+    if len(names) != len(args):
+        return row
+    params = []
+    for name, arg in zip(names, args):
+        label, _, payload = arg.rpartition(': ')
+        if (label or '_') != name or (label and not re.fullmatch(r'[A-Za-z]\w*', label)):
+            return row
+        payload, eq, default = payload.partition(' = ')
+        if eq and not re.fullmatch(r'nil|\.infinity|-?\d+(?:\.\d+)?', default):
+            return row
+        base = payload.removesuffix('?')
+        if not (base in numerics.TYPES or value_array(base) or array_element(base)
+                or re.fullmatch(r'[A-Za-z]\w*(?:\.[A-Za-z]\w*)*', base)):
+            return row
+        params.append(payload)
+    return dict(row, kind='type.method', result=owner, parameters=params, associated_case=True)
 
 
 def value_array(t):
@@ -2230,6 +2243,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                       and all(p in SCALARS for p in args) and result in (*SCALARS, '()', 'Void'))
         entry.update(status='direct' if can_import else 'swift-wrapper',
                      managed=f'SwiftBindings.{module}.{managed_name(owner)}.{member}')
+        if row.get('associated_case'):
+            entry['associatedCase'] = True
         if row.get('pixel_buffer'):
             entry['pixelBuffer'] = True
         if row.get('tracking'):

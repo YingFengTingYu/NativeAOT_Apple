@@ -20,6 +20,19 @@ import reality_animation
 from mesh_audit import mesh_calls
 
 
+def enum_payload(functions, linked, row):
+    entry = row['imports']['call']['entryPoint']
+    name = row['name'].partition('(')[0]
+    expected = '#' + name + '!enumelt'
+    # Require materialization of the expected case. Merely allocating
+    # payload storage (init_enum_data_addr) doesn't initialize an enum.
+    cases = re.findall(r'^\s*(?:inject_enum_addr %\d+|%\d+ = enum [^\n]+?), (#[^\s,]+!enumelt)',
+                       functions.get(entry, ''), re.M)
+    if entry not in linked or [s.replace(chr(96), '') for s in cases].count(expected) != 1:
+        raise ValueError('Expected one enum payload injection for ' + name)
+    return dict(entryPoint=entry, element=expected)
+
+
 def check_calls(sil, linked, rows):
     # Read SIL before optimization. An inlinable SwiftUI initializer can
     # disappear from the optimized object's undefined-symbol table.
@@ -200,6 +213,10 @@ def check_calls(sil, linked, rows):
     verified.update(coding_calls(sil, functions, linked, rows))
     verified.update(event_calls(sil, functions, linked, rows))
     verified.update(component_calls(functions, linked, rows))
+    for row in rows:
+        if row.get('associatedCase'):
+            key = row['module'] + ':' + row['id']
+            verified.setdefault(key, {})['enumPayload'] = enum_payload(functions, linked, row)
     return verified
 
 

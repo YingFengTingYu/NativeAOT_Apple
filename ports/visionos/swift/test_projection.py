@@ -910,6 +910,33 @@ class AnchorStreamTests(unittest.TestCase):
 
 
 class NestedTypeTests(unittest.TestCase):
+    def test_enum_payload_proof_requires_linked_injection(self):
+        from constructor_audit import enum_payload
+        row = dict(name='Blend.fixed(_:)', imports={'call': {'entryPoint': 'entry'}})
+        for instruction in ['inject_enum_addr %4, #Blend.fixed!enumelt',
+                            '%1 = enum $Blend, #Blend.fixed!enumelt, %3 : $Int']:
+            proof = enum_payload({'entry': instruction}, {'entry'}, row)
+            self.assertEqual('#Blend.fixed!enumelt', proof['element'])
+            with self.assertRaises(ValueError):
+                enum_payload({'entry': instruction}, set(), row)
+            with self.assertRaises(ValueError):
+                enum_payload({'entry': instruction.replace('fixed', 'other')}, {'entry'}, row)
+        with self.assertRaises(ValueError):
+            enum_payload({'entry': '%1 = init_enum_data_addr %4, #Blend.fixed!enumelt'}, {'entry'}, row)
+
+    def test_enum_payloads_require_matching_labels_and_explicit_arguments(self):
+        from emit import lower_case
+        def lowered(selector, payload):
+            return lower_case(item(['Mode', selector], 'enum.case', 'case custom(' + payload + ')'), 'Mode')
+        self.assertEqual(['String', 'Int', 'CGFloat'], lowered('custom(_:count:size:)',
+                         'String, count: Int = 2, size: CGFloat = .infinity')['parameters'])
+        self.assertEqual(['[UInt8]', '[UInt32]'], lowered('custom(_:_:)', '[UInt8], [UInt32]')['parameters'])
+        self.assertEqual(['TimeInterval?', 'Mode.Style'], lowered('custom(delay:style:)',
+                         'delay: TimeInterval? = nil, style: Mode.Style')['parameters'])
+        for payload in ['tag: String', 'Int = factory()', 'String, Int', '() -> Int',
+                        '(Int, Float)', '[String: Int]', 'any Error', 'Bool = ']:
+            self.assertEqual('enum.case', lowered('custom(_:)', payload)['kind'], payload)
+
     def test_disambiguates_static_property_and_case_constructor(self):
         emitter = Emitter('Bridge', set())
         emitter.module('Example', [

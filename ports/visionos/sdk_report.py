@@ -393,6 +393,31 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'RealityKit associated labels, arrays, ownership and coding': [
+        's:17RealityFoundation10BindTargetO9parameteryACSScACmF',
+        's:17RealityFoundation11BlendWeightO10bindTargetyAcA04BindF0O_SftcACmF',
+        's:17RealityFoundation14MeshDescriptorV10PrimitivesO17trianglesAndQuadsyAESays6UInt32VG_AItcAEmF',
+        's:17RealityFoundation14MeshDescriptorV10PrimitivesO8polygonsyAESays5UInt8VG_Says6UInt32VGtcAEmF',
+        's:17RealityFoundation14MeshDescriptorV9MaterialsO8allFacesyAEs6UInt32VcAEmF',
+        's:17RealityFoundation18AnchoringComponentV6TargetO4handyA2E9ChiralityO_AE12HandLocationVtcAEmF',
+        's:17RealityFoundation18MaterialParametersV5ValueO3intyAEs5Int32VcAEmF',
+        's:17RealityFoundation18MaterialParametersV5ValueO4boolyAESbcAEmF',
+        's:17RealityFoundation18MaterialParametersV5ValueO5floatyAESfcAEmF',
+        's:17RealityFoundation22ActionEntityResolutionO11entityNamedyACSScACmF',
+        's:17RealityFoundation23MaterialScalarParameterO5floatyACSfcACmF',
+        's:17RealityFoundation24ParticleEmitterComponentV0A3KitE6TimingO4onceyAFSdSg_AF16VariableDurationVtcAFmF',
+        's:17RealityFoundation24ParticleEmitterComponentV0A3KitE6TimingO9repeatingyAFSdSg_AF16VariableDurationVAJSgtcAFmF',
+        's:17RealityFoundation24ParticleEmitterComponentV0cD0V13BillboardModeO4freeyAGs5SIMD3VySfG_SftcAGmF',
+    ],
+    'SwiftUI associated layout, hover and image values': [
+        's:7SwiftUI10HoverPhaseO6activeyACSo7CGPointVcACmF',
+        's:7SwiftUI12MeshGradientV6ColorsO6colorsyAESayAA5ColorVGcAEmF',
+        's:7SwiftUI15AsyncImagePhaseO7successyAcA0D0VcACmF',
+        's:7SwiftUI23PopoverAttachmentAnchorO5pointyAcA9UnitPointVcACmF',
+        's:7SwiftUI8GridItemV4SizeO5fixedyAE14CoreFoundation7CGFloatVcAEmF',
+        's:7SwiftUI8GridItemV4SizeO8adaptiveyAE14CoreFoundation7CGFloatV_AItcAEmF',
+        's:7SwiftUI8GridItemV4SizeO8flexibleyAE14CoreFoundation7CGFloatV_AItcAEmF',
+    ],
     'IK collections, solver, writeback and error rollback': [
         's:17RealityFoundation11IKComponentV15JointCollectionV10startIndexSivp',
         's:17RealityFoundation11IKComponentV15JointCollectionV5index5afterS2i_tF',
