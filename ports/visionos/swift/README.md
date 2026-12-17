@@ -357,6 +357,8 @@ return VisionApplication.Main(preview);
 
 在主线程设置 `EnvironmentValues`，再通过 `CaptureLocale()` 等方法取出指定键和当前值。之后修改或释放原环境不会改变已捕获的值。对于引用类型，快照保留对象引用。生成器只为当前目标有读写绑定的键生成捕获方法，并沿用该键的系统版本限制。`Text` 和视图的 `TypesettingLanguage("fr-FR", true)` 可以单独指定排版语言。
 
+visionOS 26 起，`AnyView.LineHeight` 和 `EnvironmentValues.LineHeight` 都接受 `SwiftBindings.Foundation.AttributedStringLineHeight`。可以使用 `Variable`、`Normal`、`Tight`、`Loose`，或者调用 `Exact(points)`、`Multiple(factor)`、`Leading(increase)`。传入 `null` 可清空行高设置。将环境中的行高保存为 `CaptureLineHeight()`，可将同一设置应用于多个视图。
+
 <!-- visionos-guide RegionGuide -->
 ```csharp
 using Foundation;
@@ -367,7 +369,7 @@ using var values = EnvironmentValues.Create();
 using var locale = new NSLocale("fr_FR");
 values.Locale = locale;
 using var setting = values.CaptureLocale();
-using var title = Text.CreateVerbatim("Lecture");
+using var title = Text.CreateVerbatim("Lecture\nChapitre 1");
 using var body = title.AsAnyView();
 using var localized = body.Environment(setting);
 using var config = new SceneConfiguration();
@@ -376,6 +378,12 @@ using var resumed = localized.OnContinueUserActivity(activityType,
     activity => Console.WriteLine(activity.Title));
 using var registered = resumed.UserActivity(activityType, "文档",
     (id, activity) => activity.Title = id);
+if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+{
+    using var height = SwiftBindings.Foundation.AttributedStringLineHeight.Exact(36);
+    using var formatted = registered.LineHeight(height);
+    return VisionApplication.Main(scene, formatted);
+}
 return VisionApplication.Main(scene, registered);
 ```
 
@@ -603,6 +611,10 @@ if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
     using var root = anchor.AsEntity();
     root.AddChild(card, false);
     root.AddChild(badge, false);
+    badge.Name = "Badge";
+    using var path = BindTarget.Entity("Badge");
+    using var match = root[path];
+    Console.WriteLine(match?.Name);
     using var cardPins = card.Pins;
     using var badgePins = badge.Pins;
     using var slot = cardPins.Set("corner", new Vector3(0.1f, 0.05f, 0), Quaternion.Identity);
@@ -612,6 +624,13 @@ if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
         Console.WriteLine(center.PositionRelativeTo(root));
 }
 ```
+
+从 visionOS 2 起，`BindTarget.Entity(name)` 创建路径，`path.Entity(childName)` 继续查找下一层。索引器找不到目标时返回 `null`。查找成功后，返回的包装器持有同一实体。重命名或移除子实体后，需要重新查找才能判断旧路径是否仍然有效。
+
+两个原生问题仍需验证。以下声明继续保留在待绑定清单中。
+
+- 在本机 visionOS 27.2 模拟器中，读取 `entity.observable.components` 中的透明度再写入 `OpacityComponent`，纯 Swift 窗口会在 RealityKit 的 `willSet` 中断。移除 `withObservationTracking` 后仍可复现。上述 `Entity.Components` 测试使用普通组件集合。
+- 对新建实体写入 `accessibilityCustomActions` 时，英文操作名可往返，含“放大 🔎”的列表在原生 `REAccessibilityComponentAddCustomAction` 中崩溃。改用英文键配合中文默认文案也复现了问题。这两项结果都只来自模拟器。
 
 `Align` 将徽章的中心定位点对准卡片上的目标点。定位点的坐标、朝向和对齐矩阵都可能为 `null`。用 `TransformMatrixInSpace` 查询场景坐标系下的变换时，未加入场景的实体也可能没有结果。原有的 `TransformMatrix(null)` 仍以实体层级为参考。
 
