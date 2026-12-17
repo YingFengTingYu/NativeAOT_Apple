@@ -114,12 +114,15 @@ def pending_report(doc):
             lines.append(f"- `` {name} ``")
             declarations = {}
             for rid, target in pending:
-                group = (target['declaration'], target['introduced'], target['detail'])
+                group = (target['declaration'], target['introduced'], target['detail'],
+                         target.get('access', {}).get('message'))
                 declarations.setdefault(group, []).append(rid)
-            for (signature, minimum, detail), rids in declarations.items():
-                version = f' · visionOS {minimum}' if minimum else ''
+            for (signature, minimum, detail, restriction), rids in declarations.items():
+                version = f' · visionOS {minimum}' if minimum and minimum != '0.0.0' else ''
                 lines.append(f"  - {', '.join(rids)}{version} · `{detail}`")
                 lines.append("  - `` " + " ".join(signature.split()) + " ``")
+                if restriction:
+                    lines.append("  - " + restriction)
             lines.append(f"  - `` {key} ``")
         lines.append("")
     return '\n'.join(lines)

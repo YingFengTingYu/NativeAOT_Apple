@@ -29,6 +29,18 @@ def validate(doc):
                 raise ValueError('Unknown binding status or missing member evidence')
     for key, member in members.items():
         for rid, target in member['targets'].items():
+            if 'access' in target:
+                access = target['access']
+                if not access.get('message'):
+                    raise ValueError('Missing access restriction for ' + key)
+                if access.get('kind') == 'no-public-collection':
+                    if (member['module'] != 'RealityKit' or not member['name'].startswith('Scene.AnchorCollection.')
+                            or access.get('floors') != list(dict.fromkeys((doc['minimum'], doc['sdk'])))
+                            or len(access.get('diagnostics', [])) != 2):
+                        raise ValueError('Missing Scene.AnchorCollection compiler evidence for ' + key)
+                elif (access.get('kind') != 'invalid-initializer' or key != 'Foundation:c:objc(cs)NSNotification(im)init'
+                        or target['status'] != 'pending' or access.get('header') != 'Foundation/NSNotification.h'):
+                    raise ValueError('Unknown public access restriction for ' + key)
             if 'spatialCall' not in target:
                 if key == 'Spatial:' + QUATERNION and target['status'] != 'pending':
                     raise ValueError('Missing Spatial storage evidence for ' + key)

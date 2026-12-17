@@ -147,6 +147,10 @@ python3 ports/visionos/macios/check_coverage.py ./previous-api ../macios-visiono
 
 脚本依次检查宿主、Swift 和头文件清单。每个已绑定符号都按目标单独检查，即使它在另一个目标仍有缺口。丢失映射、删除已记录的 C# 导出、移除 Swift 属性访问器或提高可用版本下限都会返回非零退出码。只有所有适用目标都已经绑定的符号才计入新增映射。两份报告必须来自同版 Xcode SDK，并具有相同的部署下限、符号集合和适用目标。升级 SDK 时先审查增删的公开声明，再按新清单建立基线。
 
+在宿主 API 索引中选择“有调用限制”，可同时查看待绑定声明和已有映射但缺少公开调用入口的声明。展开成员可按目标查看依据。宿主报告 `host/coverage.md` 也保留这些成员的精确标识符。映射数量按原始声明计算，不能据此推断每个成员都已在应用中调用过。
+
+`visionos/host.py` 会对真机和模拟器分别用最低部署版本与本机 SDK 版本编译锚点集合的访问示例，同时检查生成的 C# 是否出现新的集合获取入口。只有预期的 Swift 诊断才会被接受。Foundation 对无参通知初始化器的限制来自本机 SDK 的 `NSNotification.h`。当 SDK 改变这些约束时，应重新核对来源。开启 `--require-complete` 后，待绑定声明或仍未解决的调用限制都会使检查失败。
+
 首次把 Swift 框架纳入符号清单时，给 `check_coverage.py`、`catalog.py --swift` 和 `assemble.py --previous …` 加上 `--allow-new-swift-framework Symbols` 可与上一版报告对比。参数可以重复，每次只指定一个新增框架。已有框架的符号集合和适用目标必须一致，原有映射和最低版本仍会逐项核验。宿主和头文件清单不受此选项影响。
 
 首次把新框架纳入头文件审计时，可以给 `check_coverage.py` 和 `catalog.py --headers --previous …` 加上 `--allow-new-header-frameworks`。此选项只允许增加旧清单中完全没有的框架。对比脚本会分框架列出新增的公开符号总数。原有框架的符号、适用目标和已绑定能力仍按原规则检查，宿主和 Swift 的对比条件保持不变。

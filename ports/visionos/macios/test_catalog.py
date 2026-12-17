@@ -16,6 +16,22 @@ def decode(html):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_mapped_member_can_lack_a_public_receiver(self):
+        doc = inventory('swift-wrapper')
+        row = doc['members']['test']
+        row.update(module='RealityKit', name='Scene.AnchorCollection.startIndex')
+        target = row['targets']['device']
+        target['access'] = dict(kind='no-public-collection', message='No public getter', floors=['1.0', 'test'],
+                                diagnostics=['unavailable', 'no public initializer'])
+        page = catalog.render(doc)
+        exported = decode(page)['members']['test']['targets']['device']
+        self.assertEqual(exported['access'], target['access'])
+        self.assertEqual(exported['status'], 'swift-wrapper')
+        self.assertIn('value="restricted"', page)
+        target['access']['floors'].pop()
+        with self.assertRaisesRegex(ValueError, 'compiler evidence'):
+            catalog.validate(doc)
+
     def test_single_storage_binding_has_no_fictitious_peer(self):
         key = 'Spatial:s:So12SPRotation3Da10quaternionABSo10simd_quatda_tcfc'
         proof = dict(origin='storage', entryPoint='entry', function='storedRotation',

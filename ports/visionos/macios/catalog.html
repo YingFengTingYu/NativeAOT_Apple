@@ -41,7 +41,7 @@ section .related{color:var(--accent);text-align:left;overflow-wrap:anywhere}sect
   <select id="rid" aria-label="目标"><option value="">所有适用目标</option></select>
   <select id="state" aria-label="绑定状态">
     <option value="">全部状态</option><option value="pending">待绑定</option>
-    <option value="mapped">已映射</option><option value="added">相对基线新增</option>
+    <option value="mapped">已映射</option><option value="restricted">有调用限制</option><option value="added">相对基线新增</option>
   </select>
   <button type="reset">重置</button>
 </form>
@@ -71,6 +71,13 @@ const kinds = [...new Set(rows.map(r => r.kind).filter(Boolean))].sort();
 if (kinds.length) el('kind').hidden = false;
 for (const kind of kinds) el('kind').add(new Option(kind,kind));
 for (const rid of [...new Set(rows.flatMap(r => Object.keys(r.targets)))].sort()) el('rid').add(new Option(rid,rid));
+const restricted = rows.filter(r => Object.values(r.targets).some(t => t.access));
+const accessFilter = el('state').querySelector('[value=restricted]');
+if (restricted.length) {
+  const count = restricted.filter(r => !missing(Object.values(r.targets))).length;
+  accessFilter.textContent = '有调用限制 · '+restricted.length;
+  el('scope').textContent += ' 已映射的成员中有 '+count+' 项缺少公开调用入口，可在状态中筛选。';
+} else accessFilter.remove();
 const delta = el('state').querySelector('[value=added]');
 if (data.added === null) delta.remove();
 else delta.textContent = '相较 '+(data.baseline || '基线')+' 新增 '+added.size+' 项';
@@ -98,7 +105,9 @@ function filterRows() {
     if (!variants.length) continue;
     const targets = variants.map(([,t]) => t), gap = missing(targets);
     if ((state === 'pending' && !gap) || (state === 'mapped' && gap) || (state === 'added' && !added.has(r.key))) continue;
-    const text = [r.key, r.name, ...targets.flatMap(t => [t.declaration,t.detail,componentSetter(t),t.status,t.spatialCall?.target,t.spatialCall?.function])].join(' ').toLowerCase();
+    if (state === 'restricted' && !targets.some(t => t.access)) continue;
+    const text = [r.key, r.name, ...targets.flatMap(t => [t.declaration,t.detail,componentSetter(t),t.status,
+      t.access?.message,t.access?.header,t.access?.diagnostics,t.spatialCall?.target,t.spatialCall?.function])].join(' ').toLowerCase();
     if (words.every(w => text.includes(w))) filtered.push({r,variants,gap});
   }
   page = 0;
@@ -122,10 +131,16 @@ function show() {
     node(title,'strong',r.name);
     if (r.kind) node(title,'small',r.kind);
     node(title,'b',gap ? '待绑定' : added.has(r.key) ? '新增映射' : '已映射',gap ? 'pending' : 'ok');
+    if (variants.some(([,t]) => t.access)) node(title,'b','有调用限制','pending');
     node(summary,'code',[...new Set(variants.map(([,t]) => format(t)))].join(' · '),'summary');
     for (const [rid,t] of variants) {
       const section = node(detail,'section');
       node(section,'b',rid+'  ·  '+t.status);
+      if (t.access) {
+        node(section,'p',t.access.message,'pending');
+        if (t.access.floors) node(section,'small','编译检查 · '+t.access.floors.map(v => 'visionOS '+v).join('、'));
+        for (const message of t.access.diagnostics || []) node(section,'code',message);
+      }
       node(section,'code',t.declaration);
       node(section,'code',format(t),t.status === 'pending' ? 'pending' : 'ok');
       if (/^SwiftBindings\.RealityKit\.(MeshResourcePart|MeshDescriptor)\.Item$/.test(t.detail)) {

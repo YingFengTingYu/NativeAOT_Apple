@@ -41,6 +41,16 @@ class HostCoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'count is inconsistent'):
             pending_report(dict(doc, pending=3))
 
+    def test_shared_signature_keeps_target_specific_access_limits(self):
+        raw = dict(status='pending', detail='generic', declaration='func run()', introduced='0.0.0')
+        doc = dict(sdk='test', pending=1, members={'key': dict(module='Kit', owner='Scene', name='Scene.run()',
+                   targets=dict(device=raw, simulator=dict(raw, access=dict(message='simulator only'))))})
+        text = pending_report(doc)
+        self.assertEqual(text.count('func run()'), 2)
+        self.assertEqual(text.count('simulator only'), 1)
+        self.assertNotIn('visionOS 0.0.0', text)
+        self.assertIn('| `generic` | 1 |', text)
+
     def test_missing_pending_symbol(self):
         del self.doc['members']['unbound']
         with self.assertRaisesRegex(ValueError, 'missing unbound'):
