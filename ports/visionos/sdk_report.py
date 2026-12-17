@@ -66,6 +66,11 @@ def exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'accessibility trait roundtrip and layout notification': [
+        'c:@UIAccessibilityTraitButton', 'c:@UIAccessibilityTraitSelected', 'c:@UIAccessibilityTraitNone',
+        'c:@GCKeyCodeKeyA', 'c:@F@UIAccessibilityIsVoiceOverRunning', 'c:@UIAccessibilityLayoutChangedNotification',
+        'c:@F@UIAccessibilityPostNotification', 'c:objc(cs)UIAccessibilityElement(py)accessibilityTraits',
+        'c:objc(cs)UIAccessibilityElement(py)accessibilityLabel', 'c:objc(cs)UIAccessibilityElement(im)initWithAccessibilityContainer:'],
     'RealityKit float animation frames and trim': [
         's:17RealityFoundation17FromToByAnimationVAASfRszrlE7byValueSfSgvp',
         's:17RealityFoundation17FromToByAnimationV8durationSdvp',

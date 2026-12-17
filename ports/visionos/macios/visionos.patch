@@ -7261,10 +7261,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1788079fdbdc6780905dc8690413751ac08555db
+index 0000000000000000000000000000000000000000..180d58f8549962d3a26c0644992b651534ddc4c9
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1231 @@
+@@ -0,0 +1,1269 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -7836,14 +7836,16 @@ index 0000000000000000000000000000000000000000..1788079fdbdc6780905dc8690413751a
 +        }
 +        api.WriteLine (projection.NormalizeWhitespace ().ToFullString ());
 +    }
-+    // A typed string alias also has a raw constant when macios has no owning property.
-+    var remaining = stringFields.Where (p => p.Value ["module"] == framework && !fieldNames.ContainsKey (p.Key)).ToArray ();
-+    if (remaining.Length > 0) {
-+        api.WriteLine ($"[Static] interface {framework}Constants {{");
-+        foreach (var item in remaining)
-+            api.WriteLine (StringField (item.Key, item.Key, managedNamespace + "." + framework + "Constants").NormalizeWhitespace ().ToFullString ());
-+        api.WriteLine ("}");
-+    }
++    api.WriteLine ("}");
++}
++// Include C-only frameworks with no Objective-C owner (Security, CoreGraphics).
++foreach (var group in stringFields.Where (p => !fieldNames.ContainsKey (p.Key)).GroupBy (p => p.Value ["module"])) {
++    var framework = group.Key;
++    var managedNamespace = namespaces.GetValueOrDefault (framework, framework);
++    api.WriteLine ($"namespace {managedNamespace} {{ [Static] interface {framework}Constants {{");
++    foreach (var item in group)
++        api.WriteLine (StringField (item.Key, item.Key, managedNamespace + "." + framework + "Constants").NormalizeWhitespace ().ToFullString ());
++    api.WriteLine ("}");
 +    api.WriteLine ("}");
 +}
 +File.WriteAllText ("obj/field-members.json", JsonSerializer.Serialize (fieldNames));
@@ -7912,6 +7914,42 @@ index 0000000000000000000000000000000000000000..1788079fdbdc6780905dc8690413751a
 +// Compile only the registrar's map/dispatch machinery. The linker normally lifts
 +// the visibility of Register when injecting the IManagedRegistrar implementation.
 +SyntaxNode Read (string path) => CSharpSyntaxTree.ParseText (File.ReadAllText ("../src/" + path + ".cs"), parse).GetRoot ();
++// Select the real macios Boolean property bodies only when both SDKs
++// declare their corresponding BOOL(void) entry points.
++var queries = JsonSerializer.Deserialize<string []> (File.ReadAllText ("obj/accessibility.json"))!;
++var accessibility = Read ("UIKit/UIAccessibility").DescendantNodes ().OfType<ClassDeclarationSyntax> ()
++    .Single (c => c.Identifier.Text == "UIAccessibility");
++var accessibilityMap = new Dictionary<string, string> ();
++using (var access = new StreamWriter ("obj/Accessibility.g.cs")) {
++    access.WriteLine ("""
++#nullable enable
++namespace UIKit {
++    public static partial class UIAccessibility {
++        [DllImport ("__Internal")]
++        static extern void UIAccessibilityPostNotification (uint notification, IntPtr argument);
++        public static void PostNotification (uint notification, NSObject? argument = null) {
++            UIApplication.EnsureUIThread ();
++            UIAccessibilityPostNotification (notification, argument is null ? IntPtr.Zero : argument.GetNonNullHandle (nameof (argument)));
++            GC.KeepAlive (argument);
++        }
++""");
++    accessibilityMap.Add ("UIAccessibilityPostNotification", "UIKit.UIAccessibility.PostNotification");
++    foreach (var query in queries) {
++        var method = accessibility.Members.OfType<MethodDeclarationSyntax> ().SingleOrDefault (m =>
++            m.Identifier.Text == query && m.ReturnType.ToString () == "byte" && m.ParameterList.Parameters.Count == 0);
++        if (method is null) continue;
++        var prop = accessibility.Members.OfType<PropertyDeclarationSyntax> ().Single (p =>
++            p.Type.ToString () == "bool" && p.Modifiers.Any (SyntaxKind.PublicKeyword) &&
++            p.DescendantNodes ().OfType<InvocationExpressionSyntax> ().Any (i => i.Expression.ToString () == query));
++        access.WriteLine ("[DllImport (\"__Internal\")]");
++        access.WriteLine (method.WithAttributeLists (default).WithoutTrivia ().NormalizeWhitespace ().ToFullString ());
++        access.WriteLine (prop.WithAttributeLists (default).WithoutTrivia ().NormalizeWhitespace ().ToFullString ());
++        accessibilityMap.Add (query, "UIKit.UIAccessibility.get_" + prop.Identifier.Text);
++    }
++    access.WriteLine ("} }");
++}
++File.WriteAllText ("obj/accessibility-members.json", JsonSerializer.Serialize (accessibilityMap));
++
 +var helper = Read ("ObjCRuntime/RegistrarHelper").DescendantNodes ().OfType<ClassDeclarationSyntax> ()
 +    .Single (c => c.Identifier.Text == "RegistrarHelper");
 +using var support = new StreamWriter ("obj/Registrar.g.cs");
@@ -15042,10 +15080,10 @@ index 0000000000000000000000000000000000000000..9c8bd671fb946803caf01e645ca1b440
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1edbd49d5acebf802adbbd7f2e1e9a6c458c49d0
+index 0000000000000000000000000000000000000000..497a1501fca78595ca5ef964e6363eb2c33beed3
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1650 @@
+@@ -0,0 +1,1665 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -15182,6 +15220,21 @@ index 0000000000000000000000000000000000000000..1edbd49d5acebf802adbbd7f2e1e9a6c
 +    CheckStrings ();
 +    CheckData ();
 +    FieldProbe.Check ();
++    using (var element = new UIAccessibilityElement (button)) {
++        var traits = UIAccessibility.TraitButton | UIAccessibility.TraitSelected;
++        element.AccessibilityTraits = traits;
++        element.AccessibilityLabel = "Accessibility probe";
++        if (UIAccessibility.TraitNone != 0 || UIAccessibility.TraitButton == 0 || UIAccessibility.TraitSelected == 0 ||
++            traits == UIAccessibility.TraitButton || element.AccessibilityTraits != traits ||
++            element.AccessibilityLabel != "Accessibility probe" || GameController.GameControllerConstants.GCKeyCodeKeyA != 4)
++            throw new Exception ("Accessibility trait, label or key code mismatch");
++        element.AccessibilityTraits = UIAccessibility.TraitNone;
++        if (element.AccessibilityTraits != 0)
++            throw new Exception ("Accessibility traits did not reset");
++        Console.WriteLine ($"macios VoiceOver running {UIAccessibility.IsVoiceOverRunning}");
++        UIAccessibility.PostNotification (UIAccessibility.LayoutChangedNotification);
++        Console.WriteLine ("macios accessibility trait roundtrip and layout notification PASS");
++    }
 +    // Read through metadata as well as using C# constants. The NativeAOT
 +    // application must preserve names of enums referenced through Enum.GetName.
 +    if (Enum.GetName (AVAudioSessionRouteChangeReason.NewDeviceAvailable) != "NewDeviceAvailable" ||
@@ -18186,10 +18239,10 @@ index 0000000000000000000000000000000000000000..5321b999fe8ecb0b617f01e2ef087480
 +    return '\n'.join(lines) + '\n'
 diff --git a/visionos/audit.py b/visionos/audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..dc3e740cc81d47686ea418d9eabd59ff004ff21c
+index 0000000000000000000000000000000000000000..6937c12ba9b088398f37b1d53b69c865103f5df3
 --- /dev/null
 +++ b/visionos/audit.py
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,168 @@
 +"""Cross-check published macios metadata against each Clang symbol graph."""
 +from collections import Counter, defaultdict
 +import json
@@ -18323,13 +18376,18 @@ index 0000000000000000000000000000000000000000..dc3e740cc81d47686ea418d9eabd59ff
 +    consumed = json.loads((HERE / 'native-protocols.json').read_text())
 +    namespaces = json.loads((HERE / 'namespaces.json').read_text())
 +    functions = json.loads((HERE / 'functions.json').read_text())
++    functions.setdefault('UIKit', {}).update(json.loads((OBJ / 'accessibility-members.json').read_text()))
 +    evidence = json.loads((OBJ / 'swift-exports.json').read_text())['nativeCalls']
 +    surface = None
 +    for rid in TARGETS:
 +        rows = catalog[rid]['symbols']
 +        projected = match(rows, exports, selected, protocols, wrappers, consumed, namespaces)
 +        projected.update(match_functions(rows, evidence, functions))
-+        projected.update(match_fields(rows, evidence, json.loads((OBJ / 'field-members.json').read_text())))
++        fields = json.loads((OBJ / 'field-members.json').read_text())
++        numbers = json.loads((OBJ / 'number-members.json').read_text())
++        if fields.keys() & numbers.keys():
++            raise ValueError('Conflicting string and numeric projections')
++        projected.update(match_fields(rows, evidence, {**fields, **numbers}))
 +        projected.update(enum_surface.audit(rows))
 +        if surface is not None and projected != surface:
 +            raise ValueError('The projection maps to different Clang IDs or exports across targets')
@@ -18425,10 +18483,10 @@ index 0000000000000000000000000000000000000000..717188e5034d902249ac254632fb64d2
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..5a6fcbd61482a949499649a4bc79248ca88bc93d
+index 0000000000000000000000000000000000000000..2d2f02cf81a2b2e20cf93c61c6052dfd6d353e5f
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,682 @@
+@@ -0,0 +1,683 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -18818,6 +18876,7 @@ index 0000000000000000000000000000000000000000..5a6fcbd61482a949499649a4bc79248c
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'SwiftUI graphics context color matrix', 'RealityKit asynchronous audio resource ownership',
 +               'RealityKit asynchronous texture slices and ownership',
++               'accessibility trait roundtrip and layout notification',
 +               'NativeAOT enum names and raw values',
 +               'RealityKit Metal descriptors and resource ownership',
 +               'RealityKit float animation frames and trim', 'RealityKit float action',
@@ -20562,10 +20621,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbcb0ebd578
+index 0000000000000000000000000000000000000000..3c915b407cb865214f37ce295af5d7ea5423dae6
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,34287 @@
+@@ -0,0 +1,36045 @@
 +{
 +  "c:@AVAudioApplicationInputMuteStateChangeNotification": [
 +    "AVFoundation.AVAudioApplication.InputMuteStateChangeNotification"
@@ -20927,6 +20986,9 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@AVEncoderDynamicRangeControlConfigurationKey": [
 +    "AVFoundation.AVFAudioConstants.AVEncoderDynamicRangeControlConfigurationKey"
 +  ],
++  "c:@AVExtendedNoteOnEventDefaultInstrument": [
++    "AVFoundation.AVFAudioConstants.AVExtendedNoteOnEventDefaultInstrument"
++  ],
 +  "c:@AVFormatIDKey": [
 +    "AVFoundation.AVFAudioConstants.AVFormatIDKey"
 +  ],
@@ -20972,6 +21034,15 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@AVSpeechSynthesisVoiceIdentifierAlex": [
 +    "AVFoundation.AVSpeechSynthesisVoice.IdentifierAlex"
 +  ],
++  "c:@AVSpeechUtteranceDefaultSpeechRate": [
++    "AVFoundation.AVFAudioConstants.AVSpeechUtteranceDefaultSpeechRate"
++  ],
++  "c:@AVSpeechUtteranceMaximumSpeechRate": [
++    "AVFoundation.AVFAudioConstants.AVSpeechUtteranceMaximumSpeechRate"
++  ],
++  "c:@AVSpeechUtteranceMinimumSpeechRate": [
++    "AVFoundation.AVFAudioConstants.AVSpeechUtteranceMinimumSpeechRate"
++  ],
 +  "c:@CADynamicRangeAutomatic": [
 +    "CoreAnimation.QuartzCoreConstants.CADynamicRangeAutomatic"
 +  ],
@@ -21010,6 +21081,9 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  ],
 +  "c:@CKPartialErrorsByItemIDKey": [
 +    "CloudKit.CloudKitConstants.CKPartialErrorsByItemIDKey"
++  ],
++  "c:@CKQueryOperationMaximumResults": [
++    "CloudKit.CloudKitConstants.CKQueryOperationMaximumResults"
 +  ],
 +  "c:@CKRecordChangedErrorAncestorRecordKey": [
 +    "CloudKit.CloudKitConstants.CKRecordChangedErrorAncestorRecordKey"
@@ -38009,6 +38083,66 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@F@SecTrustGetTypeID": [
 +    "Security.SecTrust.GetTypeID"
 +  ],
++  "c:@F@UIAccessibilityDarkerSystemColorsEnabled": [
++    "UIKit.UIAccessibility.get_DarkerSystemColorsEnabled"
++  ],
++  "c:@F@UIAccessibilityIsAssistiveTouchRunning": [
++    "UIKit.UIAccessibility.get_IsAssistiveTouchRunning"
++  ],
++  "c:@F@UIAccessibilityIsBoldTextEnabled": [
++    "UIKit.UIAccessibility.get_IsBoldTextEnabled"
++  ],
++  "c:@F@UIAccessibilityIsClosedCaptioningEnabled": [
++    "UIKit.UIAccessibility.get_IsClosedCaptioningEnabled"
++  ],
++  "c:@F@UIAccessibilityIsGrayscaleEnabled": [
++    "UIKit.UIAccessibility.get_IsGrayscaleEnabled"
++  ],
++  "c:@F@UIAccessibilityIsGuidedAccessEnabled": [
++    "UIKit.UIAccessibility.get_IsGuidedAccessEnabled"
++  ],
++  "c:@F@UIAccessibilityIsInvertColorsEnabled": [
++    "UIKit.UIAccessibility.get_IsInvertColorsEnabled"
++  ],
++  "c:@F@UIAccessibilityIsMonoAudioEnabled": [
++    "UIKit.UIAccessibility.get_IsMonoAudioEnabled"
++  ],
++  "c:@F@UIAccessibilityIsOnOffSwitchLabelsEnabled": [
++    "UIKit.UIAccessibility.get_IsOnOffSwitchLabelsEnabled"
++  ],
++  "c:@F@UIAccessibilityIsReduceMotionEnabled": [
++    "UIKit.UIAccessibility.get_IsReduceMotionEnabled"
++  ],
++  "c:@F@UIAccessibilityIsReduceTransparencyEnabled": [
++    "UIKit.UIAccessibility.get_IsReduceTransparencyEnabled"
++  ],
++  "c:@F@UIAccessibilityIsShakeToUndoEnabled": [
++    "UIKit.UIAccessibility.get_IsShakeToUndoEnabled"
++  ],
++  "c:@F@UIAccessibilityIsSpeakScreenEnabled": [
++    "UIKit.UIAccessibility.get_IsSpeakScreenEnabled"
++  ],
++  "c:@F@UIAccessibilityIsSpeakSelectionEnabled": [
++    "UIKit.UIAccessibility.get_IsSpeakSelectionEnabled"
++  ],
++  "c:@F@UIAccessibilityIsSwitchControlRunning": [
++    "UIKit.UIAccessibility.get_IsSwitchControlRunning"
++  ],
++  "c:@F@UIAccessibilityIsVideoAutoplayEnabled": [
++    "UIKit.UIAccessibility.get_IsVideoAutoplayEnabled"
++  ],
++  "c:@F@UIAccessibilityIsVoiceOverRunning": [
++    "UIKit.UIAccessibility.get_IsVoiceOverRunning"
++  ],
++  "c:@F@UIAccessibilityPostNotification": [
++    "UIKit.UIAccessibility.PostNotification"
++  ],
++  "c:@F@UIAccessibilityPrefersCrossFadeTransitions": [
++    "UIKit.UIAccessibility.get_PrefersCrossFadeTransitions"
++  ],
++  "c:@F@UIAccessibilityShouldDifferentiateWithoutColor": [
++    "UIKit.UIAccessibility.get_ShouldDifferentiateWithoutColor"
++  ],
 +  "c:@GCControllerDidBecomeCurrentNotification": [
 +    "GameController.GCController.DidBecomeCurrentNotification"
 +  ],
@@ -38023,6 +38157,9 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  ],
 +  "c:@GCControllerUserCustomizationsDidChangeNotification": [
 +    "GameController.GameControllerConstants.GCControllerUserCustomizationsDidChangeNotification"
++  ],
++  "c:@GCHapticDurationInfinite": [
++    "GameController.GameControllerConstants.GCHapticDurationInfinite"
 +  ],
 +  "c:@GCHapticsLocalityAll": [
 +    "GameController.GameControllerConstants.GCHapticsLocalityAll"
@@ -38092,6 +38229,408 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  ],
 +  "c:@GCKeyCloseBracket": [
 +    "GameController.GameControllerConstants.GCKeyCloseBracket"
++  ],
++  "c:@GCKeyCodeApplication": [
++    "GameController.GameControllerConstants.GCKeyCodeApplication"
++  ],
++  "c:@GCKeyCodeBackslash": [
++    "GameController.GameControllerConstants.GCKeyCodeBackslash"
++  ],
++  "c:@GCKeyCodeCapsLock": [
++    "GameController.GameControllerConstants.GCKeyCodeCapsLock"
++  ],
++  "c:@GCKeyCodeCloseBracket": [
++    "GameController.GameControllerConstants.GCKeyCodeCloseBracket"
++  ],
++  "c:@GCKeyCodeComma": [
++    "GameController.GameControllerConstants.GCKeyCodeComma"
++  ],
++  "c:@GCKeyCodeDeleteForward": [
++    "GameController.GameControllerConstants.GCKeyCodeDeleteForward"
++  ],
++  "c:@GCKeyCodeDeleteOrBackspace": [
++    "GameController.GameControllerConstants.GCKeyCodeDeleteOrBackspace"
++  ],
++  "c:@GCKeyCodeDownArrow": [
++    "GameController.GameControllerConstants.GCKeyCodeDownArrow"
++  ],
++  "c:@GCKeyCodeEight": [
++    "GameController.GameControllerConstants.GCKeyCodeEight"
++  ],
++  "c:@GCKeyCodeEnd": [
++    "GameController.GameControllerConstants.GCKeyCodeEnd"
++  ],
++  "c:@GCKeyCodeEqualSign": [
++    "GameController.GameControllerConstants.GCKeyCodeEqualSign"
++  ],
++  "c:@GCKeyCodeEscape": [
++    "GameController.GameControllerConstants.GCKeyCodeEscape"
++  ],
++  "c:@GCKeyCodeF1": [
++    "GameController.GameControllerConstants.GCKeyCodeF1"
++  ],
++  "c:@GCKeyCodeF10": [
++    "GameController.GameControllerConstants.GCKeyCodeF10"
++  ],
++  "c:@GCKeyCodeF11": [
++    "GameController.GameControllerConstants.GCKeyCodeF11"
++  ],
++  "c:@GCKeyCodeF12": [
++    "GameController.GameControllerConstants.GCKeyCodeF12"
++  ],
++  "c:@GCKeyCodeF13": [
++    "GameController.GameControllerConstants.GCKeyCodeF13"
++  ],
++  "c:@GCKeyCodeF14": [
++    "GameController.GameControllerConstants.GCKeyCodeF14"
++  ],
++  "c:@GCKeyCodeF15": [
++    "GameController.GameControllerConstants.GCKeyCodeF15"
++  ],
++  "c:@GCKeyCodeF16": [
++    "GameController.GameControllerConstants.GCKeyCodeF16"
++  ],
++  "c:@GCKeyCodeF17": [
++    "GameController.GameControllerConstants.GCKeyCodeF17"
++  ],
++  "c:@GCKeyCodeF18": [
++    "GameController.GameControllerConstants.GCKeyCodeF18"
++  ],
++  "c:@GCKeyCodeF19": [
++    "GameController.GameControllerConstants.GCKeyCodeF19"
++  ],
++  "c:@GCKeyCodeF2": [
++    "GameController.GameControllerConstants.GCKeyCodeF2"
++  ],
++  "c:@GCKeyCodeF20": [
++    "GameController.GameControllerConstants.GCKeyCodeF20"
++  ],
++  "c:@GCKeyCodeF3": [
++    "GameController.GameControllerConstants.GCKeyCodeF3"
++  ],
++  "c:@GCKeyCodeF4": [
++    "GameController.GameControllerConstants.GCKeyCodeF4"
++  ],
++  "c:@GCKeyCodeF5": [
++    "GameController.GameControllerConstants.GCKeyCodeF5"
++  ],
++  "c:@GCKeyCodeF6": [
++    "GameController.GameControllerConstants.GCKeyCodeF6"
++  ],
++  "c:@GCKeyCodeF7": [
++    "GameController.GameControllerConstants.GCKeyCodeF7"
++  ],
++  "c:@GCKeyCodeF8": [
++    "GameController.GameControllerConstants.GCKeyCodeF8"
++  ],
++  "c:@GCKeyCodeF9": [
++    "GameController.GameControllerConstants.GCKeyCodeF9"
++  ],
++  "c:@GCKeyCodeFive": [
++    "GameController.GameControllerConstants.GCKeyCodeFive"
++  ],
++  "c:@GCKeyCodeFour": [
++    "GameController.GameControllerConstants.GCKeyCodeFour"
++  ],
++  "c:@GCKeyCodeGraveAccentAndTilde": [
++    "GameController.GameControllerConstants.GCKeyCodeGraveAccentAndTilde"
++  ],
++  "c:@GCKeyCodeHome": [
++    "GameController.GameControllerConstants.GCKeyCodeHome"
++  ],
++  "c:@GCKeyCodeHyphen": [
++    "GameController.GameControllerConstants.GCKeyCodeHyphen"
++  ],
++  "c:@GCKeyCodeInsert": [
++    "GameController.GameControllerConstants.GCKeyCodeInsert"
++  ],
++  "c:@GCKeyCodeInternational1": [
++    "GameController.GameControllerConstants.GCKeyCodeInternational1"
++  ],
++  "c:@GCKeyCodeInternational2": [
++    "GameController.GameControllerConstants.GCKeyCodeInternational2"
++  ],
++  "c:@GCKeyCodeInternational3": [
++    "GameController.GameControllerConstants.GCKeyCodeInternational3"
++  ],
++  "c:@GCKeyCodeInternational4": [
++    "GameController.GameControllerConstants.GCKeyCodeInternational4"
++  ],
++  "c:@GCKeyCodeInternational5": [
++    "GameController.GameControllerConstants.GCKeyCodeInternational5"
++  ],
++  "c:@GCKeyCodeInternational6": [
++    "GameController.GameControllerConstants.GCKeyCodeInternational6"
++  ],
++  "c:@GCKeyCodeInternational7": [
++    "GameController.GameControllerConstants.GCKeyCodeInternational7"
++  ],
++  "c:@GCKeyCodeInternational8": [
++    "GameController.GameControllerConstants.GCKeyCodeInternational8"
++  ],
++  "c:@GCKeyCodeInternational9": [
++    "GameController.GameControllerConstants.GCKeyCodeInternational9"
++  ],
++  "c:@GCKeyCodeKeyA": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyA"
++  ],
++  "c:@GCKeyCodeKeyB": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyB"
++  ],
++  "c:@GCKeyCodeKeyC": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyC"
++  ],
++  "c:@GCKeyCodeKeyD": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyD"
++  ],
++  "c:@GCKeyCodeKeyE": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyE"
++  ],
++  "c:@GCKeyCodeKeyF": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyF"
++  ],
++  "c:@GCKeyCodeKeyG": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyG"
++  ],
++  "c:@GCKeyCodeKeyH": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyH"
++  ],
++  "c:@GCKeyCodeKeyI": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyI"
++  ],
++  "c:@GCKeyCodeKeyJ": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyJ"
++  ],
++  "c:@GCKeyCodeKeyK": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyK"
++  ],
++  "c:@GCKeyCodeKeyL": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyL"
++  ],
++  "c:@GCKeyCodeKeyM": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyM"
++  ],
++  "c:@GCKeyCodeKeyN": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyN"
++  ],
++  "c:@GCKeyCodeKeyO": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyO"
++  ],
++  "c:@GCKeyCodeKeyP": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyP"
++  ],
++  "c:@GCKeyCodeKeyQ": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyQ"
++  ],
++  "c:@GCKeyCodeKeyR": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyR"
++  ],
++  "c:@GCKeyCodeKeyS": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyS"
++  ],
++  "c:@GCKeyCodeKeyT": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyT"
++  ],
++  "c:@GCKeyCodeKeyU": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyU"
++  ],
++  "c:@GCKeyCodeKeyV": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyV"
++  ],
++  "c:@GCKeyCodeKeyW": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyW"
++  ],
++  "c:@GCKeyCodeKeyX": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyX"
++  ],
++  "c:@GCKeyCodeKeyY": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyY"
++  ],
++  "c:@GCKeyCodeKeyZ": [
++    "GameController.GameControllerConstants.GCKeyCodeKeyZ"
++  ],
++  "c:@GCKeyCodeKeypad0": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypad0"
++  ],
++  "c:@GCKeyCodeKeypad1": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypad1"
++  ],
++  "c:@GCKeyCodeKeypad2": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypad2"
++  ],
++  "c:@GCKeyCodeKeypad3": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypad3"
++  ],
++  "c:@GCKeyCodeKeypad4": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypad4"
++  ],
++  "c:@GCKeyCodeKeypad5": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypad5"
++  ],
++  "c:@GCKeyCodeKeypad6": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypad6"
++  ],
++  "c:@GCKeyCodeKeypad7": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypad7"
++  ],
++  "c:@GCKeyCodeKeypad8": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypad8"
++  ],
++  "c:@GCKeyCodeKeypad9": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypad9"
++  ],
++  "c:@GCKeyCodeKeypadAsterisk": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypadAsterisk"
++  ],
++  "c:@GCKeyCodeKeypadEnter": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypadEnter"
++  ],
++  "c:@GCKeyCodeKeypadEqualSign": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypadEqualSign"
++  ],
++  "c:@GCKeyCodeKeypadHyphen": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypadHyphen"
++  ],
++  "c:@GCKeyCodeKeypadNumLock": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypadNumLock"
++  ],
++  "c:@GCKeyCodeKeypadPeriod": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypadPeriod"
++  ],
++  "c:@GCKeyCodeKeypadPlus": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypadPlus"
++  ],
++  "c:@GCKeyCodeKeypadSlash": [
++    "GameController.GameControllerConstants.GCKeyCodeKeypadSlash"
++  ],
++  "c:@GCKeyCodeLANG1": [
++    "GameController.GameControllerConstants.GCKeyCodeLANG1"
++  ],
++  "c:@GCKeyCodeLANG2": [
++    "GameController.GameControllerConstants.GCKeyCodeLANG2"
++  ],
++  "c:@GCKeyCodeLANG3": [
++    "GameController.GameControllerConstants.GCKeyCodeLANG3"
++  ],
++  "c:@GCKeyCodeLANG4": [
++    "GameController.GameControllerConstants.GCKeyCodeLANG4"
++  ],
++  "c:@GCKeyCodeLANG5": [
++    "GameController.GameControllerConstants.GCKeyCodeLANG5"
++  ],
++  "c:@GCKeyCodeLANG6": [
++    "GameController.GameControllerConstants.GCKeyCodeLANG6"
++  ],
++  "c:@GCKeyCodeLANG7": [
++    "GameController.GameControllerConstants.GCKeyCodeLANG7"
++  ],
++  "c:@GCKeyCodeLANG8": [
++    "GameController.GameControllerConstants.GCKeyCodeLANG8"
++  ],
++  "c:@GCKeyCodeLANG9": [
++    "GameController.GameControllerConstants.GCKeyCodeLANG9"
++  ],
++  "c:@GCKeyCodeLeftAlt": [
++    "GameController.GameControllerConstants.GCKeyCodeLeftAlt"
++  ],
++  "c:@GCKeyCodeLeftArrow": [
++    "GameController.GameControllerConstants.GCKeyCodeLeftArrow"
++  ],
++  "c:@GCKeyCodeLeftControl": [
++    "GameController.GameControllerConstants.GCKeyCodeLeftControl"
++  ],
++  "c:@GCKeyCodeLeftGUI": [
++    "GameController.GameControllerConstants.GCKeyCodeLeftGUI"
++  ],
++  "c:@GCKeyCodeLeftShift": [
++    "GameController.GameControllerConstants.GCKeyCodeLeftShift"
++  ],
++  "c:@GCKeyCodeNine": [
++    "GameController.GameControllerConstants.GCKeyCodeNine"
++  ],
++  "c:@GCKeyCodeNonUSBackslash": [
++    "GameController.GameControllerConstants.GCKeyCodeNonUSBackslash"
++  ],
++  "c:@GCKeyCodeNonUSPound": [
++    "GameController.GameControllerConstants.GCKeyCodeNonUSPound"
++  ],
++  "c:@GCKeyCodeOne": [
++    "GameController.GameControllerConstants.GCKeyCodeOne"
++  ],
++  "c:@GCKeyCodeOpenBracket": [
++    "GameController.GameControllerConstants.GCKeyCodeOpenBracket"
++  ],
++  "c:@GCKeyCodePageDown": [
++    "GameController.GameControllerConstants.GCKeyCodePageDown"
++  ],
++  "c:@GCKeyCodePageUp": [
++    "GameController.GameControllerConstants.GCKeyCodePageUp"
++  ],
++  "c:@GCKeyCodePause": [
++    "GameController.GameControllerConstants.GCKeyCodePause"
++  ],
++  "c:@GCKeyCodePeriod": [
++    "GameController.GameControllerConstants.GCKeyCodePeriod"
++  ],
++  "c:@GCKeyCodePower": [
++    "GameController.GameControllerConstants.GCKeyCodePower"
++  ],
++  "c:@GCKeyCodePrintScreen": [
++    "GameController.GameControllerConstants.GCKeyCodePrintScreen"
++  ],
++  "c:@GCKeyCodeQuote": [
++    "GameController.GameControllerConstants.GCKeyCodeQuote"
++  ],
++  "c:@GCKeyCodeReturnOrEnter": [
++    "GameController.GameControllerConstants.GCKeyCodeReturnOrEnter"
++  ],
++  "c:@GCKeyCodeRightAlt": [
++    "GameController.GameControllerConstants.GCKeyCodeRightAlt"
++  ],
++  "c:@GCKeyCodeRightArrow": [
++    "GameController.GameControllerConstants.GCKeyCodeRightArrow"
++  ],
++  "c:@GCKeyCodeRightControl": [
++    "GameController.GameControllerConstants.GCKeyCodeRightControl"
++  ],
++  "c:@GCKeyCodeRightGUI": [
++    "GameController.GameControllerConstants.GCKeyCodeRightGUI"
++  ],
++  "c:@GCKeyCodeRightShift": [
++    "GameController.GameControllerConstants.GCKeyCodeRightShift"
++  ],
++  "c:@GCKeyCodeScrollLock": [
++    "GameController.GameControllerConstants.GCKeyCodeScrollLock"
++  ],
++  "c:@GCKeyCodeSemicolon": [
++    "GameController.GameControllerConstants.GCKeyCodeSemicolon"
++  ],
++  "c:@GCKeyCodeSeven": [
++    "GameController.GameControllerConstants.GCKeyCodeSeven"
++  ],
++  "c:@GCKeyCodeSix": [
++    "GameController.GameControllerConstants.GCKeyCodeSix"
++  ],
++  "c:@GCKeyCodeSlash": [
++    "GameController.GameControllerConstants.GCKeyCodeSlash"
++  ],
++  "c:@GCKeyCodeSpacebar": [
++    "GameController.GameControllerConstants.GCKeyCodeSpacebar"
++  ],
++  "c:@GCKeyCodeTab": [
++    "GameController.GameControllerConstants.GCKeyCodeTab"
++  ],
++  "c:@GCKeyCodeThree": [
++    "GameController.GameControllerConstants.GCKeyCodeThree"
++  ],
++  "c:@GCKeyCodeTwo": [
++    "GameController.GameControllerConstants.GCKeyCodeTwo"
++  ],
++  "c:@GCKeyCodeUpArrow": [
++    "GameController.GameControllerConstants.GCKeyCodeUpArrow"
++  ],
++  "c:@GCKeyCodeZero": [
++    "GameController.GameControllerConstants.GCKeyCodeZero"
 +  ],
 +  "c:@GCKeyComma": [
 +    "GameController.GameControllerConstants.GCKeyComma"
@@ -39089,6 +39628,9 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@NSDestinationInvalidException": [
 +    "Foundation.FoundationConstants.NSDestinationInvalidException"
 +  ],
++  "c:@NSDeviceCertificationiPhonePerformanceGaming": [
++    "Metal.MetalConstants.NSDeviceCertificationiPhonePerformanceGaming"
++  ],
 +  "c:@NSDistinctUnionOfArraysKeyValueOperator": [
 +    "Foundation.FoundationConstants.NSDistinctUnionOfArraysKeyValueOperator"
 +  ],
@@ -39271,6 +39813,9 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  ],
 +  "c:@NSForegroundColorAttributeName": [
 +    "UIKit.UIKitConstants.NSForegroundColorAttributeName"
++  ],
++  "c:@NSFoundationVersionNumber": [
++    "Foundation.FoundationConstants.NSFoundationVersionNumber"
 +  ],
 +  "c:@NSGenericException": [
 +    "Foundation.FoundationConstants.NSGenericException"
@@ -39760,6 +40305,12 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  ],
 +  "c:@NSProcessInfoThermalStateDidChangeNotification": [
 +    "Foundation.NSProcessInfo.ThermalStateDidChangeNotification"
++  ],
++  "c:@NSProcessPerformanceProfileDefault": [
++    "Metal.MetalConstants.NSProcessPerformanceProfileDefault"
++  ],
++  "c:@NSProcessPerformanceProfileSustained": [
++    "Metal.MetalConstants.NSProcessPerformanceProfileSustained"
 +  ],
 +  "c:@NSProgressEstimatedTimeRemainingKey": [
 +    "Foundation.FoundationConstants.NSProgressEstimatedTimeRemainingKey"
@@ -40415,6 +40966,18 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@NSURLSessionDownloadTaskResumeData": [
 +    "Foundation.FoundationConstants.NSURLSessionDownloadTaskResumeData"
 +  ],
++  "c:@NSURLSessionTaskPriorityDefault": [
++    "Foundation.FoundationConstants.NSURLSessionTaskPriorityDefault"
++  ],
++  "c:@NSURLSessionTaskPriorityHigh": [
++    "Foundation.FoundationConstants.NSURLSessionTaskPriorityHigh"
++  ],
++  "c:@NSURLSessionTaskPriorityLow": [
++    "Foundation.FoundationConstants.NSURLSessionTaskPriorityLow"
++  ],
++  "c:@NSURLSessionTransferSizeUnknown": [
++    "Foundation.FoundationConstants.NSURLSessionTransferSizeUnknown"
++  ],
 +  "c:@NSURLSessionUploadTaskResumeData": [
 +    "Foundation.FoundationConstants.NSURLSessionUploadTaskResumeData"
 +  ],
@@ -40736,6 +41299,9 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@UIAccessibilityAnnouncementKeyWasSuccessful": [
 +    "UIKit.UIKitConstants.UIAccessibilityAnnouncementKeyWasSuccessful"
 +  ],
++  "c:@UIAccessibilityAnnouncementNotification": [
++    "UIKit.UIAccessibility.AnnouncementNotification"
++  ],
 +  "c:@UIAccessibilityAssistiveTechnologyKey": [
 +    "UIKit.UIKitConstants.UIAccessibilityAssistiveTechnologyKey"
 +  ],
@@ -40772,6 +41338,9 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@UIAccessibilityInvertColorsStatusDidChangeNotification": [
 +    "UIKit.UIKitConstants.UIAccessibilityInvertColorsStatusDidChangeNotification"
 +  ],
++  "c:@UIAccessibilityLayoutChangedNotification": [
++    "UIKit.UIAccessibility.LayoutChangedNotification"
++  ],
 +  "c:@UIAccessibilityMonoAudioStatusDidChangeNotification": [
 +    "UIKit.UIKitConstants.UIAccessibilityMonoAudioStatusDidChangeNotification"
 +  ],
@@ -40783,6 +41352,12 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  ],
 +  "c:@UIAccessibilityOnOffSwitchLabelsDidChangeNotification": [
 +    "UIKit.UIKitConstants.UIAccessibilityOnOffSwitchLabelsDidChangeNotification"
++  ],
++  "c:@UIAccessibilityPageScrolledNotification": [
++    "UIKit.UIAccessibility.PageScrolledNotification"
++  ],
++  "c:@UIAccessibilityPauseAssistiveTechnologyNotification": [
++    "UIKit.UIAccessibility.PauseAssistiveTechnologyNotification"
 +  ],
 +  "c:@UIAccessibilityPrefersCrossFadeTransitionsStatusDidChangeNotification": [
 +    "UIKit.UIKitConstants.UIAccessibilityPrefersCrossFadeTransitionsStatusDidChangeNotification"
@@ -40801,6 +41376,12 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  ],
 +  "c:@UIAccessibilityReduceTransparencyStatusDidChangeNotification": [
 +    "UIKit.UIKitConstants.UIAccessibilityReduceTransparencyStatusDidChangeNotification"
++  ],
++  "c:@UIAccessibilityResumeAssistiveTechnologyNotification": [
++    "UIKit.UIAccessibility.ResumeAssistiveTechnologyNotification"
++  ],
++  "c:@UIAccessibilityScreenChangedNotification": [
++    "UIKit.UIAccessibility.ScreenChangedNotification"
 +  ],
 +  "c:@UIAccessibilityShakeToUndoDidChangeNotification": [
 +    "UIKit.UIKitConstants.UIAccessibilityShakeToUndoDidChangeNotification"
@@ -40864,6 +41445,66 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  ],
 +  "c:@UIAccessibilityTextualContextWordProcessing": [
 +    "UIKit.UIKitConstants.UIAccessibilityTextualContextWordProcessing"
++  ],
++  "c:@UIAccessibilityTraitAdjustable": [
++    "UIKit.UIAccessibility.TraitAdjustable"
++  ],
++  "c:@UIAccessibilityTraitAllowsDirectInteraction": [
++    "UIKit.UIAccessibility.TraitAllowsDirectInteraction"
++  ],
++  "c:@UIAccessibilityTraitButton": [
++    "UIKit.UIAccessibility.TraitButton"
++  ],
++  "c:@UIAccessibilityTraitCausesPageTurn": [
++    "UIKit.UIAccessibility.TraitCausesPageTurn"
++  ],
++  "c:@UIAccessibilityTraitHeader": [
++    "UIKit.UIAccessibility.TraitHeader"
++  ],
++  "c:@UIAccessibilityTraitImage": [
++    "UIKit.UIAccessibility.TraitImage"
++  ],
++  "c:@UIAccessibilityTraitKeyboardKey": [
++    "UIKit.UIAccessibility.TraitKeyboardKey"
++  ],
++  "c:@UIAccessibilityTraitLink": [
++    "UIKit.UIAccessibility.TraitLink"
++  ],
++  "c:@UIAccessibilityTraitNone": [
++    "UIKit.UIAccessibility.TraitNone"
++  ],
++  "c:@UIAccessibilityTraitNotEnabled": [
++    "UIKit.UIAccessibility.TraitNotEnabled"
++  ],
++  "c:@UIAccessibilityTraitPlaysSound": [
++    "UIKit.UIAccessibility.TraitPlaysSound"
++  ],
++  "c:@UIAccessibilityTraitSearchField": [
++    "UIKit.UIAccessibility.TraitSearchField"
++  ],
++  "c:@UIAccessibilityTraitSelected": [
++    "UIKit.UIAccessibility.TraitSelected"
++  ],
++  "c:@UIAccessibilityTraitStartsMediaSession": [
++    "UIKit.UIAccessibility.TraitStartsMediaSession"
++  ],
++  "c:@UIAccessibilityTraitStaticText": [
++    "UIKit.UIAccessibility.TraitStaticText"
++  ],
++  "c:@UIAccessibilityTraitSummaryElement": [
++    "UIKit.UIAccessibility.TraitSummaryElement"
++  ],
++  "c:@UIAccessibilityTraitSupportsZoom": [
++    "UIKit.UIAccessibility.TraitSupportsZoom"
++  ],
++  "c:@UIAccessibilityTraitTabBar": [
++    "UIKit.UIAccessibility.TraitTabBar"
++  ],
++  "c:@UIAccessibilityTraitToggleButton": [
++    "UIKit.UIAccessibility.TraitToggleButton"
++  ],
++  "c:@UIAccessibilityTraitUpdatesFrequently": [
++    "UIKit.UIAccessibility.TraitUpdatesFrequently"
 +  ],
 +  "c:@UIAccessibilityUnfocusedElementKey": [
 +    "UIKit.UIKitConstants.UIAccessibilityUnfocusedElementKey"
@@ -40976,6 +41617,12 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@UIActivityTypeSharePlay": [
 +    "UIKit.UIKitConstants.UIActivityTypeSharePlay"
 +  ],
++  "c:@UIApplicationBackgroundFetchIntervalMinimum": [
++    "UIKit.UIKitConstants.UIApplicationBackgroundFetchIntervalMinimum"
++  ],
++  "c:@UIApplicationBackgroundFetchIntervalNever": [
++    "UIKit.UIKitConstants.UIApplicationBackgroundFetchIntervalNever"
++  ],
 +  "c:@UIApplicationBackgroundRefreshStatusDidChangeNotification": [
 +    "UIKit.UIApplication.BackgroundRefreshStatusDidChangeNotification"
 +  ],
@@ -41048,11 +41695,32 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@UIApplicationWillTerminateNotification": [
 +    "UIKit.UIApplication.WillTerminateNotification"
 +  ],
++  "c:@UIBackgroundTaskInvalid": [
++    "UIKit.UIKitConstants.UIBackgroundTaskInvalid"
++  ],
++  "c:@UIBarButtonItemVisibilityPriorityStandard": [
++    "UIKit.UIKitConstants.UIBarButtonItemVisibilityPriorityStandard"
++  ],
++  "c:@UICellAccessoryStandardDimension": [
++    "UIKit.UIKitConstants.UICellAccessoryStandardDimension"
++  ],
 +  "c:@UICollectionElementKindSectionFooter": [
 +    "UIKit.UIKitConstants.UICollectionElementKindSectionFooter"
 +  ],
 +  "c:@UICollectionElementKindSectionHeader": [
 +    "UIKit.UIKitConstants.UICollectionElementKindSectionHeader"
++  ],
++  "c:@UICollectionLayoutSectionOrthogonalScrollingDecelerationRateAutomatic": [
++    "UIKit.UIKitConstants.UICollectionLayoutSectionOrthogonalScrollingDecelerationRateAutomatic"
++  ],
++  "c:@UICollectionLayoutSectionOrthogonalScrollingDecelerationRateFast": [
++    "UIKit.UIKitConstants.UICollectionLayoutSectionOrthogonalScrollingDecelerationRateFast"
++  ],
++  "c:@UICollectionLayoutSectionOrthogonalScrollingDecelerationRateNormal": [
++    "UIKit.UIKitConstants.UICollectionLayoutSectionOrthogonalScrollingDecelerationRateNormal"
++  ],
++  "c:@UICollectionViewLayoutAutomaticDimension": [
++    "UIKit.UIKitConstants.UICollectionViewLayoutAutomaticDimension"
 +  ],
 +  "c:@UICommandTagShare": [
 +    "UIKit.UICommand.UICommandTagShare"
@@ -41237,8 +41905,47 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@UIFontTextStyleTitle3": [
 +    "UIKit.UIKitConstants.UIFontTextStyleTitle3"
 +  ],
++  "c:@UIFontWeightBlack": [
++    "UIKit.UIKitConstants.UIFontWeightBlack"
++  ],
++  "c:@UIFontWeightBold": [
++    "UIKit.UIKitConstants.UIFontWeightBold"
++  ],
++  "c:@UIFontWeightHeavy": [
++    "UIKit.UIKitConstants.UIFontWeightHeavy"
++  ],
++  "c:@UIFontWeightLight": [
++    "UIKit.UIKitConstants.UIFontWeightLight"
++  ],
++  "c:@UIFontWeightMedium": [
++    "UIKit.UIKitConstants.UIFontWeightMedium"
++  ],
++  "c:@UIFontWeightRegular": [
++    "UIKit.UIKitConstants.UIFontWeightRegular"
++  ],
++  "c:@UIFontWeightSemibold": [
++    "UIKit.UIKitConstants.UIFontWeightSemibold"
++  ],
++  "c:@UIFontWeightThin": [
++    "UIKit.UIKitConstants.UIFontWeightThin"
++  ],
 +  "c:@UIFontWeightTrait": [
 +    "UIKit.UIKitConstants.UIFontWeightTrait"
++  ],
++  "c:@UIFontWeightUltraLight": [
++    "UIKit.UIKitConstants.UIFontWeightUltraLight"
++  ],
++  "c:@UIFontWidthCompressed": [
++    "UIKit.UIKitConstants.UIFontWidthCompressed"
++  ],
++  "c:@UIFontWidthCondensed": [
++    "UIKit.UIKitConstants.UIFontWidthCondensed"
++  ],
++  "c:@UIFontWidthExpanded": [
++    "UIKit.UIKitConstants.UIFontWidthExpanded"
++  ],
++  "c:@UIFontWidthStandard": [
++    "UIKit.UIKitConstants.UIFontWidthStandard"
 +  ],
 +  "c:@UIFontWidthTrait": [
 +    "UIKit.UIKitConstants.UIFontWidthTrait"
@@ -41371,6 +42078,9 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  ],
 +  "c:@UILargeContentViewerInteractionEnabledStatusDidChangeNotification": [
 +    "UIKit.UIKitConstants.UILargeContentViewerInteractionEnabledStatusDidChangeNotification"
++  ],
++  "c:@UIListContentImageStandardDimension": [
++    "UIKit.UIKitConstants.UIListContentImageStandardDimension"
 +  ],
 +  "c:@UIMenuAbout": [
 +    "UIKit.UIKitConstants.UIMenuAbout"
@@ -41519,6 +42229,9 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@UIMenuWritingDirection": [
 +    "UIKit.UIKitConstants.UIMenuWritingDirection"
 +  ],
++  "c:@UINavigationControllerHideShowBarDuration": [
++    "UIKit.UIKitConstants.UINavigationControllerHideShowBarDuration"
++  ],
 +  "c:@UINibExternalObjects": [
 +    "UIKit.UIKitConstants.UINibExternalObjects"
 +  ],
@@ -41594,6 +42307,9 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@UIPrintErrorDomain": [
 +    "UIKit.UIKitConstants.UIPrintErrorDomain"
 +  ],
++  "c:@UIProposedSceneSizeNoPreference": [
++    "UIKit.UIKitConstants.UIProposedSceneSizeNoPreference"
++  ],
 +  "c:@UISceneDidActivateNotification": [
 +    "UIKit.UIScene.DidActivateNotification"
 +  ],
@@ -41618,8 +42334,23 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@UISceneWillEnterForegroundNotification": [
 +    "UIKit.UIScene.WillEnterForegroundNotification"
 +  ],
++  "c:@UIScrollViewDecelerationRateFast": [
++    "UIKit.UIKitConstants.UIScrollViewDecelerationRateFast"
++  ],
++  "c:@UIScrollViewDecelerationRateNormal": [
++    "UIKit.UIKitConstants.UIScrollViewDecelerationRateNormal"
++  ],
++  "c:@UISheetPresentationControllerAutomaticDimension": [
++    "UIKit.UIKitConstants.UISheetPresentationControllerAutomaticDimension"
++  ],
++  "c:@UISplitViewControllerAutomaticDimension": [
++    "UIKit.UIKitConstants.UISplitViewControllerAutomaticDimension"
++  ],
 +  "c:@UIStateRestorationViewControllerStoryboardKey": [
 +    "UIKit.UIKitConstants.UIStateRestorationViewControllerStoryboardKey"
++  ],
++  "c:@UITableViewAutomaticDimension": [
++    "UIKit.UIKitConstants.UITableViewAutomaticDimension"
 +  ],
 +  "c:@UITableViewIndexSearch": [
 +    "UIKit.UIKitConstants.UITableViewIndexSearch"
@@ -41966,6 +42697,9 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@UIViewControllerShowDetailTargetDidChangeNotification": [
 +    "UIKit.UIViewController.ShowDetailTargetDidChangeNotification"
 +  ],
++  "c:@UIViewNoIntrinsicMetric": [
++    "UIKit.UIKitConstants.UIViewNoIntrinsicMetric"
++  ],
 +  "c:@UIWindowDidBecomeHiddenNotification": [
 +    "UIKit.UIWindow.DidBecomeHiddenNotification"
 +  ],
@@ -41977,6 +42711,15 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  ],
 +  "c:@UIWindowDidResignKeyNotification": [
 +    "UIKit.UIWindow.DidResignKeyNotification"
++  ],
++  "c:@UIWindowLevelAlert": [
++    "UIKit.UIKitConstants.UIWindowLevelAlert"
++  ],
++  "c:@UIWindowLevelNormal": [
++    "UIKit.UIKitConstants.UIWindowLevelNormal"
++  ],
++  "c:@UIWindowLevelStatusBar": [
++    "UIKit.UIKitConstants.UIWindowLevelStatusBar"
 +  ],
 +  "c:@UIWindowSceneSessionRoleApplication": [
 +    "UIKit.UIKitConstants.UIWindowSceneSessionRoleApplication"
@@ -42476,8 +43219,173 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@kCFErrorDomainCGImageMetadata": [
 +    "ImageIO.ImageIOConstants.kCFErrorDomainCGImageMetadata"
 +  ],
++  "c:@kCGAdaptiveMaximumBitDepth": [
++    "CoreGraphics.CoreGraphicsConstants.kCGAdaptiveMaximumBitDepth"
++  ],
++  "c:@kCGColorBlack": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorBlack"
++  ],
++  "c:@kCGColorClear": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorClear"
++  ],
++  "c:@kCGColorConversionBlackPointCompensation": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorConversionBlackPointCompensation"
++  ],
++  "c:@kCGColorConversionTRCSize": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorConversionTRCSize"
++  ],
++  "c:@kCGColorSpaceACESCGLinear": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceACESCGLinear"
++  ],
++  "c:@kCGColorSpaceAdobeRGB1998": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceAdobeRGB1998"
++  ],
++  "c:@kCGColorSpaceCoreMedia709": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceCoreMedia709"
++  ],
++  "c:@kCGColorSpaceDCIP3": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceDCIP3"
++  ],
++  "c:@kCGColorSpaceDisplayP3": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceDisplayP3"
++  ],
++  "c:@kCGColorSpaceDisplayP3_HLG": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceDisplayP3_HLG"
++  ],
++  "c:@kCGColorSpaceDisplayP3_PQ": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceDisplayP3_PQ"
++  ],
++  "c:@kCGColorSpaceExtendedDisplayP3": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceExtendedDisplayP3"
++  ],
++  "c:@kCGColorSpaceExtendedGray": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceExtendedGray"
++  ],
++  "c:@kCGColorSpaceExtendedITUR_2020": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceExtendedITUR_2020"
++  ],
++  "c:@kCGColorSpaceExtendedLinearDisplayP3": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceExtendedLinearDisplayP3"
++  ],
++  "c:@kCGColorSpaceExtendedLinearGray": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceExtendedLinearGray"
++  ],
++  "c:@kCGColorSpaceExtendedLinearITUR_2020": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceExtendedLinearITUR_2020"
++  ],
++  "c:@kCGColorSpaceExtendedLinearSRGB": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceExtendedLinearSRGB"
++  ],
++  "c:@kCGColorSpaceExtendedRange": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceExtendedRange"
++  ],
++  "c:@kCGColorSpaceExtendedSRGB": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceExtendedSRGB"
++  ],
++  "c:@kCGColorSpaceGenericCMYK": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceGenericCMYK"
++  ],
++  "c:@kCGColorSpaceGenericGray": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceGenericGray"
++  ],
++  "c:@kCGColorSpaceGenericGrayGamma2_2": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceGenericGrayGamma2_2"
++  ],
++  "c:@kCGColorSpaceGenericLab": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceGenericLab"
++  ],
++  "c:@kCGColorSpaceGenericRGB": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceGenericRGB"
++  ],
++  "c:@kCGColorSpaceGenericRGBLinear": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceGenericRGBLinear"
++  ],
++  "c:@kCGColorSpaceGenericXYZ": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceGenericXYZ"
++  ],
++  "c:@kCGColorSpaceITUR_2020": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceITUR_2020"
++  ],
++  "c:@kCGColorSpaceITUR_2020_sRGBGamma": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceITUR_2020_sRGBGamma"
++  ],
++  "c:@kCGColorSpaceITUR_2100_HLG": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceITUR_2100_HLG"
++  ],
++  "c:@kCGColorSpaceITUR_2100_PQ": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceITUR_2100_PQ"
++  ],
++  "c:@kCGColorSpaceITUR_709": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceITUR_709"
++  ],
++  "c:@kCGColorSpaceITUR_709_HLG": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceITUR_709_HLG"
++  ],
++  "c:@kCGColorSpaceITUR_709_PQ": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceITUR_709_PQ"
++  ],
++  "c:@kCGColorSpaceLinearDisplayP3": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceLinearDisplayP3"
++  ],
++  "c:@kCGColorSpaceLinearGray": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceLinearGray"
++  ],
++  "c:@kCGColorSpaceLinearITUR_2020": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceLinearITUR_2020"
++  ],
++  "c:@kCGColorSpaceLinearSRGB": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceLinearSRGB"
++  ],
++  "c:@kCGColorSpaceROMMRGB": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceROMMRGB"
++  ],
++  "c:@kCGColorSpaceSRGB": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorSpaceSRGB"
++  ],
++  "c:@kCGColorWhite": [
++    "CoreGraphics.CoreGraphicsConstants.kCGColorWhite"
++  ],
 +  "c:@kCGComputeHDRStats": [
 +    "ImageIO.ImageIOConstants.kCGComputeHDRStats"
++  ],
++  "c:@kCGContentAverageLightLevel": [
++    "CoreGraphics.CoreGraphicsConstants.kCGContentAverageLightLevel"
++  ],
++  "c:@kCGContentAverageLightLevelNits": [
++    "CoreGraphics.CoreGraphicsConstants.kCGContentAverageLightLevelNits"
++  ],
++  "c:@kCGDynamicRangeConstrained": [
++    "CoreGraphics.CoreGraphicsConstants.kCGDynamicRangeConstrained"
++  ],
++  "c:@kCGDynamicRangeHigh": [
++    "CoreGraphics.CoreGraphicsConstants.kCGDynamicRangeHigh"
++  ],
++  "c:@kCGDynamicRangeStandard": [
++    "CoreGraphics.CoreGraphicsConstants.kCGDynamicRangeStandard"
++  ],
++  "c:@kCGEXRToneMappingGammaDefog": [
++    "CoreGraphics.CoreGraphicsConstants.kCGEXRToneMappingGammaDefog"
++  ],
++  "c:@kCGEXRToneMappingGammaExposure": [
++    "CoreGraphics.CoreGraphicsConstants.kCGEXRToneMappingGammaExposure"
++  ],
++  "c:@kCGEXRToneMappingGammaKneeHigh": [
++    "CoreGraphics.CoreGraphicsConstants.kCGEXRToneMappingGammaKneeHigh"
++  ],
++  "c:@kCGEXRToneMappingGammaKneeLow": [
++    "CoreGraphics.CoreGraphicsConstants.kCGEXRToneMappingGammaKneeLow"
++  ],
++  "c:@kCGFontVariationAxisDefaultValue": [
++    "CoreGraphics.CoreGraphicsConstants.kCGFontVariationAxisDefaultValue"
++  ],
++  "c:@kCGFontVariationAxisMaxValue": [
++    "CoreGraphics.CoreGraphicsConstants.kCGFontVariationAxisMaxValue"
++  ],
++  "c:@kCGFontVariationAxisMinValue": [
++    "CoreGraphics.CoreGraphicsConstants.kCGFontVariationAxisMinValue"
++  ],
++  "c:@kCGFontVariationAxisName": [
++    "CoreGraphics.CoreGraphicsConstants.kCGFontVariationAxisName"
 +  ],
 +  "c:@kCGImageAnimationDelayTime": [
 +    "ImageIO.ImageIOConstants.kCGImageAnimationDelayTime"
@@ -44678,6 +45586,123 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  "c:@kCGImageSourceTypeIdentifierHint": [
 +    "ImageIO.ImageIOConstants.kCGImageSourceTypeIdentifierHint"
 +  ],
++  "c:@kCGPDFContextAccessPermissions": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextAccessPermissions"
++  ],
++  "c:@kCGPDFContextAllowsCopying": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextAllowsCopying"
++  ],
++  "c:@kCGPDFContextAllowsPrinting": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextAllowsPrinting"
++  ],
++  "c:@kCGPDFContextArtBox": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextArtBox"
++  ],
++  "c:@kCGPDFContextAuthor": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextAuthor"
++  ],
++  "c:@kCGPDFContextBleedBox": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextBleedBox"
++  ],
++  "c:@kCGPDFContextCreateLinearizedPDF": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextCreateLinearizedPDF"
++  ],
++  "c:@kCGPDFContextCreatePDFA": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextCreatePDFA"
++  ],
++  "c:@kCGPDFContextCreator": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextCreator"
++  ],
++  "c:@kCGPDFContextCropBox": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextCropBox"
++  ],
++  "c:@kCGPDFContextEncryptionKeyLength": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextEncryptionKeyLength"
++  ],
++  "c:@kCGPDFContextKeywords": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextKeywords"
++  ],
++  "c:@kCGPDFContextMediaBox": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextMediaBox"
++  ],
++  "c:@kCGPDFContextOutputIntent": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextOutputIntent"
++  ],
++  "c:@kCGPDFContextOutputIntents": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextOutputIntents"
++  ],
++  "c:@kCGPDFContextOwnerPassword": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextOwnerPassword"
++  ],
++  "c:@kCGPDFContextSubject": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextSubject"
++  ],
++  "c:@kCGPDFContextTitle": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextTitle"
++  ],
++  "c:@kCGPDFContextTrimBox": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextTrimBox"
++  ],
++  "c:@kCGPDFContextUserPassword": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFContextUserPassword"
++  ],
++  "c:@kCGPDFOutlineChildren": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFOutlineChildren"
++  ],
++  "c:@kCGPDFOutlineDestination": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFOutlineDestination"
++  ],
++  "c:@kCGPDFOutlineDestinationRect": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFOutlineDestinationRect"
++  ],
++  "c:@kCGPDFOutlineTitle": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFOutlineTitle"
++  ],
++  "c:@kCGPDFTagPropertyActualText": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFTagPropertyActualText"
++  ],
++  "c:@kCGPDFTagPropertyAlternativeText": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFTagPropertyAlternativeText"
++  ],
++  "c:@kCGPDFTagPropertyLanguageText": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFTagPropertyLanguageText"
++  ],
++  "c:@kCGPDFTagPropertyTitleText": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFTagPropertyTitleText"
++  ],
++  "c:@kCGPDFXDestinationOutputProfile": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFXDestinationOutputProfile"
++  ],
++  "c:@kCGPDFXInfo": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFXInfo"
++  ],
++  "c:@kCGPDFXOutputCondition": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFXOutputCondition"
++  ],
++  "c:@kCGPDFXOutputConditionIdentifier": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFXOutputConditionIdentifier"
++  ],
++  "c:@kCGPDFXOutputIntentSubtype": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFXOutputIntentSubtype"
++  ],
++  "c:@kCGPDFXRegistryName": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPDFXRegistryName"
++  ],
++  "c:@kCGPreferredDynamicRange": [
++    "CoreGraphics.CoreGraphicsConstants.kCGPreferredDynamicRange"
++  ],
++  "c:@kCGSkipBoostToHDR": [
++    "CoreGraphics.CoreGraphicsConstants.kCGSkipBoostToHDR"
++  ],
++  "c:@kCGUse100nitsHLGOOTF": [
++    "CoreGraphics.CoreGraphicsConstants.kCGUse100nitsHLGOOTF"
++  ],
++  "c:@kCGUseBT1886ForCoreVideoGamma": [
++    "CoreGraphics.CoreGraphicsConstants.kCGUseBT1886ForCoreVideoGamma"
++  ],
++  "c:@kCGUseLegacyHDREcosystem": [
++    "CoreGraphics.CoreGraphicsConstants.kCGUseLegacyHDREcosystem"
++  ],
 +  "c:@kCVBufferMovieTimeKey": [
 +    "CoreVideo.CoreVideoConstants.kCVBufferMovieTimeKey"
 +  ],
@@ -45187,6 +46212,798 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +  ],
 +  "c:@kIIOStereoAggressors_Type": [
 +    "ImageIO.ImageIOConstants.kIIOStereoAggressors_Type"
++  ],
++  "c:@kSecAttrAccessControl": [
++    "Security.SecurityConstants.kSecAttrAccessControl"
++  ],
++  "c:@kSecAttrAccessGroup": [
++    "Security.SecurityConstants.kSecAttrAccessGroup"
++  ],
++  "c:@kSecAttrAccessGroupToken": [
++    "Security.SecurityConstants.kSecAttrAccessGroupToken"
++  ],
++  "c:@kSecAttrAccessible": [
++    "Security.SecurityConstants.kSecAttrAccessible"
++  ],
++  "c:@kSecAttrAccessibleAfterFirstUnlock": [
++    "Security.SecurityConstants.kSecAttrAccessibleAfterFirstUnlock"
++  ],
++  "c:@kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly": [
++    "Security.SecurityConstants.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly"
++  ],
++  "c:@kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly": [
++    "Security.SecurityConstants.kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly"
++  ],
++  "c:@kSecAttrAccessibleWhenUnlocked": [
++    "Security.SecurityConstants.kSecAttrAccessibleWhenUnlocked"
++  ],
++  "c:@kSecAttrAccessibleWhenUnlockedThisDeviceOnly": [
++    "Security.SecurityConstants.kSecAttrAccessibleWhenUnlockedThisDeviceOnly"
++  ],
++  "c:@kSecAttrAccount": [
++    "Security.SecurityConstants.kSecAttrAccount"
++  ],
++  "c:@kSecAttrApplicationLabel": [
++    "Security.SecurityConstants.kSecAttrApplicationLabel"
++  ],
++  "c:@kSecAttrApplicationTag": [
++    "Security.SecurityConstants.kSecAttrApplicationTag"
++  ],
++  "c:@kSecAttrAuthenticationType": [
++    "Security.SecurityConstants.kSecAttrAuthenticationType"
++  ],
++  "c:@kSecAttrAuthenticationTypeDPA": [
++    "Security.SecurityConstants.kSecAttrAuthenticationTypeDPA"
++  ],
++  "c:@kSecAttrAuthenticationTypeDefault": [
++    "Security.SecurityConstants.kSecAttrAuthenticationTypeDefault"
++  ],
++  "c:@kSecAttrAuthenticationTypeHTMLForm": [
++    "Security.SecurityConstants.kSecAttrAuthenticationTypeHTMLForm"
++  ],
++  "c:@kSecAttrAuthenticationTypeHTTPBasic": [
++    "Security.SecurityConstants.kSecAttrAuthenticationTypeHTTPBasic"
++  ],
++  "c:@kSecAttrAuthenticationTypeHTTPDigest": [
++    "Security.SecurityConstants.kSecAttrAuthenticationTypeHTTPDigest"
++  ],
++  "c:@kSecAttrAuthenticationTypeMSN": [
++    "Security.SecurityConstants.kSecAttrAuthenticationTypeMSN"
++  ],
++  "c:@kSecAttrAuthenticationTypeNTLM": [
++    "Security.SecurityConstants.kSecAttrAuthenticationTypeNTLM"
++  ],
++  "c:@kSecAttrAuthenticationTypeRPA": [
++    "Security.SecurityConstants.kSecAttrAuthenticationTypeRPA"
++  ],
++  "c:@kSecAttrCanDecrypt": [
++    "Security.SecurityConstants.kSecAttrCanDecrypt"
++  ],
++  "c:@kSecAttrCanDerive": [
++    "Security.SecurityConstants.kSecAttrCanDerive"
++  ],
++  "c:@kSecAttrCanEncrypt": [
++    "Security.SecurityConstants.kSecAttrCanEncrypt"
++  ],
++  "c:@kSecAttrCanSign": [
++    "Security.SecurityConstants.kSecAttrCanSign"
++  ],
++  "c:@kSecAttrCanUnwrap": [
++    "Security.SecurityConstants.kSecAttrCanUnwrap"
++  ],
++  "c:@kSecAttrCanVerify": [
++    "Security.SecurityConstants.kSecAttrCanVerify"
++  ],
++  "c:@kSecAttrCanWrap": [
++    "Security.SecurityConstants.kSecAttrCanWrap"
++  ],
++  "c:@kSecAttrCertificateEncoding": [
++    "Security.SecurityConstants.kSecAttrCertificateEncoding"
++  ],
++  "c:@kSecAttrCertificateType": [
++    "Security.SecurityConstants.kSecAttrCertificateType"
++  ],
++  "c:@kSecAttrComment": [
++    "Security.SecurityConstants.kSecAttrComment"
++  ],
++  "c:@kSecAttrCreationDate": [
++    "Security.SecurityConstants.kSecAttrCreationDate"
++  ],
++  "c:@kSecAttrCreator": [
++    "Security.SecurityConstants.kSecAttrCreator"
++  ],
++  "c:@kSecAttrDescription": [
++    "Security.SecurityConstants.kSecAttrDescription"
++  ],
++  "c:@kSecAttrEffectiveKeySize": [
++    "Security.SecurityConstants.kSecAttrEffectiveKeySize"
++  ],
++  "c:@kSecAttrGeneric": [
++    "Security.SecurityConstants.kSecAttrGeneric"
++  ],
++  "c:@kSecAttrIsExtractable": [
++    "Security.SecurityConstants.kSecAttrIsExtractable"
++  ],
++  "c:@kSecAttrIsInvisible": [
++    "Security.SecurityConstants.kSecAttrIsInvisible"
++  ],
++  "c:@kSecAttrIsNegative": [
++    "Security.SecurityConstants.kSecAttrIsNegative"
++  ],
++  "c:@kSecAttrIsPermanent": [
++    "Security.SecurityConstants.kSecAttrIsPermanent"
++  ],
++  "c:@kSecAttrIsSensitive": [
++    "Security.SecurityConstants.kSecAttrIsSensitive"
++  ],
++  "c:@kSecAttrIssuer": [
++    "Security.SecurityConstants.kSecAttrIssuer"
++  ],
++  "c:@kSecAttrKeyClass": [
++    "Security.SecurityConstants.kSecAttrKeyClass"
++  ],
++  "c:@kSecAttrKeyClassPrivate": [
++    "Security.SecurityConstants.kSecAttrKeyClassPrivate"
++  ],
++  "c:@kSecAttrKeyClassPublic": [
++    "Security.SecurityConstants.kSecAttrKeyClassPublic"
++  ],
++  "c:@kSecAttrKeyClassSymmetric": [
++    "Security.SecurityConstants.kSecAttrKeyClassSymmetric"
++  ],
++  "c:@kSecAttrKeySizeInBits": [
++    "Security.SecurityConstants.kSecAttrKeySizeInBits"
++  ],
++  "c:@kSecAttrKeyType": [
++    "Security.SecurityConstants.kSecAttrKeyType"
++  ],
++  "c:@kSecAttrKeyTypeEC": [
++    "Security.SecurityConstants.kSecAttrKeyTypeEC"
++  ],
++  "c:@kSecAttrKeyTypeECSECPrimeRandom": [
++    "Security.SecurityConstants.kSecAttrKeyTypeECSECPrimeRandom"
++  ],
++  "c:@kSecAttrKeyTypeRSA": [
++    "Security.SecurityConstants.kSecAttrKeyTypeRSA"
++  ],
++  "c:@kSecAttrLabel": [
++    "Security.SecurityConstants.kSecAttrLabel"
++  ],
++  "c:@kSecAttrModificationDate": [
++    "Security.SecurityConstants.kSecAttrModificationDate"
++  ],
++  "c:@kSecAttrPath": [
++    "Security.SecurityConstants.kSecAttrPath"
++  ],
++  "c:@kSecAttrPersistantReference": [
++    "Security.SecurityConstants.kSecAttrPersistantReference"
++  ],
++  "c:@kSecAttrPersistentReference": [
++    "Security.SecurityConstants.kSecAttrPersistentReference"
++  ],
++  "c:@kSecAttrPort": [
++    "Security.SecurityConstants.kSecAttrPort"
++  ],
++  "c:@kSecAttrProtocol": [
++    "Security.SecurityConstants.kSecAttrProtocol"
++  ],
++  "c:@kSecAttrProtocolAFP": [
++    "Security.SecurityConstants.kSecAttrProtocolAFP"
++  ],
++  "c:@kSecAttrProtocolAppleTalk": [
++    "Security.SecurityConstants.kSecAttrProtocolAppleTalk"
++  ],
++  "c:@kSecAttrProtocolDAAP": [
++    "Security.SecurityConstants.kSecAttrProtocolDAAP"
++  ],
++  "c:@kSecAttrProtocolEPPC": [
++    "Security.SecurityConstants.kSecAttrProtocolEPPC"
++  ],
++  "c:@kSecAttrProtocolFTP": [
++    "Security.SecurityConstants.kSecAttrProtocolFTP"
++  ],
++  "c:@kSecAttrProtocolFTPAccount": [
++    "Security.SecurityConstants.kSecAttrProtocolFTPAccount"
++  ],
++  "c:@kSecAttrProtocolFTPProxy": [
++    "Security.SecurityConstants.kSecAttrProtocolFTPProxy"
++  ],
++  "c:@kSecAttrProtocolFTPS": [
++    "Security.SecurityConstants.kSecAttrProtocolFTPS"
++  ],
++  "c:@kSecAttrProtocolHTTP": [
++    "Security.SecurityConstants.kSecAttrProtocolHTTP"
++  ],
++  "c:@kSecAttrProtocolHTTPProxy": [
++    "Security.SecurityConstants.kSecAttrProtocolHTTPProxy"
++  ],
++  "c:@kSecAttrProtocolHTTPS": [
++    "Security.SecurityConstants.kSecAttrProtocolHTTPS"
++  ],
++  "c:@kSecAttrProtocolHTTPSProxy": [
++    "Security.SecurityConstants.kSecAttrProtocolHTTPSProxy"
++  ],
++  "c:@kSecAttrProtocolIMAP": [
++    "Security.SecurityConstants.kSecAttrProtocolIMAP"
++  ],
++  "c:@kSecAttrProtocolIMAPS": [
++    "Security.SecurityConstants.kSecAttrProtocolIMAPS"
++  ],
++  "c:@kSecAttrProtocolIPP": [
++    "Security.SecurityConstants.kSecAttrProtocolIPP"
++  ],
++  "c:@kSecAttrProtocolIRC": [
++    "Security.SecurityConstants.kSecAttrProtocolIRC"
++  ],
++  "c:@kSecAttrProtocolIRCS": [
++    "Security.SecurityConstants.kSecAttrProtocolIRCS"
++  ],
++  "c:@kSecAttrProtocolLDAP": [
++    "Security.SecurityConstants.kSecAttrProtocolLDAP"
++  ],
++  "c:@kSecAttrProtocolLDAPS": [
++    "Security.SecurityConstants.kSecAttrProtocolLDAPS"
++  ],
++  "c:@kSecAttrProtocolNNTP": [
++    "Security.SecurityConstants.kSecAttrProtocolNNTP"
++  ],
++  "c:@kSecAttrProtocolNNTPS": [
++    "Security.SecurityConstants.kSecAttrProtocolNNTPS"
++  ],
++  "c:@kSecAttrProtocolPOP3": [
++    "Security.SecurityConstants.kSecAttrProtocolPOP3"
++  ],
++  "c:@kSecAttrProtocolPOP3S": [
++    "Security.SecurityConstants.kSecAttrProtocolPOP3S"
++  ],
++  "c:@kSecAttrProtocolRTSP": [
++    "Security.SecurityConstants.kSecAttrProtocolRTSP"
++  ],
++  "c:@kSecAttrProtocolRTSPProxy": [
++    "Security.SecurityConstants.kSecAttrProtocolRTSPProxy"
++  ],
++  "c:@kSecAttrProtocolSMB": [
++    "Security.SecurityConstants.kSecAttrProtocolSMB"
++  ],
++  "c:@kSecAttrProtocolSMTP": [
++    "Security.SecurityConstants.kSecAttrProtocolSMTP"
++  ],
++  "c:@kSecAttrProtocolSOCKS": [
++    "Security.SecurityConstants.kSecAttrProtocolSOCKS"
++  ],
++  "c:@kSecAttrProtocolSSH": [
++    "Security.SecurityConstants.kSecAttrProtocolSSH"
++  ],
++  "c:@kSecAttrProtocolTelnet": [
++    "Security.SecurityConstants.kSecAttrProtocolTelnet"
++  ],
++  "c:@kSecAttrProtocolTelnetS": [
++    "Security.SecurityConstants.kSecAttrProtocolTelnetS"
++  ],
++  "c:@kSecAttrPublicKeyHash": [
++    "Security.SecurityConstants.kSecAttrPublicKeyHash"
++  ],
++  "c:@kSecAttrSecurityDomain": [
++    "Security.SecurityConstants.kSecAttrSecurityDomain"
++  ],
++  "c:@kSecAttrSerialNumber": [
++    "Security.SecurityConstants.kSecAttrSerialNumber"
++  ],
++  "c:@kSecAttrServer": [
++    "Security.SecurityConstants.kSecAttrServer"
++  ],
++  "c:@kSecAttrService": [
++    "Security.SecurityConstants.kSecAttrService"
++  ],
++  "c:@kSecAttrSubject": [
++    "Security.SecurityConstants.kSecAttrSubject"
++  ],
++  "c:@kSecAttrSubjectKeyID": [
++    "Security.SecurityConstants.kSecAttrSubjectKeyID"
++  ],
++  "c:@kSecAttrSyncViewHint": [
++    "Security.SecurityConstants.kSecAttrSyncViewHint"
++  ],
++  "c:@kSecAttrSynchronizable": [
++    "Security.SecurityConstants.kSecAttrSynchronizable"
++  ],
++  "c:@kSecAttrSynchronizableAny": [
++    "Security.SecurityConstants.kSecAttrSynchronizableAny"
++  ],
++  "c:@kSecAttrTokenID": [
++    "Security.SecurityConstants.kSecAttrTokenID"
++  ],
++  "c:@kSecAttrTokenIDSecureEnclave": [
++    "Security.SecurityConstants.kSecAttrTokenIDSecureEnclave"
++  ],
++  "c:@kSecAttrType": [
++    "Security.SecurityConstants.kSecAttrType"
++  ],
++  "c:@kSecClass": [
++    "Security.SecurityConstants.kSecClass"
++  ],
++  "c:@kSecClassCertificate": [
++    "Security.SecurityConstants.kSecClassCertificate"
++  ],
++  "c:@kSecClassGenericPassword": [
++    "Security.SecurityConstants.kSecClassGenericPassword"
++  ],
++  "c:@kSecClassIdentity": [
++    "Security.SecurityConstants.kSecClassIdentity"
++  ],
++  "c:@kSecClassInternetPassword": [
++    "Security.SecurityConstants.kSecClassInternetPassword"
++  ],
++  "c:@kSecClassKey": [
++    "Security.SecurityConstants.kSecClassKey"
++  ],
++  "c:@kSecImportExportPassphrase": [
++    "Security.SecurityConstants.kSecImportExportPassphrase"
++  ],
++  "c:@kSecImportItemCertChain": [
++    "Security.SecurityConstants.kSecImportItemCertChain"
++  ],
++  "c:@kSecImportItemIdentity": [
++    "Security.SecurityConstants.kSecImportItemIdentity"
++  ],
++  "c:@kSecImportItemKeyID": [
++    "Security.SecurityConstants.kSecImportItemKeyID"
++  ],
++  "c:@kSecImportItemLabel": [
++    "Security.SecurityConstants.kSecImportItemLabel"
++  ],
++  "c:@kSecImportItemTrust": [
++    "Security.SecurityConstants.kSecImportItemTrust"
++  ],
++  "c:@kSecImportToMemoryOnly": [
++    "Security.SecurityConstants.kSecImportToMemoryOnly"
++  ],
++  "c:@kSecKeyAlgorithmECDHKeyExchangeCofactor": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDHKeyExchangeCofactor"
++  ],
++  "c:@kSecKeyAlgorithmECDHKeyExchangeCofactorX963SHA1": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDHKeyExchangeCofactorX963SHA1"
++  ],
++  "c:@kSecKeyAlgorithmECDHKeyExchangeCofactorX963SHA224": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDHKeyExchangeCofactorX963SHA224"
++  ],
++  "c:@kSecKeyAlgorithmECDHKeyExchangeCofactorX963SHA256": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDHKeyExchangeCofactorX963SHA256"
++  ],
++  "c:@kSecKeyAlgorithmECDHKeyExchangeCofactorX963SHA384": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDHKeyExchangeCofactorX963SHA384"
++  ],
++  "c:@kSecKeyAlgorithmECDHKeyExchangeCofactorX963SHA512": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDHKeyExchangeCofactorX963SHA512"
++  ],
++  "c:@kSecKeyAlgorithmECDHKeyExchangeStandard": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDHKeyExchangeStandard"
++  ],
++  "c:@kSecKeyAlgorithmECDHKeyExchangeStandardX963SHA1": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDHKeyExchangeStandardX963SHA1"
++  ],
++  "c:@kSecKeyAlgorithmECDHKeyExchangeStandardX963SHA224": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDHKeyExchangeStandardX963SHA224"
++  ],
++  "c:@kSecKeyAlgorithmECDHKeyExchangeStandardX963SHA256": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDHKeyExchangeStandardX963SHA256"
++  ],
++  "c:@kSecKeyAlgorithmECDHKeyExchangeStandardX963SHA384": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDHKeyExchangeStandardX963SHA384"
++  ],
++  "c:@kSecKeyAlgorithmECDHKeyExchangeStandardX963SHA512": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDHKeyExchangeStandardX963SHA512"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureDigestRFC4754": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureDigestRFC4754"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureDigestRFC4754SHA1": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureDigestRFC4754SHA1"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureDigestRFC4754SHA224": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureDigestRFC4754SHA224"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureDigestRFC4754SHA256": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureDigestRFC4754SHA256"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureDigestRFC4754SHA384": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureDigestRFC4754SHA384"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureDigestRFC4754SHA512": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureDigestRFC4754SHA512"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureDigestX962": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureDigestX962"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureDigestX962SHA1": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureDigestX962SHA1"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureDigestX962SHA224": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureDigestX962SHA224"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureDigestX962SHA256": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureDigestX962SHA256"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureDigestX962SHA384": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureDigestX962SHA384"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureDigestX962SHA512": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureDigestX962SHA512"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA1": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA1"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA224": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA224"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA256": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA256"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA384": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA384"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA512": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureMessageRFC4754SHA512"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureMessageX962SHA1": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureMessageX962SHA1"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureMessageX962SHA224": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureMessageX962SHA224"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureMessageX962SHA256": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureMessageX962SHA256"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureMessageX962SHA384": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureMessageX962SHA384"
++  ],
++  "c:@kSecKeyAlgorithmECDSASignatureMessageX962SHA512": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECDSASignatureMessageX962SHA512"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA224AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA224AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA256AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA384AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA384AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA512AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionCofactorVariableIVX963SHA512AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionCofactorX963SHA1AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionCofactorX963SHA1AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionCofactorX963SHA224AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionCofactorX963SHA224AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionCofactorX963SHA256AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionCofactorX963SHA256AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionCofactorX963SHA384AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionCofactorX963SHA384AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionCofactorX963SHA512AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionCofactorX963SHA512AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionStandardVariableIVX963SHA224AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionStandardVariableIVX963SHA224AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionStandardVariableIVX963SHA256AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionStandardVariableIVX963SHA256AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionStandardVariableIVX963SHA384AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionStandardVariableIVX963SHA384AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionStandardVariableIVX963SHA512AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionStandardVariableIVX963SHA512AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionStandardX963SHA1AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionStandardX963SHA1AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionStandardX963SHA224AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionStandardX963SHA224AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionStandardX963SHA256AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionStandardX963SHA256AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionStandardX963SHA384AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionStandardX963SHA384AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmECIESEncryptionStandardX963SHA512AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmECIESEncryptionStandardX963SHA512AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmRSAEncryptionOAEPSHA1": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSAEncryptionOAEPSHA1"
++  ],
++  "c:@kSecKeyAlgorithmRSAEncryptionOAEPSHA1AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSAEncryptionOAEPSHA1AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmRSAEncryptionOAEPSHA224": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSAEncryptionOAEPSHA224"
++  ],
++  "c:@kSecKeyAlgorithmRSAEncryptionOAEPSHA224AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSAEncryptionOAEPSHA224AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmRSAEncryptionOAEPSHA256": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSAEncryptionOAEPSHA256"
++  ],
++  "c:@kSecKeyAlgorithmRSAEncryptionOAEPSHA256AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSAEncryptionOAEPSHA256AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmRSAEncryptionOAEPSHA384": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSAEncryptionOAEPSHA384"
++  ],
++  "c:@kSecKeyAlgorithmRSAEncryptionOAEPSHA384AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSAEncryptionOAEPSHA384AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmRSAEncryptionOAEPSHA512": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSAEncryptionOAEPSHA512"
++  ],
++  "c:@kSecKeyAlgorithmRSAEncryptionOAEPSHA512AESGCM": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSAEncryptionOAEPSHA512AESGCM"
++  ],
++  "c:@kSecKeyAlgorithmRSAEncryptionPKCS1": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSAEncryptionPKCS1"
++  ],
++  "c:@kSecKeyAlgorithmRSAEncryptionRaw": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSAEncryptionRaw"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureDigestPKCS1v15Raw": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureDigestPKCS1v15Raw"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA1": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA1"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA224": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA224"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA256": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA256"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA384": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA384"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA512": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureDigestPKCS1v15SHA512"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureDigestPSSSHA1": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureDigestPSSSHA1"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureDigestPSSSHA224": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureDigestPSSSHA224"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureDigestPSSSHA256": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureDigestPSSSHA256"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureDigestPSSSHA384": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureDigestPSSSHA384"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureDigestPSSSHA512": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureDigestPSSSHA512"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA1": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA1"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA224": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA224"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA256"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA384": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA384"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA512": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureMessagePKCS1v15SHA512"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureMessagePSSSHA1": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureMessagePSSSHA1"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureMessagePSSSHA224": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureMessagePSSSHA224"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureMessagePSSSHA256": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureMessagePSSSHA256"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureMessagePSSSHA384": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureMessagePSSSHA384"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureMessagePSSSHA512": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureMessagePSSSHA512"
++  ],
++  "c:@kSecKeyAlgorithmRSASignatureRaw": [
++    "Security.SecurityConstants.kSecKeyAlgorithmRSASignatureRaw"
++  ],
++  "c:@kSecKeyKeyExchangeParameterRequestedSize": [
++    "Security.SecurityConstants.kSecKeyKeyExchangeParameterRequestedSize"
++  ],
++  "c:@kSecKeyKeyExchangeParameterSharedInfo": [
++    "Security.SecurityConstants.kSecKeyKeyExchangeParameterSharedInfo"
++  ],
++  "c:@kSecMatchCaseInsensitive": [
++    "Security.SecurityConstants.kSecMatchCaseInsensitive"
++  ],
++  "c:@kSecMatchEmailAddressIfPresent": [
++    "Security.SecurityConstants.kSecMatchEmailAddressIfPresent"
++  ],
++  "c:@kSecMatchHostOrSubdomainOfHost": [
++    "Security.SecurityConstants.kSecMatchHostOrSubdomainOfHost"
++  ],
++  "c:@kSecMatchIssuers": [
++    "Security.SecurityConstants.kSecMatchIssuers"
++  ],
++  "c:@kSecMatchItemList": [
++    "Security.SecurityConstants.kSecMatchItemList"
++  ],
++  "c:@kSecMatchLimit": [
++    "Security.SecurityConstants.kSecMatchLimit"
++  ],
++  "c:@kSecMatchLimitAll": [
++    "Security.SecurityConstants.kSecMatchLimitAll"
++  ],
++  "c:@kSecMatchLimitOne": [
++    "Security.SecurityConstants.kSecMatchLimitOne"
++  ],
++  "c:@kSecMatchPolicy": [
++    "Security.SecurityConstants.kSecMatchPolicy"
++  ],
++  "c:@kSecMatchSearchList": [
++    "Security.SecurityConstants.kSecMatchSearchList"
++  ],
++  "c:@kSecMatchSubjectContains": [
++    "Security.SecurityConstants.kSecMatchSubjectContains"
++  ],
++  "c:@kSecMatchTrustedOnly": [
++    "Security.SecurityConstants.kSecMatchTrustedOnly"
++  ],
++  "c:@kSecMatchValidOnDate": [
++    "Security.SecurityConstants.kSecMatchValidOnDate"
++  ],
++  "c:@kSecPolicyAppleCodeSigning": [
++    "Security.SecurityConstants.kSecPolicyAppleCodeSigning"
++  ],
++  "c:@kSecPolicyAppleEAP": [
++    "Security.SecurityConstants.kSecPolicyAppleEAP"
++  ],
++  "c:@kSecPolicyAppleEAPClient": [
++    "Security.SecurityConstants.kSecPolicyAppleEAPClient"
++  ],
++  "c:@kSecPolicyAppleEAPServer": [
++    "Security.SecurityConstants.kSecPolicyAppleEAPServer"
++  ],
++  "c:@kSecPolicyAppleIDValidation": [
++    "Security.SecurityConstants.kSecPolicyAppleIDValidation"
++  ],
++  "c:@kSecPolicyAppleIPSecClient": [
++    "Security.SecurityConstants.kSecPolicyAppleIPSecClient"
++  ],
++  "c:@kSecPolicyAppleIPSecServer": [
++    "Security.SecurityConstants.kSecPolicyAppleIPSecServer"
++  ],
++  "c:@kSecPolicyAppleIPsec": [
++    "Security.SecurityConstants.kSecPolicyAppleIPsec"
++  ],
++  "c:@kSecPolicyApplePassbookSigning": [
++    "Security.SecurityConstants.kSecPolicyApplePassbookSigning"
++  ],
++  "c:@kSecPolicyApplePayIssuerEncryption": [
++    "Security.SecurityConstants.kSecPolicyApplePayIssuerEncryption"
++  ],
++  "c:@kSecPolicyAppleRevocation": [
++    "Security.SecurityConstants.kSecPolicyAppleRevocation"
++  ],
++  "c:@kSecPolicyAppleSMIME": [
++    "Security.SecurityConstants.kSecPolicyAppleSMIME"
++  ],
++  "c:@kSecPolicyAppleSSL": [
++    "Security.SecurityConstants.kSecPolicyAppleSSL"
++  ],
++  "c:@kSecPolicyAppleSSLClient": [
++    "Security.SecurityConstants.kSecPolicyAppleSSLClient"
++  ],
++  "c:@kSecPolicyAppleSSLServer": [
++    "Security.SecurityConstants.kSecPolicyAppleSSLServer"
++  ],
++  "c:@kSecPolicyAppleTimeStamping": [
++    "Security.SecurityConstants.kSecPolicyAppleTimeStamping"
++  ],
++  "c:@kSecPolicyAppleX509Basic": [
++    "Security.SecurityConstants.kSecPolicyAppleX509Basic"
++  ],
++  "c:@kSecPolicyClient": [
++    "Security.SecurityConstants.kSecPolicyClient"
++  ],
++  "c:@kSecPolicyMacAppStoreReceipt": [
++    "Security.SecurityConstants.kSecPolicyMacAppStoreReceipt"
++  ],
++  "c:@kSecPolicyName": [
++    "Security.SecurityConstants.kSecPolicyName"
++  ],
++  "c:@kSecPolicyOid": [
++    "Security.SecurityConstants.kSecPolicyOid"
++  ],
++  "c:@kSecPolicyRevocationFlags": [
++    "Security.SecurityConstants.kSecPolicyRevocationFlags"
++  ],
++  "c:@kSecPolicyTeamIdentifier": [
++    "Security.SecurityConstants.kSecPolicyTeamIdentifier"
++  ],
++  "c:@kSecPrivateKeyAttrs": [
++    "Security.SecurityConstants.kSecPrivateKeyAttrs"
++  ],
++  "c:@kSecPropertyTypeError": [
++    "Security.SecurityConstants.kSecPropertyTypeError"
++  ],
++  "c:@kSecPropertyTypeTitle": [
++    "Security.SecurityConstants.kSecPropertyTypeTitle"
++  ],
++  "c:@kSecPublicKeyAttrs": [
++    "Security.SecurityConstants.kSecPublicKeyAttrs"
++  ],
++  "c:@kSecReturnAttributes": [
++    "Security.SecurityConstants.kSecReturnAttributes"
++  ],
++  "c:@kSecReturnData": [
++    "Security.SecurityConstants.kSecReturnData"
++  ],
++  "c:@kSecReturnPersistentRef": [
++    "Security.SecurityConstants.kSecReturnPersistentRef"
++  ],
++  "c:@kSecReturnRef": [
++    "Security.SecurityConstants.kSecReturnRef"
++  ],
++  "c:@kSecSharedPassword": [
++    "Security.SecurityConstants.kSecSharedPassword"
++  ],
++  "c:@kSecTrustCertificateTransparency": [
++    "Security.SecurityConstants.kSecTrustCertificateTransparency"
++  ],
++  "c:@kSecTrustEvaluationDate": [
++    "Security.SecurityConstants.kSecTrustEvaluationDate"
++  ],
++  "c:@kSecTrustExtendedValidation": [
++    "Security.SecurityConstants.kSecTrustExtendedValidation"
++  ],
++  "c:@kSecTrustOrganizationName": [
++    "Security.SecurityConstants.kSecTrustOrganizationName"
++  ],
++  "c:@kSecTrustQCStatements": [
++    "Security.SecurityConstants.kSecTrustQCStatements"
++  ],
++  "c:@kSecTrustQWACValidation": [
++    "Security.SecurityConstants.kSecTrustQWACValidation"
++  ],
++  "c:@kSecTrustResultValue": [
++    "Security.SecurityConstants.kSecTrustResultValue"
++  ],
++  "c:@kSecTrustRevocationChecked": [
++    "Security.SecurityConstants.kSecTrustRevocationChecked"
++  ],
++  "c:@kSecTrustRevocationValidUntilDate": [
++    "Security.SecurityConstants.kSecTrustRevocationValidUntilDate"
++  ],
++  "c:@kSecUseAuthenticationContext": [
++    "Security.SecurityConstants.kSecUseAuthenticationContext"
++  ],
++  "c:@kSecUseAuthenticationUI": [
++    "Security.SecurityConstants.kSecUseAuthenticationUI"
++  ],
++  "c:@kSecUseAuthenticationUISkip": [
++    "Security.SecurityConstants.kSecUseAuthenticationUISkip"
++  ],
++  "c:@kSecUseDataProtectionKeychain": [
++    "Security.SecurityConstants.kSecUseDataProtectionKeychain"
++  ],
++  "c:@kSecValueData": [
++    "Security.SecurityConstants.kSecValueData"
++  ],
++  "c:@kSecValuePersistentRef": [
++    "Security.SecurityConstants.kSecValuePersistentRef"
++  ],
++  "c:@kSecValueRef": [
++    "Security.SecurityConstants.kSecValueRef"
 +  ],
 +  "c:objc(cs)AVAudioApplication": [
 +    "AVFoundation.AVAudioApplication"
@@ -54855,11 +56672,11 @@ index 0000000000000000000000000000000000000000..3834bed197ffa42af3e9863fc17d7cbc
 +}
 diff --git a/visionos/fields.py b/visionos/fields.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..5943b2c65981a595520255a972f39003b43c927c
+index 0000000000000000000000000000000000000000..9a6ef5f160d6ee79c106ac5e9c132c408b450b6b
 --- /dev/null
 +++ b/visionos/fields.py
-@@ -0,0 +1,91 @@
-+"""Resolve read-only Cocoa string fields using both target compilers, including typed aliases."""
+@@ -0,0 +1,148 @@
++"""Resolve Cocoa string fields and numeric constants using both target compilers, including typed aliases."""
 +from collections import Counter
 +import json
 +import re
@@ -54875,27 +56692,75 @@ index 0000000000000000000000000000000000000000..5943b2c65981a595520255a972f39003
 +            and row['id'] == 'c:@' + row['name'] and row['declaration'].startswith('extern ')}
 +
 +
++# Use an explicit C return type at the ABI boundary even for aliases of long.
++SCALARS = [('int8_t', 'sbyte'), ('uint8_t', 'byte'), ('int16_t', 'short'), ('uint16_t', 'ushort'),
++           ('int32_t', 'int'), ('uint32_t', 'uint'), ('int64_t', 'long'), ('uint64_t', 'ulong'),
++           ('long', 'long'), ('unsigned long', 'ulong'), ('float', 'float'), ('double', 'double')]
++
++
 +def classify(names, imports, sdk, target):
 +    # Desugaring a typedef by spelling alone misses CFStringRef vs NSString *,
 +    # integer aliases and mutable out-parameters. Ask Clang for the actual type.
 +    # Only this nonexecuted __typeof__ query may refer to later symbols
 +    # without a guard. Both the shipped functions and managed getters check it.
++    types = ['NSString *', 'CFStringRef', *(c for c, _ in SCALARS)]
++    test = ''.join(f'__builtin_types_compatible_p(__typeof__(SYMBOL), {t}) ? {i} : '
++                   for i, t in enumerate(types, 1))
 +    text = imports + ''.join(
-+        f'const int VisionKind_{s} = __builtin_types_compatible_p(__typeof__({s}), NSString *) ? 1 : '
-+        f'__builtin_types_compatible_p(__typeof__({s}), CFStringRef) ? 2 : 0;\n' for s in names)
++        f'const int VisionKind_{s} = {test.replace("SYMBOL", s)}0;\n' for s in names)
 +    sysroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
 +    ir = subprocess.run(['xcrun', 'clang', '-x', 'objective-c', '-target', target, '-isysroot', sysroot,
 +                         '-fobjc-arc', '-fmodules', '-fblocks', '-Wno-unguarded-availability-new', '-S', '-emit-llvm', '-o', '-', '-'],
 +                        input=text, stdout=subprocess.PIPE, text=True, check=True).stdout
-+    result = {s: int(k) for s, k in re.findall(r'^@VisionKind_(\w+) = .*?constant i32 ([012]),', ir, re.M)}
++    result = {s: int(k) for s, k in re.findall(r'^@VisionKind_(\w+) = .*?constant i32 (\d+),', ir, re.M)}
 +    if set(result) != set(names):
-+        raise ValueError('Incomplete Clang string field classification')
++        raise ValueError('Incomplete Clang field classification')
 +    return result
++
++
++def numeric_member(name, module, ns):
++    if module == 'UIKit' and name.startswith('UIAccessibility'):
++        return 'UIKit.UIAccessibility.' + name[len('UIAccessibility'):]
++    return f'{ns.get(module, module)}.{module}Constants.{name}'
++
++
++def emit_numeric(managed, native, name, member, kind, version):
++    namespace, owner, prop = member.rsplit('.', 2)
++    c, cs = SCALARS[kind - 3]
++    entry = 'VisionField_' + name
++    guard = f'if (@available(visionOS {version}, *)) ' if version else ''
++    native.append(f'{c} {entry}(void) {{ {guard}return ({c}){name};' +
++                  (' return 0;' if version else '') + ' }\n')
++    managed.extend([f'namespace {namespace} {{ public static partial class {owner} {{',
++                    f'[DllImport ("__Internal")] static extern {cs} {entry} ();'])
++    if version:
++        spelling = version[:-2] if version.endswith('.0') else version
++        managed.append(f'[SupportedOSPlatform ("visionos{spelling}")]')
++    managed.append(f'public static {cs} {prop} {{ get {{')
++    if version:
++        managed.append(f'global::VisionOS.Platform.Require ({version.replace(".", ", ")});')
++    managed.append(f'return {entry} (); }} }} }} }}')
++
++
++def accessibility(rows):
++    functions = {r['name']: r['declaration'] for r in rows if r['kind'] == 'func'
++                 and r['framework'] == 'UIKit' and r['status'] == 'available'
++                 and r['id'] == 'c:@F@' + r['name']}
++    if functions.get('UIAccessibilityPostNotification') != (
++            'extern void UIAccessibilityPostNotification(UIAccessibilityNotifications notification, id argument);'):
++        raise ValueError('Check UIKit accessibility notification ABI')
++    return {name for name, declaration in functions.items()
++            if name.startswith('UIAccessibility') and declaration == f'extern BOOL {name}();'}
 +
 +
 +def prepare():
 +    data = json.loads((OBJ / 'headers-index.json').read_text())
-+    modules = json.loads((HERE / 'members.json').read_text())
++    modules = set(json.loads((HERE / 'members.json').read_text())) | {'Security', 'CoreGraphics'}
++    ns = json.loads((HERE / 'namespaces.json').read_text())
++    numbers = {}
++    managed = ['using System.Runtime.InteropServices;', 'using System.Runtime.Versioning;']
++    queries = set.intersection(*(accessibility(data[rid]['symbols']) for rid in TARGETS))
++    (OBJ / 'accessibility.json').write_text(json.dumps(sorted(queries)))
 +    tables = [candidates(data[rid]['symbols'], modules) for rid in TARGETS]
 +    names = sorted(set.intersection(*(set(t) for t in tables)))
 +    imports = ''.join(f'#import <{module}/{module}.h>\n' for module in sorted({tables[0][s]['framework'] for s in names}))
@@ -54909,11 +56774,20 @@ index 0000000000000000000000000000000000000000..5943b2c65981a595520255a972f39003
 +        if any(any(t[name][key] != row[key] for key in ('framework', 'minimum', 'status')) for t in tables):
 +            continue
 +        version = '.'.join(map(str, row['minimum'])) if row['status'] == 'introduced-later' else ''
++        if kinds[0][name] >= 3:
++            if not all(re.search(r'\bconst\b', t[name]['declaration']) for t in tables):
++                continue
++            numbers[name] = numeric_member(name, row['framework'], ns)
++            emit_numeric(managed, native, name, numbers[name], kinds[0][name], version)
++            continue
 +        fields[name] = dict(module=row['framework'], version=version)
 +        expr = f'(__bridge void *){name}' if kinds[0][name] == 1 else f'(void *){name}'
 +        guard = f'if (@available(visionOS {version}, *)) ' if version else ''
 +        native.append(f'void *VisionField_{name}(void) {{ {guard}return {expr};' +
 +                      (' return NULL;' if version else '') + ' }\n')
++    (OBJ / 'NumberFields.g.cs').write_text('\n'.join(managed) + '\n')
++    (OBJ / 'number-members.json').write_text(json.dumps(numbers))
++    print('Shared numeric constants', dict(Counter(tables[0][s]['framework'] for s in numbers)))
 +    (OBJ / 'Fields.m').write_text(''.join(native))
 +    (OBJ / 'fields.json').write_text(json.dumps(fields))
 +    print('Shared NSString/CFStringRef fields', dict(Counter(f['module'] for f in fields.values())))
@@ -60686,13 +62560,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..9768c3c86e1ed996119a286f59efbfcae2905bf4
+index 0000000000000000000000000000000000000000..25944efc390cbb91fff148d0e602c195a7db7bed
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 106
++  "packRevision": 107
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -63829,7 +65703,7 @@ index 0000000000000000000000000000000000000000..075e9ffa7aa3339cc5f897a1beecc0b7
 +}
 diff --git a/visionos/platform_build.py b/visionos/platform_build.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8d313244e0bdd0356362fd2aae8bacf93c9b1127
+index 0000000000000000000000000000000000000000..51940805ddf624c7f1726ad69992dabd6639c74c
 --- /dev/null
 +++ b/visionos/platform_build.py
 @@ -0,0 +1,48 @@
@@ -63869,7 +65743,7 @@ index 0000000000000000000000000000000000000000..8d313244e0bdd0356362fd2aae8bacf9
 +    compile_cs(OBJ / 'Microsoft.visionOS.dll',
 +               [*BASICS, *shared, *swift_sources(), *sources, HERE / 'Blocks.cs', OBJ / 'Blocks.g.cs',
 +                HERE / 'Arrays.cs', OBJ / 'Arrays.g.cs', OBJ / 'Foundation.g.cs', OBJ / 'OSVersion.cs', OBJ / 'Transform.cs', OBJ / 'Affine.cs', OBJ / 'Insets.cs', OBJ / 'Registrar.g.cs', OBJ / 'Enums.cs',
-+                HERE / 'Global.cs', HERE / 'Runtime.cs', HERE / 'Application.cs', OBJ / 'Geometry.cs'],
++                HERE / 'Global.cs', HERE / 'Runtime.cs', HERE / 'Application.cs', OBJ / 'Geometry.cs', OBJ / 'NumberFields.g.cs', OBJ / 'Accessibility.g.cs'],
 +               flags=['-define:VISIONOS,NET', '-optimize', '-warnaserror+', '-nowarn:8981'])
 +    subprocess.run(['dotnet', 'exec', '--runtimeconfig', BGEN.with_suffix('.runtimeconfig.json'),
 +                    OBJ / 'Slice.dll', OBJ / 'Microsoft.visionOS.dll', OBJ / 'exports.json', OBJ / 'swift-exports.json'], check=True)
@@ -66402,14 +68276,14 @@ index 0000000000000000000000000000000000000000..7845b8993d269893fb00979128f504c5
 +            self.match()
 diff --git a/visionos/test_fields.py b/visionos/test_fields.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..db8f3320f1f8bb258adf2128a3131e73ea8e5863
+index 0000000000000000000000000000000000000000..8ebe3ae8e408535efa0afbe9241dfae05accc176
 --- /dev/null
 +++ b/visionos/test_fields.py
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,55 @@
 +import unittest
 +
 +from audit import match_fields
-+from fields import candidates
++from fields import SCALARS, accessibility, candidates, emit_numeric, numeric_member
 +
 +
 +class FieldTests(unittest.TestCase):
@@ -66431,6 +68305,36 @@ index 0000000000000000000000000000000000000000..db8f3320f1f8bb258adf2128a3131e73
 +                       dict(supported=None), dict(guard=None), dict(guard='27.0.0')):
 +            with self.assertRaises(ValueError):
 +                match_fields([self.row], [dict(self.call, **change)], names)
++
++    def test_numeric_shape_and_old_system_guard(self):
++        for name, c, cs in [('UIAccessibilityTraitButton', 'uint64_t', 'ulong'),
++                            ('UIAccessibilityLayoutChangedNotification', 'uint32_t', 'uint')]:
++            member = numeric_member(name, 'UIKit', {})
++            self.assertEqual(member, 'UIKit.UIAccessibility.' + name[len('UIAccessibility'):])
++            managed, native = [], []
++            emit_numeric(managed, native, name, member, SCALARS.index((c, cs)) + 3, '27.1.0')
++            self.assertIn(f'{c} VisionField_{name}(void)', native[0])
++            self.assertIn('if (@available(visionOS 27.1.0, *))', native[0])
++            text = '\n'.join(managed)
++            self.assertIn('[SupportedOSPlatform ("visionos27.1")]', text)
++            self.assertIn(f'static extern {cs} VisionField_{name}', text)
++            self.assertLess(text.index('Platform.Require (27, 1, 0)'), text.index('return VisionField_'))
++        self.assertEqual(numeric_member('GCKeyCodeKeyA', 'GameController', {}),
++                         'GameController.GameControllerConstants.GCKeyCodeKeyA')
++
++    def test_only_public_bool_queries_with_checked_abi(self):
++        def function(name, declaration):
++            return dict(framework='UIKit', name=name, id='c:@F@' + name,
++                        kind='func', declaration=declaration, status='available')
++        post = function('UIAccessibilityPostNotification',
++                        'extern void UIAccessibilityPostNotification(UIAccessibilityNotifications notification, id argument);')
++        query = function('UIAccessibilityEnabled', 'extern BOOL UIAccessibilityEnabled();')
++        self.assertEqual(accessibility([post, query]), {query['name']})
++        for changes in (dict(status='introduced-later'), dict(status='unavailable'),
++                        dict(declaration='extern BOOL UIAccessibilityEnabled(id argument);')):
++            self.assertFalse(accessibility([post, dict(query, **changes)]))
++        with self.assertRaises(ValueError):
++            accessibility([dict(post, declaration='extern void UIAccessibilityPostNotification();')])
 diff --git a/visionos/test_host.py b/visionos/test_host.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..e50476f4560d43bcae54df348ca6c73adfaf99d7
