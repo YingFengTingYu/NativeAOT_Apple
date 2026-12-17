@@ -15450,6 +15450,126 @@ index 0000000000000000000000000000000000000000..32a4f5031746f6eeaad5ee4459f36797
 +    <BundleResource Include="SceneTitles.strings" LogicalName="en.lproj/SceneTitles.strings" />
 +  </ItemGroup>
 +</Project>
+diff --git a/visionos/access_constraints.py b/visionos/access_constraints.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e6e2f9d7a530107ad6f054dbb9e98264e42e219
+--- /dev/null
++++ b/visionos/access_constraints.py
+@@ -0,0 +1,114 @@
++"""Audit public construction separately from the existence of individual member mappings."""
++from pathlib import Path
++import re
++import subprocess
++import tempfile
++
++from build import MINIMUM, RUNTIME, TARGETS, XCODE_SDK
++
++BRIDGE = RUNTIME / 'artifacts/obj/apple/visionos-swift'
++ANCHORS = 'Scene.AnchorCollection.'
++INVALID_INIT = 'Foundation:c:objc(cs)NSNotification(im)init'
++SOURCE = """import RealityKit
++@MainActor func check(_ scene: RealityKit.Scene, _ existing: RealityKit.Scene.AnchorCollection) {
++    _ = existing.startIndex
++    let _: RealityKit.Scene.AnchorCollection = scene.anchors
++    _ = RealityKit.Scene.AnchorCollection()
++}
++"""
++ERRORS = {
++    4: "'anchors' is unavailable in visionOS",
++    5: "'Scene.AnchorCollection' cannot be constructed because it has no accessible initializers",
++}
++
++
++def diagnostics(result):
++    # A missing SDK, an incompatible type or even a third compiler error
++    # cannot be used as evidence that the two public paths are unavailable.
++    errors = [line for line in result.stderr.splitlines() if 'error:' in line]
++    matches = [re.search(r'Access\.swift:(\d+):\d+: error: (.+)$', line) for line in errors]
++    if (result.returncode != 1 or len(errors) != len(ERRORS) or not all(matches) or
++            {int(m[1]): m[2] for m in matches} != ERRORS):
++        raise ValueError('Review RealityKit Scene.anchors access in this SDK: ' + result.stderr[:750])
++
++
++def check_projection(bridge, rid):
++    # An additional public way to obtain the object invalidates this finding.
++    # Ignore formatting, local names and internal constructor implementation.
++    declaration = r'\bpublic\s+sealed\s+partial\s+class\s+SceneAnchorCollection\b'
++    constructor = r'\binternal\s+SceneAnchorCollection\s*\(\s*nint\s+\w+\s*\)'
++    for pattern in (declaration, constructor):
++        bridge, count = re.subn(pattern, '', bridge)
++        if count != 1:
++            raise ValueError('Review managed SceneAnchorCollection declaration on ' + rid)
++    if re.search(r'\bSceneAnchorCollection\b', bridge):
++        raise ValueError('Review managed SceneAnchorCollection acquisition on ' + rid)
++
++
++def anchor_access(rid, bridge):
++    check_projection(bridge, rid)
++    sdk, triple = TARGETS[rid]
++    root = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++    version = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-version'], text=True).strip()
++    if version != XCODE_SDK or triple.count('xros' + MINIMUM) != 1:
++        raise ValueError('Mismatched RealityKit SDK or deployment target on ' + rid)
++    floors = list(dict.fromkeys((MINIMUM, version)))
++    with tempfile.TemporaryDirectory() as folder:
++        source = Path(folder) / 'Access.swift'
++        source.write_text(SOURCE)
++        for floor in floors:
++            target = triple.replace('xros' + MINIMUM, 'xros' + floor)
++            result = subprocess.run(['xcrun', 'swiftc', '-target', target, '-sdk', root, '-parse-as-library',
++                                     '-typecheck', '-diagnostic-style', 'llvm', '-no-color-diagnostics', source],
++                                    capture_output=True, text=True, timeout=60)
++            diagnostics(result)
++    return dict(kind='no-public-collection', floors=floors, diagnostics=list(ERRORS.values()),
++                message='Swift 编译器拒绝读取 Scene.anchors 和直接构造 Scene.AnchorCollection。'
++                        '当前生成的 C# 接口没有公开获取该集合的入口。Entity.Anchor 只能查询单个实体的锚点。')
++
++
++def annotate(doc):
++    for rid in TARGETS:
++        anchors = [r['targets'][rid] for r in doc['members'].values()
++                   if r['module'] == 'RealityKit' and r['name'].startswith(ANCHORS) and rid in r['targets']]
++        if anchors:
++            info = anchor_access(rid, (BRIDGE / rid / 'SwiftBindings.g.cs').read_text())
++            for target in anchors:
++                target['access'] = info
++        init = doc['members'].get(INVALID_INIT, {}).get('targets', {}).get(rid)
++        if init and init['detail'] == 'invalid-initializer (NSNotification.h)':
++            if init['status'] != 'pending':
++                raise ValueError('Invalid NSNotification initializer cannot be a public binding')
++            init['access'] = dict(kind='invalid-initializer', header='Foundation/NSNotification.h',
++                                  message='NSNotification.h 明确禁止调用无参 init。创建通知时请使用带名称的构造器或 NSNotification.FromName。')
++
++
++def restricted(doc):
++    return {key: row for key, row in doc['members'].items()
++            if any('access' in target for target in row['targets'].values())}
++
++
++def report(doc):
++    entries = restricted(doc)
++    if not entries:
++        return ''
++    mapped = sum(all(t['status'] != 'pending' for t in row['targets'].values()) for row in entries.values())
++    lines = ['## 公开调用限制', '',
++             f'以下 {len(entries)} 个成员中有 {mapped} 个已生成映射，{len(entries) - mapped} 个仍待绑定。'
++             '这里单独检查调用前提，保留原始映射状态和总数。', '']
++    groups = {}
++    for key, row in sorted(entries.items()):
++        for rid, target in sorted(row['targets'].items()):
++            if info := target.get('access'):
++                group = info['message'], tuple(info.get('floors', [])), tuple(info.get('diagnostics', []))
++                groups.setdefault(group, {}).setdefault((key, row['name'], target['status']), []).append(rid)
++    for (message, floors, errors), members in groups.items():
++        lines += [message, '']
++        if floors:
++            lines += ['已验证部署版本 ' + '、'.join(f'visionOS {v}' for v in floors) + '。', '',
++                      '```text', *errors, '```', '']
++        for (key, name, status), targets in members.items():
++            label = '待绑定' if status == 'pending' else '已有映射，缺少公开入口'
++            lines += [f'- `{name}` · {label} · {", ".join(targets)}', f'  - `` {key} ``']
++        lines.append('')
++    return '\n'.join(lines) + '\n'
 diff --git a/visionos/audit.py b/visionos/audit.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..948c2744475b2020b275e825d252133a9fdb6d74
@@ -30227,10 +30347,10 @@ index 0000000000000000000000000000000000000000..ff91092894444e6c8816cc003d08b91d
 +}
 diff --git a/visionos/host.py b/visionos/host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..daf7c30d859115041dfc7d8eea4b5919dabc9646
+index 0000000000000000000000000000000000000000..dc61b1a2c780e5107b0196ea7ccd2ee1794939c0
 --- /dev/null
 +++ b/visionos/host.py
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,297 @@
 +"""Join verified macios projections using the same priority list as NativeAOT_Apple."""
 +import argparse
 +from hashlib import sha256
@@ -30245,6 +30365,7 @@ index 0000000000000000000000000000000000000000..daf7c30d859115041dfc7d8eea4b5919
 +sys.path.insert(1, str(SHARED))
 +from compositor import audit_compositor
 +from gaps import report as signature_report
++import access_constraints
 +from host_coverage import MEMBERS, check_baseline, pending_report, read, snapshot
 +
 +PIN = HERE / 'host-baseline.json'
@@ -30499,10 +30620,11 @@ index 0000000000000000000000000000000000000000..daf7c30d859115041dfc7d8eea4b5919
 +    headers = read(OBJ / 'inventory.json')
 +    swift = {rid: read(OBJ / rid / 'swift-inventory.json') for rid in TARGETS}
 +    doc = collect(read(SHARED / 'host-api.json'), headers, swift, verified_adapters(), tested_hosting_selectors())
++    access_constraints.annotate(doc)
 +    REPORT.mkdir(parents=True, exist_ok=True)
 +    (REPORT / 'coverage.json').write_text(json.dumps(doc, sort_keys=True, indent=2) + '\n')
 +    (REPORT / 'pending.md').write_text(pending_report(doc))
-+    (REPORT / 'coverage.md').write_text(summary(doc))
++    (REPORT / 'coverage.md').write_text(summary(doc) + '\n' + access_constraints.report(doc))
 +    (REPORT / 'swift-generics.md').write_text(generic_report(doc))
 +    (REPORT / 'signature-gaps.md').write_text(signature_report(doc, swift))
 +    (REPORT / 'migration.md').write_text(migration(doc, read(SHARED / 'host-baseline.json')))
@@ -30513,7 +30635,10 @@ index 0000000000000000000000000000000000000000..daf7c30d859115041dfc7d8eea4b5919
 +        check_baseline(read(PIN), doc)
 +    if record:
 +        PIN.write_text(json.dumps(snapshot(doc), sort_keys=True, indent=2) + '\n')
-+    if require_complete and doc['pending']:
++    restrictions = access_constraints.restricted(doc)
++    if restrictions:
++        print(f'{len(restrictions)} host symbols with public access restrictions')
++    if require_complete and (doc['pending'] or restrictions):
 +        raise SystemExit('Host bindings remain incomplete.')
 +
 +
@@ -34554,6 +34679,65 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +dotnet publish Ocean -c Release -r visionossimulator-arm64
 +dotnet publish Ocean -c Release -r visionos-arm64
 +```
+diff --git a/visionos/test_access_constraints.py b/visionos/test_access_constraints.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e28129f457e6207997ea12552f8706f0032683b7
+--- /dev/null
++++ b/visionos/test_access_constraints.py
+@@ -0,0 +1,53 @@
++"""Only recognized compiler diagnostics establish a restriction on a public binding."""
++from types import SimpleNamespace
++from unittest import TestCase, mock
++
++from access_constraints import (ERRORS, INVALID_INIT, SOURCE, TARGETS, annotate, check_projection,
++                                diagnostics, report, restricted)
++
++
++class AccessTests(TestCase):
++    def test_expected_diagnostics_only(self):
++        messages = [f'/tmp/Access.swift:{n}:12: error: {message}' for n, message in ERRORS.items()]
++        self.assertIn('existing.startIndex', SOURCE)
++        self.assertIn('scene.anchors', SOURCE.splitlines()[3])
++        self.assertIn('Scene.AnchorCollection()', SOURCE.splitlines()[4])
++        diagnostics(SimpleNamespace(returncode=1, stderr='\n'.join(messages)))
++        for code, errors in [(0, []), (1, []), (1, messages[:1]), (1, [messages[0]] * 2),
++                             (1, messages + ['error: other']), (1, [messages[0], 'error: cannot import RealityKit']),
++                             (1, [m.replace('visionOS', 'watchOS') for m in messages])]:
++            with self.assertRaisesRegex(ValueError, 'Scene.anchors'):
++                diagnostics(SimpleNamespace(returncode=code, stderr='\n'.join(errors)))
++
++    def test_public_factories_trigger_a_new_audit(self):
++        source = ('public sealed partial class SceneAnchorCollection : IDisposable {\n'
++                  '    internal SceneAnchorCollection (nint value) { }\n}')
++        check_projection(source, 'device')
++        for change in [source.replace('internal', 'public'), source + 'public SceneAnchorCollection? Create();',
++                       source + 'public Action<SceneAnchorCollection> Callback { get; }']:
++            with self.assertRaisesRegex(ValueError, 'SceneAnchorCollection'):
++                check_projection(change, 'device')
++
++    def test_distinct_overloads_keep_their_mapping_status_and_per_target_evidence(self):
++        def member(name, status, detail='generic'):
++            return dict(module='RealityKit', name=name,
++                        targets={rid: dict(status=status, detail=detail) for rid in TARGETS})
++        members = {'one': member('Scene.AnchorCollection.append(_:)', 'pending'),
++                   'two': member('Scene.AnchorCollection.append(_:)', 'pending'),
++                   'three': member('Scene.AnchorCollection.startIndex', 'swift-wrapper', 'GetIndex'),
++                   'other': member('Scene.name', 'pending'),
++                   INVALID_INIT: member('NSNotification.init', 'pending', 'invalid-initializer (NSNotification.h)')}
++        members[INVALID_INIT]['module'] = 'Foundation'
++        doc = dict(members=members)
++        with mock.patch('access_constraints.BRIDGE'), mock.patch(
++                'access_constraints.anchor_access', side_effect=lambda rid, _: dict(message='missing ' + rid)) as check:
++            annotate(doc)
++        self.assertEqual(check.call_count, len(TARGETS))
++        self.assertEqual(set(restricted(doc)), {'one', 'two', 'three', INVALID_INIT})
++        self.assertIn('4 个成员中有 1 个已生成映射，3 个仍待绑定', report(doc))
++        self.assertIn('NSNotification.FromName', report(doc))
++        for rid in TARGETS:
++            target = members['three']['targets'][rid]
++            self.assertEqual(target['access']['message'], 'missing ' + rid)
++            self.assertEqual(target['status'], 'swift-wrapper')
++            self.assertEqual(target['detail'], 'GetIndex')
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..3e9f160da03d31867691798c19973ea10a2e2905
