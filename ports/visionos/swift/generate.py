@@ -156,6 +156,12 @@ def generate(target, output, module, sources, frameworks, bridge):
                 append_collections(emitter, rows)
             if spec.get('entityQueries'):
                 append_queries(emitter, rows, types)
+            if spec.get('coordinateSpaces'):
+                from reality_coordinates import append_coordinates
+                if ('CoordinateSpaceProtocol' not in frameworks.get('SwiftUI', {}).get('viewProtocols', ())
+                        or not spec.get('events') or 'Spatial' not in frameworks):
+                    raise ValueError('RealityKit coordinates require SwiftUI spaces, content handles and Spatial')
+                append_coordinates(emitter, rows, types)
             if spec.get('viewAttachments'):
                 from reality_views import append_views
                 append_views(emitter, rows)

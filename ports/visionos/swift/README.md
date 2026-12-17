@@ -1388,6 +1388,17 @@ Swift 的 `[String: String]` 和 `[String: T]` 可以映射为 C# 的 `IReadOnly
 
 `content.Subscribe(SceneEvents.Update, callback)`、`scene.Subscribe(...)` 和 `scene.Publisher(...).Receive(callback)` 都返回托管订阅。保留订阅至观察结束，调用 `Cancel()` 或 `Dispose()` 停止接收。事件参数由 SDK 在同步回调返回时释放。需要长期持有实体或场景时，在回调内读取相应属性并单独管理返回的对象。可通过 `ComponentType` 和来源实体筛选组件事件。
 
+在 `RealityView` 的 make 或 update 回调里，`content.Transform(from, to)` 可在 SwiftUI 布局空间与 RealityKit 场景或实体之间双向转换。下面的示例把一个以米为单位的场景坐标转到视图局部空间，再读回场景坐标。
+
+```csharp
+using var scene = SceneRealityCoordinateSpace.Scene;
+using var local = LocalCoordinateSpace.Create();
+using var point = content.ConvertPoint(new System.Numerics.Vector3(0.02f, 0, 0), scene, local);
+var restored = content.Convert(point, local, scene);
+```
+
+从 RealityKit 出发时，可分别调用 `ConvertPoint`、`ConvertVector`、`ConvertSize`、`ConvertRotation`、`ConvertTransform` 和 `ConvertBoundingBox`。反向调用 `Convert` 时，C# 根据 Spatial 参数类型选择重载。点会受到原点平移的影响，方向向量不受平移影响。按轴对齐的包围盒经过旋转后可能扩大。请在主线程使用这些方法，及时释放返回的 Swift 对象。
+
 主线程可通过 `content.Entities` 或 `IRealityViewContent.RootEntities` 操作实时集合。插入前会先枚举输入并检查当前范围，索引越界时抛出 `ArgumentOutOfRangeException`。读取的每个实体或迭代器需单独释放。
 
 `RealityView.WithAnimation(animation)` 为 SwiftUI 的更新事务指定动画。在 update 中使用 `content.Animate` 应用该事务。未设置动画的事务可能跳过动画体。也可以对已加入场景的实体使用 `Entity.Animate(animation, body, completion)` 指定动画。动画体内抛出的异常会回到调用方。动画完成回调依赖原生场景中的实际播放，不能依靠完成回调释放所有资源。

@@ -26,20 +26,26 @@ def append(emitter, rows, types, protocols):
             raise ValueError(f'SwiftUI.{p}: missing public protocol or concrete implementations')
         info = declared[p]
         prefix = f"@available(visionOS {info['introduced']}, *) " if info['status'] == 'introduced-later' else ''
-        emitter.swift.append(f'''{prefix}private protocol VSB{p}Box {{
-    var vsb{p}Value: any SwiftUI.{p} {{ get }}
+        append_box(emitter, 'SwiftUI', p, implementations, prefix)
+
+
+def append_box(emitter, module, p, implementations, prefix=''):
+    # The managed interface's internal handle excludes arbitrary user boxes.
+    # Swift recovers the original concrete type, including Entity subclasses.
+    emitter.swift.append(f'''{prefix}private protocol VSB{p}Box {{
+    var vsb{p}Value: any {module}.{p} {{ get }}
 }}
-{prefix}extension VSBStorage: VSB{p}Box where Element: SwiftUI.{p} {{
-    fileprivate var vsb{p}Value: any SwiftUI.{p} {{ value }}
+{prefix}extension VSBStorage: VSB{p}Box where Element: {module}.{p} {{
+    fileprivate var vsb{p}Value: any {module}.{p} {{ value }}
 }}
-{prefix}private func vsb{p}(_ raw: UnsafeMutableRawPointer) -> any SwiftUI.{p} {{
+{prefix}private func vsb{p}(_ raw: UnsafeMutableRawPointer) -> any {module}.{p} {{
     (Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as! any VSB{p}Box).vsb{p}Value
 }}''')
-        emitter.managed.append(f'''public interface I{p} : IDisposable {{
+    emitter.managed.append(f'''public interface I{p} : IDisposable {{
     internal SwiftHandle {p}Handle {{ get; }}
 }}''')
-        for name in sorted(implementations):
-            emitter.managed.append(f'''public sealed partial class {name} : I{p} {{
+    for name in sorted(implementations):
+        emitter.managed.append(f'''public sealed partial class {name} : I{p} {{
     SwiftHandle I{p}.{p}Handle => Handle;
 }}''')
 

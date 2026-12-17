@@ -8,6 +8,7 @@ from build_platform import BRIDGE
 from generate import exported
 from component_audit import component_calls
 from event_audit import event_calls
+from coordinate_audit import coordinate_calls
 from coding_audit import coding_calls
 from scenes import scene_symbol
 import modifier_audit
@@ -171,6 +172,7 @@ def check_calls(sil, linked, rows):
         if len(calls) != 1:
             raise ValueError('Initializer overload mismatch for ' + key + ' in ' + entry)
         verified[key] = dict(entryPoint=entry, constructor=calls[0])
+    verified.update(coordinate_calls(functions, linked, rows))
     verified.update(mesh_calls(functions, linked, rows))
     verified.update(coding_calls(sil, functions, linked, rows))
     verified.update(event_calls(sil, functions, linked, rows))
@@ -208,6 +210,7 @@ def audit_overloads(target, output, rows):
     pixels = sum('pixelGetter' in row for row in result.values())
     tracking = sum('trackingTarget' in row for row in result.values())
     subscripts = sum('subscriptCalls' in row for row in result.values())
-    events = len(result) - subscripts - tracking - pixels - metal - scenes - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
-    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other SwiftUI calls, {subscripts} read/write subscripts, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {scenes} scene calls, {meshes} mesh members, {metal} Metal getters, {pixels} Core Video getters, {tracking} tracking inputs and {events} RealityKit event calls in compiler SIL')
+    coordinates = sum('coordinateCall' in row for row in result.values())
+    events = len(result) - coordinates - subscripts - tracking - pixels - metal - scenes - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
+    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other SwiftUI calls, {subscripts} read/write subscripts, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {scenes} scene calls, {meshes} mesh members, {metal} Metal getters, {pixels} Core Video getters, {tracking} tracking inputs, {coordinates} RealityKit conversions and {events} RealityKit event calls in compiler SIL')
     return result
