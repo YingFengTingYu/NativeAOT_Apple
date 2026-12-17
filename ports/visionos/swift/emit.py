@@ -70,7 +70,8 @@ def labels(row):
 
 
 OPERATORS = {'+': 'Add', '-': 'Subtract', '*': 'Multiply', '/': 'Divide',
-             '==': 'AreEqual', '<': 'LessThan', '+=': 'AddAssign', '-=': 'SubtractAssign',
+             '==': 'AreEqual', '<': 'LessThan', '>': 'GreaterThan',
+             '<=': 'LessThanOrEqual', '>=': 'GreaterThanOrEqual', '+=': 'AddAssign', '-=': 'SubtractAssign',
              '*=': 'MultiplyAssign', '/=': 'DivideAssign'}
 
 
@@ -1231,6 +1232,9 @@ def managed_name(typ):
     # Swift allows a nested type and instance member of the same name
     # (HandSkeleton.Joint and joint). Keep Swift qualification in the ABI,
     # expose unambiguous top-level C# names and reject flattening collisions.
+    # LayerRendererState is the stable enum exposed by the SwiftUI host.
+    if typ.removesuffix('?') == 'LayerRenderer.State':
+        return 'LayerRendererStateValue' + ('?' if typ.endswith('?') else '')
     return typ.replace('.', '')
 
 
@@ -1373,6 +1377,7 @@ MESH_VALUES = {
     'MeshAnchor': 'ARKit.MeshAnchor',
     'PlaneAnchor': 'ARKit.PlaneAnchor',
 }
+DURATION = 'Swift.Duration'
 LINE_HEIGHT = 'Foundation.AttributedString.LineHeight'
 EXTERNAL_BOXES = frozenset(MESH_VALUES.values()) | {LINE_HEIGHT}
 
@@ -1410,6 +1415,8 @@ def tracking_inputs(row):
 def qualify_platform_types(row, module):
     def qualify(t):
         name = t.removesuffix('?')
+        if module in ('CompositorServices', 'RealityKit', 'SwiftUI') and name == 'Duration':
+            return 'Swift.' + t
         if (module == 'SwiftUI' and t == 'AttributedString.LineHeight?' and
                 row['name'] in ('View.lineHeight(_:)', 'EnvironmentValues.lineHeight')):
             return LINE_HEIGHT + '?'
@@ -1439,7 +1446,8 @@ def qualify_platform_types(row, module):
 
 
 def external_value(t):
-    return (t.removesuffix('?') in OBJC_OBJECTS or t in TRACKING_INPUTS or t in (FILE_TYPE, 'Metal.MTLVertexFormat', ORIENTATION)
+    return (t.removesuffix('?') == DURATION or t.removesuffix('?') in OBJC_OBJECTS
+            or t in TRACKING_INPUTS or t in (FILE_TYPE, 'Metal.MTLVertexFormat', ORIENTATION)
             or t.removesuffix('?') in EXTERNAL_BOXES)
 
 
@@ -1457,6 +1465,8 @@ def adopt_object(t):
 
 
 def cs_type(typ):
+    if typ.removesuffix('?') == DURATION:
+        return 'global::SwiftBindings.SwiftDuration' + ('?' if typ.endswith('?') else '')
     if typ in focus.BINDINGS:
         return focus.BINDINGS[typ]
     if typ in focus.OBJECTS:
@@ -1533,6 +1543,7 @@ class Emitter:
         self.managed = [(HERE / 'runtime.cs.in').read_text().replace('@BRIDGE@', bridge)]
         self.hasher_emitted = False
         self.pixel_minimum = None
+        self.durations_emitted = False
         self.pixels_emitted = False
         self.mirror_emitted = False
         self.report = []
@@ -1619,7 +1630,8 @@ class Emitter:
                 if row['name'] in (adapters or {}):
                     continue
                 parent = owner_name(row)
-                if parent in types:
+                if (parent in types or (name == 'CompositorServices' and row['id'] == 'c:@macro@CP_ARKIT_AVAILABLE'
+                        and row['declaration'] == 'var CP_ARKIT_AVAILABLE: Bool { get }')):
                     automatic.add(row['id'])
                 elif (parent in view_protocols and row['kind'] in ('type.property', 'type.method')
                       and row.get('concrete_self') in style_types):
@@ -1660,6 +1672,9 @@ class Emitter:
             if selection is not None and row['name'] not in required and row['id'] not in automatic:
                 continue
             owner = projection.get(row['name'], owner_name(row))
+            if (name == 'CompositorServices' and row['kind'] == 'var' and row['id'] == 'c:@macro@CP_ARKIT_AVAILABLE'
+                    and row['result'] == 'Bool' and owner == 'Functions'):
+                row = dict(row, kind='func', constant=True)
             if row['id'] in equatable:
                 owner = 'Text'
                 row = dict(row, generic=False, result='AnyView', erase_view=True)
@@ -1731,6 +1746,14 @@ class Emitter:
                     row = dict(row, custom_content=True)
             if name == 'SwiftUI' and selection is not None and any(t in RANGES for t in row['parameters']):
                 row = dict(row, swiftui_ranges=True)
+            # Clang newtypes inherit Hashable from a constrained Swift extension.
+            # Only specialize the exact, concrete receiver in the SDK graph.
+            if (selection is not None and owner in types and row['generic']
+                    and row['id'].startswith('s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE')
+                    and row['id'].endswith('::SYNTHESIZED::' + owners[owner]['id'])
+                    and (hash_method(row) or (row['kind'] == 'property' and row['path'][-1] == 'hashValue'
+                         and row['declaration'] == 'var hashValue: Int { get }' and row['result'] == 'Int'))):
+                row = dict(row, generic=False)
             if selection is not None and owner in types and hash_method(row):
                 row = dict(row, hash_into=True)
             if discover and owner in types and owners[owner]['kind'] in ('struct', 'enum'):
@@ -1868,6 +1891,8 @@ class Emitter:
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
             member = 'HashInto' if row.get('hash_into') else pascal(api)
+            if row.get('constant'):
+                member = 'IsARKitAvailable'
             if name == 'Spatial' and selection is not None and row['kind'] == 'init':
                 import spatial_storage
                 if plan := spatial_storage.projection(row):
@@ -2018,6 +2043,12 @@ class Emitter:
     public static EulerAnglesOrder {order.title()} => new EulerAnglesOrder({symbol}());""")
             self.managed.append('} }')
 
+        if not self.durations_emitted and any(t.removesuffix('?') == DURATION for members in by_owner.values()
+                                              for row, _, _ in members for t in (*row['parameters'], row['result'])):
+            self.durations_emitted = True
+            self.swift.append((HERE / 'adapters/Duration.swift').read_text())
+            self.managed.append((HERE / 'adapters/Duration.cs.in').read_text())
+
         if not self.pixels_emitted and any(row.get('pixel_buffer') for members in by_owner.values()
                                            for row, _, _ in members):
             self.pixels_emitted = True
@@ -2091,7 +2122,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
 
     def member(self, module, owner, info, row, member, entry):
         kind, args = row['kind'], row['parameters']
-        prop = kind.endswith('property')
+        prop = kind.endswith('property') or row.get('constant', False)
         instance = kind in ('property', 'method')
         context = row['declaration'] + ' ' + info.get('declaration', '')
         main = ('@MainActor' in context or row.get('erase_view', False)
@@ -2228,6 +2259,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             copies = []
             if not can_import:
                 steps.append('/*guard:' + symbol + '*/')
+            if module == 'CompositorServices' and owner == 'LayerRenderer.Clock':
+                if row['name'] == 'LayerRenderer.Clock.wait(until:tolerance:)':
+                    steps.append('if (global::UIKit.MainThread.IsMainThread) throw new InvalidOperationException("Use SleepAsync on the main thread.");')
+                if args == ['LayerRenderer.Clock.Instant', 'Swift.Duration?']:
+                    steps.append('if (arg1 is { IsNegative: true }) throw new ArgumentOutOfRangeException(nameof(arg1));')
             if main and not asynchronous:
                 steps.append('if (!global::UIKit.MainThread.IsMainThread) throw new InvalidOperationException("Swift @MainActor requires the main thread.");')
             if (module == 'RealityKit' and owner == 'MeshResource.JointInfluences'
@@ -2721,6 +2757,17 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if asynchronous:
                         copies.append(f'let contentType{i} = {sw}')
                         sw = f'contentType{i}'
+                elif typ.removesuffix('?') == DURATION:
+                    arg = variable + ('.GetValueOrDefault()' if nullable else '')
+                    call.extend([arg + '.Seconds', arg + '.Attoseconds'])
+                    swift_params.extend([f'_ seconds{i}: Int64', f'_ attos{i}: Int64'])
+                    pinvoke_params.extend([f'long seconds{i}', f'long attos{i}'])
+                    sw = f'Swift.Duration(secondsComponent: seconds{i}, attosecondsComponent: attos{i})'
+                    if nullable:
+                        call.append(variable + '.HasValue ? (byte)1 : (byte)0')
+                        swift_params.append(f'_ present{i}: UInt8')
+                        pinvoke_params.append(f'byte present{i}')
+                        sw = f'present{i} == 0 ? nil : {sw}'
                 elif typ == 'UUID':
                     steps.append(f'var utf{i} = Encoding.ASCII.GetBytes({variable}.ToString("D"));')
                     swift_params.append(f'_ {sw}: UnsafeRawPointer')
@@ -2924,6 +2971,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'UInt64(({code}).rawValue)'
                 elif ret in LINE_ENUMS:
                     code = f'({code}).rawValue'
+                elif ret.removesuffix('?') == DURATION:
+                    swift_params.extend(['_ seconds: UnsafeMutablePointer<Int64>', '_ attos: UnsafeMutablePointer<Int64>'])
+                    pinvoke_params.extend(['out long seconds', 'out long attos'])
+                    call.extend(['out var seconds', 'out var attos'])
+                    code = f'vsbDurationParts({code}, seconds, attos)'
+                    native_ret, pinvoke_ret = 'UInt8', 'byte'
                 elif ret in OPTIONAL_SCALARS:
                     st, ct = abi_type(ret[:-1])
                     swift_params.append(f'_ output: UnsafeMutablePointer<{st}>')
@@ -3044,6 +3097,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 steps.append(f'SwiftHandle.Check(error, "{member}");')
             if fields and not setter:
                 steps.append('return ' + tuple_value + ';')
+            elif ret.removesuffix('?') == DURATION:
+                if ret.endswith('?'):
+                    steps.append('if (data == 0) return null;')
+                steps.append('if (data != 1) throw new OverflowException("Swift.Duration exceeds Int64 seconds.");')
+                steps.append('return new global::SwiftBindings.SwiftDuration(seconds, attos);')
             elif ret in numerics.OPTIONAL:
                 steps.append('return data == 0 ? null : lanes;')
             elif ret in numerics.TYPES:

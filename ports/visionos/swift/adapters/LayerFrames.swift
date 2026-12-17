@@ -12,15 +12,17 @@ private final class VSBLayerSession {
 private final class VSBLayerDrawable {
     let drawable: LayerRenderer.Drawable
     let buffer: any MTLCommandBuffer
+    let flippedMapsEnabled: Bool
     // Borrowed C handles cannot outlive the encoder callback. Cache them
     // on this drawable, never in independent managed SwiftHandle boxes.
     var views: [LayerRenderer.Drawable.View] = []
     var maps: [Int: LayerRenderer.Drawable.View.TextureMap] = [:]
     var timing: LayerRenderer.Frame.Timing?
     var resources: [Int: [AnyObject]] = [:]
-    init(_ drawable: LayerRenderer.Drawable, _ buffer: any MTLCommandBuffer) {
+    init(_ drawable: LayerRenderer.Drawable, _ buffer: any MTLCommandBuffer, flippedMapsEnabled: Bool = false) {
         self.drawable = drawable
         self.buffer = buffer
+        self.flippedMapsEnabled = flippedMapsEnabled
     }
 
     static func read(_ raw: UnsafeMutableRawPointer) -> VSBLayerDrawable {
@@ -58,7 +60,8 @@ public func vsblayerframe(_ raw: UnsafeMutableRawPointer, _ wait: UInt8, _ conte
         frame.startSubmission()
         var success = ready != 0
         for drawable in drawables where success {
-            let target = VSBLayerDrawable(drawable, buffer)
+            let target = VSBLayerDrawable(drawable, buffer,
+                flippedMapsEnabled: renderer.configuration.generateFlippedRasterizationRateMaps)
             let encoded = withExtendedLifetime(target) {
                 invoke(context, index, seconds, Unmanaged.passUnretained(target).toOpaque())
             }

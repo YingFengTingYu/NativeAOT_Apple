@@ -14,11 +14,11 @@ class LayerTests(unittest.TestCase):
     def test_signature_and_roles(self):
         append_drawables(self.emitter, self.rows, DEPENDENCIES)
         self.assertEqual(len(self.emitter.report), len(MEMBERS))
-        self.assertEqual(len(self.emitter.wrappers), len(MEMBERS) + 1)
+        self.assertEqual(len(self.emitter.wrappers), len(MEMBERS) + 2)
         for record in self.emitter.report:
             roles = set(record['imports'])
             name = record['name']
-            self.assertEqual(roles, {'get', 'set'} if name == DRAW + 'depthRange' else
+            self.assertEqual(roles, {'get', 'set'} if name in (DRAW + 'depthRange', DRAW + 'deviceAnchor') else
                              {'call'} if '.computeProjection(' in name else {'get'})
 
     def test_reject_missing_and_overloaded_members(self):
@@ -51,3 +51,9 @@ class LayerTests(unittest.TestCase):
             audit(sil, functions, set(functions), [incomplete])
         self.assertEqual(native_target('s:drawvp', 'get'), '$sdrawvg')
         self.assertEqual(native_target('s:drawF', 'call'), '$sdrawF')
+        self.assertEqual(native_target('s:drawvp', 'set'), '$sdrawvs')
+
+    def test_flipped_maps_require_opt_in(self):
+        append_drawables(self.emitter, self.rows, DEPENDENCIES)
+        source = next(code for code in self.emitter.swift if 'func vsblistflipped' in code)
+        self.assertLess(source.index('guard owner.flippedMapsEnabled'), source.index('owner.drawable.flipped'))

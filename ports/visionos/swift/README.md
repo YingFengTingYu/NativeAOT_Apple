@@ -1006,11 +1006,45 @@ static void ReadView(scoped LayerDrawable target)
 }
 ```
 
-矩阵使用 `System.Numerics` 的行向量约定。`DepthRange` 的 X 为远平面距离，Y 为近平面距离，单位是米。远平面可以是正无穷，调整后需重新计算投影。默认采用反向深度。颜色纹理、深度纹理、光栅化速率图与追踪区域纹理由当前 drawable 借出，使用完毕前不能离开回调。仅在配置请求了翻转的速率图时读取 `FlippedRasterizationRateMaps`，它们用于中间渲染步骤。
+矩阵使用 `System.Numerics` 的行向量约定。`DepthRange` 的 X 为远平面距离，Y 为近平面距离，单位是米。远平面可以是正无穷，调整后需重新计算投影。默认采用反向深度。颜色纹理、深度纹理、光栅化速率图与追踪区域纹理由当前 drawable 借出，使用完毕前不能离开回调。用于中间渲染的 `FlippedRasterizationRateMaps` 在配置未启用时返回空集合。
 
 `FrameTiming` 提供最佳输入、渲染截止、预计呈现和可追踪锚点预测时间。每次读取会创建独立的 `LayerRendererClockInstant`，请用 `using` 释放。窗口内单独读取 `LayerRendererClock.Now` 时，模拟器可能始终返回时钟原点。请优先使用渲染回调中的真实时序。
 
 在离线宿主报告中，`compositorCalls` 为这些逐帧接口记录 Swift 包装函数和对应的原生目标。对于导入自 C 的访问器，审计从 Swift 中间表示的 `asmname` 还原 C 符号。框架原生引用清单另行保留，不能用引用数量替代 C# 绑定数量。
+
+### 从帧时序取得设备姿态
+
+`SwiftDuration` 用有符号整数分别存储秒和阿秒，可以精确地做时间点往返。传入 ARKit 的时间戳按秒计算，只在调用前转换成 `double`。设备姿态要用 `PresentationTime` 预测。`TrackableAnchorTime` 用于其他可追踪锚点，这两个时刻的间隔会随帧变化。
+
+下面的程序先验证时钟运算。`FramePose.Apply` 供 Ocean 等应用在 `TryRenderFrame` 编码回调内调用，调用方需持有已经运行的 `WorldTrackingProvider`。先取得姿态，再用同一姿态绘制。未取得锚点时按应用策略跳过依赖跟踪的内容。模拟器不能验证头显预测精度。
+
+<!-- visionos-guide LayerClockGuide -->
+```csharp
+using SwiftBindings;
+using SwiftBindings.ARKit;
+using SwiftBindings.CompositorServices;
+
+using var clock = LayerRendererClock.Create();
+using var now = clock.Now;
+var step = new SwiftDuration(0, 5_000_000_000_000_000);
+using var next = now.Advanced(step);
+Console.WriteLine($"step = {now.Duration(next).TotalSeconds} seconds");
+
+static class FramePose
+{
+    public static bool Apply(scoped LayerDrawable target, WorldTrackingProvider tracking)
+    {
+        using var epoch = LayerRendererClockInstant.Epoch;
+        using var presentation = target.FrameTiming.PresentationTime;
+        double seconds = epoch.Duration(presentation).TotalSeconds;
+        using var anchor = tracking.QueryDeviceAnchor(seconds);
+        target.DeviceAnchor = anchor;
+        return anchor != null;
+    }
+}
+```
+
+`DeviceAnchor` 的读取结果是独立快照，使用后请释放。写入时 Swift 复制其值，传入 `null` 可清除设备姿态。`Functions.IsARKitAvailable` 反映 SDK 的编译条件，设备是否支持世界跟踪还要查询 `WorldTrackingProvider.IsSupported`。同步 `clock.Wait(deadline, tolerance)` 只允许在工作线程调用。主线程用 `await clock.SleepAsync(deadline, tolerance)`，容差传入非负的 `SwiftDuration` 或 `null`。模拟器上 `MinimumResolution` 可以为零。
 
 ### 验证重载
 

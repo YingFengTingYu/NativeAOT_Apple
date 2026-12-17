@@ -284,6 +284,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 from compositor_layers import append_drawables
                 if name != 'CompositorServices' or not frameworks.get('SwiftUI', {}).get('scenes'):
                     raise ValueError('Layer drawables require SwiftUI scenes and CompositorServices')
+                if 'DeviceAnchor' not in frameworks.get('ARKit', {}).get('types', ()):
+                    raise ValueError('Layer drawables require ARKit.DeviceAnchor')
                 append_drawables(emitter, rows, types)
             if spec.get('sceneAnchorCollections'):
                 reality_anchors.append(emitter, rows)

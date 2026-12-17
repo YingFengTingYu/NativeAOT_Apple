@@ -11,6 +11,16 @@ public func vsblayerresource(_ raw: UnsafeMutableRawPointer, _ kind: Int, _ inde
     return Unmanaged.passUnretained(resources[index]).toOpaque()
 }
 
+// wrapper:vsbdrawanchor
+public func vsbdrawanchor(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    VSBLayerDrawable.read(raw).drawable.deviceAnchor.map { vsbRetain($0) }
+}
+
+// wrapper:vsbsetdrawanchor
+public func vsbsetdrawanchor(_ raw: UnsafeMutableRawPointer, _ anchor: UnsafeMutableRawPointer?) {
+    VSBLayerDrawable.read(raw).drawable.deviceAnchor = anchor.map { vsbBorrow($0, ARKit.DeviceAnchor.self).value }
+}
+
 // wrapper:vsblayerviews
 public func vsblayerviews(_ raw: UnsafeMutableRawPointer) -> Int {
     let owner = VSBLayerDrawable.read(raw)

@@ -34,6 +34,8 @@ MEMBERS = {scope + field: ('var ' + field + ': ' + result + ' { get }',
            for scope, owner, field, result, token in GETTERS}
 MEMBERS[DRAW + 'depthRange'] = ('var depthRange: simd_float2 { get nonmutating set }', 'LayerDrawable.DepthRange',
                                 {'get': 'vsbdrawdepth', 'set': 'vsbsetdrawdepth'})
+MEMBERS[DRAW + 'deviceAnchor'] = ('var deviceAnchor: DeviceAnchor? { get nonmutating set }', 'LayerDrawable.DeviceAnchor',
+                                  {'get': 'vsbdrawanchor', 'set': 'vsbsetdrawanchor'})
 MEMBERS[DRAW + 'computeProjection(convention:viewIndex:)'] = (
     'func computeProjection(convention: AxisDirectionConvention = .rightUpBack, viewIndex: Int) -> matrix_float4x4',
     'LayerDrawable.ComputeProjection', {'call': 'vsbdrawprojection'})
@@ -64,11 +66,13 @@ public func {token}(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
         /*times*/""")
     for index, name in enumerate(RESOURCES):
         token = 'vsblist' + name.lower()
+        guard = ('guard owner.flippedMapsEnabled else { return 0 }\n    '
+                 if name == 'flippedRasterizationRateMaps' else '')
         swift += f"""
 // wrapper:{token}
 public func {token}(_ raw: UnsafeMutableRawPointer) -> Int {{
     let owner = VSBLayerDrawable.read(raw)
-    let items = owner.drawable.{name}.map {{ $0 as AnyObject }}
+    {guard}let items = owner.drawable.{name}.map {{ $0 as AnyObject }}
     owner.resources[{index}] = items
     return items.count
 }}
@@ -157,6 +161,8 @@ def native_target(key, role):
         symbol = '$s' + key[2:]
         if role == 'get' and symbol.endswith('vp'):
             return symbol[:-1] + 'g'
+        if role == 'set' and symbol.endswith('vp'):
+            return symbol[:-1] + 's'
         if role == 'call' and symbol.endswith('F'):
             return symbol
     raise ValueError('Unsupported compositor projection ' + key + ' ' + role)

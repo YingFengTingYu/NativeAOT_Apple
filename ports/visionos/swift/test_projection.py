@@ -1690,7 +1690,49 @@ class ViewActionTests(unittest.TestCase):
                                            {'AnyView': {'View': ['refreshable(action:)']}})
 
 
+class DurationTests(unittest.TestCase):
+    def test_split_input_and_optional_output_use_no_box(self):
+        emitter = Emitter('Bridge', set())
+        rows = [item(['Clock'], 'struct', 'struct Clock'),
+                item(['Clock', 'offset(_:)'], 'method', 'func offset(_ x: Duration) -> Duration?',
+                     'Duration?', ['Duration']),
+                item(['Clock', 'pause(_:)'], 'method', 'func pause(_ x: Duration?) async throws', '()', ['Duration?'])]
+        for module in ('CompositorServices', 'RealityKit'):
+            emitter.module(module, rows, ['Clock'])
+        cs, swift = '\n'.join(emitter.managed), '\n'.join(emitter.swift)
+        self.assertEqual(cs.count('record struct SwiftDuration'), 1)
+        self.assertEqual(swift.count('private func vsbDurationParts('), 1)
+        self.assertIn('SwiftDuration? Offset(global::SwiftBindings.SwiftDuration arg0)', cs)
+        self.assertIn('arg0.Seconds, arg0.Attoseconds, out var seconds, out var attos', cs)
+        self.assertIn('if (data == 0) return null;', cs)
+        self.assertIn('if (data != 1) throw new OverflowException', cs)
+        self.assertIn('arg0.HasValue ? (byte)1 : (byte)0', cs)
+        self.assertIn('present0 == 0 ? nil : Swift.Duration(secondsComponent: seconds0, attosecondsComponent: attos0)', swift)
+        self.assertNotIn('vsbBorrow(a0, Swift.Duration.self)', swift)
+        other = Emitter('Bridge', set())
+        other.module('App', rows)
+        self.assertFalse(any('SwiftDuration' in part for part in other.managed))
+
+    def test_layer_state_name_is_consistent_for_optional_results(self):
+        from emit import managed_name
+        self.assertEqual(managed_name('LayerRenderer.State?'), managed_name('LayerRenderer.State') + '?')
+        self.assertNotEqual(managed_name('LayerRenderer.State'), 'LayerRendererState')
+
+
 class HasherTests(unittest.TestCase):
+    def test_newtype_hash_requires_exact_concrete_receiver_and_inherits_its_floor(self):
+        owner = dict(item(['Quality'], 'struct', 'struct Quality', minimum='26.0.0'), id='c:@T@sample')
+        prefix = 's:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE04hashE0Sivp::SYNTHESIZED::'
+        for receiver in (owner['id'], 'c:@T@other'):
+            row = dict(item(['Quality', 'hashValue'], 'property', 'var hashValue: Int { get }', 'Int'),
+                       id=prefix + receiver, generic=True)
+            emitter = Emitter('Bridge', set())
+            emitter.module('CompositorServices', [owner, row], ['Quality'])
+            if receiver == owner['id']:
+                self.assertEqual([w[2] for w in emitter.wrappers.values()], ['26.0.0'])
+            else:
+                self.assertEqual(emitter.report[-1]['status'], 'generic')
+
     def test_shared_hasher_only_for_selected_hashable_requirements(self):
         emitter = Emitter('Bridge', set())
         for name in ('Shapes', 'Colors'):
