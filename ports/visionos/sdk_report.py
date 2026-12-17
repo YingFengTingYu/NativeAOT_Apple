@@ -13,6 +13,31 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'PCM pointers and stream layout round trip': [
+        'c:objc(cs)AVAudioBuffer(py)audioBufferList',
+        'c:objc(cs)AVAudioBuffer(py)mutableAudioBufferList',
+        'c:objc(cs)AVAudioChannelLayout(im)initWithLayout:',
+        'c:objc(cs)AVAudioChannelLayout(im)initWithLayoutTag:',
+        'c:objc(cs)AVAudioChannelLayout(im)isEqual:',
+        'c:objc(cs)AVAudioChannelLayout(py)layout',
+        'c:objc(cs)AVAudioFormat(im)initWithStreamDescription:',
+        'c:objc(cs)AVAudioFormat(im)initWithStreamDescription:channelLayout:',
+        'c:objc(cs)AVAudioFormat(im)isEqual:',
+        'c:objc(cs)AVAudioFormat(py)streamDescription',
+        'c:objc(cs)AVAudioPCMBuffer(py)floatChannelData',
+        'c:objc(cs)AVAudioPCMBuffer(py)int16ChannelData',
+        'c:objc(cs)AVAudioPCMBuffer(py)int32ChannelData',
+    ],
+    'audio timestamp construction and value return': [
+        'c:objc(cs)AVAudioTime(cm)timeWithAudioTimeStamp:sampleRate:',
+        'c:objc(cs)AVAudioTime(im)initWithAudioTimeStamp:sampleRate:',
+        'c:objc(cs)AVAudioTime(py)audioTimeStamp',
+    ],
+    'audio mixing protocol gain pan and position': [
+        'c:objc(pl)AVAudio3DMixing(py)position',
+        'c:objc(pl)AVAudioMixing(py)volume',
+        'c:objc(pl)AVAudioStereoMixing(py)pan',
+    ],
     'MIDI event timing, writeback and removal': [
         'c:objc(cs)AVMIDINoteEvent(im)initWithChannel:key:velocity:duration:',
         'c:objc(cs)AVMIDINoteEvent(py)channel',

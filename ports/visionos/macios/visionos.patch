@@ -3904,10 +3904,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..9f961c4f3ebe16581185ad1aefcf0865827268f7
+index 0000000000000000000000000000000000000000..e6f3a2a47b72cabf671ed088475b31b9fc41b390
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,408 @@
+@@ -0,0 +1,417 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4063,6 +4063,15 @@ index 0000000000000000000000000000000000000000..9f961c4f3ebe16581185ad1aefcf0865
 +系统符号重载使用 systemImage。多来源 Picker 的选择值当前限定为 String。
 +
 +## 音频、乐曲事件和语音
++
++`AVAudioTime` 和 `AVAudioFormat` 的初始化使用 CoreAudioTypes 的真实布局。
++`StreamDescription`、`Layout`、声道数据、音频缓冲区列表、压缩数据与包描述的指针
++都借自原生对象。请保持所有者存活，按实际的声道数、帧长度和包数访问，切勿释放这些地址。
++`AudioUnit`、`AudioComponent` 和 `MusicSequence` 也只传递原生句柄。
++可以通过 `Runtime.GetINativeObject<IAVAudioMixing>(player.Handle, false)` 访问
++播放器的音量、声像和空间位置。混音及录放音委托协议支持调用原生对象，尚未为
++应用自行实现的录放音委托添加反向注册。
++
 +
 +`AVFoundation.AVAudioConverter` 的输入回调可以返回空缓冲区并给出流结束状态。
 +`AVMusicTrack.EnumerateEvents` 的回调通过 `ref double` 读取原始拍数并写回新位置，
@@ -4605,11 +4614,13 @@ index 0000000000000000000000000000000000000000..bb5802d65fdeced5821e67cf3bf5c8e9
 +}
 diff --git a/visionos/RegistrarProbe/DeviceDelegates.cs b/visionos/RegistrarProbe/DeviceDelegates.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..02d3ef333c7832dda1ef77607c643cf1200f1487
+index 0000000000000000000000000000000000000000..6d1457773ac6fac56cc9152fe6850fe224ee1504
 --- /dev/null
 +++ b/visionos/RegistrarProbe/DeviceDelegates.cs
-@@ -0,0 +1,509 @@
+@@ -0,0 +1,551 @@
 +using AVFoundation;
++using CoreAudioTypes;
++using System.Runtime.InteropServices;
 +using CoreGraphics;
 +using Foundation;
 +using GameController;
@@ -5065,6 +5076,46 @@ index 0000000000000000000000000000000000000000..02d3ef333c7832dda1ef77607c643cf1
 +                throw new Exception ("Linear PCM identifier disagrees with AVAudioFormat");
 +            Console.WriteLine ("macios CoreAudioTypes linear PCM constant PASS");
 +            pcm.FrameLength = 256;
++            // These are borrowed pointers. Read/write while the owning buffer and
++            // format are alive and do not assume the trailing array has length one.
++            var stream = Marshal.PtrToStructure<AudioStreamBasicDescription> (format.StreamDescription);
++            using var standard = new AVAudioFormat (ref stream);
++            using var stereo = new AVAudioChannelLayout (CoreAudioTypesConstants.kAudioChannelLayoutTag_Stereo);
++            using var layout = new AVAudioChannelLayout (stereo.Layout);
++            using var custom = new AVAudioFormat (ref stream, layout);
++            if (stream.SampleRate != 48000 || stream.ChannelsPerFrame != 2 || !standard.IsEqualTo (format) ||
++                !stereo.IsEqualTo (layout) || custom.ChannelCount != 2)
++                throw new Exception ("Audio stream description or channel layout changed");
++            var first = Marshal.PtrToStructure<AudioBufferList> (pcm.AudioBufferList);
++            var mutable = Marshal.PtrToStructure<AudioBufferList> (pcm.MutableAudioBufferList);
++            var samples = Marshal.ReadIntPtr (pcm.FloatChannelData);
++            if (pcm.Int16ChannelData != 0 || pcm.Int32ChannelData != 0 || first.NumberBuffers != 2 ||
++                mutable.NumberBuffers != 2 || samples == 0 || first.Buffers[0].Data != samples ||
++                mutable.Buffers[0].Data != samples || first.Buffers[0].DataByteSize < 256 * sizeof (float))
++                throw new Exception ("Unexpected noninterleaved channel pointers");
++            Marshal.WriteInt32 (samples, BitConverter.SingleToInt32Bits (0.375f));
++            if (Marshal.PtrToStructure<float> (first.Buffers[0].Data) != 0.375f)
++                throw new Exception ("PCM data did not alias the first audio buffer");
++            GC.KeepAlive (pcm);
++            Console.WriteLine ("macios PCM pointers and stream layout round trip PASS");
++
++            var stamp = new AudioTimeStamp { SampleTime = 480, Flags = (uint) AudioTimeStampFlags.kAudioTimeStampSampleTimeValid };
++            using var clock = new AVAudioTime (ref stamp, 48000);
++            using var from = AVAudioTime.FromAudioTimeStamp (ref stamp, 48000);
++            if (!clock.SampleTimeValid || clock.SampleTime != 480 || from.AudioTimeStamp.SampleTime != 480 ||
++                from.AudioTimeStamp.Flags != stamp.Flags || from.SampleRate != 48000)
++                throw new Exception ("Audio timestamp ABI or sample rate mismatch");
++            Console.WriteLine ("macios audio timestamp construction and value return PASS");
++
++            using var player = new AVAudioPlayerNode ();
++            using var mix = ObjCRuntime.Runtime.GetINativeObject<IAVAudioMixing> (player.Handle, false)
++                ?? throw new Exception ("No AVAudioMixing wrapper");
++            mix.Volume = 0.625f;
++            mix.Pan = -0.25f;
++            mix.Position = new AVAudio3DPoint { X = 2, Y = 3, Z = -1 };
++            if (mix.Volume != 0.625f || mix.Pan != -0.25f || mix.Position is not { X: 2, Y: 3, Z: -1 })
++                throw new Exception ($"AVAudioMixing mismatch {mix.Volume} {mix.Pan} {mix.Position.X}");
++            Console.WriteLine ("macios audio mixing protocol gain pan and position PASS");
 +            var route = audio.CurrentRoute;
 +            if (route.Inputs == null || route.Outputs == null || pcm.FrameLength != 256 ||
 +                pcm.FrameCapacity != 512 || pcm.Format.SampleRate != 48000 || pcm.Format.ChannelCount != 2)
@@ -8679,10 +8730,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d8d6b7a75466de68c0decec632f6d1da86b046fc
+index 0000000000000000000000000000000000000000..624021b1e9d6009b29af08fece24dcf40cffd903
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1829 @@
+@@ -0,0 +1,1862 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -8968,6 +9019,8 @@ index 0000000000000000000000000000000000000000..d8d6b7a75466de68c0decec632f6d1da
 +    }
 +    if (framework == "AVFAudio") {
 +        api.WriteLine ("using AudioComponentDescription = AudioToolbox.AudioComponentDescription;");
++        api.WriteLine ("using AudioTimeStamp = CoreAudioTypes.AudioTimeStamp;");
++        api.WriteLine ("using AudioStreamBasicDescription = CoreAudioTypes.AudioStreamBasicDescription;");
 +        var callbacks = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ();
 +        foreach (var handler in new [] { "AVAudioSourceNodeRenderHandlerRaw", "AVAudioSinkNodeReceiverHandlerRaw",
 +                "AVAudioInputNodeMutedSpeechEventListener", "AVMusicEventEnumerationBlock", "AVAudioSequencerUserCallback",
@@ -9112,6 +9165,9 @@ index 0000000000000000000000000000000000000000..d8d6b7a75466de68c0decec632f6d1da
 +        var selected = new List<MemberDeclarationSyntax> ();
 +        foreach (var selector in selectors) {
 +            var candidates = decl.Members.Where (m => Export (m) == selector).ToArray ();
++            if (nativeName == "AVAudioChannelLayout" && selector == "initWithLayoutTag:")
++                candidates = candidates.OfType<MethodDeclarationSyntax> ().Where (m =>
++                    m.ParameterList.Parameters.Single ().Type?.ToString () == "uint").ToArray ();
 +            // Four filter factories also have a convenience-class projection
 +            // upstream. Only the typed protocol factory is in the SDK.
 +            if (nativeName == "CIFilter" && candidates.Length > 1)
@@ -9205,7 +9261,8 @@ index 0000000000000000000000000000000000000000..d8d6b7a75466de68c0decec632f6d1da
 +                        !a.AttributeLists.SelectMany (l => l.Attributes).Any (attribute => attribute.Name.ToString () == "NotImplemented"));
 +                    trimmed = property.WithAccessorList (accessors.WithAccessors (List (supportedAccessors)));
 +                    // listenerPosition is a 12-byte AVAudio3DPoint in both visionOS headers.
-+                    if (nativeName == "AVAudioEnvironmentNode" && selector == "listenerPosition" &&
++                    if (((nativeName == "AVAudioEnvironmentNode" && selector == "listenerPosition") ||
++                         (nativeName == "AVAudio3DMixing" && selector == "position")) &&
 +                        property.Type.ToString () == "Vector3")
 +                        trimmed = ((PropertyDeclarationSyntax) trimmed).WithType (IdentifierName ("AVAudio3DPoint"));
 +                    if (nativeName == "UITextSearchAggregator" && property.Type.ToString () == "NSOrderedSet<UITextRange>")
@@ -9266,6 +9323,33 @@ index 0000000000000000000000000000000000000000..d8d6b7a75466de68c0decec632f6d1da
 +                }
 +                var attributes = SelectAttributes (member, "Export", "Static", "DesignatedInitializer",
 +                    "NullAllowed", "Abstract", "Internal", "Sealed", "New", "ThreadSafe");
++                if (framework == "AVFAudio") {
++                    if (trimmed is PropertyDeclarationSyntax audio) {
++                        // Core Audio pointers are borrowed. Do not copy the first
++                        // struct of a variable-length list or create an owning peer.
++                        var pointer = (nativeName, selector) is
++                            ("AVAudioCompressedBuffer", "packetDescriptions") or
++                            ("AVAudioUnit" or "AVAudioIONode", "audioUnit") or
++                            ("AVAudioUnitComponent", "audioComponent") or ("AVAudioEngine", "musicSequence");
++                        if (pointer) {
++                            trimmed = audio.WithType (IdentifierName ("IntPtr"));
++                            attributes = SelectAttributes (member, "Export");
++                        }
++                        if ((nativeName, selector) is ("AVAudioBuffer", "audioBufferList" or "mutableAudioBufferList") or
++                            ("AVAudioChannelLayout", "layout") or ("AVAudioFormat", "streamDescription") or
++                            ("AVAudioUnit", "audioComponentDescription")) {
++                            trimmed = audio.WithIdentifier (Identifier (char.ToUpperInvariant (selector [0]) + selector.Substring (1)));
++                            attributes = SelectAttributes (member, "Export");
++                        }
++                    }
++                    if (nativeName == "AVAudioChannelLayout" && selector == "initWithLayout:")
++                        attributes = SelectAttributes (member, "Export", "DesignatedInitializer");
++                    if (nativeName is "AVAudioChannelLayout" or "AVAudioFormat" && selector == "isEqual:" &&
++                        trimmed is MethodDeclarationSyntax equality) {
++                        attributes = SelectAttributes (member, "Export");
++                        trimmed = equality.WithIdentifier (Identifier ("IsEqualTo"));
++                    }
++                }
 +                if (nativeName == "NSCopying" && selector == "copyWithZone:")
 +                    attributes = attributes.AddRange (SelectAttributes (member, "Release"));
 +                if ((nativeName, selector) is ("UITextPasteConfigurationSupporting", "pasteDelegate")
@@ -22395,10 +22479,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a3829eea6e89a1a37cf8d45ddccf738ffddfa4c6
+index 0000000000000000000000000000000000000000..56b8a4cd20ddef92c539fdd4e4e22921ed0c45f3
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,733 @@
+@@ -0,0 +1,735 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -22961,7 +23045,9 @@ index 0000000000000000000000000000000000000000..a3829eea6e89a1a37cf8d45ddccf738f
 +                                      'spatial audio and now playing parity',
 +                                      'gamepad protocol fixture axes, button, GCPoint2 callback and release', 'virtual micro gamepad', 'UIKit empty selection constant', 'CoreAudioTypes linear PCM constant',
 +                                      'MIDI event timing, writeback and removal', 'audio node creation and converter end of stream',
-+                                      'spatial audio listener and speech marker factories', 'audio route and PCM buffer', 'notification actions calendar and category callback',
++                                      'spatial audio listener and speech marker factories', 'audio route and PCM buffer',
++                                      'PCM pointers and stream layout round trip', 'audio timestamp construction and value return',
++                                      'audio mixing protocol gain pan and position', 'notification actions calendar and category callback',
 +                                      'text input view detach and display gamut',
 +                                      'audio route sharing policy and prompt style', 'audio input capability queries',
 +                                      'text ranges and Unicode callback', 'text callback arrays and nil menu', 'text and scroll delegate release',
@@ -25353,10 +25439,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c065490f460
+index 0000000000000000000000000000000000000000..22bbb4ef0c9006e15a46e0899dcc5e56dc77c2ed
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,169653 @@
+@@ -0,0 +1,169805 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -119857,14 +119943,32 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  "c:objc(cs)AVAudioBuffer": [
 +    "AVFoundation.AVAudioBuffer"
 +  ],
++  "c:objc(cs)AVAudioBuffer(py)audioBufferList": [
++    "AVFoundation.AVAudioBuffer.get_AudioBufferList"
++  ],
 +  "c:objc(cs)AVAudioBuffer(py)format": [
 +    "AVFoundation.AVAudioBuffer.get_Format"
++  ],
++  "c:objc(cs)AVAudioBuffer(py)mutableAudioBufferList": [
++    "AVFoundation.AVAudioBuffer.get_MutableAudioBufferList"
 +  ],
 +  "c:objc(cs)AVAudioChannelLayout": [
 +    "AVFoundation.AVAudioChannelLayout"
 +  ],
++  "c:objc(cs)AVAudioChannelLayout(im)initWithLayout:": [
++    "AVFoundation.AVAudioChannelLayout..ctor"
++  ],
++  "c:objc(cs)AVAudioChannelLayout(im)initWithLayoutTag:": [
++    "AVFoundation.AVAudioChannelLayout..ctor"
++  ],
++  "c:objc(cs)AVAudioChannelLayout(im)isEqual:": [
++    "AVFoundation.AVAudioChannelLayout.IsEqualTo"
++  ],
 +  "c:objc(cs)AVAudioChannelLayout(py)channelCount": [
 +    "AVFoundation.AVAudioChannelLayout.get_ChannelCount"
++  ],
++  "c:objc(cs)AVAudioChannelLayout(py)layout": [
++    "AVFoundation.AVAudioChannelLayout.get_Layout"
 +  ],
 +  "c:objc(cs)AVAudioChannelLayout(py)layoutTag": [
 +    "AVFoundation.AVAudioChannelLayout.get_LayoutTag"
@@ -119885,6 +119989,9 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +    "AVFoundation.AVAudioCompressedBuffer.get_ByteLength",
 +    "AVFoundation.AVAudioCompressedBuffer.set_ByteLength"
 +  ],
++  "c:objc(cs)AVAudioCompressedBuffer(py)data": [
++    "AVFoundation.AVAudioCompressedBuffer.get_Data"
++  ],
 +  "c:objc(cs)AVAudioCompressedBuffer(py)maximumPacketSize": [
 +    "AVFoundation.AVAudioCompressedBuffer.get_MaximumPacketSize"
 +  ],
@@ -119894,6 +120001,12 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  "c:objc(cs)AVAudioCompressedBuffer(py)packetCount": [
 +    "AVFoundation.AVAudioCompressedBuffer.get_PacketCount",
 +    "AVFoundation.AVAudioCompressedBuffer.set_PacketCount"
++  ],
++  "c:objc(cs)AVAudioCompressedBuffer(py)packetDependencies": [
++    "AVFoundation.AVAudioCompressedBuffer.get_PacketDependencies"
++  ],
++  "c:objc(cs)AVAudioCompressedBuffer(py)packetDescriptions": [
++    "AVFoundation.AVAudioCompressedBuffer.get_PacketDescriptions"
 +  ],
 +  "c:objc(cs)AVAudioConnectionPoint": [
 +    "AVFoundation.AVAudioConnectionPoint"
@@ -120046,6 +120159,9 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  "c:objc(cs)AVAudioEngine(im)enableManualRenderingMode:format:maximumFrameCount:error:": [
 +    "AVFoundation.AVAudioEngine.EnableManualRenderingMode"
 +  ],
++  "c:objc(cs)AVAudioEngine(im)init": [
++    "AVFoundation.AVAudioEngine..ctor"
++  ],
 +  "c:objc(cs)AVAudioEngine(im)inputConnectionPointForNode:inputBus:": [
 +    "AVFoundation.AVAudioEngine.InputConnectionPoint"
 +  ],
@@ -120094,6 +120210,10 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  ],
 +  "c:objc(cs)AVAudioEngine(py)manualRenderingSampleTime": [
 +    "AVFoundation.AVAudioEngine.get_ManualRenderingSampleTime"
++  ],
++  "c:objc(cs)AVAudioEngine(py)musicSequence": [
++    "AVFoundation.AVAudioEngine.get_MusicSequence",
++    "AVFoundation.AVAudioEngine.set_MusicSequence"
 +  ],
 +  "c:objc(cs)AVAudioEngine(py)outputNode": [
 +    "AVFoundation.AVAudioEngine.get_OutputNode"
@@ -120239,6 +120359,15 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  "c:objc(cs)AVAudioFormat(im)initWithSettings:": [
 +    "AVFoundation.AVAudioFormat..ctor"
 +  ],
++  "c:objc(cs)AVAudioFormat(im)initWithStreamDescription:": [
++    "AVFoundation.AVAudioFormat..ctor"
++  ],
++  "c:objc(cs)AVAudioFormat(im)initWithStreamDescription:channelLayout:": [
++    "AVFoundation.AVAudioFormat..ctor"
++  ],
++  "c:objc(cs)AVAudioFormat(im)isEqual:": [
++    "AVFoundation.AVAudioFormat.IsEqualTo"
++  ],
 +  "c:objc(cs)AVAudioFormat(py)channelCount": [
 +    "AVFoundation.AVAudioFormat.get_ChannelCount"
 +  ],
@@ -120264,11 +120393,17 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  "c:objc(cs)AVAudioFormat(py)standard": [
 +    "AVFoundation.AVAudioFormat.get_Standard"
 +  ],
++  "c:objc(cs)AVAudioFormat(py)streamDescription": [
++    "AVFoundation.AVAudioFormat.get_StreamDescription"
++  ],
 +  "c:objc(cs)AVAudioIONode": [
 +    "AVFoundation.AVAudioIONode"
 +  ],
 +  "c:objc(cs)AVAudioIONode(im)setVoiceProcessingEnabled:error:": [
 +    "AVFoundation.AVAudioIONode.SetVoiceProcessingEnabled"
++  ],
++  "c:objc(cs)AVAudioIONode(py)audioUnit": [
++    "AVFoundation.AVAudioIONode.get_AudioUnit"
 +  ],
 +  "c:objc(cs)AVAudioIONode(py)presentationLatency": [
 +    "AVFoundation.AVAudioIONode.get_PresentationLatency"
@@ -120383,12 +120518,21 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  "c:objc(cs)AVAudioPCMBuffer(im)initWithPCMFormat:frameCapacity:": [
 +    "AVFoundation.AVAudioPcmBuffer..ctor"
 +  ],
++  "c:objc(cs)AVAudioPCMBuffer(py)floatChannelData": [
++    "AVFoundation.AVAudioPcmBuffer.get_FloatChannelData"
++  ],
 +  "c:objc(cs)AVAudioPCMBuffer(py)frameCapacity": [
 +    "AVFoundation.AVAudioPcmBuffer.get_FrameCapacity"
 +  ],
 +  "c:objc(cs)AVAudioPCMBuffer(py)frameLength": [
 +    "AVFoundation.AVAudioPcmBuffer.get_FrameLength",
 +    "AVFoundation.AVAudioPcmBuffer.set_FrameLength"
++  ],
++  "c:objc(cs)AVAudioPCMBuffer(py)int16ChannelData": [
++    "AVFoundation.AVAudioPcmBuffer.get_Int16ChannelData"
++  ],
++  "c:objc(cs)AVAudioPCMBuffer(py)int32ChannelData": [
++    "AVFoundation.AVAudioPcmBuffer.get_Int32ChannelData"
 +  ],
 +  "c:objc(cs)AVAudioPCMBuffer(py)stride": [
 +    "AVFoundation.AVAudioPcmBuffer.get_Stride"
@@ -120638,6 +120782,9 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  ],
 +  "c:objc(cs)AVAudioSequencer(im)hostTimeForBeats:error:": [
 +    "AVFoundation.AVAudioSequencer.GetHostTime"
++  ],
++  "c:objc(cs)AVAudioSequencer(im)init": [
++    "AVFoundation.AVAudioSequencer..ctor"
 +  ],
 +  "c:objc(cs)AVAudioSequencer(im)initWithAudioEngine:": [
 +    "AVFoundation.AVAudioSequencer..ctor"
@@ -121065,6 +121212,9 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  "c:objc(cs)AVAudioTime(cm)secondsForHostTime:": [
 +    "AVFoundation.AVAudioTime.SecondsForHostTime"
 +  ],
++  "c:objc(cs)AVAudioTime(cm)timeWithAudioTimeStamp:sampleRate:": [
++    "AVFoundation.AVAudioTime.FromAudioTimeStamp"
++  ],
 +  "c:objc(cs)AVAudioTime(cm)timeWithHostTime:": [
 +    "AVFoundation.AVAudioTime.FromHostTime"
 +  ],
@@ -121077,6 +121227,9 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  "c:objc(cs)AVAudioTime(im)extrapolateTimeFromAnchor:": [
 +    "AVFoundation.AVAudioTime.ExtrapolateTimeFromAnchor"
 +  ],
++  "c:objc(cs)AVAudioTime(im)initWithAudioTimeStamp:sampleRate:": [
++    "AVFoundation.AVAudioTime..ctor"
++  ],
 +  "c:objc(cs)AVAudioTime(im)initWithHostTime:": [
 +    "AVFoundation.AVAudioTime..ctor"
 +  ],
@@ -121085,6 +121238,9 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  ],
 +  "c:objc(cs)AVAudioTime(im)initWithSampleTime:atRate:": [
 +    "AVFoundation.AVAudioTime..ctor"
++  ],
++  "c:objc(cs)AVAudioTime(py)audioTimeStamp": [
++    "AVFoundation.AVAudioTime.get_AudioTimeStamp"
 +  ],
 +  "c:objc(cs)AVAudioTime(py)hostTime": [
 +    "AVFoundation.AVAudioTime.get_HostTime"
@@ -121107,6 +121263,12 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  "c:objc(cs)AVAudioUnit(im)loadAudioUnitPresetAtURL:error:": [
 +    "AVFoundation.AVAudioUnit.LoadAudioUnitPreset"
 +  ],
++  "c:objc(cs)AVAudioUnit(py)audioComponentDescription": [
++    "AVFoundation.AVAudioUnit.get_AudioComponentDescription"
++  ],
++  "c:objc(cs)AVAudioUnit(py)audioUnit": [
++    "AVFoundation.AVAudioUnit.get_AudioUnit"
++  ],
 +  "c:objc(cs)AVAudioUnit(py)manufacturerName": [
 +    "AVFoundation.AVAudioUnit.get_ManufacturerName"
 +  ],
@@ -121121,6 +121283,9 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  ],
 +  "c:objc(cs)AVAudioUnitComponent(py)allTagNames": [
 +    "AVFoundation.AVAudioUnitComponent.get_AllTagNames"
++  ],
++  "c:objc(cs)AVAudioUnitComponent(py)audioComponent": [
++    "AVFoundation.AVAudioUnitComponent.get_AudioComponent"
 +  ],
 +  "c:objc(cs)AVAudioUnitComponent(py)audioComponentDescription": [
 +    "AVFoundation.AVAudioUnitComponent.get_AudioComponentDescription"
@@ -121163,6 +121328,9 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  ],
 +  "c:objc(cs)AVAudioUnitComponentManager": [
 +    "AVFoundation.AVAudioUnitComponentManager"
++  ],
++  "c:objc(cs)AVAudioUnitComponentManager(im)componentsMatchingDescription:": [
++    "AVFoundation.AVAudioUnitComponentManager.GetComponents"
 +  ],
 +  "c:objc(cs)AVAudioUnitComponentManager(im)componentsMatchingPredicate:": [
 +    "AVFoundation.AVAudioUnitComponentManager.GetComponents"
@@ -186538,6 +186706,76 @@ index 0000000000000000000000000000000000000000..87cd598e87222f91d6b61b6f3d548c06
 +  "c:objc(pl)ASWebAuthenticationPresentationContextProviding(im)presentationAnchorForWebAuthenticationSession:": [
 +    "AuthenticationServices.IASWebAuthenticationPresentationContextProviding.GetPresentationAnchor"
 +  ],
++  "c:objc(pl)AVAudio3DMixing": [
++    "AVFoundation.IAVAudio3DMixing"
++  ],
++  "c:objc(pl)AVAudio3DMixing(py)obstruction": [
++    "AVFoundation.IAVAudio3DMixing.get_Obstruction",
++    "AVFoundation.IAVAudio3DMixing.set_Obstruction"
++  ],
++  "c:objc(pl)AVAudio3DMixing(py)occlusion": [
++    "AVFoundation.IAVAudio3DMixing.get_Occlusion",
++    "AVFoundation.IAVAudio3DMixing.set_Occlusion"
++  ],
++  "c:objc(pl)AVAudio3DMixing(py)pointSourceInHeadMode": [
++    "AVFoundation.IAVAudio3DMixing.get_PointSourceInHeadMode",
++    "AVFoundation.IAVAudio3DMixing.set_PointSourceInHeadMode"
++  ],
++  "c:objc(pl)AVAudio3DMixing(py)position": [
++    "AVFoundation.IAVAudio3DMixing.get_Position",
++    "AVFoundation.IAVAudio3DMixing.set_Position"
++  ],
++  "c:objc(pl)AVAudio3DMixing(py)rate": [
++    "AVFoundation.IAVAudio3DMixing.get_Rate",
++    "AVFoundation.IAVAudio3DMixing.set_Rate"
++  ],
++  "c:objc(pl)AVAudio3DMixing(py)renderingAlgorithm": [
++    "AVFoundation.IAVAudio3DMixing.get_RenderingAlgorithm",
++    "AVFoundation.IAVAudio3DMixing.set_RenderingAlgorithm"
++  ],
++  "c:objc(pl)AVAudio3DMixing(py)reverbBlend": [
++    "AVFoundation.IAVAudio3DMixing.get_ReverbBlend",
++    "AVFoundation.IAVAudio3DMixing.set_ReverbBlend"
++  ],
++  "c:objc(pl)AVAudio3DMixing(py)sourceMode": [
++    "AVFoundation.IAVAudio3DMixing.get_SourceMode",
++    "AVFoundation.IAVAudio3DMixing.set_SourceMode"
++  ],
++  "c:objc(pl)AVAudioMixing": [
++    "AVFoundation.IAVAudioMixing"
++  ],
++  "c:objc(pl)AVAudioMixing(im)destinationForMixer:bus:": [
++    "AVFoundation.IAVAudioMixing.DestinationForMixer"
++  ],
++  "c:objc(pl)AVAudioMixing(py)volume": [
++    "AVFoundation.IAVAudioMixing.get_Volume",
++    "AVFoundation.IAVAudioMixing.set_Volume"
++  ],
++  "c:objc(pl)AVAudioPlayerDelegate": [
++    "AVFoundation.IAVAudioPlayerDelegate"
++  ],
++  "c:objc(pl)AVAudioPlayerDelegate(im)audioPlayerDecodeErrorDidOccur:error:": [
++    "AVFoundation.IAVAudioPlayerDelegate.DecoderError"
++  ],
++  "c:objc(pl)AVAudioPlayerDelegate(im)audioPlayerDidFinishPlaying:successfully:": [
++    "AVFoundation.IAVAudioPlayerDelegate.FinishedPlaying"
++  ],
++  "c:objc(pl)AVAudioRecorderDelegate": [
++    "AVFoundation.IAVAudioRecorderDelegate"
++  ],
++  "c:objc(pl)AVAudioRecorderDelegate(im)audioRecorderDidFinishRecording:successfully:": [
++    "AVFoundation.IAVAudioRecorderDelegate.FinishedRecording"
++  ],
++  "c:objc(pl)AVAudioRecorderDelegate(im)audioRecorderEncodeErrorDidOccur:error:": [
++    "AVFoundation.IAVAudioRecorderDelegate.EncoderError"
++  ],
++  "c:objc(pl)AVAudioStereoMixing": [
++    "AVFoundation.IAVAudioStereoMixing"
++  ],
++  "c:objc(pl)AVAudioStereoMixing(py)pan": [
++    "AVFoundation.IAVAudioStereoMixing.get_Pan",
++    "AVFoundation.IAVAudioStereoMixing.set_Pan"
++  ],
 +  "c:objc(pl)AVContentKeyRecipient": [
 +    "AVFoundation.IAVContentKeyRecipient"
 +  ],
@@ -201207,20 +201445,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..f7e8337a42b6de3b7ab5f66c1b6164dc16938fd1
+index 0000000000000000000000000000000000000000..9f61c8c5c7e805a5067813da463b3d02b49b1ffa
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 146
++  "packRevision": 147
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..ffcd2dea9151e0da7ee9249660766f7a1fa9b27b
+index 0000000000000000000000000000000000000000..7873bd9b5c21441a93f0cd670fb3175efc15ab8c
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,23324 @@
+@@ -0,0 +1,23351 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -209732,11 +209970,19 @@ index 0000000000000000000000000000000000000000..ffcd2dea9151e0da7ee9249660766f7a
 +      "interleaved",
 +      "channelLayout",
 +      "settings",
-+      "magicCookie"
++      "magicCookie",
++      "initWithStreamDescription:",
++      "initWithStreamDescription:channelLayout:",
++      "streamDescription",
++      "isEqual:"
 +    ],
 +    "AVAudioChannelLayout": [
 +      "layoutTag",
-+      "channelCount"
++      "channelCount",
++      "initWithLayoutTag:",
++      "initWithLayout:",
++      "layout",
++      "isEqual:"
 +    ],
 +    "AVAudioEngine": [
 +      "outputNode",
@@ -209771,7 +210017,9 @@ index 0000000000000000000000000000000000000000..ffcd2dea9151e0da7ee9249660766f7a
 +      "disconnectMIDI:fromNodes:",
 +      "disconnectMIDIInput:",
 +      "disconnectMIDIOutput:",
-+      "attachedNodes"
++      "attachedNodes",
++      "init",
++      "musicSequence"
 +    ],
 +    "AVAudioNode": [
 +      "engine",
@@ -209791,7 +210039,8 @@ index 0000000000000000000000000000000000000000..ffcd2dea9151e0da7ee9249660766f7a
 +    "AVAudioIONode": [
 +      "presentationLatency",
 +      "voiceProcessingEnabled",
-+      "setVoiceProcessingEnabled:error:"
++      "setVoiceProcessingEnabled:error:",
++      "audioUnit"
 +    ],
 +    "AVAudioOutputNode": [],
 +    "AVAudioInputNode": [
@@ -209826,13 +210075,18 @@ index 0000000000000000000000000000000000000000..ffcd2dea9151e0da7ee9249660766f7a
 +      "scheduleSegment:startingFrame:frameCount:atTime:completionHandler:"
 +    ],
 +    "AVAudioBuffer": [
-+      "format"
++      "format",
++      "audioBufferList",
++      "mutableAudioBufferList"
 +    ],
 +    "AVAudioPCMBuffer": [
 +      "initWithPCMFormat:frameCapacity:",
 +      "frameCapacity",
 +      "frameLength",
-+      "stride"
++      "stride",
++      "floatChannelData",
++      "int16ChannelData",
++      "int32ChannelData"
 +    ],
 +    "AVAudioTime": [
 +      "initWithHostTime:",
@@ -209848,7 +210102,10 @@ index 0000000000000000000000000000000000000000..ffcd2dea9151e0da7ee9249660766f7a
 +      "timeWithHostTime:sampleTime:atRate:",
 +      "hostTimeForSeconds:",
 +      "secondsForHostTime:",
-+      "extrapolateTimeFromAnchor:"
++      "extrapolateTimeFromAnchor:",
++      "timeWithAudioTimeStamp:sampleRate:",
++      "initWithAudioTimeStamp:sampleRate:",
++      "audioTimeStamp"
 +    ],
 +    "AVAudioFile": [
 +      "initForReading:error:",
@@ -209973,7 +210230,10 @@ index 0000000000000000000000000000000000000000..ffcd2dea9151e0da7ee9249660766f7a
 +      "packetCount",
 +      "maximumPacketSize",
 +      "byteCapacity",
-+      "byteLength"
++      "byteLength",
++      "data",
++      "packetDependencies",
++      "packetDescriptions"
 +    ],
 +    "AVAudioEnvironmentDistanceAttenuationParameters": [
 +      "distanceAttenuationModel",
@@ -210013,13 +210273,16 @@ index 0000000000000000000000000000000000000000..ffcd2dea9151e0da7ee9249660766f7a
 +      "removeTrack:",
 +      "reverseEvents",
 +      "setUserCallback:",
-+      "userInfo"
++      "userInfo",
++      "init"
 +    ],
 +    "AVAudioUnit": [
 +      "name",
 +      "manufacturerName",
 +      "version",
-+      "loadAudioUnitPresetAtURL:error:"
++      "loadAudioUnitPresetAtURL:error:",
++      "audioComponentDescription",
++      "audioUnit"
 +    ],
 +    "AVAudioUnitComponent": [
 +      "name",
@@ -210035,12 +210298,14 @@ index 0000000000000000000000000000000000000000..ffcd2dea9151e0da7ee9249660766f7a
 +      "passesAUVal",
 +      "configurationDictionary",
 +      "allTagNames",
-+      "audioComponentDescription"
++      "audioComponentDescription",
++      "audioComponent"
 +    ],
 +    "AVAudioUnitComponentManager": [
 +      "tagNames",
 +      "standardLocalizedTagNames",
-+      "componentsMatchingPredicate:"
++      "componentsMatchingPredicate:",
++      "componentsMatchingDescription:"
 +    ],
 +    "AVAudioUnitEQFilterParameters": [
 +      "filterType",
@@ -224557,10 +224822,10 @@ index 0000000000000000000000000000000000000000..d948058b893ff1dd84c04c02e4fef910
 +}
 diff --git a/visionos/native-protocols.json b/visionos/native-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..b19f880e98abcc6644e4af1b259c0f18ae1fbb4c
+index 0000000000000000000000000000000000000000..19ce4ad348639f65aaf44d2d22bae1e4e9b36b6e
 --- /dev/null
 +++ b/visionos/native-protocols.json
-@@ -0,0 +1,2864 @@
+@@ -0,0 +1,2891 @@
 +{
 +  "UIKit": {
 +    "UILayoutGuideAspectFitting": [
@@ -227422,6 +227687,33 @@ index 0000000000000000000000000000000000000000..b19f880e98abcc6644e4af1b259c0f18
 +    ],
 +    "NSCopying": [
 +      "copyWithZone:"
++    ]
++  },
++  "AVFAudio": {
++    "AVAudio3DMixing": [
++      "obstruction",
++      "occlusion",
++      "pointSourceInHeadMode",
++      "position",
++      "rate",
++      "renderingAlgorithm",
++      "reverbBlend",
++      "sourceMode"
++    ],
++    "AVAudioStereoMixing": [
++      "pan"
++    ],
++    "AVAudioMixing": [
++      "destinationForMixer:bus:",
++      "volume"
++    ],
++    "AVAudioPlayerDelegate": [
++      "audioPlayerDecodeErrorDidOccur:error:",
++      "audioPlayerDidFinishPlaying:successfully:"
++    ],
++    "AVAudioRecorderDelegate": [
++      "audioRecorderDidFinishRecording:successfully:",
++      "audioRecorderEncodeErrorDidOccur:error:"
 +    ]
 +  }
 +}
