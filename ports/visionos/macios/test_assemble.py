@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from assemble import check_links, read_files, sources, write_archive
+from assemble import check_links, quickstart, read_files, sources, write_archive
 
 
 class BundleTests(unittest.TestCase):
@@ -38,6 +38,20 @@ class BundleTests(unittest.TestCase):
         for code, tfm in [('return 1;', 'netX-visionos'), ('return;', 'netX')]:
             with self.assertRaisesRegex(ValueError, 'Reader'):
                 sources(self.path, {'Reader': code}, tfm)
+
+    def test_quickstart_counts_restrictions_from_symbols(self):
+        doc = dict(total=3, members={
+            'sample': dict(targets=dict(device=dict(status='pending'))),
+            'group': dict(targets=dict(device=dict(status='swift-wrapper', access=dict(kind='no-public-collection')))),
+            'text': dict(targets=dict(device=dict(status='swift-wrapper', access=dict(kind='localized-action-keys')))),
+        })
+        text = quickstart(doc, 'workload', 'dotnet', 'platform', 'netX-visionos', ['device', 'simulator']).decode()
+        self.assertIn('netX-visionos', text)
+        self.assertIn('写入参数受限 | 1 |', text)
+        self.assertIn('尚需补充绑定 | 1 |', text)
+        self.assertIn('平台禁止调用 | 0 |', text)
+        self.assertIn('合计 | 3 |', text)
+        self.assertEqual(text.count('dotnet publish'), 2)
 
     def test_deterministic_contents_and_checksums(self):
         files = {'api/index.html': b'catalog', 'SDK.nupkg': b'package'}

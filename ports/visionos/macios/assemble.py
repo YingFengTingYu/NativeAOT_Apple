@@ -15,6 +15,7 @@ from xml.etree import ElementTree
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 import catalog
+from access_summary import breakdown
 from check_coverage import compare
 from check_guides import README, examples
 
@@ -173,6 +174,13 @@ def write_archive(destination, files, verify=None):
         tmp.replace(destination)
 
 
+def quickstart(host, version, sdk, xcode, tfm, targets):
+    return (HERE / 'quickstart.md.in').read_text().format(
+        version=version, sdk=sdk, xcode=xcode, tfm=tfm, access=breakdown(host),
+        selected=host['total'], publish='\n'.join(
+            f'dotnet publish examples/TextTransfer -c Release -r {rid} -o "$PWD/out/{rid}"' for rid in targets)).encode()
+
+
 def assemble(macios, output, previous, verify=False, *, allow_new_swift_frameworks=()):
     sys.path.insert(0, str(macios.resolve() / 'visionos'))
     from build import FRAMEWORK, OBJ, PACK_VERSION, RUNTIME, SDK, TARGETS, XCODE_SDK
@@ -197,11 +205,7 @@ def assemble(macios, output, previous, verify=False, *, allow_new_swift_framewor
     receipt = dict(workload=PACK_VERSION, tfm=tfm, xcodeSDK=XCODE_SDK, selected=host['total'], pending=host['pending'])
     reports['release.json'] = (json.dumps(receipt, indent=2) + '\n').encode()
     files.update({'api/' + name: data for name, data in reports.items()})
-    intro = (HERE / 'quickstart.md.in').read_text().format(
-        version=PACK_VERSION, sdk=SDK, xcode=XCODE_SDK, tfm=tfm, mapped=host['total'] - host['pending'],
-        selected=host['total'], pending=host['pending'], publish='\n'.join(
-            f'dotnet publish examples/TextTransfer -c Release -r {rid} -o "$PWD/out/{rid}"' for rid in TARGETS))
-    files['README.md'] = intro.encode()
+    files['README.md'] = quickstart(host, PACK_VERSION, SDK, XCODE_SDK, tfm, TARGETS)
     result = (output or OBJ) / f'visionOS-{PACK_VERSION}-osx-arm64.zip'
     check_links(files)
     write_archive(result, files, (lambda path: verify_install(path, OBJ, tfm, TARGETS)) if verify else None)
