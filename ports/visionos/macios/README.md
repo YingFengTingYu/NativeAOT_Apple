@@ -61,6 +61,12 @@ python3 ports/visionos/macios/check_toolbar.py ../macios-visionos --device "$VIS
 python3 ports/visionos/macios/check_toolbar.py ../macios-visionos --device "$VISION_SIM" --scroll --screenshot ScrollGuide.png
 ```
 
+检查排序和选择回调时，在 NativeAOT_Apple 中运行下面的命令。需要先构建平台桥接库、激活对应的私有 CLI，并启动 visionOS 模拟器。测试在临时应用中链接一份带弱引用观察点的 Swift 桥接代码，使用 SwiftUI 公开的排序目标构造器验证移动、追加、跨集合、空标识符和回调释放。它不会更改安装的 SDK。此检查没有注入系统拖放手势，也没有创建系统专用的 `DropSession`。
+
+```sh
+python3 ports/visionos/swift/check_reorder.py --device "$VISION_SIM"
+```
+
 在可独立编译的 C# 代码块上方紧接一行 `<!-- visionos-guide ReadingGuide -->` 就可以添加示例。每段示例使用不同的项目名。立体窗口使用 `<!-- visionos-guide MeshKnotGuide Volumetric -->`，生成的项目会把 `VisionOSAppHost` 设为 `SwiftUI`，把 `VisionOSDefaultSceneRole` 设为 `Volumetric`。
 
 ## 组装离线 SDK
