@@ -1282,7 +1282,8 @@ MESH_VALUES = {
     'MeshAnchor': 'ARKit.MeshAnchor',
     'PlaneAnchor': 'ARKit.PlaneAnchor',
 }
-MESH_BOXES = frozenset(MESH_VALUES.values())
+LINE_HEIGHT = 'Foundation.AttributedString.LineHeight'
+EXTERNAL_BOXES = frozenset(MESH_VALUES.values()) | {LINE_HEIGHT}
 
 
 # Input-only Core Foundation and Objective-C values. Keep these separate
@@ -1318,6 +1319,9 @@ def tracking_inputs(row):
 def qualify_platform_types(row, module):
     def qualify(t):
         name = t.removesuffix('?')
+        if (module == 'SwiftUI' and t == 'AttributedString.LineHeight?' and
+                row['name'] in ('View.lineHeight(_:)', 'EnvironmentValues.lineHeight')):
+            return LINE_HEIGHT + '?'
         if module == 'SwiftUI' and 'CoreGraphics.' + t in LINE_ENUMS:
             return 'CoreGraphics.' + t
         if 'CoreGraphics.' + name in numerics.GEOMETRY and not row.get('scene_modifier'):
@@ -1345,7 +1349,7 @@ def qualify_platform_types(row, module):
 
 def external_value(t):
     return (t.removesuffix('?') in OBJC_OBJECTS or t in TRACKING_INPUTS or t in (FILE_TYPE, 'Metal.MTLVertexFormat', ORIENTATION)
-            or t.removesuffix('?') in MESH_BOXES)
+            or t.removesuffix('?') in EXTERNAL_BOXES)
 
 
 def retain_object(t, code):
@@ -1382,7 +1386,9 @@ def cs_type(typ):
         return cs_type(element) + '[]'
     if typ.removesuffix('?') in OBJC_OBJECTS:
         return OBJC_OBJECTS[typ.removesuffix('?')][0] + ('?' if typ.endswith('?') else '')
-    if typ.removesuffix('?') == FILE_TYPE or typ.removesuffix('?') in MESH_BOXES:
+    if typ.removesuffix('?') == LINE_HEIGHT:
+        return 'global::SwiftBindings.Foundation.AttributedStringLineHeight' + ('?' if typ.endswith('?') else '')
+    if typ.removesuffix('?') == FILE_TYPE or typ.removesuffix('?') in EXTERNAL_BOXES:
         return 'global::SwiftBindings.' + typ
     if typ == '[UniformTypeIdentifiers.UTType]':
         return 'global::SwiftBindings.UniformTypeIdentifiers.UTType[]'
@@ -2663,10 +2669,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if row.get('entity_resource'):
                         namespace = 'Foundation'
                     target = typ.removesuffix('?')
-                    swift_type = target if target in MESH_BOXES else f'{namespace}.{target}'
+                    swift_type = target if target in EXTERNAL_BOXES else f'{namespace}.{target}'
                     if typ in focus.OBJECTS:
                         swift_type = focus.OBJECTS[typ][1]
-                    if (target in MESH_BOXES or target in focus.BINDINGS or typ in focus.OBJECTS) and not nullable:
+                    if (target in EXTERNAL_BOXES or target in focus.BINDINGS or typ in focus.OBJECTS) and not nullable:
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     if nullable:
                         call.append(variable + '?.Handle ?? SwiftHandle.Nil')
@@ -2797,7 +2803,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         native_ret, pinvoke_ret = 'Void', 'void'
                 elif ret.removesuffix('?') in OBJC_OBJECTS:
                     code = retain_object(ret, code)
-                elif ret == FILE_TYPE or ret in MESH_BOXES:
+                elif ret == FILE_TYPE or ret in EXTERNAL_BOXES:
                     code = f'vsbRetain({code} as {ret})'
                 elif ret == 'UUID':
                     code = f'vsbCopy(({code}).uuidString)'
@@ -2924,7 +2930,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = 'data != 0'
                 elif ret not in SCALARS:
                     qualified = (row.get('entity_resource') or row.get('pixel_buffer') or row.get('spatial_result') or row.get('component_type') or row.get('custom_mirror')
-                                 or ret.removesuffix('?') in MESH_BOXES)
+                                 or ret.removesuffix('?') in EXTERNAL_BOXES)
                     wrapper = managed_type.rstrip('?') if qualified else managed_name(ret.rstrip("?"))
                     value = f'new {wrapper}(data)'
                     if ret.endswith('?'):

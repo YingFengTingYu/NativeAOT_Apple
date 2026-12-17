@@ -104,6 +104,9 @@ def generate(target, output, module, sources, frameworks, bridge):
                 if spec.get('componentSets'):
                     from reality_components import append_components
                     append_components(emitter, rows, components)
+            if spec.get('lineHeight'):
+                from line_height import append_line_height
+                append_line_height(emitter, target)
             if spec.get('textInput'):
                 from text_input import append_content_types
                 append_content_types(emitter, target.inspect('UIKit'))
