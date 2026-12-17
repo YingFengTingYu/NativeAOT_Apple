@@ -51,7 +51,7 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
         value_bindings.append(emitter, by_name, selection)
         import focus
         focus.append(emitter)
-        for adapter in ('Scenes', 'LayerFrames', 'TextState', 'Button', 'SearchTokens', 'Rotors', 'Geometry', 'ViewQuery', 'Effects', 'Triggers', 'Preferences', 'ViewTasks', 'Drag', 'Providers', 'FocusedText', 'EnvironmentText'):
+        for adapter in ('Scenes', 'LayerFrames', 'TextState', 'Button', 'SearchTokens', 'Rotors', 'Geometry', 'ViewQuery', 'Effects', 'Triggers', 'Preferences', 'ViewTasks', 'DocumentURL', 'Drag', 'Providers', 'FocusedText', 'EnvironmentText'):
             source += '\n' + (HERE / (adapter + '.swift')).read_text()
             managed += '\n' + (HERE / (adapter + '.cs.in')).read_text()
     # A single wrapper may use several declarations at different SDK floors.

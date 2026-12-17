@@ -78,6 +78,30 @@ class ContentBuilders(unittest.TestCase):
         self.assertIn('role?.Handle ?? SwiftHandle.Nil', self.emitter.managed[1])
         self.assertIsNone(shape(dict(row, parameters=['Text?', '@MainActor () -> Void', '() -> Label']), ['Button']))
 
+    def test_document_button_copies_provider_before_async_closure(self):
+        row = dict(name='NewDocumentButton.init(_:contentType:source:_:)', kind='init', id='doc',
+                   status='introduced-later', introduced='27.0',
+                   parameters=['Text?', 'UTType', 'DocumentCreationSource', '() async throws -> URL?'],
+                   declaration='init(_ title: Text?, contentType: UTType, source: DocumentCreationSource, '
+                               '_ prepareDocumentURL: @escaping () async throws -> URL?)')
+        append(self.emitter, [row], ['NewDocumentButton'])
+        self.assertIn('vsbBorrow(raw3, VSBDocumentURLProvider.self).value', self.emitter.swift[0])
+        self.assertIn('source: item2, { try await item3.prepare() }', self.emitter.swift[0])
+        self.assertIn('DocumentUrlProvider prepareDocumentUrl', self.emitter.managed[1])
+        self.assertEqual('27.0', self.emitter.wrappers[0][2])
+        for change in [dict(parameters=['Text?', 'D.Type', 'UTType?', '() async throws -> D?']),
+                       dict(declaration=row['declaration'].replace('@escaping ', '')),
+                       dict(parameters=['Text?', 'UTType', 'DocumentCreationSource', '() async -> URL?'])]:
+            self.assertIsNone(shape(dict(row, **change), ['NewDocumentButton']))
+
+    def test_document_button_nil_content_type(self):
+        row = dict(name='NewDocumentButton.init(_:contentType:)', kind='init', id='empty',
+                   status='available', parameters=['some StringProtocol', 'UTType?'],
+                   declaration='init(_ title: some StringProtocol, contentType: UTType? = nil)')
+        append(self.emitter, [row], ['NewDocumentButton'])
+        self.assertIn('UTType? contentType', self.emitter.managed[1])
+        self.assertIn('raw1.map', self.emitter.swift[0])
+
     def test_section_export_is_tied_to_one_signature(self):
         from modifier_audit import SECTION_ID, SECTION_ENTRY, verify_section_interface
         name = 'Section.init(isExpanded:content:header:)'

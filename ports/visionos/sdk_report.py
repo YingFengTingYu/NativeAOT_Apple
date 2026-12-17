@@ -137,6 +137,11 @@ def exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'SwiftUI document button source constructors': [
+        's:7SwiftUI17NewDocumentButtonVA2A4TextVRszrlE_11contentType07prepareD3URLACyAEGqd___07UniformH11Identifiers6UTTypeV10Foundation0J0VSgyYaKctcSyRd__lufc',
+        's:7SwiftUI17NewDocumentButtonVA2A4TextVRszrlE_11contentType6sourceACyAEGqd___07UniformH11Identifiers6UTTypeVSgAA0D14CreationSourceVtcSyRd__lufc',
+        's:7SwiftUI17NewDocumentButtonVA2A4TextVRszrlE_11contentType6source_ACyAEGAESg_07UniformH11Identifiers6UTTypeVAA0D14CreationSourceV10Foundation3URLVSgyYaKctcfc',
+        's:7SwiftUI17NewDocumentButtonVA2A4TextVRszrlE_11contentTypeACyAEGAESg_07UniformH11Identifiers6UTTypeVSgtcfc'],
     'SwiftUI progress labels timer range and release': [
         's:7SwiftUI6ButtonVA2A5LabelVyAA4TextVAA5ImageVGRszrlE_06systemF04role6actionACyAJGqd___SSAA0C4RoleVSgyyScMYcctcSyRd__lufc',
         's:7SwiftUI22ContentUnavailableViewVA2A5LabelVyAA4TextVAA5ImageVGRszAGSgRs_AA05EmptyE0VRs0_rlE_06systemH011descriptionACyAjkMGqd___SSAKtcSyRd__lufc',

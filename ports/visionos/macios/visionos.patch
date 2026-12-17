@@ -12489,6 +12489,96 @@ index 0000000000000000000000000000000000000000..043501a1c16dea38b1b94d47736a32c7
 +        Console.WriteLine ("macios SwiftUI document menus, file predicates and Combine cancellation PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/DocumentPreparation.cs b/visionos/WindowProbe/DocumentPreparation.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6594bfb31da1ea646ea5c5d15f075321e1bfa81
+--- /dev/null
++++ b/visionos/WindowProbe/DocumentPreparation.cs
+@@ -0,0 +1,84 @@
++using System.Runtime.CompilerServices;
++using Foundation;
++using SwiftBindings.SwiftUI;
++using SwiftBindings.UniformTypeIdentifiers;
++using UIKit;
++
++static class DocumentPreparation {
++    sealed class Source {
++        public readonly TaskCompletionSource Entered = new (TaskCreationOptions.RunContinuationsAsynchronously);
++        public readonly string Path = System.IO.Path.Combine (System.IO.Path.GetTempPath (), "文档 🌐.txt");
++        public int Calls;
++        public async Task<NSUrl?> Prepare (CancellationToken cancellation) {
++            var call = Interlocked.Increment (ref Calls);
++            if (call == 1) {
++                Entered.SetResult ();
++                await Task.Delay (Timeout.InfiniteTimeSpan, cancellation);
++                throw new InvalidOperationException ("Canceled preparation returned");
++            }
++            await Task.Yield ();
++            return call switch {
++                2 => NSUrl.FromFilePath (Path),
++                3 => null,
++                4 => throw new IOException ("文档准备失败"),
++                _ => throw new InvalidOperationException ("Unexpected extra preparation")
++            };
++        }
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static async Task<WeakReference> Exercise () {
++        var target = new Source ();
++        var weak = new WeakReference (target);
++        using var provider = new DocumentUrlProvider (target.Prepare);
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            await MainThread.InvokeAsync (() => {
++                if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) return;
++                using var type = UTType.PlainText;
++                using var button = ViewFactory.CreateNewDocumentButton ("新建", type, provider);
++                using var title = Text.CreateVerbatim ("新建");
++                using var defaultButton = ViewFactory.CreateNewDocumentButton (title, type);
++                if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) {
++                    using var source = DocumentCreationSource.CreateId ("probe");
++                    using var selected = ViewFactory.CreateNewDocumentButton (title, type, source, provider);
++                    using var chosen = ViewFactory.CreateNewDocumentButton ("选择", null, source);
++                    Console.WriteLine ("macios SwiftUI document button source constructors PASS");
++                }
++            });
++        }
++        using var cancel = new CancellationTokenSource ();
++        var first = provider.PrepareAsync (cancel.Token);
++        await target.Entered.Task.WaitAsync (TimeSpan.FromSeconds (5));
++        using var result = await provider.PrepareAsync ();
++        if (result?.Path != target.Path || first.IsCompleted)
++            throw new Exception ("Concurrent URL preparation lost its context");
++        cancel.Cancel ();
++        try {
++            await first.WaitAsync (TimeSpan.FromSeconds (5));
++            throw new Exception ("Expected cancellation");
++        } catch (OperationCanceledException error) when (error.CancellationToken == cancel.Token) { }
++        if (await provider.PrepareAsync () != null) throw new Exception ("Nil URL did not round trip");
++        try {
++            await provider.PrepareAsync ();
++            throw new Exception ("Expected preparation failure");
++        } catch (IOException error) when (error.Message == "文档准备失败") { }
++        try {
++            await provider.PrepareAsync (cancel.Token);
++            throw new Exception ("A canceled token started a preparation");
++        } catch (OperationCanceledException) { }
++        if (target.Calls != 4) throw new Exception ("Incorrect preparation count");
++        return weak;
++    }
++
++    internal static async Task Check () {
++        var weak = await Exercise ();
++        for (int i = 0; i < 80 && weak.IsAlive; i++) {
++            await Task.Delay (25);
++            GC.Collect ();
++            GC.WaitForPendingFinalizers ();
++            GC.Collect ();
++        }
++        if (weak.IsAlive) throw new Exception ("Document provider still retained");
++        Console.WriteLine ("macios SwiftUI document URL overlap cancellation error and release PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/EffectProbe.cs b/visionos/WindowProbe/EffectProbe.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..5edd042b146144de1a856aec113d54e4226e4567
@@ -14641,10 +14731,10 @@ index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874
 +}
 diff --git a/visionos/WindowProbe/Presentations.cs b/visionos/WindowProbe/Presentations.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..43fd465f1ea53411f71792159c25d25198a580f7
+index 0000000000000000000000000000000000000000..5e6f816dbedb0e132b25df96ae820ca1e855ffbb
 --- /dev/null
 +++ b/visionos/WindowProbe/Presentations.cs
-@@ -0,0 +1,937 @@
+@@ -0,0 +1,938 @@
 +using System.Runtime.CompilerServices;
 +using CoreGraphics;
 +using SwiftBindings.SwiftUI;
@@ -15561,6 +15651,7 @@ index 0000000000000000000000000000000000000000..43fd465f1ea53411f71792159c25d251
 +            await CheckBuilders (parent);
 +            await CheckBoundControls (parent);
 +            await CheckProgress (parent);
++            await DocumentPreparation.Check ();
 +            await MainThread.InvokeAsync (CheckBuilders);
 +            await Dialog (parent, false);
 +            await Dialog (parent, true);
@@ -19118,10 +19209,10 @@ index 0000000000000000000000000000000000000000..3978ad26d6bbfcbc7103fd40bad3e1f8
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..469878132a2dbed8983fab17bb4a287af338649f
+index 0000000000000000000000000000000000000000..263acebffd78cff38254be01397e2d77a5621187
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,694 @@
+@@ -0,0 +1,695 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -19517,6 +19608,7 @@ index 0000000000000000000000000000000000000000..469878132a2dbed8983fab17bb4a287a
 +               'RealityKit float animation frames and trim', 'RealityKit float action',
 +               'SwiftUI bound toggle update and callback release',
 +               'SwiftUI nested content builders and release', 'SwiftUI progress labels timer range and release', 'string fields and lifetime',
++               'SwiftUI document button source constructors', 'SwiftUI document URL overlap cancellation error and release',
 +               'ImageIO URL data decode and lifetime', 'RealityKit asynchronous image source',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
@@ -109873,13 +109965,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a10cc252f7eb967a23b60189c143ed161e3bc8e
+index 0000000000000000000000000000000000000000..3b244a1987abf0c22378c8d3e49cc420b1f0c84b
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 114
++  "packRevision": 115
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644

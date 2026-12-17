@@ -6,12 +6,36 @@ import re
 VALUE_VIEWS = {'Button', 'Label', 'ProgressView', 'ContentUnavailableView', 'ShareLink', 'Link', 'LabeledContent'}
 
 
+def document_button(labels, parameters, text):
+    if len(parameters) < 2 or labels[:2] != ['_', 'contentType']:
+        return None
+    title, content, *rest = parameters
+    if title not in ('LocalizedStringResource', 'LocalizedStringKey', 'Text?', 'some StringProtocol'):
+        return None
+    types = ['String' if title == 'some StringProtocol' else title, content]
+    if rest and rest[0] == 'DocumentCreationSource' and labels[2] == 'source':
+        types.append(rest.pop(0))
+    if rest:
+        if (rest != ['() async throws -> URL?'] or content != 'UTType' or
+                labels[-1] not in ('prepareDocumentURL', '_') or '@escaping () async throws -> URL?' not in text):
+            return None
+        types.append('DocumentUrlProvider')
+    elif content != 'UTType?' or 'async' in text:
+        return None
+    return 'NewDocumentButton', list(zip(labels, types))
+
+
 def shape(row, owners):
     owner, _, member = row['name'].partition('.')
     if (owner not in owners or row['kind'] != 'init' or not member.startswith('init(')
             or row['status'] not in ('available', 'introduced-later')):
         return None
     text = row['declaration']
+    if owner == 'NewDocumentButton':
+        labels = member[5:-1].split(':')[:-1]
+        if len(labels) != len(row['parameters']):
+            return None
+        return document_button(labels, row['parameters'], text)
     binding = any(p in ('Binding<Bool>', 'Binding<String>', 'Binding<SelectionValue>') for p in row['parameters'])
     if ('@ContentBuilder ' not in text and not binding and owner not in VALUE_VIEWS) or re.search(r'\b(?:throws|async|rethrows|inout)\b', text):
         return None
@@ -71,6 +95,10 @@ def append(emitter, rows, owners):
         formals, abi, native, steps, args, setup, inputs = [], [], [], [], [], [], []
         for index, (label, kind) in enumerate(parameters):
             var = 'title' if label == '_' else label
+            if kind == 'DocumentUrlProvider':
+                var = 'prepareDocumentUrl'
+            elif kind in ('UTType', 'UTType?'):
+                var = 'contentType'
             raw, local = f'raw{index}', f'item{index}'
             prefix = '' if label == '_' else label + ': '
             if kind == 'ClosedRange<Date>':
@@ -135,6 +163,24 @@ def append(emitter, rows, owners):
                 setup.append(f'let {local} = vsbBorrow({raw}, VSB{value}State.self).value')
                 state = local
                 inputs.append(prefix + 'binding')
+                continue
+            if kind == 'DocumentUrlProvider':
+                formals.append(f'DocumentUrlProvider {var}')
+                args.append(f'{var}.Handle')
+                setup.append(f'let {local} = vsbBorrow({raw}, VSBDocumentURLProvider.self).value')
+                inputs.append(prefix + '{ try await ' + local + '.prepare() }')
+                continue
+            if kind in ('UTType', 'UTType?', 'DocumentCreationSource'):
+                native_type = 'UniformTypeIdentifiers.UTType' if kind.startswith('UTType') else 'SwiftUI.DocumentCreationSource'
+                managed_type = 'global::SwiftBindings.UniformTypeIdentifiers.UTType' if kind.startswith('UTType') else kind
+                formals.append(f'{managed_type}{optional} {var}')
+                if optional:
+                    args.append(f'{var}?.Handle ?? SwiftHandle.Nil')
+                    setup.append(f'let {local} = {raw}.map {{ vsbBorrow($0, {native_type}.self).value }}')
+                else:
+                    args.append(f'{var}.Handle')
+                    setup.append(f'let {local} = vsbBorrow({raw}, {native_type}.self).value')
+                inputs.append(prefix + local)
                 continue
             if optional:
                 formals.append(f'{kind} {var}')

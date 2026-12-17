@@ -1,0 +1,138 @@
+namespace SwiftBindings.SwiftUI
+{
+    using System.Threading;
+    using ProviderCallback = System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<SwiftFoundationUrl?>>;
+
+    /// <summary>Asynchronously prepares a URL for NewDocumentButton. Return null to use the system default.</summary>
+    public sealed class DocumentUrlProvider : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+
+        [DllImport("__Internal", EntryPoint = "@vsbnewdocumenturlprovider@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint New(nint context, delegate* unmanaged<nint, byte, nint, nint> invoke);
+
+        [DllImport("__Internal", EntryPoint = "@vsbcompletedocumenturl@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Complete(nint continuation, byte status, global::Foundation.ObjCHandle url,
+                                            [In] byte[] error, nint length);
+
+        [DllImport("__Internal", EntryPoint = "@vsbpreparedocumenturl@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint Start(SwiftHandle provider, nint token, delegate* unmanaged<nint, byte, nint, void> finish);
+
+        [DllImport("__Internal", EntryPoint = "@vsbcanceldocumenturl@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Cancel(SwiftHandle task);
+
+        public unsafe DocumentUrlProvider(ProviderCallback callback)
+        {
+            ArgumentNullException.ThrowIfNull(callback);
+            var token = GCHandle.Alloc(callback);
+            try { Handle = new SwiftHandle(New(GCHandle.ToIntPtr(token), &Invoke)); }
+            catch { token.Free(); throw; }
+        }
+
+        public void Dispose() => Handle.Dispose();
+
+        private sealed class Operation(ProviderCallback callback) : IDisposable
+        {
+            readonly CancellationTokenSource cancellation = new();
+
+            public async Task Run(nint continuation)
+            {
+                try {
+                    var result = await callback(cancellation.Token).ConfigureAwait(false);
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    Complete(continuation, 0, global::Foundation.SwiftFoundation.Borrow(result), [], 0);
+                } catch (OperationCanceledException) {
+                    Complete(continuation, 1, global::Foundation.SwiftFoundation.Borrow(null), [], 0);
+                } catch (Exception error) {
+                    Fail(continuation, error);
+                }
+            }
+
+            public void RequestCancellation() => cancellation.Cancel();
+            public void Dispose() => cancellation.Dispose();
+        }
+
+        private static void Fail(nint continuation, Exception error)
+        {
+            var bytes = Encoding.UTF8.GetBytes(error.Message);
+            Complete(continuation, 2, global::Foundation.SwiftFoundation.Borrow(null), bytes, bytes.Length);
+        }
+
+        [UnmanagedCallersOnly]
+        private static nint Invoke(nint context, byte kind, nint continuation)
+        {
+            var token = GCHandle.FromIntPtr(context);
+            try {
+                switch (kind) {
+                    case 0:
+                        token.Free();
+                        break;
+                    case 1:
+                        var operation = new Operation((ProviderCallback)token.Target!);
+                        return GCHandle.ToIntPtr(GCHandle.Alloc(operation));
+                    case 2:
+                        _ = ((Operation)token.Target!).Run(continuation);
+                        break;
+                    case 3:
+                        ((Operation)token.Target!).RequestCancellation();
+                        break;
+                    case 4:
+                        ((Operation)token.Target!).Dispose();
+                        token.Free();
+                        break;
+                }
+            } catch (Exception error) {
+                if (kind == 2) Fail(continuation, error);
+                else Console.Error.WriteLine(error);
+            }
+            return 0;
+        }
+
+        [UnmanagedCallersOnly]
+        private static void Finish(nint token, byte status, nint value)
+        {
+            var root = GCHandle.FromIntPtr(token);
+            var source = (TaskCompletionSource<SwiftFoundationUrl?>)root.Target!;
+            root.Free();
+            try {
+                switch (status) {
+                    case 0:
+                        source.TrySetResult(value == 0 ? null : global::Foundation.SwiftFoundation.AdoptUrl(value));
+                        break;
+                    case 1:
+                        source.TrySetCanceled();
+                        break;
+                    default:
+                        source.TrySetException(new System.IO.IOException(SwiftHandle.Read(value)));
+                        break;
+                }
+            } catch (Exception error) {
+                source.TrySetException(error);
+            }
+        }
+
+        private unsafe SwiftHandle Begin(TaskCompletionSource<SwiftFoundationUrl?> completion)
+        {
+            var token = GCHandle.Alloc(completion);
+            try { return new SwiftHandle(Start(Handle, GCHandle.ToIntPtr(token), &Finish)); }
+            catch { token.Free(); throw; }
+        }
+
+        /// <summary>Run the same Swift preparation closure without presenting the document browser.</summary>
+        public async Task<SwiftFoundationUrl?> PrepareAsync(CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            var source = new TaskCompletionSource<SwiftFoundationUrl?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var task = Begin(source);
+            using var registration = token.Register(static state => Cancel((SwiftHandle)state!), task);
+            try { return await source.Task.ConfigureAwait(false); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) {
+                throw new OperationCanceledException(token);
+            }
+        }
+    }
+}

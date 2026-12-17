@@ -1688,6 +1688,12 @@ Swift UUID 数组对应 `Guid[]`，按大端序逐个传递 16 字节。SIMD 数
 
 Swift 在设置修饰器时保留文件地址和内容类型，调用结束后可以释放参数。回调交出的 URL 和错误按 Foundation 对象管理。读取文档提供者交出的安全作用域 URL 时，调用 `StartAccessingSecurityScopedResource()`，对成功的访问在 `finally` 中调用 `StopAccessingSecurityScopedResource()`，再释放 URL。窗口销毁时 SwiftUI 释放被捕获的回调。
 
+### 准备新文档的 URL
+
+在文档应用的启动界面中，使用 `ViewFactory.CreateNewDocumentButton` 创建按钮。用 `SwiftBindings.UniformTypeIdentifiers.UTType` 指定内容类型。传入 `DocumentUrlProvider` 时，SwiftUI 会在需要文档时异步调用 C#，回调返回 `Task<Foundation.NSUrl?>`。返回空值可让系统采用默认处理，返回文件 URL 时要确保文件在系统读取前仍然有效。可选的 `DocumentCreationSource` 参数要求 visionOS 27。
+
+每次调用都会分配独立的取消令牌。回调可能并发执行，访问 UIKit 时请切回主线程。用 `await provider.PrepareAsync(token)` 可独立运行准备过程。取消会传回 `OperationCanceledException`，其他异常会通过 Swift 的错误路径传回 `IOException`，保留原错误消息。该方法不会打开系统文档浏览器。泛型 `ReferenceFileDocument` 的创建闭包仍未绑定。
+
 ### 文档菜单、文件过滤和消息订阅
 
 visionOS 2.1 起，调用 `AnyView.DocumentBrowserContextMenu(menu)` 或 `SceneConfiguration.DocumentBrowserContextMenu(menu)` 可以安装 `DocumentBrowserMenu`。菜单工厂在主线程接收 `NSUrl[]?`，保留系统提供的顺序，并区分 `null` 与空数组。每次返回一个新视图，桥接层负责导出和释放。工厂抛出的异常写入标准错误并返回空视图。可用 `menu.Preview(selection)` 在应用内检查相同的回调，预览不会打开系统文件浏览器。
