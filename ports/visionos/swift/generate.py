@@ -19,6 +19,32 @@ def exported(obj):
     return set(re.findall(r'^[\da-fA-F]+\s+T\s+_(\$s\S+)$', names, re.M))
 
 
+def bridge_exports(module, symbols, methods):
+    """Ignore nested closure thunks and specializations mentioning a bridge function."""
+    candidates = sorted(symbols)
+    if not methods:
+        return {}
+    text = subprocess.run(['xcrun', 'swift-demangle', '--compact'], check=True,
+                          input='\n'.join(candidates) + '\n', capture_output=True, text=True).stdout.splitlines()
+    if len(text) != len(candidates):
+        raise ValueError('Incomplete Swift symbol demangling for ' + module)
+    prefix = module + '.'
+    result = {}
+    for symbol, declaration in zip(candidates, text):
+        owner, separator, _ = declaration.partition('(')
+        if not separator or not owner.startswith(prefix):
+            continue
+        method = owner[len(prefix):]
+        if method not in methods:
+            continue
+        if method in result:
+            raise ValueError(f'Ambiguous Swift export for {method}')
+        result[method] = symbol
+    if missing := methods - result.keys():
+        raise ValueError(f'Missing Swift exports for {sorted(missing)[:8]}')
+    return result
+
+
 def compile_swift(target, module, sources, work, emit_module=False):
     obj = work / (module + '.o')
     subprocess.run(['xcrun', 'swiftc', '-module-name', identifier(module), *target.flags, '-parse-as-library',
@@ -141,13 +167,8 @@ def generate(target, output, module, sources, frameworks, bridge):
         objects.append(compile_swift(target, bridge, [glue], work))
         # Discover real linker symbols instead of implementing Swift's mangling rules.
         managed = decorate_managed(emitter, guards)
-        names = {}
         symbols = exported(objects[-1])
-        for key in set(re.findall(r'@(vsb\w+)@', managed)):
-            matches = [s for s in symbols if str(len(key)) + key in s]
-            if len(matches) != 1:
-                raise ValueError(f'Expected one Swift export for {key}, found {matches}')
-            names[key] = matches[0]
+        names = bridge_exports(bridge, symbols, set(re.findall(r'@(vsb\w+)@', managed)))
         managed = re.sub(r'@(vsb\w+)@', lambda m: names[m[1]], managed)
         (work / 'SwiftBindings.g.cs').write_text(managed)
         linked = symbols | emitter.exports
