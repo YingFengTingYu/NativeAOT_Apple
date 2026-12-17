@@ -15,7 +15,7 @@
     } update: { content in
         actions.send(1, content)
     } placeholder: { placeholder }
-    return vsbRetain(AnyView(view))
+    return VSBRealityNode(view).retained()
 }
 
 @MainActor public func vsbrealityattachments(_ raw: UnsafeMutableRawPointer,
@@ -29,7 +29,7 @@
     } attachments: {
         ForEach(items, id: \.id) { item in item }
     }
-    return vsbRetain(AnyView(view))
+    return VSBRealityNode(view).retained()
 }
 
 @MainActor public func vsbrealityboth(_ raw: UnsafeMutableRawPointer, _ list: UnsafeMutableRawPointer,
@@ -44,7 +44,7 @@
     } placeholder: { placeholder } attachments: {
         ForEach(items, id: \.id) { item in item }
     }
-    return vsbRetain(AnyView(view))
+    return VSBRealityNode(view).retained()
 }
 
 @MainActor public func vsbattachmentnew(_ bytes: UnsafeRawPointer?, _ count: Int,
@@ -94,9 +94,9 @@ public func vsbcomponentidequal(_ lhs: UnsafeMutableRawPointer, _ rhs: UnsafeMut
 
 @MainActor public func vsbtransactionanimation(_ raw: UnsafeMutableRawPointer,
                                                _ value: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
-    let view = vsbBorrow(raw, AnyView.self).value
+    let view = vsbRealityNode(raw)
     let animation = vsbBorrow(value, SwiftUI.Animation.self).value
-    return vsbRetain(AnyView(view.transaction { $0.animation = animation }))
+    return VSBRealityNode(view, animation: animation).retained()
 }
 
 // wrapper:vsbentityanimate

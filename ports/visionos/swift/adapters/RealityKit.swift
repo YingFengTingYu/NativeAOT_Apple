@@ -33,17 +33,17 @@ public func vsbrealityactions(_ context: Int,
     } update: { content in
         actions.send(1, content)
     }
-    return vsbRetain(AnyView(view))
+    return VSBRealityNode(view).retained()
 }
 
 @MainActor public func vsbrealityhost(_ me: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
-    let view = vsbBorrow(me, AnyView.self).value
+    let view = vsbRealityNode(me).display
     return Unmanaged.passRetained(UIHostingController(rootView: view)).toOpaque()
 }
 
 @MainActor public func vsbrealityexport(_ me: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
     let view = UnsafeMutablePointer<AnyView>.allocate(capacity: 1)
-    view.initialize(to: vsbBorrow(me, AnyView.self).value)
+    view.initialize(to: vsbRealityNode(me).display)
     return UnsafeMutableRawPointer(view)
 }
 

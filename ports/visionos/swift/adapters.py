@@ -12,6 +12,12 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
             by_name.setdefault(row['name'], []).append(row)
     source = (HERE / (name + '.swift')).read_text()
     managed = (HERE / (name + '.cs.in')).read_text()
+    if name in ('RealityKit', 'SwiftUI'):
+        support = (HERE / 'ViewBody.swift').read_text()
+        if support not in emitter.swift:
+            emitter.swift.append(support)
+    if name == 'RealityKit':
+        source += '\n' + (HERE / 'RealityBody.swift').read_text()
     if name == 'ARKit':
         # Use the same provider order for Swift dynamic casts and managed constructors.
         providers = sorted((r for r in rows if r['provider'] and r['name'] in selection),
