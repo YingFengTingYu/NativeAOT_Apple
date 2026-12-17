@@ -13,6 +13,25 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'MIDI event timing, writeback and removal': [
+        'c:objc(cs)AVMIDINoteEvent(im)initWithChannel:key:velocity:duration:',
+        'c:objc(cs)AVMIDINoteEvent(py)channel',
+        'c:objc(cs)AVMIDINoteEvent(py)duration',
+        'c:objc(cs)AVMIDINoteEvent(py)key',
+        'c:objc(cs)AVMIDINoteEvent(py)velocity',
+        'c:objc(cs)AVMusicTrack(im)addEvent:atBeat:',
+        'c:objc(cs)AVMusicTrack(im)enumerateEventsInRange:usingBlock:',
+    ],
+    'audio node creation and converter end of stream': [
+        'c:objc(cs)AVAudioConverter(im)convertToBuffer:error:withInputFromBlock:',
+        'c:objc(cs)AVAudioSinkNode(im)initWithReceiverBlock:',
+        'c:objc(cs)AVAudioSourceNode(im)initWithFormat:renderBlock:',
+    ],
+    'spatial audio listener and speech marker factories': [
+        'c:objc(cs)AVAudioEnvironmentNode(py)listenerPosition',
+        'c:objc(cs)AVSpeechSynthesisMarker(im)initWithBookmarkName:atByteSampleOffset:',
+        'c:objc(cs)AVSpeechSynthesisMarker(im)initWithWordRange:atByteSampleOffset:',
+    ],
     'text view protocols, menu leaf and native copy': [
         'c:objc(pl)NSCopying(im)copyWithZone:',
         'c:objc(pl)UIAccessibilityIdentification(py)accessibilityIdentifier',
