@@ -1491,6 +1491,96 @@ index 0000000000000000000000000000000000000000..7745ae5d0b337cd77b9fe343fc9436f1
 +        internal const string MX8052 = "The signature must be a non-empty string.";
 +    }
 +}
+diff --git a/visionos/CompositorProbe/Draw.cs b/visionos/CompositorProbe/Draw.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..07a973d3bf55fec1ce5116270502640cbb8312c7
+--- /dev/null
++++ b/visionos/CompositorProbe/Draw.cs
+@@ -0,0 +1,84 @@
++using System.Numerics;
++using SwiftBindings.CompositorServices;
++
++static class CompositorDraw {
++    static int checkedFrame;
++
++    static void CheckResources (scoped LayerResources items) {
++        for (nint i = 0; i < items.Count; i++)
++            if (items[i] == 0) throw new Exception ("Missing Metal resource");
++        try { _ = items[items.Count]; throw new Exception ("Accepted invalid texture index"); }
++        catch (ArgumentOutOfRangeException) { }
++    }
++
++    public static void Check (scoped LayerDrawable target) {
++        if (Interlocked.Exchange (ref checkedFrame, 1) != 0) return;
++        var views = target.Views;
++        var colors = target.ColorTextures;
++        var depths = target.DepthTextures;
++        if (views.Count == 0 || views.Count != target.ViewCount || colors.Count != target.TextureCount ||
++            depths.Count != colors.Count) throw new Exception ("Unexpected compositor attachment counts");
++        CheckResources (colors);
++        CheckResources (depths);
++        CheckResources (target.RasterizationRateMaps);
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++            CheckResources (target.TrackingAreasTextures);
++            using var display = target.Target;
++            using var builtIn = LayerRendererDrawableTarget.BuiltIn;
++            using var capture = LayerRendererDrawableTarget.Capture;
++            if (display.RawValue != builtIn.RawValue && display.RawValue != capture.RawValue)
++                throw new Exception ("Invalid drawable target");
++            _ = target.IsContentCaptureProtected;
++        }
++        using var state = target.State;
++        using var rendering = LayerRendererDrawableState.Rendering;
++        using var available = LayerRendererDrawableState.Available;
++        if (state.RawValue != rendering.RawValue && state.RawValue != available.RawValue)
++            throw new Exception ("Unexpected state before encodePresent");
++        var range = target.DepthRange;
++        if (!(range.X > range.Y && range.Y > 0)) throw new Exception ("Expected reverse depth");
++        try { target.DepthRange = new Vector2 (range.Y, range.X); throw new Exception ("Accepted forward depth"); }
++        catch (ArgumentOutOfRangeException) { }
++        target.DepthRange = range;
++        if (target.DepthRange != range) throw new Exception ("Depth range did not round trip");
++        try { _ = views[-1]; throw new Exception ("Accepted negative eye index"); }
++        catch (ArgumentOutOfRangeException) { }
++        try { _ = views[views.Count]; throw new Exception ("Accepted missing eye"); }
++        catch (ArgumentOutOfRangeException) { }
++        var timing = target.FrameTiming;
++        using var deadline = timing.RenderingDeadline;
++        using var time = timing.PresentationTime;
++        using var input = timing.OptimalInputTime;
++        if (LayerRendererClockInstant.LessThan (time, deadline) || LayerRendererClockInstant.LessThan (time, input))
++            throw new Exception ("Timing after frame presentation");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            using var tracking = timing.TrackableAnchorTime;
++            using var convention = AxisDirectionConvention.RightUpBack;
++            try { _ = target.ComputeProjection (convention, views.Count); throw new Exception ("Accepted missing projection"); }
++            catch (ArgumentOutOfRangeException) { }
++        }
++        for (nint eye = 0; eye < views.Count; eye++) {
++            var view = views[eye];
++            var map = view.TextureMap;
++            var area = map.Viewport;
++            if (!(area.Width > 0 && area.Height > 0 && double.IsFinite (area.Width + area.Height)) ||
++                map.SliceIndex < 0 || map.TextureIndex < 0 || map.TextureIndex >= colors.Count ||
++                colors[map.TextureIndex] != target.GetColorTexture (map.TextureIndex) ||
++                depths[map.TextureIndex] != target.GetDepthTexture (map.TextureIndex))
++                throw new Exception ("Unexpected view texture map");
++            var transform = view.Transform;
++            if (!Matrix4x4.Invert (transform, out _) || !float.IsFinite (transform.GetDeterminant ()) ||
++                MathF.Abs (transform.M44 - 1) > 0.001f) throw new Exception ("Invalid view matrix");
++            if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++                using var convention = AxisDirectionConvention.RightUpBack;
++                var projection = target.ComputeProjection (convention, eye);
++                if (!Matrix4x4.Invert (projection, out _) || !float.IsFinite (projection.GetDeterminant ()) ||
++                    projection.M11 <= 0 || projection.M22 <= 0 || MathF.Abs (projection.M34 + 1) > 0.001f)
++                    throw new Exception ("Invalid projection matrix " + projection);
++            }
++            Console.WriteLine ($"Layer view {eye} texture={map.TextureIndex} slice={map.SliceIndex} viewport={area.Width}x{area.Height}");
++        }
++        Console.WriteLine ($"Frame {target.PresentationFrameIndex} views={views.Count} depth={range}");
++        Console.WriteLine ("macios installed compositor projection, timing and texture maps PASS");
++    }
++}
 diff --git a/visionos/Directory.Build.targets b/visionos/Directory.Build.targets
 new file mode 100644
 index 0000000000000000000000000000000000000000..34137e08b8996a4ea1685096ee9d029b58c76c15
@@ -9030,6 +9120,64 @@ index 0000000000000000000000000000000000000000..6425a68ef5dda81755682ce49316c770
 +        }
 +    }
 +}
+diff --git a/visionos/WindowProbe/Compositor.cs b/visionos/WindowProbe/Compositor.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..96a9ff2239738a08a23327c65cbcb076d5f5e7d9
+--- /dev/null
++++ b/visionos/WindowProbe/Compositor.cs
+@@ -0,0 +1,52 @@
++using SwiftBindings.CompositorServices;
++
++static class Compositor {
++    public static void Check () {
++        using var clock = LayerRendererClock.Create ();
++        using var epoch = LayerRendererClockInstant.Epoch;
++        using var instant = clock.Now;
++        // The simulator may report the epoch for both reads, even in a pure Swift app.
++        using var next = clock.Now;
++        if (LayerRendererClockInstant.LessThan (instant, epoch) || LayerRendererClockInstant.LessThan (next, instant)
++            || (LayerRendererClockInstant.AreEqual (next, instant) == LayerRendererClockInstant.LessThan (instant, next)))
++            throw new Exception ("Inconsistent compositor clock ordering");
++        Console.WriteLine ($"Layer clock epoch={epoch.EncodeJson ()} now={instant.EncodeJson ()}");
++        using var copy = LayerRendererClockInstant.DecodeJson (instant.EncodeJson ());
++        if (!LayerRendererClockInstant.AreEqual (copy, instant) || copy.HashValue != instant.HashValue)
++            throw new Exception ("Frame clock did not round trip");
++        using var unsupported = LayerRendererConfigurationError.UnsupportedColorFormat;
++        using var restored = LayerRendererConfigurationError.CreateRawValue (unsupported.RawValue);
++        if (restored == null || restored.Description != unsupported.Description || restored.Description.Length == 0)
++            throw new Exception ("Configuration error lost its description");
++        using var foveated = LayerRendererCapabilitiesSupportedLayoutsOptions.FoveationEnabled;
++        using var options = LayerRendererCapabilitiesSupportedLayoutsOptions.CreateRawValue (foveated.RawValue);
++        if (options.RawValue == 0 || foveated.RawValue != options.RawValue)
++            throw new Exception ("Layout option lost");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            using var up = AxisDirectionConvention.RightUpBack;
++            using var forward = AxisDirectionConvention.RightUpForward;
++            using var down = AxisDirectionConvention.RightDownBack;
++            using var other = AxisDirectionConvention.RightDownForward;
++            if (new HashSet<byte> { up.RawValue, forward.RawValue, down.RawValue, other.RawValue }.Count != 4)
++                throw new Exception ("Aliased projection axes");
++            using var recreated = AxisDirectionConvention.CreateRawValue (up.RawValue);
++            if (recreated?.RawValue != up.RawValue) throw new Exception ("Projection axis lost");
++        }
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++            using var quality = LayerRendererRenderQuality.CreateRawValue (0.75f);
++            using var identifier = LayerRendererDrawableTrackingAreaIdentifier.CreateRawValue (0x10000000aUL);
++            using var value = LayerRendererDrawableTrackingAreaRenderValue.CreateRawValue (23);
++            if (identifier.RawValue != 0x10000000aUL || value.RawValue != 23 || quality.RawValue != 0.75f)
++                throw new Exception ("Tracking data or render quality lost");
++        }
++        try { _ = default (LayerView).Transform; throw new Exception ("Missing layer view accepted"); }
++        catch (InvalidOperationException) { }
++        try { _ = default (LayerTextureMap).Viewport; throw new Exception ("Missing map accepted"); }
++        catch (InvalidOperationException) { }
++        try { _ = default (LayerViews)[0]; throw new Exception ("Missing view collection accepted"); }
++        catch (ArgumentOutOfRangeException) { }
++        try { _ = default (LayerFrameTiming).PresentationTime; throw new Exception ("Missing timing accepted"); }
++        catch (InvalidOperationException) { }
++        Console.WriteLine ("macios compositor clock, layout, tracking values and lifetime PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/ControlLifetime.cs b/visionos/WindowProbe/ControlLifetime.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..3e7580f8c40dc6aa7c6f01ccd445de734d471468
@@ -11932,10 +12080,10 @@ index 0000000000000000000000000000000000000000..2ec8d2ba13470c236e7011034ab169f7
 +}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..24aa48a9c56f13110a8cafa4277b911fcfe5e23f
+index 0000000000000000000000000000000000000000..fe8a534c830835465376a0c7d880fa25465dba02
 --- /dev/null
 +++ b/visionos/WindowProbe/Hosting.cs
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,216 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -12131,6 +12279,7 @@ index 0000000000000000000000000000000000000000..24aa48a9c56f13110a8cafa4277b911f
 +                await MainThread.InvokeAsync (AudioSources.Check);
 +                await MainThread.InvokeAsync (TrackedAnchors.Check);
 +                await MainThread.InvokeAsync (SceneAnchors.Check);
++                await MainThread.InvokeAsync (Compositor.Check);
 +            } finally {
 +                await MainThread.InvokeAsync (() => {
 +                    host.WillMoveToParentViewController (null);
@@ -17004,7 +17153,7 @@ index 0000000000000000000000000000000000000000..948c2744475b2020b275e825d252133a
 +    audit(parser.parse_args().record)
 diff --git a/visionos/build.py b/visionos/build.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4fcd03c86
+index 0000000000000000000000000000000000000000..717188e5034d902249ac254632fb64d29dfbf282
 --- /dev/null
 +++ b/visionos/build.py
 @@ -0,0 +1,64 @@
@@ -17038,7 +17187,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +
 +
 +def compile_cs(output, sources, references=(), target='library', flags=()):
-+    subprocess.run(['dotnet', CSC, '-nologo', '-unsafe', '-nostdlib', '-langversion:latest',
++    subprocess.run(['dotnet', CSC, '-nologo', '-deterministic+', '-unsafe', '-nostdlib', '-langversion:latest',
 +                    '-target:' + target, '-out:' + str(output), *flags,
 +                    *('-r:' + str(p) for p in [*sorted(REF.glob('*.dll')), *references]), *sources],
 +                   check=True, env=ENV)
@@ -17074,7 +17223,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..10cc170ce6a7558cb35cbbd9b8e85d36ed4b6fc1
+index 0000000000000000000000000000000000000000..98ad2a6b0a4871fcf7b276a1a634a9682f5b938c
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,663 @@
@@ -17460,7 +17609,7 @@ index 0000000000000000000000000000000000000000..10cc170ce6a7558cb35cbbd9b8e85d36
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -17743,10 +17892,10 @@ index 0000000000000000000000000000000000000000..10cc170ce6a7558cb35cbbd9b8e85d36
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..de6bd272c6f9e7562b8e6a84ad0596b7143326c6
+index 0000000000000000000000000000000000000000..6422b1119953aaeceac8a844450035a98f86bdcb
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,378 @@
+@@ -0,0 +1,385 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -17809,6 +17958,20 @@ index 0000000000000000000000000000000000000000..de6bd272c6f9e7562b8e6a84ad0596b7
 +            'SceneFile': (file_scene, properties), 'Hosted': (hosted, ''), 'Details': with_handler(details),
 +            'Review': with_handler(review), 'Library': (library, ordinary),
 +            'Preview': (preview, ordinary), 'Documents': (documents, ordinary), 'Ocean': (ocean, ordinary)}
++
++
++def ocean_probe(original):
++    instrumented = original.replace('    double wave =', '    CompositorDraw.Check(target);\n    double wave =')
++    return instrumented.replace('return VisionApplication.Main(home, space,', """
++bool launched = false;
++VisionApplication.ScenePhaseChanged += phase => {
++    if (phase != ScenePhase.Active || launched) return;
++    launched = true;
++    ShowOcean();
++};
++return VisionApplication.Main(home, space,""").replace('                    first = false;', """
++                    if (first) Console.WriteLine ("macios installed compositor GPU completion PASS");
++                    first = false;""")
 +
 +
 +def check(archive, folder, device):
@@ -18033,17 +18196,9 @@ index 0000000000000000000000000000000000000000..de6bd272c6f9e7562b8e6a84ad0596b7
 +                throw new Exception("Orbit did not advance");
 +            Console.WriteLine ("macios installed RealityKit orbit PASS");
 +        }'''))
-+            elif simulator and name == 'Ocean':
-+                code.write_text(original.replace('return VisionApplication.Main(home, space,', """
-+bool launched = false;
-+VisionApplication.ScenePhaseChanged += phase => {
-+    if (phase != ScenePhase.Active || launched) return;
-+    launched = true;
-+    ShowOcean();
-+};
-+return VisionApplication.Main(home, space,""").replace('                    first = false;', """
-+                    if (first) Console.WriteLine ("macios installed compositor GPU completion PASS");
-+                    first = false;"""))
++            elif name == 'Ocean':
++                probes = [HERE / 'CompositorProbe/Draw.cs']
++                code.write_text(ocean_probe(original))
 +            elif simulator and name == 'Volume':
 +                code.write_text(original.replace('return VisionApplication.Main(', """
 +VisionApplication.ScenePhaseChanged += phase => {
@@ -18072,14 +18227,15 @@ index 0000000000000000000000000000000000000000..de6bd272c6f9e7562b8e6a84ad0596b7
 +            elif simulator and name == 'Orbit':
 +                run(app, identifier, device, ['installed RealityKit orbit'], 'workload-orbit', screenshot_delay=3)
 +            elif simulator and name == 'Ocean':
-+                run(app, identifier, device, ['installed compositor GPU completion'], 'workload-ocean')
++                run(app, identifier, device, ['installed compositor projection, timing and texture maps',
++                                              'installed compositor GPU completion'], 'workload-ocean')
 +            elif simulator and name == 'Documents':
 +                run(app, identifier, device, ['installed SwiftUI documents'], 'workload-documents', screenshot_delay=3)
 +            elif simulator and name in ('Details', 'Review'):
 +                run(app, identifier, device, ['installed SwiftUI ' + name.lower()], 'workload-' + name.lower())
 +            elif simulator and name == 'Hosted':
 +                markers = ['installed SwiftUI hosting', 'SwiftUI appearance callbacks and release', 'Unicode key filter', 'SwiftUI input callback retention and release',
-+                           'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation',
++                           'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation',
 +                           'SwiftUI secure decoder and factory release', 'SwiftUI synchronous content and factory release',
 +                           'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release',
 +                           'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
@@ -27058,10 +27214,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..68e64e170d9cf171aa4ebf1a878eb52c8cdeba81
+index 0000000000000000000000000000000000000000..0b9e737a84e3d28457562a8cb689b49515e874c1
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4652 @@
+@@ -0,0 +1,4888 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -27979,6 +28135,242 @@ index 0000000000000000000000000000000000000000..68e64e170d9cf171aa4ebf1a878eb52c
 +        "ARKit:s:5ARKit21WorldTrackingProviderC5stateAA04DataD5StateOvp",
 +        "ARKit:s:5ARKit21WorldTrackingProviderC9addAnchoryyAA0bF0VYaKF",
 +        "ARKit:s:5ARKit21WorldTrackingProviderCACycfc"
++      ]
++    }
++  },
++  "CompositorServices.AxisDirectionConvention": {
++    "visionos-arm64,visionossimulator-arm64": {
++      "bound": [
++        "CompositorServices:c:@E@cp_axis_direction_convention@cp_axis_direction_convention_right_down_back",
++        "CompositorServices:c:@E@cp_axis_direction_convention@cp_axis_direction_convention_right_down_forward",
++        "CompositorServices:c:@E@cp_axis_direction_convention@cp_axis_direction_convention_right_up_back",
++        "CompositorServices:c:@E@cp_axis_direction_convention@cp_axis_direction_convention_right_up_forward",
++        "CompositorServices:s:So28cp_axis_direction_conventionV8rawValueABSgs5UInt8V_tcfc"
++      ]
++    }
++  },
++  "CompositorServices.CP_ARKIT_AVAILABLE": {
++    "visionos-arm64,visionossimulator-arm64": {
++      "pending": [
++        "CompositorServices:c:@macro@CP_ARKIT_AVAILABLE"
++      ]
++    }
++  },
++  "CompositorServices.CompositorLayer": {
++    "visionos-arm64,visionossimulator-arm64": {
++      "pending": [
++        "CompositorServices:s:27_CompositorServices_SwiftUI0A5LayerV13configuration8rendererAcA0aE13Configuration_p_ySo019CP_OBJECT_cp_layer_G0CScMYcctcfc",
++        "CompositorServices:s:27_CompositorServices_SwiftUI0A5LayerV4bodys5NeverOvp"
++      ]
++    }
++  },
++  "CompositorServices.CompositorLayerConfiguration": {
++    "visionos-arm64,visionossimulator-arm64": {
++      "pending": [
++        "CompositorServices:s:27_CompositorServices_SwiftUI0A18LayerConfigurationP04makeF012capabilities13configurationySo27CP_OBJECT_cp_layer_rendererC0aB0E12CapabilitiesV_AhIE0F0VztF",
++        "CompositorServices:s:27_CompositorServices_SwiftUI0A18LayerConfigurationPA2A07DefaultaeF0VRszrlE7defaultAEvpZ"
++      ]
++    }
++  },
++  "CompositorServices.DefaultCompositorLayerConfiguration": {
++    "visionos-arm64,visionossimulator-arm64": {
++      "pending": [
++        "CompositorServices:s:27_CompositorServices_SwiftUI07DefaultA18LayerConfigurationV04makeG012capabilities13configurationySo27CP_OBJECT_cp_layer_rendererC0aB0E12CapabilitiesV_AhIE0G0VztF"
++      ]
++    }
++  },
++  "CompositorServices.LayerRenderer": {
++    "visionos-arm64": {
++      "pending": [
++        "CompositorServices:c:@F@cp_drawable_add_mtl4_render_context",
++        "CompositorServices:c:@F@cp_drawable_mtl4_encode_present",
++        "CompositorServices:c:@F@cp_drawable_render_context_mtl4_draw_mask_on_stencil_attachment",
++        "CompositorServices:c:@F@cp_drawable_render_context_mtl4_end_encoding",
++        "CompositorServices:c:@F@cp_layer_renderer_get_mtl4_command_queue",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV12supportsMTL4Sbvp"
++      ]
++    },
++    "visionos-arm64,visionossimulator-arm64": {
++      "bound": [
++        "CompositorServices:c:@E@cp_drawable_state@cp_drawable_state_available",
++        "CompositorServices:c:@E@cp_drawable_state@cp_drawable_state_presenting",
++        "CompositorServices:c:@E@cp_drawable_state@cp_drawable_state_rendering",
++        "CompositorServices:c:@E@cp_drawable_target@cp_drawable_target_built_in",
++        "CompositorServices:c:@E@cp_drawable_target@cp_drawable_target_capture",
++        "CompositorServices:c:@E@cp_layer_renderer_layout@cp_layer_renderer_layout_dedicated",
++        "CompositorServices:c:@E@cp_layer_renderer_layout@cp_layer_renderer_layout_layered",
++        "CompositorServices:c:@E@cp_layer_renderer_layout@cp_layer_renderer_layout_shared",
++        "CompositorServices:c:@F@cp_drawable_get_depth_range",
++        "CompositorServices:c:@F@cp_drawable_get_frame_timing",
++        "CompositorServices:c:@F@cp_drawable_get_presentation_frame_index",
++        "CompositorServices:c:@F@cp_drawable_get_state",
++        "CompositorServices:c:@F@cp_drawable_get_target",
++        "CompositorServices:c:@F@cp_drawable_is_content_capture_protected",
++        "CompositorServices:c:@F@cp_view_get_transform",
++        "CompositorServices:c:@F@cp_view_get_view_texture_map",
++        "CompositorServices:c:@F@cp_view_texture_map_get_slice_index",
++        "CompositorServices:c:@F@cp_view_texture_map_get_texture_index",
++        "CompositorServices:c:@F@cp_view_texture_map_get_viewport",
++        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE13colorTexturesSaySo10MTLTexture_pGvp",
++        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE13depthTexturesSaySo10MTLTexture_pGvp",
++        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE17computeProjection10convention9viewIndexSo13simd_float4x4aSo0a16_axis_direction_G0V_SitF",
++        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE21rasterizationRateMapsSaySo016MTLRasterizationF3Map_pGvp",
++        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE21trackingAreasTexturesSaySo10MTLTexture_pGvp",
++        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE28flippedRasterizationRateMapsSaySo016MTLRasterizationG3Map_pGvp",
++        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE5viewsSaySo0A7_view_tVGvp",
++        "CompositorServices:s:So17cp_drawable_stateV8rawValueABSgs6UInt32V_tcfc",
++        "CompositorServices:s:So17cp_frame_timing_tV18CompositorServicesE16optimalInputTimeSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp",
++        "CompositorServices:s:So17cp_frame_timing_tV18CompositorServicesE16presentationTimeSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp",
++        "CompositorServices:s:So17cp_frame_timing_tV18CompositorServicesE17renderingDeadlineSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp",
++        "CompositorServices:s:So17cp_frame_timing_tV18CompositorServicesE19trackableAnchorTimeSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp",
++        "CompositorServices:s:So18cp_drawable_targetV8rawValueABSgs6UInt32V_tcfc",
++        "CompositorServices:s:So18cp_tracking_area_tV18CompositorServicesE11HoverEffectV9automaticAEvpZ",
++        "CompositorServices:s:So19cp_render_quality_ta8rawValueABSf_tcfc",
++        "CompositorServices:s:So19cp_render_quality_tayABSfcfc",
++        "CompositorServices:s:So24cp_layer_renderer_layoutV8rawValueABSgs6UInt32V_tcfc",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV16foveationEnabledAGvpZ",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV27progressiveImmersionEnabledAGvpZ",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV8rawValueAGs6UInt32V_tcfc",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV8rawValues6UInt32Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV27progressiveImmersionEnabledAGvpZ",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValueAGs6UInt32V_tcfc",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValues6UInt32Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV3nowAE7InstantVvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1loiySbAG_AGtFZ",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2eeoiySbAG_AGtFZ",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV4fromAGs7Decoder_p_tKcfc",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV4hash4intoys6HasherVz_tF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV5epochAGvpZ",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV6encode2toys7Encoder_p_tKF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV9hashValueSivp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockVAEycfc",
++        "CompositorServices:s:So27cp_tracking_area_identifiera18CompositorServicesE7invalidABvpZ",
++        "CompositorServices:s:So27cp_tracking_area_identifiera8rawValueABs6UInt64V_tcfc",
++        "CompositorServices:s:So27cp_tracking_area_identifierayABs6UInt64Vcfc",
++        "CompositorServices:s:So29cp_tracking_area_render_valuea18CompositorServicesE7invalidABvpZ",
++        "CompositorServices:s:So29cp_tracking_area_render_valuea8rawValueABs6UInt16V_tcfc",
++        "CompositorServices:s:So29cp_tracking_area_render_valueayABs6UInt16Vcfc"
++      ],
++      "pending": [
++        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_invalidated",
++        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_paused",
++        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_running",
++        "CompositorServices:c:@F@cp_drawable_add_render_context",
++        "CompositorServices:c:@F@cp_drawable_add_tracking_area",
++        "CompositorServices:c:@F@cp_drawable_encode_present",
++        "CompositorServices:c:@F@cp_drawable_render_context_draw_mask_on_stencil_attachment",
++        "CompositorServices:c:@F@cp_drawable_render_context_end_encoding",
++        "CompositorServices:c:@F@cp_frame_end_submission",
++        "CompositorServices:c:@F@cp_frame_end_update",
++        "CompositorServices:c:@F@cp_frame_get_drawable_target_view_count",
++        "CompositorServices:c:@F@cp_frame_get_frame_index",
++        "CompositorServices:c:@F@cp_frame_start_submission",
++        "CompositorServices:c:@F@cp_frame_start_update",
++        "CompositorServices:c:@F@cp_layer_renderer_get_device",
++        "CompositorServices:c:@F@cp_layer_renderer_get_minimum_frame_repeat_count",
++        "CompositorServices:c:@F@cp_layer_renderer_get_render_quality",
++        "CompositorServices:c:@F@cp_layer_renderer_get_state",
++        "CompositorServices:c:@F@cp_layer_renderer_wait_until_running",
++        "CompositorServices:c:@F@cp_tracking_area_get_identifier",
++        "CompositorServices:c:@F@cp_tracking_area_get_render_value",
++        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE13predictTimingSo0a1_B9_timing_tVSgyF",
++        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE14queryDrawablesSaySo0A11_drawable_tVGyF",
++        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE39binocularFrustumMatrixForDrawableTarget08drawableJ010convention16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0Vs5SIMD4VySfGs5SIMD2VySfGtF",
++        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE39monocularFrustumMatrixForDrawableTarget08drawableJ010convention9viewIndex16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0VSis5SIMD4VySfGs5SIMD2VySfGtF",
++        "CompositorServices:s:So10cp_frame_tVABycfc",
++        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE12deviceAnchor5ARKit06DeviceF0VSgvp",
++        "CompositorServices:s:So13cp_drawable_tVABycfc",
++        "CompositorServices:s:So17cp_frame_timing_tVABycfc",
++        "CompositorServices:s:So18cp_tracking_area_tV18CompositorServicesE14addHoverEffectyyAbCE0gH0VF",
++        "CompositorServices:s:So18cp_tracking_area_tVABycfc",
++        "CompositorServices:s:So21cp_view_texture_map_tVABycfc",
++        "CompositorServices:s:So23cp_layer_renderer_stateV8rawValueABSgs6UInt32V_tcfc",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV13configurationAebCE13ConfigurationV_tKcfc",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV17textureTopologiesSaySo0c1_I11_topology_tVGvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV21trackingAreasMaxValueSo0c1_I18_area_render_valueavp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV9viewCountSivp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10propertiesAbCE10PropertiesVvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV16supportedLayouts7optionsSaySo0c1_d1_E7_layoutVGAE09SupportedJ7OptionsV_tF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV17supportsFoveationSbvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV20defaultRenderQualitySo0C17_render_quality_tavp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedColorFormats7optionsSaySo14MTLPixelFormatVGAE09SupportedjK7OptionsV_tF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedDepthFormatsSaySo14MTLPixelFormatVGvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV29supportedTrackingAreasFormatsSaySo14MTLPixelFormatVGvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV33supportedMinimumNearPlaneDistanceSfvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV44drawableRenderContextSupportedStencilFormatsSaySo14MTLPixelFormatVGvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10colorUsageSo010MTLTextureJ0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10depthUsageSo010MTLTextureJ0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11colorFormatSo08MTLPixelJ0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11depthFormatSo08MTLPixelJ0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV16maxRenderQualitySo0C17_render_quality_tavp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV17defaultDepthRanges5SIMD2VySfGvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18isFoveationEnabledSbvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18trackingAreasUsageSo010MTLTextureK0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV19trackingAreasFormatSo08MTLPixelK0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV34drawableRenderContextStencilFormatSo08MTLPixelM0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV36generateFlippedRasterizationRateMapsSbvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV38drawableRenderContextRasterSampleCountSivp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV6layoutSo0c1_d1_e1_I0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13configurationAbCE13ConfigurationVvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE14queryNextFrameSo0C8_frame_tVSgyF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV17minimumResolutions8DurationVvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV4wait5until9toleranceyAE7InstantV_s8DurationVSgtF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV5sleep5until9toleranceyAE7InstantV_s8DurationVSgtYaKF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1goiySbAG_AGtFZ",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2geoiySbAG_AGtFZ",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2leoiySbAG_AGtFZ",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8advanced2byAGs8DurationV_tF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8duration2tos8DurationVAG_tF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC27_CompositorServices_SwiftUIE14onSpatialEventyy0hI00kL10CollectionVcvp",
++        "CompositorServices:s:So28cp_drawable_render_context_tVABycfc",
++        "CompositorServices:s:So9cp_view_tVABycfc",
++        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE04hashE0Sivp::SYNTHESIZED::c:@T@cp_render_quality_t",
++        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE04hashE0Sivp::SYNTHESIZED::c:@T@cp_tracking_area_identifier",
++        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE04hashE0Sivp::SYNTHESIZED::c:@T@cp_tracking_area_render_value",
++        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@cp_render_quality_t",
++        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@cp_tracking_area_identifier",
++        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@cp_tracking_area_render_value"
++      ]
++    }
++  },
++  "CompositorServices.LayerRendererConfigurationError": {
++    "visionos-arm64,visionossimulator-arm64": {
++      "bound": [
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO07missingE0yA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO11descriptionSSvp",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO18layoutNotSupportedyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO21unsupportedColorUsageyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO21unsupportedDepthUsageyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO22tooManyFramesRequestedyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO22unsupportedColorFormatyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO22unsupportedDepthFormatyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO24notEnoughFramesRequestedyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO24unsupportedRenderQualityyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO28unsupportedForwardDepthRangeyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO28unsupportedNearPlaneDistanceyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO29unsupportedTrackingAreasUsageyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO30unsupportedTrackingAreasFormatyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO32temporalAntiAliasingNotSupportedyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO39variableRasterizationRateIsNotSupportedyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO45unsupportedDrawableRenderContextStencilFormatyA2CmF",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO8rawValueACSgSi_tcfc",
++        "CompositorServices:s:18CompositorServices31LayerRendererConfigurationErrorO8rawValueSivp"
++      ]
++    }
++  },
++  "CompositorServices.SpatialEventCollection": {
++    "visionos-arm64,visionossimulator-arm64": {
++      "pending": [
++        "CompositorServices:s:7SwiftUI22SpatialEventCollectionV0D0V020_CompositorServices_aB0E22trackingAreaIdentifierSo03cp_H16_area_identifieravp"
++      ]
++    }
++  },
++  "CompositorServices.TextureTopology": {
++    "visionos-arm64,visionossimulator-arm64": {
++      "pending": [
++        "CompositorServices:c:@F@cp_texture_topology_get_array_length",
++        "CompositorServices:c:@F@cp_texture_topology_get_texture_type",
++        "CompositorServices:s:So21cp_texture_topology_tVABycfc"
 +      ]
 +    }
 +  },
@@ -31716,7 +32108,7 @@ index 0000000000000000000000000000000000000000..68e64e170d9cf171aa4ebf1a878eb52c
 +}
 diff --git a/visionos/host.py b/visionos/host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..036c73e6df9cc318a30a8a349f01f8ce1a20939f
+index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe911717504b6ca
 --- /dev/null
 +++ b/visionos/host.py
 @@ -0,0 +1,298 @@
@@ -31889,7 +32281,7 @@ index 0000000000000000000000000000000000000000..036c73e6df9cc318a30a8a349f01f8ce
 +                        introduced=source.get('introduced'), declaration=source['declaration'].strip(),
 +                        generic=source['generic'])
 +            for proof in ('spatialCall', 'constructorCall', 'dialogCall', 'searchCall', 'eventCall', 'codingCall',
-+                          'modifierCall', 'providerStreamCall', 'pixelBufferCall', 'trackingCall', 'componentCalls', 'meshCalls', 'metalCalls', 'sceneCalls'):
++                          'modifierCall', 'providerStreamCall', 'pixelBufferCall', 'trackingCall', 'componentCalls', 'meshCalls', 'metalCalls', 'sceneCalls', 'compositorCalls'):
 +                if proof in source:
 +                    info[proof] = source[proof]
 +            add(module, ident, row['name'], rid, info)
@@ -32020,13 +32412,13 @@ index 0000000000000000000000000000000000000000..036c73e6df9cc318a30a8a349f01f8ce
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..ed5da6464c5f0173d8907b40690871cfeeafa06b
+index 0000000000000000000000000000000000000000..c3e33b55749fbccde45a96d8f20d45f7cd267518
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 90
++  "packRevision": 91
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -34933,10 +35325,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d9c3b2b9058e57b445c1e3b042ef68992c320076
+index 0000000000000000000000000000000000000000..76fadbb09e0ce262e46acf917ec96d5a8c6d22e0
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,523 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -35429,6 +35821,13 @@ index 0000000000000000000000000000000000000000..d9c3b2b9058e57b445c1e3b042ef6899
 +            coverage = json.loads((folder / 'coverage.json').read_text())
 +            if coverage['bound'] != current or coverage['minimum'] != MINIMUM:
 +                raise ValueError('Inconsistent Swift symbol graph and macios projection')
++            import compositor_layers
++            for key, row in records.items():
++                if key.startswith('CompositorServices:') and row['name'] in compositor_layers.MEMBERS:
++                    source = coverage['boundDeclarations'][key]
++                    if source['declaration'].strip() != compositor_layers.MEMBERS[row['name']][0]:
++                        raise ValueError('Unexpected compositor declaration for ' + key)
++                    compositor_layers.verify(key, row, source.get('compositorCalls', {}))
 +            verify_coding(records, coverage.get('boundDeclarations', {}))
 +            verify_component_calls(records, coverage.get('boundDeclarations', {}))
 +            import environment_keys
@@ -35500,10 +35899,10 @@ index 0000000000000000000000000000000000000000..ee0c7636ae7ba41f8cd0ebcce5028a7c
 +});
 diff --git a/visionos/template/README.md b/visionos/template/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfeca85e0e9
+index 0000000000000000000000000000000000000000..3ccbc5ff1e9cfa7e99e11ad1c755749a22b09c7b
 --- /dev/null
 +++ b/visionos/template/README.md
-@@ -0,0 +1,582 @@
+@@ -0,0 +1,598 @@
 +# visionOS 的 .NET 实验工作负载
 +
 +使用 Apple Silicon Mac。解压后在当前目录创建一个独立的 CLI，按脚本打印的命令在当前 shell 激活和安装。已有的 CLI 不会被覆盖。
@@ -36073,6 +36472,22 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +
 +static void Draw(LayerDrawable target)
 +{
++    var views = target.Views;
++    for (nint i = 0; i < views.Count; i++) {
++        var view = views[i];
++        var map = view.TextureMap;
++        if (map.Viewport.Width <= 0 || map.Viewport.Height <= 0)
++            throw new InvalidOperationException("Empty drawable viewport");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)) {
++            using var convention = AxisDirectionConvention.RightUpBack;
++            var projection = target.ComputeProjection(convention, i);
++            if (!System.Numerics.Matrix4x4.Invert(view.Transform, out var eyeFromDevice))
++                throw new InvalidOperationException("Singular view transform");
++            var clipFromDevice = eyeFromDevice * projection;
++            if (!float.IsFinite(clipFromDevice.GetDeterminant()))
++                throw new InvalidOperationException("Invalid view projection");
++        }
++    }
 +    double wave = Math.Sin(target.Frame.PresentationTimeSeconds * 1.5);
 +    target.Clear(0.01, 0.12 + 0.025 * wave, 0.20, alpha: 0.32, depth: 0.5);
 +}
@@ -36080,7 +36495,7 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +
 +渲染器只在回调内借用。示例在主线程用 `Copy()` 保留渲染器，随后在工作线程提交帧。首次提交等待 GPU 完成，后续提交异步执行。`TryRenderFrame` 会在渲染器暂停、失效或系统取消帧时返回 `false`。渲染线程退出时应释放副本。
 +
-+这里用 `CreateLayerWithId` 选择 ImmersiveSpaceContentBuilder。visionOS 26 及以上也可用 `CreateCompositorWithId` 选择 CompositorContentBuilder。示例使用系统默认配置。它用于演示清屏和提交帧，不包含头部追踪或三维投影。
++这里用 `CreateLayerWithId` 选择 ImmersiveSpaceContentBuilder。visionOS 26 及以上也可用 `CreateCompositorWithId` 选择 CompositorContentBuilder。示例使用系统默认配置。它在每一帧读取视图到设备的变换，计算从设备空间到裁剪空间的矩阵，然后向所有纹理提交清屏指令。示例不请求头部追踪授权，也没有绘制三维几何体。
 +
 +```sh
 +dotnet publish Ocean -c Release -r visionossimulator-arm64
