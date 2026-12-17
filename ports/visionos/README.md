@@ -75,6 +75,10 @@ eligible subtotal includes later introductions. The full count retains
 unavailable and deprecated entries. A module entry is counted once per graph.
 
 * `generated` requires a macios DLL export or verified Swift projection.
+  The enum audit compares public names, storage types, raw constants and
+  deployment versions against both SDKs. `enum-storage-mismatch` identifies
+  existing types with different signedness. Those declarations remain
+  outside the verified projection, including the cases of affected enums.
 * `simulator-tested` is a conservative subset with explicit checks in the
   registrar and window probes. Receipts tie the log to the tested DLL and
   the generated thunks or published app binaries. A pass does not indicate

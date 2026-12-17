@@ -92,6 +92,13 @@ WINDOW_EXERCISES = {
         's:17RealityFoundation15LowLevelTextureC10DescriptorV12textureUsageSo010MTLTextureH0Vvp',
         's:17RealityFoundation15LowLevelTextureC10descriptorA2C10DescriptorV_tKcfc',
         's:17RealityFoundation15LowLevelTextureC4readSo10MTLTexture_pyF'],
+    'NativeAOT enum names and raw values': [
+        'c:@E@AVAudioSessionRouteChangeReason@AVAudioSessionRouteChangeReasonNewDeviceAvailable',
+        'c:@E@GCDeviceBatteryState@GCDeviceBatteryStateUnknown',
+        'c:@E@MTLLoadAction@MTLLoadActionClear',
+        'c:@E@UIImageOrientation@UIImageOrientationRight',
+        'c:@E@UIKeyboardHIDUsage@UIKeyboardHIDUsageKeyboardLeftGUI',
+        'c:@E@UNNotificationActionOptions@UNNotificationActionOptionForeground'],
     'RealityKit float action': [
         's:17RealityFoundation14FromToByActionV2byxSgvp',
         's:17RealityFoundation14FromToByActionV4fromxSgvp',
@@ -218,6 +225,8 @@ def match_key(lang, module, precise, aliases, reexports):
             for name, definition in mappings.items():
                 if module != definition['import'].split('/')[0]:
                     continue
+                if definition.get('kind') == 'enum' and precise.startswith('c:@E@' + name + '@'):
+                    return lang, owner, precise
                 if precise.startswith('c:objc(pl)' + name + '(') or precise in (
                         'c:objc(pl)' + name, 'c:@E@' + name):
                     return lang, owner, precise
