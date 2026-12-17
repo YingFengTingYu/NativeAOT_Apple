@@ -789,14 +789,27 @@ if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
 
 从 visionOS 2 起，`BindTarget.Entity(name)` 创建路径，`path.Entity(childName)` 继续查找下一层。索引器找不到目标时返回 `null`。查找成功后，返回的包装器持有同一实体。重命名或移除子实体后，需要重新查找才能判断旧路径是否仍然有效。
 
-两个原生问题仍需验证。以下声明继续保留在待绑定清单中。
-
-- 在本机 visionOS 27.2 模拟器中，读取 `entity.observable.components` 中的透明度再写入 `OpacityComponent`，纯 Swift 窗口会在 RealityKit 的 `willSet` 中断。移除 `withObservationTracking` 后仍可复现。上述 `Entity.Components` 测试使用普通组件集合。
-- 对新建实体写入 `accessibilityCustomActions` 时，英文操作名可往返，含“放大 🔎”的列表在原生 `REAccessibilityComponentAddCustomAction` 中崩溃。改用英文键配合中文默认文案也复现了问题。这两项结果都只来自模拟器。
+在本机模拟器中，通过 `Entity.Observable.Components` 读取透明度后再写入 `OpacityComponent`，纯 Swift 窗口也曾在 RealityKit 的 `willSet` 中断。普通 `Entity.Components` 集合和可观察组件的约束重载有单独的行为测试。
 
 `Align` 将徽章的中心定位点对准卡片上的目标点。定位点的坐标、朝向和对齐矩阵都可能为 `null`。用 `TransformMatrixInSpace` 查询场景坐标系下的变换时，未加入场景的实体也可能没有结果。原有的 `TransformMatrix(null)` 仍以实体层级为参考。
 
-`AccessibilityLabelKey` 和 `AccessibilityValue` 可以赋为 `null` 清除。读取时会得到独立持有的本地化资源，用完后要释放。`AccessibilityTraits` 的 `ulong` 保留 UIKit 的 64 位原始标志。当前没有绑定 `Entity.accessibilityCustomActions`。在 visionOS 27.2 模拟器上，带动态本地化键的自定义操作在纯 Swift 测试中也触发过崩溃，仍需单独排查。
+`AccessibilityLabelKey` 和 `AccessibilityValue` 可以赋为 `null` 清除。读取时会得到独立持有的本地化资源，用完后要释放。`AccessibilityTraits` 的 `ulong` 保留 UIKit 的 64 位原始标志。
+
+`Entity.AccessibilityCustomActions` 接受 `SwiftBindings.SwiftUI.LocalizedStringResource[]`。在本机 visionOS 27.2 模拟器上，直接传入中文键、中文默认值或带插值的操作名会让纯 Swift 进程在 RealityKit 写入时崩溃。两个目标都在原生写入前验证整个数组。请使用不含空字符的 ASCII 键和表名，保持默认文案与字面量键一致。翻译可包含任意 Unicode 文本。比如在应用的 `SceneTitles.strings` 里写入 `"ZoomAction" = "放大 🔎";`，再在主线程执行以下代码。
+
+```csharp
+using var zoom = new LocalizedStringResource("ZoomAction", "SceneTitles", "en");
+entity.AccessibilityCustomActions = [zoom];
+var actions = entity.AccessibilityCustomActions;
+try {
+    entity.AccessibilityCustomActions = [];
+    Console.WriteLine(actions[0].Resolve());
+} finally {
+    foreach (var action in actions) action.Dispose();
+}
+```
+
+数组中有不安全的资源时，赋值会抛出 `ArgumentException` 并保留原有操作。读取的数组元素由调用者逐个释放。宿主覆盖报告会单列这项写入限制。
 
 `StrokeStyle` 的线帽和连接类型分别用 `CoreGraphics.CGLineCap` 和 `CGLineJoin` 表示。读取 `Dash` 得到独立的 `double[]`，修改后需重新赋值才能改变原生描边。空数组表示实线。
 

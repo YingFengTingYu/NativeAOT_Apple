@@ -32,6 +32,18 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'compiler evidence'):
             catalog.validate(doc)
 
+    def test_custom_action_limit_only_applies_to_its_own_property(self):
+        doc = inventory('swift-wrapper')
+        row = doc['members']['test']
+        row.update(module='RealityKit', name='Entity.accessibilityCustomActions')
+        target = row['targets']['device']
+        target['access'] = dict(kind='localized-action-keys', message='ASCII keys only')
+        exported = decode(catalog.render(doc))['members']['test']['targets']['device']
+        self.assertEqual(exported['access'], target['access'])
+        row['name'] = 'Entity.accessibilityValue'
+        with self.assertRaisesRegex(ValueError, 'custom action input'):
+            catalog.validate(doc)
+
     def test_single_storage_binding_has_no_fictitious_peer(self):
         key = 'Spatial:s:So12SPRotation3Da10quaternionABSo10simd_quatda_tcfc'
         proof = dict(origin='storage', entryPoint='entry', function='storedRotation',

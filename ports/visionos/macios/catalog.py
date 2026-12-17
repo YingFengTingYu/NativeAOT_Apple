@@ -38,6 +38,10 @@ def validate(doc):
                             or access.get('floors') != list(dict.fromkeys((doc['minimum'], doc['sdk'])))
                             or len(access.get('diagnostics', [])) != 2):
                         raise ValueError('Missing Scene.AnchorCollection compiler evidence for ' + key)
+                elif access.get('kind') == 'localized-action-keys':
+                    if (member['module'] != 'RealityKit' or member['name'] != 'Entity.accessibilityCustomActions'
+                            or target['status'] != 'swift-wrapper'):
+                        raise ValueError('Unexpected custom action input restriction for ' + key)
                 elif (access.get('kind') != 'invalid-initializer' or key != 'Foundation:c:objc(cs)NSNotification(im)init'
                         or target['status'] != 'pending' or access.get('header') != 'Foundation/NSNotification.h'):
                     raise ValueError('Unknown public access restriction for ' + key)
