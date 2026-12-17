@@ -389,7 +389,7 @@ def with_version(doc, folder):
     return doc
 
 
-def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_new_header_fields=(), allow_new_swift_frameworks=(),
+def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_new_header_fields=(), allow_new_header_members=(), allow_new_swift_frameworks=(),
                  allow_new_host_frameworks=()):
     before, after = previous['members'], current['members']
     original = {row['module'] for row in before.values()}
@@ -407,6 +407,14 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
         if not key.startswith(module + ':'):
             return False
         if module in original:
+            # Permit the first full scan of a named framework, including
+            # unbound declarations. Never allow removal or changes to existing
+            # enum values, availability or projected selectors.
+            if (scope == 'headers' and module in allow_new_header_members
+                    and kinds[module] <= {'enum', 'enum.case', 'var'}):
+                return item.get('kind') in {
+                    'class', 'protocol', 'property', 'method', 'type.method', 'type.property',
+                    'ivar', 'var', 'macro', 'typealias', 'struct', 'union', 'func'}
             return (scope == 'headers' and module in allow_new_header_fields
                     and kinds[module] <= {'enum', 'enum.case'} and item.get('kind') == 'var')
         return ((scope == 'headers' and allow_new_header_frameworks)
@@ -421,7 +429,7 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
         raise ValueError('Compare inventories for the same SDK, deployment floor, IDs and targets')
 
 
-def render(current, previous=None, *, allow_new_header_frameworks=False, allow_new_header_fields=(), allow_new_swift_frameworks=(),
+def render(current, previous=None, *, allow_new_header_frameworks=False, allow_new_header_fields=(), allow_new_header_members=(), allow_new_swift_frameworks=(),
            allow_new_host_frameworks=()):
     validate(current)
     added = []
@@ -429,7 +437,7 @@ def render(current, previous=None, *, allow_new_header_frameworks=False, allow_n
         validate(previous)
         before = previous['members']
         after = current['members']
-        same_surface(previous, current, allow_new_header_frameworks=allow_new_header_frameworks, allow_new_header_fields=allow_new_header_fields,
+        same_surface(previous, current, allow_new_header_frameworks=allow_new_header_frameworks, allow_new_header_fields=allow_new_header_fields, allow_new_header_members=allow_new_header_members,
                      allow_new_swift_frameworks=allow_new_swift_frameworks,
                      allow_new_host_frameworks=allow_new_host_frameworks)
         added = [key for key in after if (key not in before or pending(before[key])) and not pending(after[key])]
@@ -465,6 +473,8 @@ if __name__ == '__main__':
     parser.add_argument('--previous', type=Path, help='Earlier inventory of the same public symbols')
     parser.add_argument('--allow-new-header-frameworks', action='store_true',
                         help='Permit additions from previously unaudited header frameworks only')
+    parser.add_argument('--allow-new-header-members', dest='header_members', action='append', default=[],
+                        help='Expand this enum/constant-only framework to its full public header inventory')
     parser.add_argument('--allow-new-header-fields', dest='header_fields', action='append', default=[],
                         help='Add the first audited global variables of a named enum-only framework (repeatable)')
     parser.add_argument('--allow-new-host-framework', dest='host_frameworks', action='append', default=[],
@@ -477,6 +487,6 @@ if __name__ == '__main__':
     read = load_headers if args.headers else load_swift if args.swift else load
     old = read(args.previous) if args.previous else None
     args.output.write_text(render(read(args.inventory), old,
-                                  allow_new_header_frameworks=args.allow_new_header_frameworks, allow_new_header_fields=args.header_fields,
+                                  allow_new_header_frameworks=args.allow_new_header_frameworks, allow_new_header_fields=args.header_fields, allow_new_header_members=args.header_members,
                                   allow_new_swift_frameworks=args.swift_frameworks,
                                   allow_new_host_frameworks=args.host_frameworks), encoding='utf-8')

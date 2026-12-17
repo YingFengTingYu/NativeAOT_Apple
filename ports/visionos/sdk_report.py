@@ -13,6 +13,36 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'AVKit player assignment and detach': [
+        'c:objc(cs)AVPlayer(py)muted',
+        'c:objc(cs)AVPlayer(py)volume',
+        'c:objc(cs)AVPlayerViewController(py)player',
+        'c:objc(cs)AVPlayerViewController(py)showsPlaybackControls',
+    ],
+    'Core Image and Model IO material': [
+        'c:objc(cs)CIColor(im)initWithRed:green:blue:alpha:',
+        'c:objc(cs)CIColor(py)red',
+        'c:objc(cs)CIColor(py)alpha',
+        'c:objc(cs)MDLMaterialProperty(im)initWithName:semantic:float:',
+        'c:objc(cs)MDLMaterialProperty(py)type',
+        'c:objc(cs)MDLMaterialProperty(py)floatValue',
+        'c:objc(cs)MDLMaterialProperty(py)semantic',
+    ],
+    'Core Data entities contact and picker': [
+        'c:objc(cs)NSManagedObjectModel(py)entities',
+        'c:objc(cs)NSEntityDescription(py)name',
+        'c:objc(cs)CNMutableContact(py)givenName',
+        'c:objc(cs)CNMutableContact(py)familyName',
+        'c:objc(cs)PHPickerConfiguration(py)selectionLimit',
+    ],
+    'motion location haptics and speech queries': [
+        'c:objc(cs)CLLocationManager(py)distanceFilter',
+        'c:objc(cs)CMMotionManager(py)accelerometerUpdateInterval',
+        'c:objc(cs)CHHapticEngine(cm)capabilitiesForHardware',
+        'c:objc(pl)CHHapticDeviceCapability(py)supportsHaptics',
+        'c:objc(pl)CHHapticDeviceCapability(py)supportsAudio',
+        'c:objc(cs)SFSpeechRecognizer(cm)authorizationStatus',
+    ],
     'CloudKit local record and zone': [
         'c:objc(cs)CKRecordZoneID(im)initWithZoneName:ownerName:',
         'c:objc(cs)CKRecordID(im)initWithRecordName:zoneID:',

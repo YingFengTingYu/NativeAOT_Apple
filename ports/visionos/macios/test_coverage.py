@@ -193,6 +193,25 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'became pending'):
             compare(before, after, **options)
 
+    def test_first_full_header_scan_preserves_every_previous_target(self):
+        old = dict(report(), scope='headers')
+        old['members']['Kit:s:frame']['kind'] = 'enum'
+        new = deepcopy(old)
+        new['members']['Kit:c:objc(cs)View'] = dict(module='Kit', name='View', kind='class',
+                                                   targets={'device': dict(status='bgen', detail=['Kit.View'])})
+        new['total'] += 1
+        for options in ({}, dict(allow_new_header_frameworks=True), dict(allow_new_header_fields=['Kit']),
+                        dict(allow_new_header_members=['Other'])):
+            with self.assertRaisesRegex(ValueError, 'same SDK'):
+                compare(old, new, **options)
+        allow = dict(allow_new_header_members=['Kit'])
+        self.assertEqual(compare(old, new, **allow), {'Kit': 1})
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(new, old, **allow)
+        old['members']['Kit:s:frame']['kind'] = 'method'
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(old, new, **allow)
+
     def test_first_header_fields_require_exact_enum_only_framework(self):
         old = dict(report(), scope='headers')
         old['members']['Kit:s:frame']['kind'] = 'enum'

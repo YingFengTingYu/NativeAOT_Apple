@@ -207,4 +207,6 @@ python3 ports/visionos/macios/check_coverage.py ./previous-api ../macios-visiono
 
 首次把一个只收录枚举的框架扩展到全局变量时，可给两个对比工具增加 `--allow-new-header-fields AVFoundation` 等逐框架参数。只允许该框架第一次新增 `var` 类别。它不会允许删除、改名或改变原有目标集合。全 SDK 的独立符号清单保持不变。
 
+首次把仅收录枚举或全局变量的框架扩展到类、协议与成员时，可给两个对比工具逐个指定 `--allow-new-header-members AVKit` 等参数。新增的未绑定成员也纳入统计。该选项只用于首次扩展，不能增加枚举、删除旧符号或更改旧符号的可用目标。
+
 首次把新框架纳入头文件审计时，可以给 `check_coverage.py` 和 `catalog.py --headers --previous …` 加上 `--allow-new-header-frameworks`。此选项只允许增加旧清单中完全没有的框架。对比脚本会分框架列出新增的公开符号总数。原有框架的符号、适用目标和已绑定能力仍按原规则检查，宿主和 Swift 的对比条件保持不变。
