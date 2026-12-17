@@ -62,6 +62,28 @@ class ViewProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'missing public protocol'):
             ui.append(emitter, [protocol], set(), ['Shape'])
 
+    def test_static_extension_requires_matching_conformance_and_protocol_lookup(self):
+        owner = dict(item(['Ink'], 'struct', 'struct Ink'), ui_protocols=['ShapeStyle'])
+        factory = dict(item(['ShapeStyle', 'red'], 'type.property', 'static var red: Ink { get }', 'Ink'),
+                       generic=True, concrete_self=owner['id'])
+        for protocols, expected in [(['ShapeStyle'], True), (['OtherStyle'], False)]:
+            emitter = Emitter('Test', set())
+            emitter.module('SwiftUI', [owner, factory], ['Ink'], factory_protocols=protocols)
+            self.assertEqual(expected, 'as any SwiftUI.ShapeStyle' in '\n'.join(emitter.swift))
+            self.assertNotIn('interface IShapeStyle', '\n'.join(emitter.managed))
+
+    def test_factory_sil_distinguishes_concrete_and_protocol_getters(self):
+        from constructor_audit import check_calls
+        row = dict(module='SwiftUI', name='ShapeStyle.red', factoryProtocol='ShapeStyle',
+                   id='s:protocolvpZ', imports={'get': dict(entryPoint='$sentry')}, status='swift-wrapper')
+        text = ('sil @$sentry : $fn {\n  %0 = function_ref @$sprotocolvgZ : $fn\n'
+                '} // end sil function entry\n')
+        self.assertEqual(check_calls(text, {'$sentry'}, [row])['SwiftUI:s:protocolvpZ']['factoryCall'],
+                         dict(entryPoint='$sentry', factory='$sprotocolvgZ'))
+        for wrong in (text.replace('protocol', 'concrete'), text.replace('vgZ', 'vpZ')):
+            with self.assertRaisesRegex(ValueError, 'Wrong static extension'):
+                check_calls(wrong, {'$sentry'}, [row])
+
     def test_opaque_builder_needs_nonescaping_content(self):
         from emit import lower_content_builders
         row = item(['View', 'safeAreaBar(edge:content:)'], 'method',

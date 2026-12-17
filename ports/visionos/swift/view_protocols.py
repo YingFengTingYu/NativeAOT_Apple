@@ -4,6 +4,23 @@ import re
 from symbols import identifier
 
 
+def factory_call(protocol, name, symbol, imports):
+    # Only accept Swift static getters and exact static method overloads.
+    if not symbol.startswith('s:') or not name.startswith(protocol + '.'):
+        raise ValueError('Mismatched SwiftUI factory ' + name)
+    if symbol.endswith('vpZ') and set(imports) == {'get'}:
+        target = '$s' + symbol[2:-2] + 'gZ'
+        entry = imports['get']['entryPoint']
+    elif symbol.endswith('FZ') and set(imports) == {'call'}:
+        # The symbol graph names CoreFoundation.CGFloat. The compiled
+        # visionOS overload uses CoreGraphics.CGFloat in the Swift ABI.
+        target = '$s' + symbol[2:].replace('14CoreFoundation7CGFloatV', '12CoreGraphics7CGFloatV')
+        entry = imports['call']['entryPoint']
+    else:
+        raise ValueError('Unsupported SwiftUI factory signature ' + symbol)
+    return dict(entryPoint=entry, factory=target)
+
+
 def conformers(rows, protocols):
     for row in rows:
         if (row['kind'] not in ('struct', 'class', 'enum') or len(row['path']) != 1

@@ -88,7 +88,7 @@ def audit(target, output, spec):
         if row.get('animationValue') and row['status'] in BOUND:
             declarations[row['module'] + ':' + row['id']]['specialization'] = {'Value': row['animationValue']}
     for key, call in overloads.items():
-        if call.keys() & {'spatialCall', 'componentCalls', 'subscriptCalls', 'meshCalls', 'metalCalls', 'compositorCalls', 'sceneCalls', 'coordinateCall', 'environmentCalls'}:
+        if call.keys() & {'factoryCall', 'spatialCall', 'componentCalls', 'subscriptCalls', 'meshCalls', 'metalCalls', 'compositorCalls', 'sceneCalls', 'coordinateCall', 'environmentCalls'}:
             declarations[key].update(call)
             continue
         field = 'constructorCall' if 'constructor' in call else ('eventCall' if key.startswith('RealityKit:') else 'dialogCall')

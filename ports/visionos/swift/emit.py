@@ -1607,7 +1607,7 @@ class Emitter:
         self.spatial = {}
 
     def module(self, name, rows, selection=None, protocols=None, *, adapters=None, modifiers=None,
-               prefer_methods=(), view_protocols=()):
+               prefer_methods=(), view_protocols=(), factory_protocols=()):
         identifier(name)
         self.swift.append('import ' + name)
         self.managed.append('namespace SwiftBindings.' + name + ' {')
@@ -1673,8 +1673,11 @@ class Emitter:
         # Snapshot the required protocol members before adding optional candidates.
         # Select by symbol ID: overloads can differ in availability or constraints.
         automatic = set()
-        style_types = {owners[t]['id']: t for t in types if t in owners
-                       and set(owners[t].get('ui_protocols', ())).intersection(view_protocols)}
+        # A static extension with a concrete Self doesn't need an existential
+        # box. Check the exact protocol, including unconditional conformance.
+        factory_owners = set(view_protocols) | set(factory_protocols)
+        style_types = {(p, owners[t]['id']): t for t in types if t in owners
+                       for p in set(owners[t].get('ui_protocols', ())).intersection(factory_owners)}
         factories = {}
         equatable = set()
         if discover:
@@ -1691,10 +1694,10 @@ class Emitter:
                 elif (parent in types or (name == 'CompositorServices' and row['id'] == 'c:@macro@CP_ARKIT_AVAILABLE'
                         and row['declaration'] == 'var CP_ARKIT_AVAILABLE: Bool { get }')):
                     automatic.add(row['id'])
-                elif (parent in view_protocols and row['kind'] in ('type.property', 'type.method')
-                      and row.get('concrete_self') in style_types):
+                elif (row['kind'] in ('type.property', 'type.method')
+                      and (parent, row.get('concrete_self')) in style_types):
                     # Several extensions can reuse a selector with different Self constraints.
-                    factories[row['id']] = style_types[row['concrete_self']]
+                    factories[row['id']] = style_types[parent, row['concrete_self']]
                     automatic.add(row['id'])
                 elif parent in (modifiers or {}) and row['kind'] == 'method':
                     if name == 'SwiftUI' and 'Text' in types and 'AnyView' in types and equatable_modifier(row):
@@ -1739,6 +1742,8 @@ class Emitter:
             if row['id'] in factories:
                 owner = factories[row['id']]
                 row = dict(row, generic=False)
+                if owner_name(row) in factory_protocols:
+                    row['factoryProtocol'] = owner_name(row)
             if view_protocols and row['kind'] == 'init' and owner in types:
                 row = ui.lower_initializer(row, view_protocols)
             if (row['name'] in projection and owner in types and row['kind'] in ('type.method', 'type.property')
@@ -2239,11 +2244,20 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             entry['coding'] = row['coding']
         if row.get('animationValue'):
             entry['animationValue'] = row['animationValue']
+        if factory_protocol := row.get('factoryProtocol'):
+            entry['factoryProtocol'] = factory_protocol
         base = module + '.' + info.get('specializedType', owner)
         prefix_swift = module if kind == 'func' else base
         if instance:
             prefix_swift = 'receiver' if asynchronous else f'vsbBorrow(me, {base}.self).value'
         callee = base if kind == 'init' else prefix_swift + '.`' + swift_name + '`'
+        if factory_protocol == 'ShapeStyle' and kind == 'type.property':
+            # Color.red and ShapeStyle.red are distinct symbols. Give lookup
+            # protocol context before recovering the concrete Self already
+            # proven by the graph. The SIL audit checks the getter actually used.
+            if owner != result:
+                raise ValueError('Unexpected shape style factory result: ' + row['name'])
+            callee = f'((.`{swift_name}` as any SwiftUI.ShapeStyle) as! {base})'
         formals = ', '.join(f'{cs_type(p)} arg{i}' for i, p in enumerate(args))
         if row.get('tracking') == 'image':
             formals += ' = global::ImageIO.CGImagePropertyOrientation.Up'

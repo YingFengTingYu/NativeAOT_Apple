@@ -45,6 +45,15 @@ def check_calls(sil, linked, rows):
 
     verified = {}
     for row in rows:
+        if protocol := row.get('factoryProtocol'):
+            from view_protocols import factory_call
+            proof = factory_call(protocol, row['name'], row['id'], row['imports'])
+            entry = proof['entryPoint']
+            if (row['module'] != 'SwiftUI' or entry not in functions or entry not in linked or
+                    references(entry).count(proof['factory']) != 1):
+                raise ValueError(f"Wrong static extension for {row['name']} in {entry}: expected {proof['factory']}")
+            verified['SwiftUI:' + row['id']] = dict(factoryCall=proof)
+            continue
         if row['module'] == 'ARKit' and row.get('trackingInput'):
             key = 'ARKit:' + row['id']
             entry = row['imports']['call']['entryPoint']

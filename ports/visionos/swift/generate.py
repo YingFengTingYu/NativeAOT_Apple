@@ -237,7 +237,7 @@ def generate(target, output, module, sources, frameworks, bridge):
                 rows, types = reality_animation.project(rows, types, spec['animationValues'], helpers)
             emitter.module(name, rows, types, protocols, adapters=reserved,
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
-                           view_protocols=spec.get('viewProtocols', ()))
+                           view_protocols=spec.get('viewProtocols', ()), factory_protocols=spec.get('factoryProtocols', ()))
             extension_members.separate(emitter, name, helpers)
             if name == 'Symbols':
                 symbol_effects.append_protocols(emitter, rows, types, target)
