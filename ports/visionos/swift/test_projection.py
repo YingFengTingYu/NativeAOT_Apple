@@ -924,6 +924,19 @@ class NestedTypeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             enum_payload({'entry': '%1 = init_enum_data_addr %4, #Blend.fixed!enumelt'}, {'entry'}, row)
 
+    def test_date_picker_requires_date_selection_and_range_types(self):
+        from content_builders import shape
+        for kind in ('ClosedRange<Date>', 'PartialRangeThrough<Date>', 'PartialRangeFrom<Date>'):
+            text = (f'nonisolated init(selection: Binding<Date>, in range: {kind}, '
+                    'displayedComponents: DatePicker<Label>.Components, @ContentBuilder label: () -> Label)')
+            params = ['Binding<Date>', kind, 'DatePicker<Label>.Components', '() -> Label']
+            row = item(['DatePicker', 'init(selection:in:displayedComponents:label:)'], 'init', text, 'DatePicker', params)
+            self.assertEqual(('DatePicker', [('selection', params[0]), ('in', kind),
+                                              ('displayedComponents', params[2]), ('label', 'view')]),
+                             shape(row, {'DatePicker'}))
+            for i, bad in enumerate(('Binding<String>', 'Range<Date>', 'Int', '(Date) -> Label')):
+                self.assertIsNone(shape(dict(row, parameters=params[:i] + [bad] + params[i + 1:]), {'DatePicker'}))
+
     def test_toggles_preserve_bool_selection_and_distinct_image_overloads(self):
         from content_builders import shape
         text = ('nonisolated init<S, C>(_ title: S, image: ImageResource, sources: C, '

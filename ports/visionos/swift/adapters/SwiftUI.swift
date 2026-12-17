@@ -50,6 +50,10 @@ private final class VSBViewAction {
     }
     func perform() { invoke(context, 0, nil, nil) }
     func changed(_ value: String?) { invoke(context, 4, nil, value.map(vsbCopy)) }
+    func changed(_ value: Foundation.Date) {
+        var instant = value.timeIntervalSince1970
+        withUnsafeMutablePointer(to: &instant) { invoke(context, 15, nil, UnsafeMutableRawPointer($0)) }
+    }
     func changed(_ value: Bool) { invoke(context, value ? 1 : 0, nil, nil) }
     @available(visionOS @introduced(ImmersionChangeContext.amount)@, *)
     func immersionChanged(_ old: ImmersionChangeContext, _ new: ImmersionChangeContext) {
@@ -113,6 +117,7 @@ private extension VSBObservedState where Value: Equatable {
     }
 }
 
+private typealias VSBDateState = VSBObservedState<Foundation.Date>
 private typealias VSBBoolState = VSBObservedState<Bool>
 private typealias VSBOptionalStringState = VSBObservedState<String?>
 
@@ -174,6 +179,28 @@ private struct VSBPresentationItem: Identifiable {
     let state = vsbBorrow(raw, VSBOptionalStringState.self).value
     let value = count < 0 ? nil : vsbString(data, count)
     if state.value != value { state.value = value }
+}
+
+private func vsbDateParts(_ bits: UInt8) -> SwiftUI.DatePicker<SwiftUI.AnyView>.Components {
+    var parts: SwiftUI.DatePicker<SwiftUI.AnyView>.Components = []
+    if bits & 1 != 0 { parts.insert(.date) }
+    if bits & 2 != 0 { parts.insert(.hourAndMinute) }
+    return parts
+}
+
+@MainActor public func vsbnewdatebinding(_ initial: Double, _ callback: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer {
+    let action = callback.map { vsbBorrow($0, VSBViewAction.self).value }
+    return vsbRetain(VSBDateState(Foundation.Date(timeIntervalSince1970: initial)) { action?.changed($0) })
+}
+
+@MainActor public func vsbreaddatebinding(_ raw: UnsafeMutableRawPointer) -> Double {
+    vsbBorrow(raw, VSBDateState.self).value.value.timeIntervalSince1970
+}
+
+@MainActor public func vsbwritedatebinding(_ raw: UnsafeMutableRawPointer, _ value: Double) {
+    let state = vsbBorrow(raw, VSBDateState.self).value
+    let instant = Foundation.Date(timeIntervalSince1970: value)
+    if state.value != instant { state.value = instant }
 }
 
 @MainActor public func vsbnewboolbinding(_ initial: UInt8, _ callback: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer {

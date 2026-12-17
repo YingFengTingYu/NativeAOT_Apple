@@ -1388,6 +1388,7 @@ OBJC_OBJECTS = {
     'Foundation.CharacterSet': ('global::Foundation.NSCharacterSet', 'Foundation.NSCharacterSet', 'AdoptCharacterSet'),
     'Foundation.Locale': ('global::Foundation.NSLocale', 'Foundation.NSLocale', 'AdoptLocale'),
     'Foundation.TimeZone': ('global::Foundation.NSTimeZone', 'Foundation.NSTimeZone', 'AdoptTimeZone'),
+    'Foundation.Date': ('global::Foundation.NSDate', 'Foundation.NSDate', 'AdoptDate'),
     'Foundation.Calendar': ('global::Foundation.NSCalendar', 'Foundation.NSCalendar', 'AdoptCalendar'),
     'Foundation.UndoManager': ('global::Foundation.NSUndoManager', 'Foundation.UndoManager', 'AdoptUndoManager'),
     'Foundation.URL': ('SwiftFoundationUrl', 'Foundation.NSURL', 'AdoptUrl'),

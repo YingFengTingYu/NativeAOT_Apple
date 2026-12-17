@@ -52,7 +52,7 @@ def shape(row, owners):
         if len(labels) != len(row['parameters']):
             return None
         return document_button(labels, row['parameters'], text)
-    binding = any(p in ('Binding<Bool>', 'Binding<String>', 'Binding<SelectionValue>') for p in row['parameters'])
+    binding = any(p in ('Binding<Bool>', 'Binding<Date>', 'Binding<String>', 'Binding<SelectionValue>') for p in row['parameters'])
     if ('@ContentBuilder ' not in text and not binding and owner not in VALUE_VIEWS and owner != 'Toggle') or re.search(r'\b(?:throws|async|rethrows|inout)\b', text):
         return None
     labels = member[5:-1].split(':')[:-1]
@@ -74,6 +74,10 @@ def shape(row, owners):
         if typ in ('() -> Void', '@MainActor () -> Void') and label in ('action', 'primaryAction'):
             kinds.append('action')
         elif typ in ('Binding<Bool>', 'Binding<String>') and label in ('isOn', 'isExpanded', 'text'):
+            kinds.append(typ)
+        elif owner == 'DatePicker' and (label, typ) in (
+                ('selection', 'Binding<Date>'), ('displayedComponents', 'DatePicker<Label>.Components'),
+                ('in', 'ClosedRange<Date>'), ('in', 'PartialRangeFrom<Date>'), ('in', 'PartialRangeThrough<Date>')):
             kinds.append(typ)
         elif typ == 'Binding<SelectionValue>' and owner == 'Picker' and label == 'selection':
             kinds.append(typ)
@@ -150,6 +154,26 @@ def append(emitter, rows, owners):
                 var = 'contentType'
             raw, local = f'raw{index}', f'item{index}'
             prefix = '' if label == '_' else label + ': '
+            if kind == 'DatePicker<Label>.Components':
+                formals.append('DatePickerParts displayedComponents')
+                steps.append('if (displayedComponents == 0 || (displayedComponents & ~DatePickerParts.All) != 0) '
+                             'throw new ArgumentOutOfRangeException(nameof(displayedComponents));')
+                abi.append('byte components')
+                args.append('(byte)displayedComponents')
+                native.append('_ components: UInt8')
+                inputs.append(prefix + 'vsbDateParts(components)')
+                continue
+            if kind in ('PartialRangeFrom<Date>', 'PartialRangeThrough<Date>'):
+                lower = kind == 'PartialRangeFrom<Date>'
+                method += 'From' if lower else 'Through'
+                bound = 'start' if lower else 'end'
+                formals.append('DateTimeOffset ' + bound)
+                abi.append('double bound')
+                args.append(f'({bound} - DateTimeOffset.UnixEpoch).TotalSeconds')
+                native.append('_ bound: Double')
+                value = 'Foundation.Date(timeIntervalSince1970: bound)'
+                inputs.append(prefix + (value + '...' if lower else '...' + value))
+                continue
             if kind == 'ClosedRange<Date>':
                 formals.extend(['DateTimeOffset start', 'DateTimeOffset end'])
                 steps.append('if (end < start) throw new ArgumentOutOfRangeException(nameof(end));')
@@ -221,7 +245,7 @@ def append(emitter, rows, owners):
                 inputs.append('sources: bindings')
                 continue
             if kind.startswith('Binding<'):
-                value = 'Bool' if kind == 'Binding<Bool>' else 'String'
+                value = {'Binding<Bool>': 'Bool', 'Binding<Date>': 'Date'}.get(kind, 'String')
                 formals.append(f'{value}Binding {var}')
                 args.append(f'{var}.Handle')
                 setup.append(f'let {local} = vsbBorrow({raw}, VSB{value}State.self).value')

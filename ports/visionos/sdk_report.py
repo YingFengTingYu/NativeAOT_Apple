@@ -431,6 +431,33 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'SwiftUI date picker range overloads and release': [
+        's:7SwiftUI10DatePickerV9selection19displayedComponents5labelACyxGAA7BindingVy10Foundation0C0VG_AA0cdG0VxyXEtcfc',
+        's:7SwiftUI10DatePickerV9selection2in19displayedComponents5labelACyxGAA7BindingVy10Foundation0C0VG_SNyAMGAA0cdH0VxyXEtcfc',
+        's:7SwiftUI10DatePickerV9selection2in19displayedComponents5labelACyxGAA7BindingVy10Foundation0C0VG_s16PartialRangeFromVyAMGAA0cdH0VxyXEtcfc',
+        's:7SwiftUI10DatePickerV9selection2in19displayedComponents5labelACyxGAA7BindingVy10Foundation0C0VG_s19PartialRangeThroughVyAMGAA0cdH0VxyXEtcfc',
+        's:7SwiftUI10DatePickerVA2A4TextVRszrlE_9selection19displayedComponentsACyAEG10Foundation23LocalizedStringResourceV_AA7BindingVyAI0C0VGAA0cdH0Vtcfc',
+        's:7SwiftUI10DatePickerVA2A4TextVRszrlE_9selection19displayedComponentsACyAEGAA18LocalizedStringKeyV_AA7BindingVy10Foundation0C0VGAA0cdH0Vtcfc',
+        's:7SwiftUI10DatePickerVA2A4TextVRszrlE_9selection19displayedComponentsACyAEGqd___AA7BindingVy10Foundation0C0VGAA0cdH0VtcSyRd__lufc',
+        's:7SwiftUI10DatePickerVA2A4TextVRszrlE_9selection2in19displayedComponentsACyAEG10Foundation23LocalizedStringResourceV_AA7BindingVyAJ0C0VGSNyAPGAA0cdI0Vtcfc',
+        's:7SwiftUI10DatePickerVA2A4TextVRszrlE_9selection2in19displayedComponentsACyAEG10Foundation23LocalizedStringResourceV_AA7BindingVyAJ0C0VGs16PartialRangeFromVyAPGAA0cdI0Vtcfc',
+        's:7SwiftUI10DatePickerVA2A4TextVRszrlE_9selection2in19displayedComponentsACyAEG10Foundation23LocalizedStringResourceV_AA7BindingVyAJ0C0VGs19PartialRangeThroughVyAPGAA0cdI0Vtcfc',
+        's:7SwiftUI10DatePickerVA2A4TextVRszrlE_9selection2in19displayedComponentsACyAEGAA18LocalizedStringKeyV_AA7BindingVy10Foundation0C0VGSNyAPGAA0cdI0Vtcfc',
+        's:7SwiftUI10DatePickerVA2A4TextVRszrlE_9selection2in19displayedComponentsACyAEGAA18LocalizedStringKeyV_AA7BindingVy10Foundation0C0VGs16PartialRangeFromVyAPGAA0cdI0Vtcfc',
+        's:7SwiftUI10DatePickerVA2A4TextVRszrlE_9selection2in19displayedComponentsACyAEGAA18LocalizedStringKeyV_AA7BindingVy10Foundation0C0VGs19PartialRangeThroughVyAPGAA0cdI0Vtcfc',
+        's:7SwiftUI10DatePickerVA2A4TextVRszrlE_9selection2in19displayedComponentsACyAEGqd___AA7BindingVy10Foundation0C0VGSNyANGAA0cdI0VtcSyRd__lufc',
+        's:7SwiftUI10DatePickerVA2A4TextVRszrlE_9selection2in19displayedComponentsACyAEGqd___AA7BindingVy10Foundation0C0VGs16PartialRangeFromVyANGAA0cdI0VtcSyRd__lufc',
+        's:7SwiftUI10DatePickerVA2A4TextVRszrlE_9selection2in19displayedComponentsACyAEGqd___AA7BindingVy10Foundation0C0VGs19PartialRangeThroughVyANGAA0cdI0VtcSyRd__lufc',
+    ],
+    'SwiftUI date text and timeline iteration': [
+        's:7SwiftUI16TimelineSchedulePA2A08PeriodiccD0VRszrlE8periodic4from2byAE10Foundation4DateV_SdtFZ',
+        's:7SwiftUI24PeriodicTimelineScheduleV4from2byAC10Foundation4DateV_Sdtcfc',
+        's:7SwiftUI24PeriodicTimelineScheduleV7EntriesV4next10Foundation4DateVSgyF',
+        's:7SwiftUI24PeriodicTimelineScheduleV7entries4from4modeAC7EntriesV10Foundation4DateV_AA0dE4ModeOtF',
+        's:7SwiftUI27EveryMinuteTimelineScheduleV7EntriesV4next10Foundation4DateVSgyF',
+        's:7SwiftUI27EveryMinuteTimelineScheduleV7entries4from4modeAC7EntriesV10Foundation4DateV_AA0eF4ModeOtF',
+        's:7SwiftUI4TextV_5styleAC10Foundation4DateV_AC0F5StyleVtcfc',
+    ],
     'AAC format, audio records and controller inline arrays': [
         'c:@S@AVAudio3DPoint',
         'c:@S@AVAudio3DPoint@FI@x',

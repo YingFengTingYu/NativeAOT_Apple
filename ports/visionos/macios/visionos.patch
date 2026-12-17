@@ -3904,10 +3904,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..4d6372f02d11b4fc97b27be3c4d63b613874b446
+index 0000000000000000000000000000000000000000..362a47e98bb614167159f15c998cbfb0fc5226f6
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,384 @@
+@@ -0,0 +1,400 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4030,6 +4030,22 @@ index 0000000000000000000000000000000000000000..4d6372f02d11b4fc97b27be3c4d63b61
 +[图层复制测试](RegistrarProbe/LayerCopy.cs) 在窗口内改变图层透明度，读取 Core Animation 创建的 PresentationLayer，核对 Clone 复制的字段、原始模型身份和两端弱引用释放。应用项目可直接继承 CALayer，标注 Register，提供 public 或 internal 的 `MyLayer(CALayer other) : base(other)`，在复制构造函数或 Clone 中复制自身字段。图层在用时应保留模型的 C# 引用。系统独占 initWithLayer:，应用主动调用复制构造函数会抛出异常。当前只注册这一个图层复制选择器。
 +
 +宿主报告将此入口单列为经过验证的适配器。必须在两个 RID 都检测到静态注册入口，并通过模拟器复制和释放测试。修改平台 DLL、注册器或测试后，需要重跑 `check.py` 更新验证记录。
++
++## SwiftUI 日期和时间线
++
++普通日期值通过 `Foundation.NSDate` 在 Swift 和 C# 之间传递，例如
++`SwiftBindings.SwiftUI.PeriodicTimelineSchedule.CreateFromBy (start, 5)`。
++日期控件通过 `DateBinding` 接收 `DateTimeOffset`。读取和变更回调返回 UTC 时间，
++更换偏移量但仍表示同一时刻的写入不会重复通知。日期按 Swift 的双精度秒数保存。
++
++```csharp
++using var day = new DateBinding (DateTimeOffset.UtcNow, value => Console.WriteLine (value));
++using var picker = ViewFactory.CreateDatePicker ("日期", day, DatePickerParts.Date);
++```
++
++`CreateDatePickerFrom` 和 `CreateDatePickerThrough` 分别设置下限和上限。
++传入两个边界时使用闭区间。选择器的创建、更新和回调都在主线程进行。
++模拟器检查日期控件挂载和状态更新、回调释放和时间线迭代。点选及语言地区显示仍需人工验收。
 +
 +## SwiftUI 多选数据源
 +
@@ -10490,10 +10506,10 @@ index 0000000000000000000000000000000000000000..d8d6b7a75466de68c0decec632f6d1da
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9d7bbec449c5b629e8da6e827d883e36aae4a71e
+index 0000000000000000000000000000000000000000..436bf657974de66e1fd228fff580b3543379b547
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,146 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
@@ -10529,6 +10545,7 @@ index 0000000000000000000000000000000000000000..9d7bbec449c5b629e8da6e827d883e36
 +        internal static NSItemProvider AdoptItemProvider (nint retained) => Runtime.GetNSObject<NSItemProvider> (retained, owns: true)!;
 +        internal static NSCharacterSet AdoptCharacterSet (nint retained) => Runtime.GetNSObject<NSCharacterSet> (retained, owns: true)!;
 +        internal static NSLocale AdoptLocale (nint retained) => Runtime.GetNSObject<NSLocale> (retained, owns: true)!;
++        internal static NSDate AdoptDate (nint retained) => Runtime.GetNSObject<NSDate> (retained, owns: true)!;
 +        internal static NSCalendar AdoptCalendar (nint retained) => Runtime.GetNSObject<NSCalendar> (retained, owns: true)!;
 +        internal static NSTimeZone AdoptTimeZone (nint retained) => Runtime.GetNSObject<NSTimeZone> (retained, owns: true)!;
 +        internal static NSUndoManager AdoptUndoManager (nint retained) => Runtime.GetNSObject<NSUndoManager> (retained, owns: true)!;
@@ -17120,10 +17137,10 @@ index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874
 +}
 diff --git a/visionos/WindowProbe/Presentations.cs b/visionos/WindowProbe/Presentations.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3d8ed9bba75c2e102ba3e29f3b078b62ec45c781
+index 0000000000000000000000000000000000000000..2a88be43fb46cf7e25fca215c79be3ffb82fe9e8
 --- /dev/null
 +++ b/visionos/WindowProbe/Presentations.cs
-@@ -0,0 +1,1262 @@
+@@ -0,0 +1,1373 @@
 +using System.Runtime.CompilerServices;
 +using CoreGraphics;
 +using SwiftBindings.SwiftUI;
@@ -17848,6 +17865,116 @@ index 0000000000000000000000000000000000000000..3d8ed9bba75c2e102ba3e29f3b078b62
 +        Console.WriteLine ("macios SwiftUI independent toggle state observation PASS");
 +    }
 +
++    sealed class DateObserver {
++        public int Built, Changes;
++        public DateTimeOffset Last;
++        public View Label () {
++            Built++;
++            return Text.CreateVerbatim ("Date");
++        }
++        public void Changed (DateTimeOffset value) {
++            Changes++;
++            Last = value;
++        }
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static WeakReference DateOverloads (DateTimeOffset initial) {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) throw new PlatformNotSupportedException ();
++        using var key = LocalizedStringKey.Create ("日期");
++        using var resource = new LocalizedStringResource ("日期");
++        var observer = new DateObserver ();
++        using var state = new DateBinding (initial, observer.Changed);
++        var start = initial.AddDays (-1);
++        var end = initial.AddDays (1);
++        ViewFactory.CreateDatePicker ("日期", state, DatePickerParts.All).Dispose ();
++        ViewFactory.CreateDatePicker ("日期", state, start, end, DatePickerParts.All).Dispose ();
++        ViewFactory.CreateDatePickerFrom ("日期", state, start, DatePickerParts.All).Dispose ();
++        ViewFactory.CreateDatePickerThrough ("日期", state, end, DatePickerParts.All).Dispose ();
++        ViewFactory.CreateDatePickerResource (resource, state, DatePickerParts.All).Dispose ();
++        ViewFactory.CreateDatePickerResource (resource, state, start, end, DatePickerParts.All).Dispose ();
++        ViewFactory.CreateDatePickerResourceFrom (resource, state, start, DatePickerParts.All).Dispose ();
++        ViewFactory.CreateDatePickerResourceThrough (resource, state, end, DatePickerParts.All).Dispose ();
++        ViewFactory.CreateDatePickerLocalized (key, state, DatePickerParts.All).Dispose ();
++        ViewFactory.CreateDatePickerLocalized (key, state, start, end, DatePickerParts.All).Dispose ();
++        ViewFactory.CreateDatePickerLocalizedFrom (key, state, start, DatePickerParts.All).Dispose ();
++        ViewFactory.CreateDatePickerLocalizedThrough (key, state, end, DatePickerParts.All).Dispose ();
++        ViewFactory.CreateDatePicker (state, DatePickerParts.All, observer.Label).Dispose ();
++        ViewFactory.CreateDatePicker (state, start, end, DatePickerParts.All, observer.Label).Dispose ();
++        ViewFactory.CreateDatePickerFrom (state, start, DatePickerParts.All, observer.Label).Dispose ();
++        ViewFactory.CreateDatePickerThrough (state, end, DatePickerParts.All, observer.Label).Dispose ();
++        try {
++            ViewFactory.CreateDatePicker ("Invalid", state, end, start, DatePickerParts.All).Dispose ();
++            throw new Exception ("Reversed date range");
++        } catch (ArgumentOutOfRangeException) { }
++        try {
++            ViewFactory.CreateDatePicker ("Invalid", state, (DatePickerParts) 4).Dispose ();
++            throw new Exception ("Unknown displayed components");
++        } catch (ArgumentOutOfRangeException) { }
++        return new WeakReference (observer);
++    }
++
++    static void DateSchedules () {
++        using var time = Foundation.NSDate.FromTimeIntervalSince1970 (1700000000.25);
++        using var style = TextDateStyle.Date;
++        using var label = Text.CreateStyle (time, style);
++        using var schedule = PeriodicTimelineSchedule.CreateFromBy (time, 5);
++        using var other = PeriodicTimelineSchedule.CreatePeriodic (time, 5);
++        using var mode = TimelineScheduleMode.Normal;
++        using var entries = schedule.Entries (time, mode);
++        using var first = entries.Next ();
++        using var second = entries.Next ();
++        if (first == null || second == null || first.SecondsSince1970 % 1 != 0.25 ||
++            second.GetSecondsSince (first) != 5)
++            throw new Exception ($"Periodic dates {first?.SecondsSince1970} {second?.SecondsSince1970}");
++        using var minutes = EveryMinuteTimelineSchedule.Create ();
++        using var ticks = minutes.Entries (time, mode);
++        using var one = ticks.Next ();
++        using var two = ticks.Next ();
++        if (one == null || two == null || two.GetSecondsSince (one) != 60)
++            throw new Exception ("Minute timeline sequence");
++        Console.WriteLine ("macios SwiftUI date text and timeline iteration PASS");
++    }
++
++    static async Task CheckDates (UIViewController parent) {
++        var initial = new DateTimeOffset (2026, 6, 1, 12, 0, 0, TimeSpan.FromHours (8));
++        WeakReference previous = null!;
++        await MainThread.InvokeAsync (() => {
++            DateSchedules ();
++            previous = DateOverloads (initial);
++        });
++        await WaitFor (() => { Collect (); return !previous.IsAlive; }, "Date callbacks leaked");
++        Console.WriteLine ("macios SwiftUI date picker range overloads and release PASS");
++        var observer = new DateObserver ();
++        UIHostingController host = null!;
++        DateBinding state = null!;
++        await MainThread.InvokeAsync (() => {
++            state = new DateBinding (initial, observer.Changed);
++            using var root = ViewFactory.CreateDatePicker (state, DatePickerParts.Date, observer.Label);
++            host = new UIHostingController (root);
++            parent.AddChildViewController (host);
++            host.View!.Frame = new CGRect (30, 40, 440, 160);
++            parent.View!.AddSubview (host.View);
++            host.DidMoveToParentViewController (parent);
++        });
++        try {
++            await WaitFor (() => observer.Built > 0, "Date picker label did not build");
++            int before = observer.Built;
++            await MainThread.InvokeAsync (() => {
++                var date = initial.AddDays (1);
++                if (state.Value != initial || state.Value.Offset != TimeSpan.Zero) throw new Exception ("Date timezone");
++                state.Value = date;
++                state.Value = date.ToUniversalTime ();
++                if (observer.Changes != 1 || observer.Last != date || state.Value != date)
++                    throw new Exception ("Date notification did not preserve the instant");
++            });
++            await WaitFor (() => observer.Built > before, "Date picker did not update");
++        } finally {
++            await MainThread.InvokeAsync (() => { Remove (host, null); state.Dispose (); });
++        }
++        Console.WriteLine ("macios SwiftUI date picker live update PASS");
++    }
++
 +    sealed class PickerContent {
 +        public int Builds;
 +        public View Option () {
@@ -18359,6 +18486,7 @@ index 0000000000000000000000000000000000000000..3d8ed9bba75c2e102ba3e29f3b078b62
 +            await CheckToolbar (parent, false);
 +            await CheckToolbar (parent, true);
 +            await CheckToggleSources (parent);
++            await CheckDates (parent);
 +            await CheckPickers (parent);
 +            await CheckTabs (parent);
 +            await CheckBuilders (parent);
@@ -22164,10 +22292,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e1cbddb7389b86c1f2e24339bd40147fbb4b57cd
+index 0000000000000000000000000000000000000000..7fb94eb8cd8e66b1d2ae995b5f94c4bdd3da6b81
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,730 @@
+@@ -0,0 +1,731 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -22569,7 +22697,8 @@ index 0000000000000000000000000000000000000000..e1cbddb7389b86c1f2e24339bd40147f
 +               'RealityKit copied transform frames', 'RealityKit joint name and channel round trip',
 +               'RealityKit blend shape names and empty array', 'RealityKit float action',
 +               'SwiftUI bound toggle update and callback release',
-+               'SwiftUI control image and multi-source toggle overloads', 'SwiftUI independent toggle state observation', 'SwiftUI picker source and image overloads', 'SwiftUI independent picker source observation', 'SwiftUI tab content label and role factories', 'SwiftUI tab host and selection changes',
++               'SwiftUI control image and multi-source toggle overloads', 'SwiftUI independent toggle state observation', 'SwiftUI date text and timeline iteration', 'SwiftUI date picker range overloads and release',
++               'SwiftUI date picker live update', 'SwiftUI picker source and image overloads', 'SwiftUI independent picker source observation', 'SwiftUI tab content label and role factories', 'SwiftUI tab host and selection changes',
 +               'SwiftUI nested content builders and release', 'SwiftUI progress labels timer range and release', 'string fields and lifetime',
 +               'MetalKit vertex descriptor and format conversions', 'QuartzCore frame ranges matrices and clock',
 +               'replicated layer and collection matrices', 'SwiftUI protocol color equality', 'SwiftUI fifteen gradient factories',
@@ -200973,13 +201102,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..8f6002434d5db96bb8d7fb358ceb1cf929e0e251
+index 0000000000000000000000000000000000000000..83ce1b61f6db62ce353ad18e2ab950852da131f7
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 144
++  "packRevision": 145
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
