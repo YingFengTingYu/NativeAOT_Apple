@@ -75,6 +75,10 @@ def inventory(graph, minimum):
                     if s['pathComponents'] == ['DataProvider'] and graph['module']['name'] == 'ARKit'}
     providers = {r['source'] for r in graph.get('relationships', []) if r['kind'] == 'conformsTo'
                  and r['target'] in provider_ids}
+    anchor_ids = {s['identifier']['precise'] for s in graph['symbols']
+                  if s['pathComponents'] == ['Anchor'] and graph['module']['name'] == 'ARKit'}
+    anchors = {edge['source'] for edge in graph.get('relationships', []) if edge['kind'] == 'conformsTo'
+               and edge['target'] in anchor_ids and not edge.get('swiftConstraints')}
     # The symbol graph declares Component in RealityFoundation but conforming
     # types may also live in the RealityKit overlay.
     component_ids = {s['identifier']['precise'] for s in graph['symbols']
@@ -140,6 +144,8 @@ def inventory(graph, minimum):
                          required_conformance=self_constraint(symbol, 'conformance'),
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
                          status=availability(symbol, minimum)))
+        if framework == 'ARKit' and symbol['identifier']['precise'] in anchors:
+            rows[-1]['arkit_anchor'] = True
         if framework == 'Symbols':
             rows[-1]['effect_protocols'] = sorted(effect_protocols.get(rows[-1]['id'], ()))
     owners = {r['path'][0]: r for r in rows if len(r['path']) == 1}

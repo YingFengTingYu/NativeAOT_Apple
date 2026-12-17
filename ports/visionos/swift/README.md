@@ -1568,6 +1568,21 @@ using var snapshot = body.GetBody();
 
 运行 `python3 ports/visionos/swift/check_view_bodies.py --device "$VISION_SIM"` 可以验证两种目标的 Swift 编译，以及模拟器上四种构造方式、动画、导出和回调释放。省略 `--device` 只检查编译。加入 `--optimized` 可用与工作负载相同的 Swift 优化参数复查引用计数和释放时机。macios 的 `EventProbe` 还会从 C# 检查已释放对象、附件和弱引用回收。
 
+## 真机专属的 ARKit 锚点构造器
+
+在 visionOS 2 或更新版本上，先检查 `AnchorEntity.SupportsTrackedAnchors`。真机 SDK 的 `AnchorEntity.CreateTracked` 接收 `SwiftBindings.ARKit.IAnchor`。这个接口根据本机 ARKit 符号图的协议实现关系生成。世界、手部、图像、平面、网格等锚点使用同一个入口。以下代码在主线程运行。
+
+```csharp
+if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2) && AnchorEntity.SupportsTrackedAnchors) {
+    using var anchor = WorldAnchor.CreateOriginFromAnchorTransform(System.Numerics.Matrix4x4.Identity);
+    using var tracked = AnchorEntity.CreateTracked(anchor);
+    using var entity = tracked.AsEntity();
+    Console.WriteLine(entity.Id);
+}
+```
+
+模拟器未提供这个 Swift 构造器，能力查询返回 `false`。直接调用会抛出 `PlatformNotSupportedException`。模拟器上的兼容入口不计入公开符号覆盖。部署版本来自同版本的真机 SDK。两个平台共用一个托管程序集，打包检查还会核对两个示例可执行文件对真实构造器的导入。真机的跟踪行为仍需硬件验证。
+
 ## RealityKit 音频播放
 
 visionOS 2 起可以在已加入场景的实体上预备或播放 PCM 流。以下代码在主线程运行，示例数据为静音。控制器和流在播放期间应保持可用，结束时调用 `Stop()` 并分别释放。

@@ -199,6 +199,15 @@ def generate(target, output, module, sources, frameworks, bridge):
                 if name != 'RealityKit' or 'Entity' not in (types or ()) or 'SwiftUI' not in frameworks:
                     raise ValueError('Custom actions require RealityKit entities and localized string resources')
                 reserved.update(reality_actions.MEMBERS)
+            if name == 'ARKit' and frameworks.get('RealityKit', {}).get('trackedAnchors'):
+                import reality_tracked
+                reality_tracked.anchor_contract(emitter, rows, types)
+            if spec.get('trackedAnchors'):
+                import reality_tracked
+                if name != 'RealityKit' or 'ARKit' not in frameworks or 'AnchorEntity' not in (types or ()):
+                    raise ValueError('Tracked anchors need RealityKit and ARKit')
+                reality_tracked.append(emitter, rows, target)
+                rows = [row for row in rows if row['id'] != reality_tracked.ID]
             emitter.module(name, rows, types, protocols, adapters=reserved,
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()))

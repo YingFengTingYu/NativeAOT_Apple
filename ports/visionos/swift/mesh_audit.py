@@ -4,6 +4,7 @@ import subprocess
 
 from reality_queries import ENTITY_PATH, SCENE_CALLS, SCENE_PROPERTIES, SCENE_SUBSCRIPTS
 import mesh_inputs
+import reality_tracked
 
 
 def canonical(name):
@@ -51,7 +52,7 @@ def mesh_calls(functions, linked, rows):
         if row['module'] != 'RealityKit' and not (metal and row['module'] == 'ARKit'):
             continue
         name = row['name']
-        scene = name in SCENE_CALLS
+        scene = name in SCENE_CALLS or row['id'] == reality_tracked.ID
         if not metal and not scene and name not in mesh_inputs.TARGETS and name not in ('MeshResource.ShapeExtrusionOptions.chamferProfile',
                         'MeshResource.init(extruding:extrusionOptions:)') and not (
                 name in ('MeshResource.init(from:)', 'ShapeResource.generateStaticMesh(from:)') and 'ARKit' in row['id']):

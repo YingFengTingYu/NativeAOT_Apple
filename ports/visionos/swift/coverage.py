@@ -112,6 +112,9 @@ if __name__ == '__main__':
     pending = set()
     for rid in TARGETS:
         current, missing = audit(Target(rid, MINIMUM), OUTPUT / rid, spec)
+        if spec.get('RealityKit', {}).get('trackedAnchors'):
+            from reality_tracked import shared
+            current = shared(current, rid)
         regressions(previous, current)
         if common is not None and current != common:
             raise ValueError('The two platform imports differ.')
