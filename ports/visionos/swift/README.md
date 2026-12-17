@@ -234,6 +234,8 @@ using var host = new UIHostingController(overlay);
 
 `ForEach.Create` 复制字符串 ID，并按 Swift 的字符串相等规则拒绝重复值。行构建器在 SwiftUI 需要时调用，返回的视图由桥接层接管。可以把结果交给 `VStack.Create` 和 `ScrollView.Create`。用 `ScrollTargetLayout(true)` 标记容器，使用 `OnScrollTargetVisibilityChange` 得到达到可见比例的 ID 快照。
 
+在支持 `ScrollPosition` 的系统中，`ScrollPositionBinding` 可以控制位置。下面的示例按字符串 ID 标识行。读取 `Value` 会得到独立副本。在主线程调用 `next.ScrollTo(id, null)` 后，写回 `position.Value = next` 才会滚动。读回目标 ID 用 `GetTextViewID()`，空字符串与没有目标是两种状态。二维位置用 `Point` 读取，单轴位置用 `X` 或 `Y` 读取。可用版本由平台程序集的标注给出。
+
 <!-- visionos-guide ScrollGuide -->
 ```csharp
 using SwiftBindings.SwiftUI;
@@ -268,9 +270,15 @@ using var column = VStack.Create(center, 12, rows);
 using var targets = column.ScrollTargetLayout(true);
 using var axis = AxisSet.Vertical;
 using var scroll = ScrollView.Create(axis, targets);
+using var initial = OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)
+    ? ScrollPosition.CreateIdAnchor(names[0], null) : null;
+using var position = OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)
+    ? new ScrollPositionBinding(initial!) : null;
+using var tracked = OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)
+    ? scroll.ScrollPosition(position!, null) : scroll.AsAnyView();
 using var observed = OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)
-    ? scroll.OnScrollTargetVisibilityChange(0.5, ids => Console.WriteLine("Visible IDs " + string.Join(" · ", ids)))
-    : scroll.AsAnyView();
+    ? tracked.OnScrollTargetVisibilityChange(0.5, ids => Console.WriteLine("Visible IDs " + string.Join(" · ", ids)))
+    : tracked.AsAnyView();
 using var titleView = observed.NavigationTitle("色谱");
 using var navigation = NavigationStack.Create(titleView);
 using var defaults = new SceneConfiguration();
@@ -281,6 +289,22 @@ return VisionApplication.Main(window, navigation);
 `VisualEffect`、`VisualEffect3D` 和两种 `ScrollTransition` 的回调都返回 `VisualEffectValues`。效果依次应用平面缩放、旋转（度）、平移（点）、深度偏移（点）和透明度。用 `new VisualEffectValues()` 返回恒等效果。`HoverEffect` 的内容回调接收激活状态和几何信息，返回不含深度偏移的 `HoverEffectValues`。这些重载支持上述数值组合，不接受任意 Swift 效果类型。
 
 几何代理和滚动阶段仅在回调中有效。需要保留的信息请复制数值。效果回调可能并发执行，避免直接修改 UIKit 或依赖主线程。回调抛出异常或返回非有限值时，桥接层向标准错误报告错误，并保留恒等效果。
+
+## 标签页定制
+
+`TabViewCustomizationBinding` 和 `PresentationDetentBinding` 采用同样的副本和写回规则。传给 `TabViewCustomization(null)` 会向 SwiftUI 传递空绑定。以下代码在支持标签页下标的系统上隐藏指定侧栏项。用 `GetSection` 和 `SetSection` 可读写分区。要保存用户设置，可使用 `EncodeJson()` 和 `TabViewCustomization.DecodeJson(json)`。
+
+```csharp
+using var defaults = TabViewCustomization.Create();
+using var state = new TabViewCustomizationBinding(defaults, () => Console.WriteLine("Tabs changed"));
+using var update = state.Value;
+using var tab = update.GetTab("archive");
+using var hidden = Visibility.Hidden;
+tab.SidebarVisibility = hidden;
+update.SetTab("archive", tab);
+state.Value = update;
+using var configured = view.TabViewCustomization(state);
+```
 
 ## 工具栏和尺寸范围
 

@@ -7,6 +7,7 @@ DIALOGS = ('View.alert(', 'View.confirmationDialog(')
 def modifier(name, status):
     return (status == 'swift-wrapper' and name.startswith((
         'View.', 'Scene.', 'DynamicViewContent.reorderable(', 'DropSession.reorderDestination(',
+        'ScrollPosition.scrollTo(', 'ScrollPosition.viewID(type:)',
         'DropInfo.itemProviders(', 'DropInfo.hasItemsConforming('))
             and '(' in name and not name.startswith(SEARCH + DIALOGS))
 
@@ -36,6 +37,6 @@ def constructor_targets(name, symbol):
         # The graph omits the unconstrained SwiftUI extension context.
         # A View-constrained or table / attachment builder has a different ABI.
         aliases.add(target.replace('7SwiftUI7ForEachV_2id7content', '7SwiftUI7ForEachVAAE_2id7content', 1))
-    if name == 'VStack.init(alignment:spacing:content:)':
+    if name == 'VStack.init(alignment:spacing:content:)' or name.startswith('ScrollPosition.init('):
         aliases.add(target.replace('14CoreFoundation7CGFloatV', '12CoreGraphics7CGFloatV'))
     return aliases

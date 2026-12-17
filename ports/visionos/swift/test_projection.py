@@ -1282,20 +1282,64 @@ class SceneFactoryTests(unittest.TestCase):
 
 
 class SelectionTests(unittest.TestCase):
-    def test_the_two_selection_calls_keep_distinct_binding_types(self):
-        from emit import lower_selection, SELECTION_MODIFIERS
+    def test_selection_calls_keep_distinct_binding_types(self):
+        from emit import lower_selection, SELECTION_MODIFIERS, OBSERVED
+        expected = {
+            'View.scrollPosition(id:anchor:)': ('Binding<String?>', 'OptionalStringBinding'),
+            'View.scrollPosition(_:anchor:)': ('Binding<ScrollPosition>', 'ScrollPositionBinding'),
+            'View.tabViewCustomization(_:)': ('Binding<TabViewCustomization>?', 'TabViewCustomizationBinding?'),
+            'View.presentationDetents(_:selection:)': ('Binding<PresentationDetent>', 'PresentationDetentBinding'),
+        }
+        self.assertEqual(set(expected), set(SELECTION_MODIFIERS))
         for name, (decl, args, index) in SELECTION_MODIFIERS.items():
-            scroll = name.startswith('View.scrollPosition')
-            row = dict(item(name.split('.'), 'method', decl, 'some View', args), generic=scroll)
-            if not scroll:
+            row = dict(item(name.split('.'), 'method', decl, 'some View', args), generic='some Hashable' in decl)
+            if name.startswith('View.presentationDetents'):
                 self.assertIs(row, lower_selection(row))
                 row['view_sets'] = (0,)
             result = lower_selection(row)
             self.assertEqual(index, result['observed_binding'])
-            self.assertEqual('Binding<String?>' if scroll else 'Binding<PresentationDetent>',
-                             result['parameters'][index])
-            for change in (dict(declaration=decl + ' where V : Sendable'), dict(parameters=args[::-1])):
+            typ = result['parameters'][index]
+            self.assertEqual(expected[name], (typ, OBSERVED[typ][0]))
+            for change in (dict(declaration=decl + ' where V : Sendable'), dict(parameters=args + ['Bool'])):
                 self.assertNotIn('observed_binding', lower_selection(dict(row, **change)))
+
+    def test_binding_template_preserves_detent_abi_and_guards_later_values(self):
+        import value_bindings
+        emitter = Emitter('Bridge', set())
+        types = {name: [item([name], 'struct', 'struct ' + name, minimum=None if key == 'detent' else '3.2.1')]
+                 for name, key in value_bindings.VALUES.items()}
+        value_bindings.append(emitter, types, set(types))
+        source, managed = '\n'.join(emitter.swift), '\n'.join(emitter.managed)
+        self.assertIn('func vsbnewdetentbinding', source)
+        self.assertIn('EntryPoint = "@vsbreaddetentbinding@"', managed)
+        self.assertEqual(6, source.count('@available(visionOS 3.2.1, *)'))
+        self.assertEqual(2, managed.count('global::VisionOS.Platform.Require(3, 2, 1);'))
+        with self.assertRaises(ValueError):
+            value_bindings.append(emitter, types, set(types) - {'ScrollPosition'})
+
+    def test_scroll_id_specialization_preserves_metatype_and_anchor_constraints(self):
+        import value_bindings
+        decl = 'init(idType: (some Hashable & Sendable).Type = Never.self, x: CGFloat)'
+        row = dict(item(['ScrollPosition', 'init(idType:x:)'], 'init', decl,
+                        args=['(some Hashable & Sendable).Type', 'CGFloat']), generic=True)
+        typed = value_bindings.scroll_position(row)
+        self.assertTrue(typed['scroll_id_type'])
+        self.assertFalse(typed['generic'])
+        self.assertEqual(['CGFloat'], typed['parameters'])
+        for bad in (dict(row, declaration=decl + ' where ID : Comparable'),
+                    dict(row, parameters=['Any.Type', 'CGFloat'])):
+            self.assertIs(value_bindings.scroll_position(bad), bad)
+
+    def test_swift_labeled_subscripts_require_the_declared_key_and_both_accessors(self):
+        import value_bindings
+        for label in ('tab', 'section'):
+            typ = 'TabViewCustomization.' + label.title() + 'Customization'
+            decl = f'subscript({label} id: String) -> {typ} {{ get set }}'
+            row = item(['TabViewCustomization', f'subscript({label}:)'], 'subscript', decl, typ, ['String'])
+            self.assertEqual(label, value_bindings.customization(row)['keyed'])
+            for bad in (dict(row, result='String'), dict(row, parameters=['Int']),
+                        dict(row, declaration=decl.replace('get set', 'get'))):
+                self.assertIs(value_bindings.customization(bad), bad)
 
     def test_optional_background_and_opaque_text_check_constraints(self):
         from emit import lower_text, lower_content_builders

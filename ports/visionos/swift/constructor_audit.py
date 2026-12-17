@@ -113,6 +113,19 @@ def check_calls(sil, linked, rows):
                 raise ValueError('SwiftUI search overload mismatch for ' + key + ' in ' + entry)
             verified[key] = dict(entryPoint=entry, body=bodies[0], searchModifier=expected)
             continue
+        if row.get('managedSetter'):
+            if not row['id'].startswith('s:') or not row['id'].endswith('ip') or set(row['imports']) != {'get', 'set'}:
+                raise ValueError('Incomplete SwiftUI subscript for ' + key)
+            calls = {}
+            for role, link in row['imports'].items():
+                entry = link['entryPoint']
+                target = '$s' + row['id'][2:-1] + role[0]
+                bodies = matching_bodies(entry, target) if entry in linked and entry in functions else []
+                if len(bodies) != 1:
+                    raise ValueError(f'SwiftUI subscript {role} mismatch for {key} in {entry}')
+                calls[role] = dict(entryPoint=entry, body=bodies[0], target=target)
+            verified[key] = dict(subscriptCalls=calls)
+            continue
         if modifier_audit.modifier(row['name'], row['status']):
             entry = row['imports']['call']['entryPoint']
             if entry not in linked or entry not in functions:
@@ -128,6 +141,7 @@ def check_calls(sil, linked, rows):
             continue
         if not (spatial or material or entity) and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
                                        'ForEach.init(', 'VStack.init(', 'ScrollView.init(',
+                                       'ScrollPosition.init(', 'TabViewCustomization.init()',
                                        'Button.init(', 'TextField.init(', 'NavigationStack.init(', 'GeometryReader.init(', 'GeometryReader3D.init(')):
             continue
         if not row['id'].startswith('s:') or not row['id'].endswith('fc'):
@@ -193,6 +207,7 @@ def audit_overloads(target, output, rows):
     metal = sum('metalCalls' in row for row in result.values())
     pixels = sum('pixelGetter' in row for row in result.values())
     tracking = sum('trackingTarget' in row for row in result.values())
-    events = len(result) - tracking - pixels - metal - scenes - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
-    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other modifiers, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {scenes} scene calls, {meshes} mesh members, {metal} Metal getters, {pixels} Core Video getters, {tracking} tracking inputs and {events} RealityKit event calls in compiler SIL')
+    subscripts = sum('subscriptCalls' in row for row in result.values())
+    events = len(result) - subscripts - tracking - pixels - metal - scenes - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
+    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other SwiftUI calls, {subscripts} read/write subscripts, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {scenes} scene calls, {meshes} mesh members, {metal} Metal getters, {pixels} Core Video getters, {tracking} tracking inputs and {events} RealityKit event calls in compiler SIL')
     return result

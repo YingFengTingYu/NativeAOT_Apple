@@ -152,23 +152,6 @@ private struct VSBPresentationItem: Identifiable {
     if state.value != (value != 0) { state.value = value != 0 }
 }
 
-@MainActor public func vsbnewdetentbinding(_ initial: UnsafeMutableRawPointer,
-                                            _ callback: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer {
-    let action = callback.map { vsbBorrow($0, VSBViewAction.self).value }
-    let detent = vsbBorrow(initial, SwiftUI.PresentationDetent.self).value
-    return vsbRetain(VSBObservedState(detent) { _ in action?.perform() })
-}
-
-@MainActor public func vsbreaddetentbinding(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
-    vsbRetain(vsbBorrow(raw, VSBObservedState<SwiftUI.PresentationDetent>.self).value.value)
-}
-
-@MainActor public func vsbwritedetentbinding(_ raw: UnsafeMutableRawPointer, _ input: UnsafeMutableRawPointer) {
-    let state = vsbBorrow(raw, VSBObservedState<SwiftUI.PresentationDetent>.self).value
-    let detent = vsbBorrow(input, SwiftUI.PresentationDetent.self).value
-    if state.value != detent { state.value = detent }
-}
-
 // Keep the Error and LocalizedError overloads distinct in overload resolution.
 // String payloads surface the native description and round-trip via Binding.
 private protocol VSBMessageError: Error {

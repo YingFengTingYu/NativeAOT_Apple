@@ -6,6 +6,7 @@ import re
 
 import numerics
 import menu_builders
+import value_bindings
 import mesh_inputs
 import placeholder
 import visual_effects
@@ -64,7 +65,8 @@ def labels(row):
     if row.get('coding') == 'EncodeJson':
         return []
     text = row['path'][-1].partition('(')[2].rstrip(')')
-    return text.rstrip(':').split(':') if text else []
+    result = text.rstrip(':').split(':') if text else []
+    return result[1:] if row.get('scroll_id_type') or row.get('scroll_text_id') else result
 
 
 OPERATORS = {'+': 'Add', '-': 'Subtract', '*': 'Multiply', '/': 'Divide',
@@ -783,7 +785,7 @@ def lower_data_dialog(row):
 
 OBSERVED = {
     'Binding<Bool>': ('BoolBinding', 'VSBBoolState'),
-    'Binding<PresentationDetent>': ('PresentationDetentBinding', 'VSBObservedState<SwiftUI.PresentationDetent>'),
+    **value_bindings.observed(),
     'Binding<String?>': ('OptionalStringBinding', 'VSBOptionalStringState'),
     'Binding<String>': ('StringBinding', 'VSBStringState'),
     'Binding<[SearchToken]>': ('SearchTokensBinding', 'VSBSearchTokensState'),
@@ -791,6 +793,12 @@ OBSERVED = {
 
 
 SELECTION_MODIFIERS = {
+    'View.scrollPosition(_:anchor:)': (
+        'nonisolated func scrollPosition(_ position: Binding<ScrollPosition>, anchor: UnitPoint? = nil) -> some View',
+        ['Binding<ScrollPosition>', 'UnitPoint?'], 0),
+    'View.tabViewCustomization(_:)': (
+        'nonisolated func tabViewCustomization(_ customization: Binding<TabViewCustomization>?) -> some View',
+        ['Binding<TabViewCustomization>?'], 0),
     'View.presentationDetents(_:selection:)': (
         'nonisolated func presentationDetents(_ detents: Set<PresentationDetent>, '
         'selection: Binding<PresentationDetent>) -> some View',
@@ -808,7 +816,7 @@ def lower_selection(row):
     if params[index] == 'Binding<(some Hashable)?>':
         # Preserve nil and empty IDs as distinct scroll positions.
         params = ['Binding<String?>', *params[1:]]
-    elif row.get('view_sets') != (0,):
+    elif params[index] == 'Binding<PresentationDetent>' and row.get('view_sets') != (0,):
         return row
     return dict(row, generic=False, parameters=params, observed_binding=index)
 
@@ -1192,6 +1200,8 @@ def reason(row, owner, types):
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
+    if row.get('optional_labels'):
+        return None
     if row.get('pixel_buffer') or row.get('custom_mirror') or row.get('tuple_fields') or row.get('optional_provider'):
         return None
     if (not row.get('component_type') and not row.get('anchor_type') and not row.get('provider_element')
@@ -1835,6 +1845,10 @@ class Emitter:
                 if 'import CoreGraphics' not in self.swift and any(
                         t.removesuffix('?') in numerics.GEOMETRY for t in [*row['parameters'], row['result']]):
                     self.swift.append('import CoreGraphics')
+            if name == 'SwiftUI' and owner == 'ScrollPosition' and selection is not None:
+                row = value_bindings.scroll_position(row)
+            if name == 'SwiftUI' and owner.startswith('TabViewCustomization') and selection is not None:
+                row = value_bindings.customization(row)
             row = tuple_result.lower(row, types)
             skip = reason(row, owners.get(owner), types)
             entry = dict(module=name, name=row['name'], id=row['id'], status=skip)
@@ -1867,6 +1881,14 @@ class Emitter:
                     member = 'Default' + member
             if row.get('view_task') and row['name'].startswith('View.task(id:'):
                 member = 'TaskWithId'
+            if row.get('keyed'):
+                member = 'Get' + pascal(row['keyed'])
+            if row.get('scroll_text_id'):
+                member = 'GetTextViewID'
+            if name == 'SwiftUI' and row['name'] == 'ScrollPosition.scrollTo(x:)':
+                member = 'ScrollToX'
+            if name == 'SwiftUI' and row['name'] == 'ScrollPosition.scrollTo(y:)':
+                member = 'ScrollToY'
             if row.get('size_change'):
                 member = 'OnSizeChange3D' if '3D' in api else 'OnSizeChange'
             if row.get('rotor'):
@@ -2079,6 +2101,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             managed_type = tuple_result.signature(fields, result.endswith('?'))
         if row.get('pixel_buffer'):
             managed_type = 'global::SwiftBindings.CoreVideo.' + result
+        keyed = row.get('keyed')
+        if row.get('optional_labels'):
+            managed_type = 'string[]?'
         if row.get('custom_mirror'):
             managed_type = 'global::SwiftBindings.SwiftMirror'
         if row.get('spatial_result'):
@@ -2204,8 +2229,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     copies.append(f'let baseView = vsbBorrow(me, {base}.self).value')
                 if asynchronous:
                     copies.append(f'let receiver = vsbBorrow(me, {base}.self).value')
-            for i, typ in enumerate([result] if setter else args):
-                variable = 'value' if setter else f'arg{i}'
+            inputs = ([*args, result] if keyed else [result]) if setter else args
+            for i, typ in enumerate(inputs):
+                variable = 'value' if setter and i == len(inputs) - 1 else f'arg{i}'
                 sw = f'a{i}'
                 nullable = typ.endswith('?')
                 if setter and fields:
@@ -2231,6 +2257,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif row.get('optional_pair') and typ == '(Float, Float)?':
                     sw = tuple_result.setter(tuple_result.FLOAT_PAIR, True, module, swift_params,
                                              pinvoke_params, call, steps, variable)
+                elif i in bindings and typ.endswith('>?'):
+                    call.append(variable + '?.Handle ?? SwiftHandle.Nil')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer?')
+                    copies.append(f'let state = {sw}.map {{ vsbBorrow($0, {OBSERVED[typ][1]}.self).value }}')
+                    sw = 'binding'
                 elif i in bindings:
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     call.append(variable + '.Handle')
@@ -2795,7 +2827,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     sw = f'input{i}'
                 if setter and row.get('accessibility_traits'):
                     sw = f'UIKit.UIAccessibilityTraits(rawValue: {sw})'
-                label = '_' if setter else labels(row)[i]
+                label = '_' if setter or keyed else labels(row)[i]
                 expr.append(sw if label == '_' else identifier(label) + ': ' + sw)
             if not can_import:
                 self.wrappers[len(self.swift)] = (symbol, entry, row.get('requires'))
@@ -2807,6 +2839,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         code = f'let rhs = {expr[1]}; {expr[0]} {op} rhs'
                     else:
                         code = op + expr[0] if len(expr) == 1 else f'{expr[0]} {op} {expr[1]}'
+                elif keyed:
+                    code = f'{prefix_swift}[{keyed}: {expr[0]}]' + (' = ' + expr[1] if setter else '')
                 elif setter:
                     value = 'Set(' + expr[0] + ')' if row.get('tracking_set') else expr[0]
                     code += ' = ' + value
@@ -2821,8 +2855,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     # Missing @EnvironmentObject values trap on access. Only
                     # mount the object reader below an actual injection.
                     code += '(' + expr[0] + r').environment(\.vsbHasStringObject, true)'
-                elif row.get('visible_ids'):
-                    code += '(idType: String.self, ' + ', '.join(expr) + ')'
+                elif row.get('visible_ids') or row.get('scroll_id_type'):
+                    code += '(' + ', '.join(['idType: String.self', *expr]) + ')'
+                elif row.get('scroll_text_id'):
+                    code += '(type: String.self)'
                 elif row.get('menu_builder'):
                     code += row['menu_builder']
                 elif row.get('destination_type'):
@@ -2856,6 +2892,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'vsbRetain(VSBUpdateStream({code}))'
                 elif row.get('tracking_set') and not setter:
                     code = f'vsbPackArray(Array({code}))'
+                elif row.get('optional_labels'):
+                    code = f'({code}).map {{ vsbRetain($0) }}'
                 elif element := value_array(ret):
                     code = write_array(element, code)
                 elif map_value(ret):
@@ -2920,6 +2958,15 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif row.get('scene_modifier'):
                     config = 'vsbBorrow(me, VSBSceneConfiguration.self).value'
                     code = '; '.join([*copies, f'return vsbRetain({config}.appending {{ scene in {code} }})'])
+                elif binding_index is not None and row['parameters'][binding_index].endswith('>?'):
+                    # A nil Binding disables customization. Keep the single native call
+                    # shared with the observed case for overload verification.
+                    typ = row['parameters'][binding_index][8:-2]
+                    code = '; '.join([*copies,
+                                      f'func apply(_ binding: SwiftUI.Binding<SwiftUI.{typ}>?) -> SwiftUI.AnyView '
+                                      f'{{ SwiftUI.AnyView({code}) }}',
+                                      'guard let state else { return vsbRetain(apply(nil)) }',
+                                      'return vsbRetain(SwiftUI.AnyView(VSBBoundContent(state: state, content: apply)))'])
                 elif binding_index is not None:
                     body = 'SwiftUI.AnyView(' + code + ')'
                     for index in reversed(bindings):
@@ -2991,6 +3038,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = f'new {managed_type}(data, static item => new {managed_name(element)}(item))'
                 elif anchor := row.get('anchor_type'):
                     value = f'new AnchorUpdateSequence<{anchor}>(data, static item => new {anchor}(item))'
+                elif row.get('optional_labels'):
+                    value = 'data == 0 ? null : StringLabels.Read(data)'
                 elif element := value_array(ret):
                     value = ('SwiftHandle.ReadIdentifiers(data)' if element == 'UUID'
                              else f'SwiftHandle.ReadValues<{cs_type(element)}>(data)')
@@ -3027,6 +3076,14 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     steps.append(f'builder{index}.Check(data);')
                 steps.append('return ' + value + ';')
             bodies.append('{ ' + ' '.join(steps) + ' }')
+        if keyed:
+            getter = entry['imports']['get']['method']
+            setter_name = 'Set' + pascal(keyed)
+            entry['managedSetter'] = entry['managed'].rsplit('.', 1)[0] + '.' + setter_name
+            self.managed.append(f'    /*available:{getter}*/{prefix}({formals}) {bodies[0]}')
+            self.managed.append(f'    /*available:{symbol}*/public void {setter_name}({formals}, '
+                                f'{managed_type} value) {bodies[1]}')
+            return
         if prop:
             def accessor(role, body):
                 method = entry['imports'][role]['method']
