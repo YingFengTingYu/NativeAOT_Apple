@@ -1,0 +1,146 @@
+namespace SwiftBindings.RealityKit
+{
+    using global::System.Numerics;
+    using global::SwiftBindings.SwiftUI;
+
+    /// <summary>Snapshot of an entity parameter. Disposing it releases its Transform values.</summary>
+    public sealed class EntityParameterValue<T> : IDisposable where T : notnull
+    {
+        private readonly T animated;
+        public T BaseValue { get; }
+        public bool HasAnimatedValue { get; }
+        public T AnimatedValue => HasAnimatedValue ? animated : throw new InvalidOperationException("No animated value.");
+        public T Value => HasAnimatedValue ? animated : BaseValue;
+
+        internal EntityParameterValue(T value, bool hasAnimated, T animation)
+            => (BaseValue, HasAnimatedValue, animated) = (value, hasAnimated, animation);
+
+        public void Dispose()
+        {
+            (BaseValue as IDisposable)?.Dispose();
+            (animated as IDisposable)?.Dispose();
+        }
+    }
+
+    public sealed partial class EntityParameterSet
+    {
+        private static readonly UTF8Encoding ParameterUtf8 = new(false, true);
+
+        [DllImport("__Internal", EntryPoint = "@vsbparameterinput@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Input(byte kind, [In] byte[] bytes, nint count, SwiftHandle transform);
+
+        [DllImport("__Internal", EntryPoint = "@vsbparameterpart@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Part(SwiftHandle value, byte animated);
+
+        [DllImport("__Internal", EntryPoint = "@vsbparamget@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbparamget(SwiftHandle set, [In] byte[] name, nint length, byte kind);
+
+        [DllImport("__Internal", EntryPoint = "@vsbparamset@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void vsbparamset(SwiftHandle set, [In] byte[] name, nint length, byte kind,
+                                               SwiftHandle value, SwiftHandle animated);
+
+        private static byte[] ParameterBytes(string text)
+        {
+            ArgumentNullException.ThrowIfNull(text);
+            // RealityKit truncates names and String values at the first NUL.
+            if (text.Contains('\0')) throw new ArgumentException("Entity parameters cannot contain NUL.", nameof(text));
+            return ParameterUtf8.GetBytes(text);
+        }
+
+        private static byte Kind<T>() => typeof(T) == typeof(float) ? (byte)0 :
+            typeof(T) == typeof(double) ? (byte)1 : typeof(T) == typeof(Vector2) ? (byte)2 :
+            typeof(T) == typeof(Vector3) ? (byte)3 : typeof(T) == typeof(Vector4) ? (byte)4 :
+            typeof(T) == typeof(Quaternion) ? (byte)5 : typeof(T) == typeof(Transform) ? (byte)6 :
+            typeof(T) == typeof(bool) ? (byte)7 : typeof(T) == typeof(nint) ? (byte)8 :
+            typeof(T) == typeof(string) ? (byte)9 :
+            throw new NotSupportedException($"{typeof(T)} is not a projected RealityKit BindableData type.");
+
+        private static SwiftHandle Pack<T>(T value, byte kind) where T : notnull
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            static byte[] Bytes<U>(U data) where U : unmanaged =>
+                MemoryMarshal.AsBytes(new ReadOnlySpan<U>(in data)).ToArray();
+            byte[] bytes = value switch {
+                float f => Bytes(f), double d => Bytes(d), nint i => Bytes(i), bool b => [(byte)(b ? 1 : 0)],
+                Vector2 v => Bytes(v), Vector3 v => Bytes(v), Vector4 v => Bytes(v), Quaternion q => Bytes(q),
+                string text => ParameterBytes(text), Transform => [],
+                _ => throw new NotSupportedException()
+            };
+            return new SwiftHandle(Input(kind, bytes, bytes.Length, value is Transform t ? t.Handle : SwiftHandle.Nil));
+        }
+
+        private static T Unpack<T>(nint data, byte kind) where T : notnull
+        {
+            static Quaternion Rotation(float[] q) => new(q[0], q[1], q[2], q[3]);
+            object value = kind switch {
+                0 => SwiftHandle.ReadValues<float>(data)[0],
+                1 => SwiftHandle.ReadValues<double>(data)[0],
+                2 => new Vector2(SwiftHandle.ReadValues<float>(data)),
+                3 => new Vector3(SwiftHandle.ReadValues<float>(data)),
+                4 => new Vector4(SwiftHandle.ReadValues<float>(data)),
+                5 => Rotation(SwiftHandle.ReadValues<float>(data)),
+                6 => new Transform(data),
+                7 => SwiftHandle.ReadValues<byte>(data)[0] != 0,
+                8 => SwiftHandle.ReadValues<nint>(data)[0],
+                _ => SwiftHandle.Read(data)
+            };
+            return (T)value;
+        }
+
+        /*available:vsbparamget*/public EntityParameterValue<T>? Get<T>(string name) where T : notnull
+        {
+            /*guard:vsbparamget*/ global::UIKit.MainThread.VerifyAccess();
+            var key = ParameterBytes(name);
+            var kind = Kind<T>();
+            nint raw = vsbparamget(Handle, key, key.Length, kind);
+            if (raw == 0) return null;
+            using var snapshot = new SwiftHandle(raw);
+            T first = Unpack<T>(Part(snapshot, 0), kind);
+            try {
+                nint second = Part(snapshot, 1);
+                return new(first, second != 0, second == 0 ? default! : Unpack<T>(second, kind));
+            }
+            catch { (first as IDisposable)?.Dispose(); throw; }
+        }
+
+        /// <summary>Assign zero (nil), one (base), or two (base and animated) values to the Swift subscript.</summary>
+        /*available:vsbparamset*/public void Set<T>(string name, params T[] values) where T : notnull
+        {
+            /*guard:vsbparamset*/ global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(values);
+            if (values.Length > 2) throw new ArgumentException("Expected at most two parameter values.", nameof(values));
+            var key = ParameterBytes(name);
+            var kind = Kind<T>();
+            using var first = values.Length >= 1 ? Pack(values[0], kind) : null;
+            using var second = values.Length == 2 ? Pack(values[1], kind) : null;
+            vsbparamset(Handle, key, key.Length, kind, first ?? SwiftHandle.Nil, second ?? SwiftHandle.Nil);
+        }
+    }
+
+    public sealed partial class Entity
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbmovecharacter@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbmovecharacter(SwiftHandle entity, float x, float y, float z, float deltaTime,
+                                                   SwiftHandle relativeTo, SwiftHandle handler);
+
+        /// <summary>The collision argument is borrowed for the duration of the callback.</summary>
+        /*available:vsbmovecharacter*/public CharacterControllerComponentCollisionFlags MoveCharacter(
+            Vector3 moveDelta, float deltaTime, Entity? relativeTo = null,
+            Action<CharacterControllerComponentCollision>? collisionHandler = null)
+        {
+            /*guard:vsbmovecharacter*/ global::UIKit.MainThread.VerifyAccess();
+            ViewAction.Payload? deliver = collisionHandler == null ? null : items => {
+                using var collision = new CharacterControllerComponentCollision(items[0]);
+                collisionHandler(collision);
+            };
+            using var callback = ViewAction.Retain(deliver);
+            return new(vsbmovecharacter(Handle, moveDelta.X, moveDelta.Y, moveDelta.Z, deltaTime,
+                                        relativeTo?.Handle ?? SwiftHandle.Nil, callback ?? SwiftHandle.Nil));
+        }
+    }
+}

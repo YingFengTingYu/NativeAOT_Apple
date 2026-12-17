@@ -2,7 +2,7 @@
 import re
 import subprocess
 
-from reality_queries import ENTITY_PATH, SCENE_CALLS, SCENE_PROPERTIES
+from reality_queries import ENTITY_PATH, SCENE_CALLS, SCENE_PROPERTIES, SCENE_SUBSCRIPTS
 import mesh_inputs
 
 
@@ -84,7 +84,7 @@ def mesh_calls(functions, linked, rows):
                                   for slot in synchronization_calls(functions[body], role))
             expected = '$s' + row['id'][2:]
             if role != 'call':
-                if not expected.endswith('ip' if name == ENTITY_PATH else 'vp'):
+                if not expected.endswith('ip' if name in SCENE_SUBSCRIPTS else 'vp'):
                     raise ValueError('Unexpected RealityKit or Metal property ID ' + key)
                 expected = expected[:-1] + ('g' if role == 'get' else 's')
             field = 'metalCalls' if metal else 'sceneCalls' if scene else 'meshCalls'

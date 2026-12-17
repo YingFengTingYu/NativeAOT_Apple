@@ -1555,6 +1555,24 @@ using var snapshot = body.GetBody();
 
 运行 `python3 ports/visionos/swift/check_view_bodies.py --device "$VISION_SIM"` 可以验证两种目标的 Swift 编译，以及模拟器上四种构造方式、动画、导出和回调释放。省略 `--device` 只检查编译。加入 `--optimized` 可用与工作负载相同的 Swift 优化参数复查引用计数和释放时机。macios 的 `EventProbe` 还会从 C# 检查已释放对象、附件和弱引用回收。
 
+## RealityKit 实体参数和角色移动
+
+`Entity.Parameters` 的类型参数对应 Swift 的 `BindableData`。当前 SDK 声明的 10 种类型可用 `float`、`double`、`System.Numerics` 下的 `Vector2`、`Vector3`、`Vector4`、`Quaternion`、RealityKit 的 `Transform`、`bool`、`nint` 和 `string` 读写。请在主线程使用。下面的示例假设已有 `entity`。
+
+```csharp
+using var parameters = entity.Parameters;
+parameters.Set("速度", 0.5f);
+parameters.Set("heading", 0.25f, 0.875f);
+using var heading = parameters.Get<float>("heading");
+if (heading is { HasAnimatedValue: true })
+    Console.WriteLine(heading.AnimatedValue);
+parameters.Set<float>("heading");
+```
+
+每次读取返回独立的快照，参数不存在时返回 `null`。快照拥有读取到的 `Transform`，释放快照后不能继续使用这些变换。只传参数名会向 Swift 下标写入 `nil`。在本机模拟器里，RealityKit 仍可能保留旧值。空字符会令原生接口截断名称和文本，所以托管端遇到嵌入的 NUL 会拒绝写入。传给 `Set` 的两个值分别用于构造基础值和动画值，读回时以 RealityKit 当前状态为准。
+
+在已加入场景且带有 `CharacterControllerComponent` 的实体上调用 `MoveCharacter`。位移用 `Vector3`，时间用秒，参考实体可传 `null`。返回的碰撞标志由调用者释放。碰撞回调中的 `CharacterControllerComponentCollision` 仅在回调期间有效。读取 `CharacterEntity` 或 `HitEntity` 会产生独立持有的实体，需要分别释放。模拟器用角色撞击静态障碍物，检查两个实体的标识、法线、侧面碰撞标志和回调释放。
+
 ## RealityKit 场景服务和写出选项
 
 在主线程读取 `Scene.SynchronizationService`，可以将已有的服务赋回场景或用 `null` 清除。服务可按标识查找实体、查询所有者并向已知对等端转交所有权。模拟器可能没有同步服务。visionOS SDK 不提供可用的 `MultipeerConnectivityService` 构造路径。读写空服务的测试不能证明已完成跨设备同步。

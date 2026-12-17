@@ -179,6 +179,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                 if name != 'RealityKit' or not {'Entity', 'Scene', 'Entity.WriteOptions'}.issubset(types or ()):
                     raise ValueError('Scene services require RealityKit entity and scene types')
                 reserved.update(reality_services.MEMBERS)
+            if spec.get('entityMotion'):
+                import reality_motion
+                if name != 'RealityKit' or not reality_motion.TYPES.issubset(types or ()):
+                    raise ValueError('Character motion requires collision, entity, parameter and transform types')
+                reserved.update(reality_motion.MEMBERS)
             emitter.module(name, rows, types, protocols, adapters=reserved,
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()))
@@ -236,6 +241,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 reality_clocks.append(emitter, rows)
             if spec.get('sceneServices'):
                 reality_services.append(emitter, rows)
+            if spec.get('entityMotion'):
+                reality_motion.append(emitter, rows)
             if spec.get('coordinateSpaces'):
                 from reality_coordinates import append_coordinates
                 if ('CoordinateSpaceProtocol' not in frameworks.get('SwiftUI', {}).get('viewProtocols', ())

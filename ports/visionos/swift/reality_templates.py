@@ -21,7 +21,7 @@ def append_members(emitter, rows, stem, members):
             raise ValueError('Expected one RealityKit declaration for ' + signature)
         row, = options
         floor = row['introduced'] if row['status'] == 'introduced-later' else None
-        roles = {'call'} if kind != 'property' else {'get', 'set'} if '{ get set }' in signature else {'get'}
+        roles = {'call'} if kind not in ('property', 'subscript') else {'get', 'set'} if '{ get set }' in signature else {'get'}
         if roles != set(links):
             raise ValueError('Incomplete RealityKit projection for ' + name)
         imports = {role: dict(method=token, entryPoint='@' + token + '@') for role, token in links.items()}
