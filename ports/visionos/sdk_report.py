@@ -137,6 +137,14 @@ def exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'SwiftUI progress labels timer range and release': [
+        's:7SwiftUI6ButtonVA2A5LabelVyAA4TextVAA5ImageVGRszrlE_06systemF04role6actionACyAJGqd___SSAA0C4RoleVSgyyScMYcctcSyRd__lufc',
+        's:7SwiftUI22ContentUnavailableViewVA2A5LabelVyAA4TextVAA5ImageVGRszAGSgRs_AA05EmptyE0VRs0_rlE_06systemH011descriptionACyAjkMGqd___SSAKtcSyRd__lufc',
+        's:7SwiftUI5LabelVA2A4TextVRszAA5ImageVRs_rlE_06systemE0ACyAeGGqd___SStcSyRd__lufc',
+        's:7SwiftUI12ProgressViewVA2A05EmptyD0VRszAA011DefaultDateC5LabelVRs_rlE13timerInterval10countsDownACyAeGGSNy10Foundation0G0VG_Sbtcfc',
+        's:7SwiftUI12ProgressViewV5value5totalACyAA05EmptyD0VAGGqd__Sg_qd__tcAGRszAGRs_SBRd__lufc',
+        's:7SwiftUI12ProgressViewV5value5total5label17currentValueLabelACyxq_Gqd__Sg_qd__xyXEq_yXEtcSBRd__lufc',
+        's:7SwiftUI9ShareLinkVAAs5NeverORs_AERs0_AA07DefaultcD5LabelVRs1_rlE_4item7subject7messageACys15CollectionOfOneVySSGA2eGGqd___SSAA4TextVSgAQtcAMRszSyRd__lufc'],
     'SwiftUI bound toggle update and callback release': [
         's:7SwiftUI6ToggleV4isOn5labelACyxGAA7BindingVySbG_xyXEtcfc'],
     'cross-framework enum metadata and values': [
@@ -276,8 +284,14 @@ def reason(language, row, candidate, known):
     return 'no-swift-projection'
 
 
+def verify_swift_inventory(inventory, metadata):
+    if inventory.get('managedExportsSHA256') != hashlib.sha256(metadata).hexdigest():
+        raise ValueError('Swift inventory and managed exports differ. Run visionos/swift_audit.py before reporting.')
+
+
 def mappings(obj, rid, headers, modules):
     swift = read(obj / rid / 'swift-inventory.json')
+    verify_swift_inventory(swift, (obj / 'swift-exports.json').read_bytes())
     if (headers['minimum'], swift['minimum'], swift['target'], swift['sdk']) != (
             MINIMUM, MINIMUM, TARGETS[rid][1], headers['sdk']):
         raise ValueError('Rebuild mismatching projection inputs for ' + rid)

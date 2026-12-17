@@ -48,6 +48,36 @@ class ContentBuilders(unittest.TestCase):
         self.assertIn('prompt?.Handle ?? SwiftHandle.Nil', self.emitter.managed[1])
         self.assertIsNone(shape(dict(row, parameters=['S', 'Binding<Date>', 'Text?']), ['TextField']))
 
+    def test_progress_view_specializes_only_binary_floating_point(self):
+        row = dict(name='ProgressView.init(value:total:)', kind='init', id='value',
+                   status='available', parameters=['V?', 'V'],
+                   declaration='init<V>(value: V?, total: V = 1) where V : BinaryFloatingPoint')
+        append(self.emitter, [row], ['ProgressView'])
+        self.assertEqual({'V': 'Double'}, self.emitter.report[0]['builderSpecialization'])
+        self.assertIn('value.HasValue', self.emitter.managed[1])
+        self.assertIn('value.GetValueOrDefault()', self.emitter.managed[1])
+        self.assertIn('let item0: Double? = has0 != 0 ? raw0 : nil', self.emitter.swift[0])
+        self.assertIsNone(shape(dict(row, declaration=row['declaration'].replace('BinaryFloatingPoint', 'Numeric')),
+                                ['ProgressView']))
+
+    def test_progress_dates_validate_before_entering_swift(self):
+        row = dict(name='ProgressView.init(timerInterval:countsDown:)', kind='init', id='dates',
+                   status='available', parameters=['ClosedRange<Date>', 'Bool'],
+                   declaration='init(timerInterval: ClosedRange<Date>, countsDown: Bool = true)')
+        append(self.emitter, [row], ['ProgressView'])
+        self.assertIn('if (end < start)', self.emitter.managed[1])
+        self.assertIn('DateTimeOffset.UnixEpoch', self.emitter.managed[1])
+        self.assertIn('countsDown: raw1 != 0', self.emitter.swift[0])
+
+    def test_optional_roles_and_text_are_typed(self):
+        row = dict(self.button, name='Button.init(role:action:label:)',
+                   parameters=['ButtonRole?', '@MainActor () -> Void', '() -> Label'],
+                   declaration='init(role: ButtonRole?, action: @escaping @MainActor () -> Void, @ContentBuilder label: () -> Label)')
+        append(self.emitter, [row], ['Button'])
+        self.assertIn('SwiftUI.ButtonRole.self', self.emitter.swift[0])
+        self.assertIn('role?.Handle ?? SwiftHandle.Nil', self.emitter.managed[1])
+        self.assertIsNone(shape(dict(row, parameters=['Text?', '@MainActor () -> Void', '() -> Label']), ['Button']))
+
     def test_section_export_is_tied_to_one_signature(self):
         from modifier_audit import SECTION_ID, SECTION_ENTRY, verify_section_interface
         name = 'Section.init(isExpanded:content:header:)'

@@ -3,6 +3,9 @@ import hashlib
 import re
 
 
+VALUE_VIEWS = {'Button', 'Label', 'ProgressView', 'ContentUnavailableView', 'ShareLink', 'Link', 'LabeledContent'}
+
+
 def shape(row, owners):
     owner, _, member = row['name'].partition('.')
     if (owner not in owners or row['kind'] != 'init' or not member.startswith('init(')
@@ -10,7 +13,7 @@ def shape(row, owners):
         return None
     text = row['declaration']
     binding = any(p in ('Binding<Bool>', 'Binding<String>', 'Binding<SelectionValue>') for p in row['parameters'])
-    if ('@ContentBuilder ' not in text and not binding) or re.search(r'\b(?:throws|async|rethrows|inout)\b', text):
+    if ('@ContentBuilder ' not in text and not binding and owner not in VALUE_VIEWS) or re.search(r'\b(?:throws|async|rethrows|inout)\b', text):
         return None
     labels = member[5:-1].split(':')[:-1]
     if len(labels) != len(row['parameters']):
@@ -22,6 +25,17 @@ def shape(row, owners):
         elif typ in ('Binding<Bool>', 'Binding<String>') and label in ('isOn', 'isExpanded', 'text'):
             kinds.append(typ)
         elif typ == 'Binding<SelectionValue>' and owner == 'Picker' and label == 'selection':
+            kinds.append(typ)
+        elif owner == 'Button' and label == 'role' and typ in ('ButtonRole', 'ButtonRole?'):
+            kinds.append(typ)
+        elif owner == 'ShareLink' and (typ, label) in (('Text?', 'subject'), ('Text?', 'message'), ('Text', '_')):
+            kinds.append(typ)
+        elif owner == 'ContentUnavailableView' and label == 'description' and typ == 'Text?':
+            kinds.append(typ)
+        elif owner == 'ProgressView' and (typ, label) in (('V?', 'value'), ('V', 'total')) and re.search(
+                r'\bV : BinaryFloatingPoint\b', text):
+            kinds.append('Double?' if typ == 'V?' else 'Double')
+        elif owner == 'ProgressView' and (typ, label) in (('ClosedRange<Date>', 'timerInterval'), ('Bool', 'countsDown')):
             kinds.append(typ)
         elif binding and (typ, label) in (('Text?', 'prompt'), ('Axis', 'axis')):
             kinds.append(typ)
@@ -35,7 +49,9 @@ def shape(row, owners):
         else:
             return None
     bindings = sum(k.startswith('Binding<') for k in kinds)
-    return (owner, list(zip(labels, kinds))) if bindings == 1 or (not bindings and 'view' in kinds) else None
+    if bindings == 1 or (not bindings and ('view' in kinds or owner in VALUE_VIEWS)):
+        return owner, list(zip(labels, kinds))
+    return None
 
 
 def append(emitter, rows, owners):
@@ -57,7 +73,37 @@ def append(emitter, rows, owners):
             var = 'title' if label == '_' else label
             raw, local = f'raw{index}', f'item{index}'
             prefix = '' if label == '_' else label + ': '
-            if kind != 'Text?':
+            if kind == 'ClosedRange<Date>':
+                formals.extend(['DateTimeOffset start', 'DateTimeOffset end'])
+                steps.append('if (end < start) throw new ArgumentOutOfRangeException(nameof(end));')
+                abi.extend(['double start', 'double end'])
+                args.extend(['(start - DateTimeOffset.UnixEpoch).TotalSeconds', '(end - DateTimeOffset.UnixEpoch).TotalSeconds'])
+                native.extend(['_ start: Double', '_ end: Double'])
+                setup.append(f'let {local} = Foundation.Date(timeIntervalSince1970: start)...Foundation.Date(timeIntervalSince1970: end)')
+                inputs.append(prefix + local)
+                continue
+            if kind in ('Double?', 'Double', 'Bool'):
+                if kind == 'Bool':
+                    formals.append(f'bool {var}')
+                    abi.append(f'byte {raw}')
+                    args.append(f'{var} ? (byte)1 : (byte)0')
+                    native.append(f'_ {raw}: UInt8')
+                    inputs.append(prefix + raw + ' != 0')
+                else:
+                    if kind == 'Double?':
+                        formals.append(f'double? {var}')
+                        abi.append(f'byte has{index}')
+                        args.append(f'{var}.HasValue ? (byte)1 : (byte)0')
+                        native.append(f'_ has{index}: UInt8')
+                        setup.append(f'let {local}: Double? = has{index} != 0 ? {raw} : nil')
+                    else:
+                        formals.append(f'double {var}')
+                    abi.append(f'double {raw}')
+                    args.append(var + ('.GetValueOrDefault()' if kind == 'Double?' else ''))
+                    native.append(f'_ {raw}: Double')
+                    inputs.append(prefix + (local if kind == 'Double?' else raw))
+                continue
+            if not kind.endswith('?'):
                 steps.append(f'ArgumentNullException.ThrowIfNull({var});')
             if kind == 'String':
                 formals.append(f'string {var}')
@@ -70,7 +116,7 @@ def append(emitter, rows, owners):
                 if label != '_':
                     method += 'With' + var[0].upper() + var[1:]
                 continue
-            optional = '?' if kind == 'Text?' else ''
+            optional = '?' if kind.endswith('?') else ''
             native.append(f'_ {raw}: UnsafeMutableRawPointer{optional}')
             if kind == 'URL':
                 formals.append(f'SwiftFoundationUrl {var}')
@@ -90,14 +136,14 @@ def append(emitter, rows, owners):
                 state = local
                 inputs.append(prefix + 'binding')
                 continue
-            if kind == 'Text?':
-                formals.append(f'Text? {var}')
+            if optional:
+                formals.append(f'{kind} {var}')
                 args.append(f'{var}?.Handle ?? SwiftHandle.Nil')
-                setup.append(f'let {local} = {raw}.map {{ vsbBorrow($0, SwiftUI.Text.self).value }}')
+                setup.append(f'let {local} = {raw}.map {{ vsbBorrow($0, SwiftUI.{kind[:-1]}.self).value }}')
                 inputs.append(prefix + local)
                 continue
-            if kind in ('LocalizedStringKey', 'LocalizedStringResource', 'Axis'):
-                if kind != 'Axis':
+            if kind in ('LocalizedStringKey', 'LocalizedStringResource', 'Axis', 'Text', 'ButtonRole'):
+                if kind.startswith('Localized'):
                     method += 'Localized' if kind == 'LocalizedStringKey' else 'Resource'
                 formals.append(f'{kind} {var}')
                 args.append(f'{var}.Handle')
@@ -123,14 +169,17 @@ def append(emitter, rows, owners):
                      imports={'call': dict(method=symbol, entryPoint='@' + symbol + '@')})
         if 'Binding<SelectionValue>' in row['parameters']:
             entry['builderSpecialization'] = {'SelectionValue': 'String'}
+        if 'V?' in row['parameters']:
+            entry['builderSpecialization'] = {'V': 'Double'}
         emitter.report.append(entry)
         minimum = row['introduced'] if row['status'] == 'introduced-later' else None
         emitter.wrappers[len(emitter.swift)] = (symbol, entry, minimum)
         invoke = f'SwiftUI.{owner}({", ".join(inputs)})'
         if state:
             invoke = f'VSBBoundContent(state: {state}) {{ binding in SwiftUI.AnyView({invoke}) }}'
+        setup.append(f'return vsbRetain(SwiftUI.AnyView({invoke}))')
         emitter.swift.append(f'@MainActor public func {symbol}({", ".join(native)}) -> UnsafeMutableRawPointer {{ '
-                             + '; '.join(setup) + f'; return vsbRetain(SwiftUI.AnyView({invoke})) }}')
+                             + '; '.join(setup) + ' }')
         steps.insert(0, 'global::UIKit.MainThread.VerifyAccess();')
         steps.append(f'return new AnyView({symbol}({", ".join(args)}));')
         body = '\n        '.join(steps)

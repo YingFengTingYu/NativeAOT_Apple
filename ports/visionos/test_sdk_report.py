@@ -9,6 +9,15 @@ class ReportTests(unittest.TestCase):
         self.row = dict(kind='objective-c.method', declaration='- (void)draw;',
                         status='available', introduced='1.0.0')
 
+    def test_stale_swift_inventory_rejected(self):
+        from sdk_report import verify_swift_inventory
+        import hashlib
+        data = {'managedExportsSHA256': hashlib.sha256(b'old').hexdigest()}
+        verify_swift_inventory(data, b'old')
+        for inventory in ({}, data):
+            with self.assertRaisesRegex(ValueError, 'swift_audit'):
+                verify_swift_inventory(inventory, b'changed')
+
     def test_summary_separates_evidence_and_pending(self):
         row = dict(eligible={'generated': 2, 'simulator-tested': 1, 'restricted': 1, 'unmapped': 4},
                    missingReasons={'unsupported-owner': 4})

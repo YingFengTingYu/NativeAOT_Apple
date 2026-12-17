@@ -431,6 +431,7 @@ using var nav = ToolbarPlacement.NavigationBar;
 using var tabs = ToolbarPlacement.TabBar;
 using var shown = Visibility.Visible;
 using var button = ViewFactory.CreateButton(
+    role: null,
     () => Console.WriteLine("Archive requested"),
     () => Text.CreateVerbatim("Archive"));
 using var action = button.ButtonStyle(config =>
@@ -468,6 +469,8 @@ return VisionApplication.Main(menu, stack);
 ## 双向绑定控件
 
 `ViewFactory.CreateToggle` 和 `CreateDisclosureGroup` 接收 `BoolBinding`。`CreateTextField`、`CreateSecureField` 和 `CreateTextEditor` 接收 `StringBinding`。本版的 `CreatePicker` 只支持用字符串作为选择值。保留绑定直到视图退出，并在主线程读写 `Value`。下面的开关每次切换会向 C# 返回新值。
+
+进度视图可用 `ViewFactory.CreateProgressView(25, 100)` 表示已完成四分之一。传入 `null` 作为第一个参数可切换到不确定进度。Swift 的浮点泛型在这个工厂里使用 `Double`。倒计时重载接受两个 `DateTimeOffset` 和一个 `bool`，结束时刻早于开始时刻会抛出 `ArgumentOutOfRangeException`。分享文本可使用 `ViewFactory.CreateShareLinkWithItem("分享", "25%", subject: null, message: null)`。是否展示系统分享面板仍由用户操作决定。
 
 <!-- visionos-guide ToggleGuide -->
 ```csharp
