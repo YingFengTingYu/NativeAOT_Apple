@@ -38,11 +38,11 @@ public func testVisionReorder(_ operation: Int32) -> Int32 {
     case 1:
         guard trigger.dragIDs() == ids, trigger.dragIDs().isEmpty else { return -1 }
     case 2:
-        trigger.sendMove(ids, to: Single(position: .before("")), collection: nil)
-        trigger.sendMove(ids, to: Single(position: .end), collection: nil)
+        trigger.sendMove(ids, to: Single(position: .before("")), grouped: false)
+        trigger.sendMove(ids, to: Single(position: .end), grouped: false)
     case 3:
-        trigger.sendMove(ids, to: Group(position: .before("B\0X"), collectionID: ""), collection: "")
-        trigger.sendMove(ids, to: Group(position: .end, collectionID: "🗂"), collection: "🗂")
+        trigger.sendMove(ids, to: Group(position: .before("B\0X"), collectionID: ""), grouped: true)
+        trigger.sendMove(ids, to: Group(position: .end, collectionID: "🗂"), grouped: true)
     case 4:
         _ = trigger.selectionMenu(Set(ids))
     case 5:
@@ -89,7 +89,7 @@ using (var menu = view.ContextMenuForSelection(Menu, null)) Run(4);
 using (var menu = view.ContextMenuForSelection(Menu, keys => {
     if (keys.Length == 2 && new HashSet<string>(keys).SetEquals(ids)) actions++;
 })) Run(5);
-if (Invoke(0) != 0) throw new Exception("Disposed selection still owns its callback");
+if (Invoke(0) != 0) throw new Exception ("Disposed selection still owns its callback");
 if (menus != 1 || actions != 1) throw new Exception("Selection set changed");
 Console.WriteLine("SwiftUI native destination and callback round trips PASS");
 """

@@ -5,7 +5,8 @@ DIALOGS = ('View.alert(', 'View.confirmationDialog(')
 
 
 def modifier(name, status):
-    return (status == 'swift-wrapper' and name.startswith(('View.', 'Scene.'))
+    return (status == 'swift-wrapper' and name.startswith((
+        'View.', 'Scene.', 'DynamicViewContent.reorderable(', 'DropSession.reorderDestination('))
             and '(' in name and not name.startswith(SEARCH + DIALOGS))
 
 

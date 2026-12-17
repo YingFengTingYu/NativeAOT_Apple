@@ -103,6 +103,9 @@ def generate(target, output, module, sources, frameworks, bridge):
             helpers = extension_members.extensions(emitter, target, rows, spec.get('extensionMembers', {}))
             types = discover_types(rows, spec)
             reserved = set(spec.get('adapters', {}))
+            if spec.get('reorderableRows'):
+                import reorder
+                reserved.update(name for name, *_ in reorder.signatures())
             if spec.get('meshBuffers'):
                 from reality_buffers import RESERVED, append_buffers
                 reserved.update(RESERVED)
@@ -122,6 +125,8 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('adapters'):
                 from adapters import append
                 append(emitter, name, rows, spec['adapters'], types, spec.get('scenes'))
+            if spec.get('reorderableRows'):
+                reorder.append(emitter, rows)
             if spec.get('events'):
                 from reality_events import append_events
                 events = spec['events']

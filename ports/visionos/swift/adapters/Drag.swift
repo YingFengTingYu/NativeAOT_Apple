@@ -150,6 +150,18 @@ public func vsblabelat(_ list: UnsafeMutableRawPointer, _ index: Int) -> UnsafeM
     }
 }
 
+@available(visionOS @introduced(ReorderDifference)@, *)
+private func vsbReorderFields<C>(_ destination: SwiftUI.ReorderDifference<String, C>.Destination) -> [String] {
+    let collection = destination.collectionID as? String
+    // No sentinel strings. Empty identifiers are legal, even for a destination collection.
+    var fields = collection.map { [$0] } ?? []
+    switch destination.position {
+    case .before(let id): fields.append(id)
+    case .end: break
+    }
+    return fields
+}
+
 private extension VSBTrigger {
     func dragIDs() -> [String] {
         guard let result = UnsafeMutableRawPointer(bitPattern: invoke(context, 18, nil, nil)) else { return [] }
@@ -158,24 +170,19 @@ private extension VSBTrigger {
 
     @available(visionOS @introduced(ReorderDifference)@, *)
     func reorder(_ change: SwiftUI.ReorderDifference<String, SwiftUI.ReorderableSingleCollectionIdentifier>) {
-        sendMove(change.sources, to: change.destination, collection: nil)
+        sendMove(change.sources, to: change.destination, grouped: false)
     }
 
     @available(visionOS @introduced(ReorderDifference)@, *)
     func reorderGroup(_ change: SwiftUI.ReorderDifference<String, String>) {
-        sendMove(change.sources, to: change.destination, collection: change.destination.collectionID)
+        sendMove(change.sources, to: change.destination, grouped: true)
     }
 
     @available(visionOS @introduced(ReorderDifference)@, *)
     func sendMove<C>(_ sources: [String], to destination: SwiftUI.ReorderDifference<String, C>.Destination,
-                     collection: String?) {
-        // No sentinel strings. Empty identifiers are legal, even for a destination collection.
-        var fields = collection.map { [$0] } ?? []
-        switch destination.position {
-        case .before(let id): fields.append(id)
-        case .end: break
-        }
-        _ = invoke(context, collection == nil ? 19 : 20, vsbRetain(sources), vsbRetain(fields))
+                     grouped: Bool) {
+        let fields = vsbReorderFields(destination)
+        _ = invoke(context, grouped ? 20 : 19, vsbRetain(sources), vsbRetain(fields))
     }
 
     @available(visionOS @introduced(DropSession|DropConfiguration)@, *)

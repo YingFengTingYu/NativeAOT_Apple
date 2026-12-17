@@ -1057,16 +1057,27 @@ if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27))
     using var multiple = child.DragTextSelection(container, null);
     string[] selected = ["7", "8"];
     using var selection = multiple.DragContainerSelection(() => selected, null);
-    using var reorder = selection.ReorderTextCollections(true, change =>
+    using var rows = ForEach.CreateReorderableGroup(selected, "stations", id =>
+    {
+        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27))
+            throw new PlatformNotSupportedException();
+        using var text = Text.CreateVerbatim("Station " + id);
+        using var row = text.AsAnyView();
+        return row.DraggableTextItem(new(id, "Station " + id), null);
+    });
+    using var center = HorizontalAlignment.Center;
+    using var stack = VStack.Create(center, 8, rows);
+    using var reorder = stack.ReorderTextCollections(true, change =>
         Console.WriteLine($"{string.Join(",", change.Sources)} -> {change.CollectionId} / {change.BeforeId ?? "end"}"));
     using var menu = reorder.ContextMenuForSelection(
         ids => Text.CreateVerbatim(string.Join(", ", ids)),
         ids => Console.WriteLine($"Open {ids.Length}"));
     using var configured = menu.DropConfiguration(session =>
     {
-        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27))
             throw new PlatformNotSupportedException();
-        using var move = DropOperation.Move;
+        var destination = session.ReorderTextDestination(grouped: true);
+        using var move = destination == null ? DropOperation.Cancel : DropOperation.Move;
         return DropConfiguration.CreateOperation(move);
     });
     var items = container.ResolveSelection("7", "8");
@@ -1080,7 +1091,7 @@ visionOS 27.0 起，拖动项和容器支持可选的 `NamespaceID`。默认用 
 
 `DragTextContainer` 请求一个标识符，`DragTextSelection` 一次请求选中的一组标识符。回调收到的数组保留顺序与重复项，并返回要传输的 `TextDragItem[]`。按文本匹配时使用 `DragTextContainerByText` 或 `DragTextSelectionByText`，让子视图提供对应的文本键。`ResolveItem` 和 `ResolveSelection` 通过同一原生回调读取结果。
 
-`DragContainerSelection` 在 SwiftUI 请求时读取当前标识符数组。单集合使用 `ReorderTextContainer`，跨集合使用 `ReorderTextCollections`，两者都有按文本匹配的 `ByText` 形式。回调中的 `TextReorderChange.Sources` 保留顺序，`BeforeId` 为 `null` 表示追加到末尾，单集合的 `CollectionId` 为 `null`。空字符串仍是有效标识符。应用负责在回调中更新数据源。
+`DragContainerSelection` 在 SwiftUI 请求时读取当前标识符数组。单集合将 `ForEach.CreateReorderable` 与 `ReorderTextContainer` 配对，跨集合将 `ForEach.CreateReorderableGroup` 与 `ReorderTextCollections` 配对。前者的集合标识符由 SwiftUI 提供，后者使用传入的字符串。两种容器都有按文本匹配的 `ByText` 形式。回调中的 `TextReorderChange.Sources` 保留顺序，`BeforeId` 为 `null` 表示追加到末尾，单集合的 `CollectionId` 为 `null`。空字符串仍是有效标识符。应用负责在回调中更新数据源。通过 `DropSession.ReorderTextDestination` 或 `ReorderTextDestinationByText` 查询目标，跨集合时传 `grouped: true`。没有目标时返回 `null`，与追加到末尾的有效目标不同。
 
 `ContextMenuForSelection` 接收的是选中标识符集合，数组顺序没有保证。可传 `null` 省略主操作。菜单工厂每次返回新视图。`DropConfiguration` 回调只在调用期间借用 `DropSession`，返回的配置由桥接层接管并释放。若回调抛出异常，桥接层记录错误并取消放置。
 
