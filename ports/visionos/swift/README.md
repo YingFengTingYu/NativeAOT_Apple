@@ -1398,6 +1398,21 @@ Swift 的 `[String: String]` 和 `[String: T]` 可以映射为 C# 的 `IReadOnly
 
 传入的字符串使用严格 UTF-8 编码。Swift 会把某些 Unicode 表示不同的键视为同一个键，例如预组合的 é 和 e 加组合重音。遇到重复键会抛出 `ArgumentException`。返回的 C# 字典按 `StringComparer.Ordinal` 查找，保留 Swift 返回的键拼写。参见 [Swift 示例](../SwiftBindings/Dictionaries.swift) 和 [C# 所有权测试](../SwiftBindings/Program.cs)。
 
+## SwiftUI 视图的 body
+
+在主线程调用 `view.GetBody()` 可以取得具体 Swift 视图的内容快照。`Text` 和 `AnyView` 的关联类型是 `Never`，调用原生 getter 会触发运行时错误，所以这两种视图及没有原生来源的视图返回 `null`。需要读取内容时，请先读取再调用 `AsAnyView()`。
+
+```csharp
+using var view = new RealityView(content => { });
+using var body = view.Body;
+using var nested = body.Body;
+using var snapshot = body.GetBody();
+```
+
+`RealityView.Body` 保留原生内容，可独立托管或导出。无附件时，第二层调用 `RealityViewContent.Body.body`。有附件时由附件构建器的实际类型提供内容。`WithAnimation` 设置显示事务，读取的仍是源视图的内容。每个结果都需要单独释放，视图副本可能继续持有创建时传入的回调。
+
+运行 `python3 ports/visionos/swift/check_view_bodies.py --device "$VISION_SIM"` 可以验证两种目标的 Swift 编译，以及模拟器上四种构造方式、动画、导出和回调释放。省略 `--device` 只检查编译。macios 的 `EventProbe` 还会从 C# 检查已释放对象、附件和弱引用回收。
+
 ## RealityKit 事件和视图附件
 
 可用 `RealityView.CreateWithPlaceholderAndAttachments` 同时提供占位视图和多个 `Attachment.Create(id, view)`。视图创建时会复制附件值，ID 以 Swift 字符串的相等规则去重。只在同步的 make 和 update 中使用传入的 `RealityViewContent`、`RealityViewAttachments`。按 ID 调用 `attachments.Entity(id)`，未找到时返回 null。可用 `AsEntity()` 取得独立句柄，并通过 `content.Add(entity)` 挂到场景。读取 `ViewAttachmentEntity.Attachment` 不需要新版系统，写入时检查生成的可用性标注。

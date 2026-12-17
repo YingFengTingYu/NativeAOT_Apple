@@ -5,6 +5,15 @@ import re
 HERE = Path(__file__).resolve().parent / 'adapters'
 
 
+_OPAQUE_BODY = '@MainActor @preconcurrency var body: some View { get }'
+BODIES = {
+    ('RealityKit', 'RealityView.body'): (_OPAQUE_BODY, 'vsbrealitybody', 'get'),
+    ('RealityKit', 'RealityViewContent.Body.body'): (_OPAQUE_BODY, 'vsbcontentbody', 'get'),
+    ('SwiftUI', 'View.body'): ('@ContentBuilder @MainActor @preconcurrency var body: Self.Body { get }',
+                               'vsbviewbody', 'call'),
+}
+
+
 def append(emitter, name, rows, mapping, selection, scene_settings=None):
     by_name = {}
     for row in rows:
@@ -16,8 +25,11 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
         support = (HERE / 'ViewBody.swift').read_text()
         if support not in emitter.swift:
             emitter.swift.append(support)
+    if name == 'SwiftUI':
+        managed += '\n' + (HERE / 'ViewBody.cs.in').read_text()
     if name == 'RealityKit':
         source += '\n' + (HERE / 'RealityBody.swift').read_text()
+        managed += '\n' + (HERE / 'RealityBody.cs.in').read_text()
     if name == 'ARKit':
         # Use the same provider order for Swift dynamic casts and managed constructors.
         providers = sorted((r for r in rows if r['provider'] and r['name'] in selection),
@@ -68,6 +80,11 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
         if name == 'SwiftUI' and method in factories:
             symbol = factories[method]
             entry.update(status='swift-wrapper', imports={'call': dict(method=symbol, entryPoint='@' + symbol + '@')})
+        if (name, selector) in BODIES:
+            signature, symbol, role = BODIES[name, selector]
+            if row['kind'] != 'property' or row['declaration'].strip() != signature:
+                raise ValueError('Unexpected body declaration for ' + selector)
+            entry.update(status='swift-wrapper', imports={role: dict(method=symbol, entryPoint='@' + symbol + '@')})
         emitter.report.append(entry)
 
     def version(match):

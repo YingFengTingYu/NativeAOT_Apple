@@ -1981,6 +1981,9 @@ class Emitter:
                 base = 'global::SwiftBindings.SwiftUI.View' if view else 'IDisposable'
                 if name == 'ARKit' and owners[owner]['provider']:
                     base = f'IDataProvider<{alias}>' if 'DataProvider.state' in (adapters or {}) else 'IDataProvider'
+                body_source = view and name == 'SwiftUI' and 'View.body' in (adapters or {})
+                if body_source:
+                    base += ', IViewBodySource'
                 override = 'override ' if view else ''
                 self.managed.append(f'''public sealed partial class {alias} : {base} {{
     internal SwiftHandle Handle {{ get; }}
@@ -1988,6 +1991,8 @@ class Emitter:
     public {override}void Dispose() => Handle.Dispose();''')
                 if name == 'ARKit' and owners[owner]['provider']:
                     self.managed.append('SwiftHandle IDataProvider.ProviderHandle => Handle;')
+                if body_source:
+                    self.managed.append('SwiftHandle IViewBodySource.BodyHandle => Handle;')
                 if view:
                     info = owners[owner]
                     self.host_view(name, owner, info['introduced'] if info['status'] == 'introduced-later' else None)

@@ -6,6 +6,29 @@ from reality_components import component_types, event_components
 from reality_events import PATHS, emit_path, tokens
 
 
+class ViewBodyTests(unittest.TestCase):
+    def test_view_body_imports_are_unique_and_checked(self):
+        import json
+        import adapters
+        from emit import HERE
+        config = json.loads((HERE / 'platform.json').read_text())
+        emitter = Emitter('Bridge', set())
+        guards = [dict(name=name, status='available', introduced='1.0.0') for name in
+                  ('ImmersionChangeContext.amount', 'WritableDocument', 'FileWrapperDocumentWriter')]
+        for (module, name), (signature, symbol, role) in adapters.BODIES.items():
+            mapping = {name: config[module]['adapters'][name]}
+            row = dict(name=name, id='s:' + name, declaration=signature, kind='property', status='available')
+            adapters.append(emitter, module, [row, *guards], mapping, set())
+            entry = emitter.report[-1]
+            self.assertEqual(entry['imports'], {role: dict(method=symbol, entryPoint='@' + symbol + '@')})
+            self.assertEqual(entry['managed'], 'SwiftBindings.' + module + '.' + mapping[name])
+            for change in [dict(kind='method'), dict(declaration=signature.replace('get', 'get set')),
+                           dict(status='unavailable'), dict(status='introduced-later')]:
+                with self.subTest(name=name, change=change), self.assertRaises(ValueError):
+                    adapters.append(Emitter('Bridge', set()), module, [{**row, **change}], mapping, set())
+        self.assertEqual('\n'.join(emitter.swift).count('public func vsbviewbody('), 1)
+
+
 class SceneTests(unittest.TestCase):
     def test_entity_path_requires_the_getter_of_the_matching_subscript(self):
         from mesh_audit import mesh_calls
