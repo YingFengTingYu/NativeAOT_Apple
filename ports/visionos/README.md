@@ -47,3 +47,21 @@ For an app with an Objective-C host, repeat `--source`, `--framework`, `--librar
 - The port builds System.Private.CoreLib from this checkout with hybrid globalization and `TARGET_VISIONOS`. Use `OperatingSystem.IsOSPlatform("visionOS")` or `RuntimeInformation.RuntimeIdentifier`. The standard .NET 11 reference assemblies do not define an `IsVisionOS()` helper.
 - The other managed framework assemblies come from the 11.0.0 iOS ARM64 NativeAOT pack. Its CoreLib and native libraries are excluded. Host-side JIT libraries come from the macOS ARM64 ILCompiler package. See [Dependencies.csproj](../apple/Dependencies.csproj).
 - EventPipe, dynamic code and QUIC are disabled. This build path supports NativeAOT only. It does not cover CoreCLR, Mono, ReadyToRun or the full runtime test matrix. The deployment target is a linker setting. Only the 27.2 simulator has been exercised.
+
+## Inventory the installed SDK independently of the binding manifests
+
+Run `python3 ports/visionos/sdk_index.py` on the selected Xcode toolchain.
+Both arm64 targets use the configured deployment floor. The inventory covers
+framework and subframework public headers, Swift framework modules (including
+cross-import overlays) and named public Swift modules under usr/lib/swift.
+It excludes synthesized Swift members, underscored paths and private modules.
+This measures the graphs the tools can extract. It does not imply that every
+declaration can be imported by an app, or that every system C header is indexed.
+
+`artifacts/obj/apple/visionos-index/modules.json` records every job, including
+empty inputs and failures. Failures make the command exit nonzero. Per-module
+files retain precise identifiers, availability, signatures and alternate
+projections. Counts are per language, module and target. Re-exports and Swift
+imports of Objective-C declarations overlap. Never sum these as unique APIs.
+The cache includes the compiler, SDK build, target and extractor hash. Pass
+`--refresh` to force re-extraction. Keep the SDK-derived graphs local.
