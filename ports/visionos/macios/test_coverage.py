@@ -137,6 +137,24 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'same SDK'):
             compare(new, old, **allow)
 
+    def test_compositor_depth_requires_the_native_setter(self):
+        key = 'CompositorServices:c:@F@cp_drawable_get_depth_range'
+        target = dict(detail='SwiftBindings.CompositorServices.LayerDrawable.DepthRange', status='swift-wrapper',
+                      declaration='var depthRange: simd_float2 { get nonmutating set }',
+                      compositorCalls={role: dict(entryPoint='$s' + role, target='cp_drawable_' + role + '_depth_range')
+                                       for role in ('get', 'set')})
+        row = dict(module='CompositorServices', name='LayerRenderer.Drawable.depthRange', targets={'device': target})
+        doc = dict(members={key: row}, sdk='sdk', minimum='1.0', total=1, pending=0)
+        self.assertFalse(compare(doc, deepcopy(doc)))
+        changed = deepcopy(doc)
+        updated = changed['members'][key]['targets']['device']
+        updated['compositorCalls']['set']['target'] = 'cp_drawable_get_depth_range'
+        with self.assertRaisesRegex(ValueError, 'Invalid compositor dispatch'):
+            compare(doc, changed)
+        del updated['compositorCalls']
+        with self.assertRaisesRegex(ValueError, 'lost Compositor Services dispatch'):
+            compare(doc, changed)
+
     def test_host_expansion_is_limited_to_a_whole_named_framework(self):
         from catalog import render
         before = report()

@@ -101,6 +101,11 @@ def compare(previous, current, *, allow_new_header_frameworks=False, allow_new_s
                 expected = target['modifierCall'].get('swiftModifier')
                 if not expected or updated.get('modifierCall', {}).get('swiftModifier') != expected:
                     losses.append(f'{label} lost SwiftUI modifier dispatch')
+            if 'compositorCalls' in target:
+                expected = target['compositorCalls']
+                actual = updated.get('compositorCalls', {})
+                if any(actual.get(role, {}).get('target') != proof['target'] for role, proof in expected.items()):
+                    losses.append(f'{label} lost Compositor Services dispatch')
             if 'sceneCalls' in target:
                 # Scene methods and indexer accessors have separate native signatures.
                 expected = target['sceneCalls']

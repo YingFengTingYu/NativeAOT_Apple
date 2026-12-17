@@ -980,6 +980,38 @@ return VisionApplication.Main(app);
 
 回调抛出异常时，桥接层丢弃未完成的编码，在获取到的每个 drawable 上呈现透明帧，结束提交后重新抛出原异常。测试分别在更新和编码阶段注入错误，并检查后续四次实际提交的 GPU 完成状态。当前 API 不自动设置设备锚点或投影矩阵。
 
+### 读取逐视图的渲染参数
+
+在 `TryRenderFrame` 的编码回调里，`Views[i].Transform` 给出从视图到设备的变换。`TextureMap` 给出当前视图的纹理、切片和视口。一次回调可能包含多个视图，视图索引和纹理索引不一定相同。不要把视图数写死为双眼。
+
+```csharp
+static void ReadView(scoped LayerDrawable target)
+{
+    var views = target.Views;
+    var colors = target.ColorTextures;
+    for (nint i = 0; i < views.Count; i++) {
+        var view = views[i];
+        var map = view.TextureMap;
+        var color = colors[map.TextureIndex];
+        Console.WriteLine($"slice {map.SliceIndex}, {map.Viewport.Width} × {map.Viewport.Height}");
+        if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)) {
+            using var axis = AxisDirectionConvention.RightUpBack;
+            var projection = target.ComputeProjection(axis, i);
+            if (System.Numerics.Matrix4x4.Invert(view.Transform, out var eyeFromDevice)) {
+                var clipFromDevice = eyeFromDevice * projection;
+                // Use color, map.Viewport, map.SliceIndex and clipFromDevice for this view.
+            }
+        }
+    }
+}
+```
+
+矩阵使用 `System.Numerics` 的行向量约定。`DepthRange` 的 X 为远平面距离，Y 为近平面距离，单位是米。远平面可以是正无穷，调整后需重新计算投影。默认采用反向深度。颜色纹理、深度纹理、光栅化速率图与追踪区域纹理由当前 drawable 借出，使用完毕前不能离开回调。仅在配置请求了翻转的速率图时读取 `FlippedRasterizationRateMaps`，它们用于中间渲染步骤。
+
+`FrameTiming` 提供最佳输入、渲染截止、预计呈现和可追踪锚点预测时间。每次读取会创建独立的 `LayerRendererClockInstant`，请用 `using` 释放。窗口内单独读取 `LayerRendererClock.Now` 时，模拟器可能始终返回时钟原点。请优先使用渲染回调中的真实时序。
+
+在离线宿主报告中，`compositorCalls` 为这些逐帧接口记录 Swift 包装函数和对应的原生目标。对于导入自 C 的访问器，审计从 Swift 中间表示的 `asmname` 还原 C 符号。框架原生引用清单另行保留，不能用引用数量替代 C# 绑定数量。
+
 ### 验证重载
 
 运行 `python3 ports/visionos/swift/coverage.py` 时，每个目标都会用当前 Xcode 的 swiftc 从实际桥接源码生成优化前的 Swift 中间表示（SIL）。对于 WindowGroup、ImmersiveSpace、Button、TextField、NavigationStack 和 Text 构造器，检查器要求静态库导出对应包装函数，并在该函数的 SIL 中查到与公开符号 ID 一致的初始化调用。这样即使优化阶段内联了构造器，也能发现同名重载选择错误。结果在每个目标的 `coverage.json` 中，路径为 `boundDeclarations[符号 ID].constructorCall`。

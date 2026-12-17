@@ -12,6 +12,12 @@ private final class VSBLayerSession {
 private final class VSBLayerDrawable {
     let drawable: LayerRenderer.Drawable
     let buffer: any MTLCommandBuffer
+    // Borrowed C handles cannot outlive the encoder callback. Cache them
+    // on this drawable, never in independent managed SwiftHandle boxes.
+    var views: [LayerRenderer.Drawable.View] = []
+    var maps: [Int: LayerRenderer.Drawable.View.TextureMap] = [:]
+    var timing: LayerRenderer.Frame.Timing?
+    var resources: [Int: [AnyObject]] = [:]
     init(_ drawable: LayerRenderer.Drawable, _ buffer: any MTLCommandBuffer) {
         self.drawable = drawable
         self.buffer = buffer

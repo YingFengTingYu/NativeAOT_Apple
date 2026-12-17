@@ -12,6 +12,7 @@ from coordinate_audit import coordinate_calls
 from coding_audit import coding_calls
 from scenes import scene_symbol
 import modifier_audit
+import compositor_layers
 import environment_keys
 import reality_entities
 import reality_materials
@@ -176,6 +177,7 @@ def check_calls(sil, linked, rows):
     verified.update(environment_keys.audit(functions, linked, rows))
     verified.update(coordinate_calls(functions, linked, rows))
     verified.update(mesh_calls(functions, linked, rows))
+    verified.update(compositor_layers.audit(sil, functions, linked, rows))
     verified.update(coding_calls(sil, functions, linked, rows))
     verified.update(event_calls(sil, functions, linked, rows))
     verified.update(component_calls(functions, linked, rows))
@@ -213,6 +215,7 @@ def audit_overloads(target, output, rows):
     tracking = sum('trackingTarget' in row for row in result.values())
     subscripts = sum('subscriptCalls' in row for row in result.values())
     coordinates = sum('coordinateCall' in row for row in result.values())
-    events = len(result) - coordinates - subscripts - tracking - pixels - metal - scenes - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
-    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other SwiftUI calls, {subscripts} read/write subscripts, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {scenes} scene calls, {meshes} mesh members, {metal} Metal getters, {pixels} Core Video getters, {tracking} tracking inputs, {coordinates} RealityKit conversions and {events} RealityKit event calls in compiler SIL')
+    layers = sum('compositorCalls' in row for row in result.values())
+    events = len(result) - layers - coordinates - subscripts - tracking - pixels - metal - scenes - meshes - streams - components - constructors - dialogs - searches - modifiers - coding
+    print(f'{target.rid} checked {constructors} SwiftUI, Spatial and RealityKit constructors, {dialogs} dialogs, {searches} search modifiers, {modifiers} other SwiftUI calls, {subscripts} read/write subscripts, {coding} coding requirements, {streams} ARKit stream calls, {components} component members, {scenes} scene calls, {layers} compositor members, {meshes} mesh members, {metal} Metal getters, {pixels} Core Video getters, {tracking} tracking inputs, {coordinates} RealityKit conversions and {events} RealityKit event calls in compiler SIL')
     return result

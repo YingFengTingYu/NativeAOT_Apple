@@ -280,6 +280,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                 reality_audio.append(emitter, rows)
             if spec.get('entityCustomActions'):
                 reality_actions.append(emitter, rows)
+            if spec.get('layerDrawables'):
+                from compositor_layers import append_drawables
+                if name != 'CompositorServices' or not frameworks.get('SwiftUI', {}).get('scenes'):
+                    raise ValueError('Layer drawables require SwiftUI scenes and CompositorServices')
+                append_drawables(emitter, rows, types)
             if spec.get('sceneAnchorCollections'):
                 reality_anchors.append(emitter, rows)
             if spec.get('coordinateSpaces'):

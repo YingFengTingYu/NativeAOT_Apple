@@ -1,0 +1,196 @@
+"""Give render-thread callbacks scoped access to the current Compositor Services drawable."""
+import re
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent / 'adapters'
+DRAW = 'LayerRenderer.Drawable.'
+VIEW = DRAW + 'View.'
+MAP = VIEW + 'TextureMap.'
+TIMING = 'LayerRenderer.Frame.Timing.'
+DEPENDENCIES = {'LayerRenderer.Clock.Instant', 'AxisDirectionConvention',
+                'LayerRenderer.Drawable.State', 'LayerRenderer.Drawable.Target'}
+# owner in the symbol graph, C# owner, native property, Swift result, wrapper
+GETTERS = [
+    (DRAW, 'LayerDrawable', 'views', '[LayerRenderer.Drawable.View]', 'vsblayerviews'),
+    (VIEW, 'LayerView', 'transform', 'simd_float4x4', 'vsbviewtransform'),
+    (VIEW, 'LayerView', 'textureMap', 'LayerRenderer.Drawable.View.TextureMap', 'vsbviewmap'),
+    (MAP, 'LayerTextureMap', 'sliceIndex', 'Int', 'vsbmapslice'),
+    (MAP, 'LayerTextureMap', 'textureIndex', 'Int', 'vsbmapindex'),
+    (MAP, 'LayerTextureMap', 'viewport', 'MTLViewport', 'vsbmapviewport'),
+    (DRAW, 'LayerDrawable', 'frameTiming', 'LayerRenderer.Frame.Timing', 'vsblayertiming'),
+    (DRAW, 'LayerDrawable', 'state', 'LayerRenderer.Drawable.State', 'vsbdrawstate'),
+    (DRAW, 'LayerDrawable', 'target', 'LayerRenderer.Drawable.Target', 'vsbdrawtarget'),
+    (DRAW, 'LayerDrawable', 'presentationFrameIndex', 'CompositorFrameIndex', 'vsbdrawindex'),
+    (DRAW, 'LayerDrawable', 'isContentCaptureProtected', 'Bool', 'vsbdrawprotected'),
+]
+TIMES = ('optimalInputTime', 'presentationTime', 'renderingDeadline', 'trackableAnchorTime')
+RESOURCES = ('colorTextures', 'depthTextures', 'rasterizationRateMaps', 'flippedRasterizationRateMaps', 'trackingAreasTextures')
+GETTERS.extend((TIMING, 'LayerFrameTiming', field, 'LayerRenderer.Clock.Instant', 'vsbtime' + field.lower())
+               for field in TIMES)
+GETTERS.extend((DRAW, 'LayerDrawable', field, '[any MTLTexture]' if field.endswith('Textures')
+                else '[any MTLRasterizationRateMap]', 'vsblist' + field.lower()) for field in RESOURCES)
+MEMBERS = {scope + field: ('var ' + field + ': ' + result + ' { get }',
+                           owner + '.' + field[0].upper() + field[1:], {'get': token})
+           for scope, owner, field, result, token in GETTERS}
+MEMBERS[DRAW + 'depthRange'] = ('var depthRange: simd_float2 { get nonmutating set }', 'LayerDrawable.DepthRange',
+                                {'get': 'vsbdrawdepth', 'set': 'vsbsetdrawdepth'})
+MEMBERS[DRAW + 'computeProjection(convention:viewIndex:)'] = (
+    'func computeProjection(convention: AxisDirectionConvention = .rightUpBack, viewIndex: Int) -> matrix_float4x4',
+    'LayerDrawable.ComputeProjection', {'call': 'vsbdrawprojection'})
+
+
+def append_drawables(emitter, rows, types):
+    if not DEPENDENCIES.issubset(types):
+        raise ValueError('Missing compositor view or timing types')
+    raw_values(emitter, rows, types)
+    swift = (HERE / 'LayerViews.swift').read_text()
+    managed = (HERE / 'LayerViews.cs.in').read_text()
+    for name in TIMES:
+        token = 'vsbtime' + name.lower()
+        swift += f"""
+// wrapper:{token}
+public func {token}(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {{
+    vsbRetain(VSBLayerDrawable.read(raw).timing!.{name})
+}}
+"""
+        managed = managed.replace('/*times*/', f"""
+        [DllImport("__Internal", EntryPoint = "@{token}@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint {token}(nint raw);
+        /*available:{token}*/public LayerRendererClockInstant {name[0].upper()+name[1:]}
+        {{
+            get {{ /*guard:{token}*/ return new({token}(Handle)); }}
+        }}
+        /*times*/""")
+    for index, name in enumerate(RESOURCES):
+        token = 'vsblist' + name.lower()
+        swift += f"""
+// wrapper:{token}
+public func {token}(_ raw: UnsafeMutableRawPointer) -> Int {{
+    let owner = VSBLayerDrawable.read(raw)
+    let items = owner.drawable.{name}.map {{ $0 as AnyObject }}
+    owner.resources[{index}] = items
+    return items.count
+}}
+"""
+        managed = managed.replace('/*resources*/', f"""
+        [DllImport("__Internal", EntryPoint = "@{token}@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint {token}(nint raw);
+        /*available:{token}*/public LayerResources {name[0].upper()+name[1:]}
+        {{
+            get {{ /*guard:{token}*/ return new(Handle, {index}, {token}(Handle)); }}
+        }}
+        /*resources*/""")
+    prefix, *chunks = re.split(r'^// wrapper:(vsb\w+)\n', swift, flags=re.M)
+    bodies = dict(zip(chunks[::2], chunks[1::2]))
+    if len(bodies) * 2 != len(chunks):
+        raise ValueError('Duplicate compositor wrapper')
+    emitter.swift.append(prefix)
+    emitter.managed.append(managed.replace('/*times*/', '').replace('/*resources*/', ''))
+    for name, (signature, member, links) in MEMBERS.items():
+        options = [r for r in rows if r['name'] == name and r['status'] in ('available', 'introduced-later')
+                   and r['declaration'].strip() == signature]
+        if len(options) != 1:
+            raise ValueError('Expected one public compositor declaration for ' + signature)
+        row, = options
+        entry = dict(module='CompositorServices', id=row['id'], name=name, status='swift-wrapper',
+                     managed='SwiftBindings.CompositorServices.' + member,
+                     imports={role: dict(method=t, entryPoint='@' + t + '@') for role, t in links.items()})
+        emitter.report.append(entry)
+        for token in links.values():
+            body = bodies.pop(token, '')
+            if (body.count('public func ' + token + '(') != 1 or managed.count('@' + token + '@') != 1
+                    or managed.count('/*guard:' + token + '*/') != 1):
+                raise ValueError('Incomplete compositor wrapper ' + token)
+            floor = row['introduced'] if row['status'] == 'introduced-later' else None
+            emitter.wrappers[len(emitter.swift)] = token, entry, floor
+            emitter.swift.append(body.rstrip())
+    if bodies:
+        raise ValueError('Unused compositor entry points')
+
+
+def raw_values(emitter, rows, types):
+    """Clang imports raw-value constructors without a separate symbol for the reverse conversion."""
+    from emit import managed_name
+    scalars = {'UInt8': 'byte', 'UInt16': 'ushort', 'UInt32': 'uint', 'UInt64': 'ulong', 'Float': 'float'}
+    live = [r for r in rows if r['status'] in ('available', 'introduced-later')]
+    names = {r['name'] for r in live}
+    for row in live:
+        owner, separator, _ = row['name'].partition('.init(rawValue:)')
+        if not separator or owner not in types or owner + '.rawValue' in names:
+            continue
+        scalar, = row['parameters']
+        alias = managed_name(owner)
+        token = 'vsbraw' + alias.lower()
+        member = 'SwiftBindings.CompositorServices.' + alias + '.RawValue'
+        entry = dict(module='CompositorServices', id='raw-value:' + row['id'], name=owner + '.rawValue',
+                     status='swift-wrapper', managed=member,
+                     imports={'get': dict(method=token, entryPoint='@' + token + '@')})
+        # This helper must be checked in the binary, but must not increase symbol coverage.
+        emitter.specializations.append(entry)
+        floor = row['introduced'] if row['status'] == 'introduced-later' else None
+        emitter.wrappers[len(emitter.swift)] = token, entry, floor
+        emitter.swift.append(f'''public func {token}(_ raw: UnsafeMutableRawPointer) -> {scalar} {{
+    vsbBorrow(raw, CompositorServices.{owner}.self).value.rawValue
+}}''')
+        emitter.managed.append(f'''namespace SwiftBindings.CompositorServices {{
+    public sealed partial class {alias} {{
+        [DllImport("__Internal", EntryPoint = "@{token}@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern {scalars[scalar]} {token}(SwiftHandle value);
+        /*available:{token}*/public {scalars[scalar]} RawValue {{
+            get {{ /*guard:{token}*/ return {token}(Handle); }}
+        }}
+    }}
+}}''')
+
+
+def native_target(key, role):
+    if key.startswith('c:@F@'):
+        name = key[5:]
+        if role == 'get':
+            return name
+        if role == 'set' and name == 'cp_drawable_get_depth_range':
+            return 'cp_drawable_set_depth_range'
+    elif key.startswith('s:'):
+        symbol = '$s' + key[2:]
+        if role == 'get' and symbol.endswith('vp'):
+            return symbol[:-1] + 'g'
+        if role == 'call' and symbol.endswith('F'):
+            return symbol
+    raise ValueError('Unsupported compositor projection ' + key + ' ' + role)
+
+
+def audit(sil, functions, linked, rows):
+    clang = {m[2]: m[1] for m in re.finditer(r'^sil [^\n]*?\[asmname "(cp_\w+)"\] @(\$s\S+) : ', sil, re.M)}
+    verified = {}
+    for row in rows:
+        if row['module'] != 'CompositorServices' or row['name'] not in MEMBERS or row['status'] != 'swift-wrapper':
+            continue
+        key = 'CompositorServices:' + row['id']
+        calls = {}
+        for role, link in row['imports'].items():
+            target = native_target(row['id'], role)
+            entry = link['entryPoint']
+            references = re.findall(r' = function_ref @(\S+) : ', functions.get(entry, ''))
+            if entry not in linked or [clang.get(ref, ref) for ref in references].count(target) != 1:
+                raise ValueError('Unexpected compositor dispatch for ' + key + ' ' + role)
+            calls[role] = dict(entryPoint=entry, target=target)
+        verify(key, row, calls)
+        verified[key] = dict(compositorCalls=calls)
+    return verified
+
+
+def verify(key, row, calls):
+    signature, member, roles = MEMBERS[row['name']]
+    imports = row.get('imports', {})
+    if (not key.startswith('CompositorServices:') or row['managed'] != 'SwiftBindings.CompositorServices.' + member
+            or row['status'] != 'swift-wrapper' or calls.keys() != roles.keys() or imports.keys() != roles.keys()):
+        raise ValueError('Incomplete compositor evidence for ' + key)
+    for role, token in roles.items():
+        expected = native_target(key.partition(':')[2], role)
+        entry = imports[role].get('entryPoint')
+        if (not entry or imports[role].get('method') != token or
+                calls[role] != dict(entryPoint=entry, target=expected)):
+            raise ValueError('Incorrect compositor target for ' + key)

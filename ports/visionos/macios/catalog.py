@@ -47,6 +47,20 @@ def validate(doc):
                 elif (access.get('kind') != 'invalid-initializer' or key != 'Foundation:c:objc(cs)NSNotification(im)init'
                         or target['status'] != 'pending' or access.get('header') != 'Foundation/NSNotification.h'):
                     raise ValueError('Unknown public access restriction for ' + key)
+            if 'compositorCalls' in target:
+                sys.path.insert(0, str(HERE.parent / 'swift'))
+                try:
+                    from compositor_layers import MEMBERS, native_target
+                finally:
+                    sys.path.pop(0)
+                calls = target['compositorCalls']
+                spec = MEMBERS.get(member['name'])
+                if (member['module'] != 'CompositorServices' or not spec or target['status'] != 'swift-wrapper'
+                        or target['detail'] != 'SwiftBindings.CompositorServices.' + spec[1]
+                        or target['declaration'] != spec[0] or calls.keys() != spec[2].keys()
+                        or any(not proof.get('entryPoint') or proof.get('target') != native_target(key.partition(':')[2], role)
+                               for role, proof in calls.items())):
+                    raise ValueError('Invalid compositor dispatch for ' + key)
             if 'spatialCall' not in target:
                 if key == 'Spatial:' + QUATERNION and target['status'] != 'pending':
                     raise ValueError('Missing Spatial storage evidence for ' + key)
@@ -224,6 +238,12 @@ def swift_inventory(inventories):
                                 or not direct or not matches):
                             raise ValueError('Inconsistent RealityKit scene evidence for ' + key)
                     target['sceneCalls'] = calls
+                if 'compositorCalls' in row:
+                    calls = row['compositorCalls']
+                    if calls.keys() != imports.keys() or any(
+                            proof.get('entryPoint') != imports[role]['entryPoint'] for role, proof in calls.items()):
+                        raise ValueError('Inconsistent compositor import for ' + key)
+                    target['compositorCalls'] = calls
                 if 'metalCalls' in row:
                     calls = row['metalCalls']
                     proof = calls.get('get', {})
