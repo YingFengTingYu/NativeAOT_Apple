@@ -66,6 +66,8 @@ def exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'SwiftUI bound toggle update and callback release': [
+        's:7SwiftUI6ToggleV4isOn5labelACyxGAA7BindingVySbG_xyXEtcfc'],
     'cross-framework enum metadata and values': [
         'c:@E@AVAssetExportSessionStatus@AVAssetExportSessionStatusCompleted',
         'c:@E@AVAudioSessionErrorCode@AVAudioSessionErrorCodeBadParam',

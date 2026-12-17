@@ -33,6 +33,29 @@ class ContentBuilders(unittest.TestCase):
         self.assertIn('vsbString(raw0, n0)', self.emitter.swift[0])
         self.assertIsNone(shape(dict(row, declaration=row['declaration'].replace('StringProtocol', 'Hashable')), ['Menu']))
 
+    def test_bound_controls_copy_values_before_observation(self):
+        row = dict(name='TextField.init(_:text:prompt:)', kind='init', status='available',
+                   id='field', parameters=['S', 'Binding<String>', 'Text?'],
+                   declaration='init<S>(_ title: S, text: Binding<String>, prompt: Text?) where S : StringProtocol')
+        append(self.emitter, [row], ['TextField'])
+        body = self.emitter.swift[0]
+        setup, invoke = body.split('VSBBoundContent')
+        self.assertIn('vsbString(raw0, n0)', setup)
+        self.assertIn('VSBStringState.self', setup)
+        self.assertIn('raw2.map', setup)
+        self.assertIn('TextField(item0, text: binding, prompt: item2)', invoke)
+        self.assertNotIn('raw', invoke)
+        self.assertIn('prompt?.Handle ?? SwiftHandle.Nil', self.emitter.managed[1])
+        self.assertIsNone(shape(dict(row, parameters=['S', 'Binding<Date>', 'Text?']), ['TextField']))
+
+    def test_section_export_is_tied_to_one_signature(self):
+        from modifier_audit import SECTION_ID, SECTION_ENTRY, verify_section_interface
+        name = 'Section.init(isExpanded:content:header:)'
+        self.assertIn(SECTION_ENTRY, constructor_targets(name, SECTION_ID))
+        self.assertNotIn(SECTION_ENTRY, constructor_targets(name, self.button['id']))
+        with self.assertRaises(ValueError):
+            verify_section_interface('@_silgen_name("' + SECTION_ENTRY + '") public init(x: Int)')
+
     def test_unsupported_variants_stay_pending(self):
         self.assertIsNone(shape(self.button, ['Menu']))
         for change in [dict(status='deprecated'), dict(status='unavailable'),

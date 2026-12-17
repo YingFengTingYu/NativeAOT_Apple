@@ -26,7 +26,8 @@ def check_calls(sil, linked, rows):
     functions = {name: body for name, body in re.findall(
         r"^sil [^\n]*?@(\$s\S+) : [^\n]*\{\n(.*?)^\} // end sil function ", sil, re.S | re.M)}
     def references(symbol):
-        return re.findall(r' = function_ref @(\$s\S+) : ', functions[symbol])
+        return re.findall(r' = function_ref @(\$s\S+|' + re.escape(modifier_audit.SECTION_ENTRY) +
+                          r') : ', functions[symbol])
 
     def matching_bodies(entry, target):
         # Nested observed states produce nested closures. Only follow bodies
@@ -200,6 +201,11 @@ def audit_overloads(target, output, rows):
         sil = path.read_text()
         linked = exported(output / 'libSwiftBindings.a')
         result = check_calls(sil, linked, rows)
+        if any(call.get('constructor') == modifier_audit.SECTION_ENTRY for call in result.values()):
+            sdk = Path(target.flags[target.flags.index('-sdk') + 1])
+            folder = sdk / 'System/Library/Frameworks/SwiftUI.framework/Modules/SwiftUI.swiftmodule'
+            interface, = folder.glob('arm64*-apple-xros*.swiftinterface')
+            modifier_audit.verify_section_interface(interface.read_text())
         if any('spatialInit' in row for row in rows):
             from spatial_storage import verify_pairs
             bodies = dict(re.findall(r'^sil [^\n]*?@(\$s\S+) : [^\n]*\{\n(.*?)^\} // end sil function ', sil, re.S | re.M))

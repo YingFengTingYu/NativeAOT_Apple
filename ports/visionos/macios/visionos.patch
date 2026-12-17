@@ -14251,10 +14251,10 @@ index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874
 +}
 diff --git a/visionos/WindowProbe/Presentations.cs b/visionos/WindowProbe/Presentations.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9c8bd671fb946803caf01e645ca1b4407348ca75
+index 0000000000000000000000000000000000000000..8f48c2fd68d4b196ed884c301438a8660294b67d
 --- /dev/null
 +++ b/visionos/WindowProbe/Presentations.cs
-@@ -0,0 +1,846 @@
+@@ -0,0 +1,893 @@
 +using System.Runtime.CompilerServices;
 +using CoreGraphics;
 +using SwiftBindings.SwiftUI;
@@ -14801,6 +14801,52 @@ index 0000000000000000000000000000000000000000..9c8bd671fb946803caf01e645ca1b440
 +        return host;
 +    }
 +
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static UIHostingController MountToggle (UIViewController parent, Events events, out BoolBinding state, out WeakReference target) {
++        var observer = new ToolbarObserver (events);
++        target = new (observer);
++        state = new BoolBinding (false, value => events.Changes.Add (value));
++        using var toggle = ViewFactory.CreateToggle (state, () => {
++            observer.Press ();
++            return Text.CreateVerbatim ("显示细节");
++        });
++        using var content = toggle.OnAppear (() => events.Shown++);
++        var host = new UIHostingController (content);
++        parent.AddChildViewController (host);
++        host.View!.Frame = new CGRect (20, 80, 520, 360);
++        parent.View!.AddSubview (host.View);
++        host.DidMoveToParentViewController (parent);
++        return host;
++    }
++
++    static async Task CheckBoundControls (UIViewController parent) {
++        var events = new Events ();
++        UIHostingController host = null!;
++        BoolBinding state = null!;
++        WeakReference target = null!;
++        int before = 0;
++        await MainThread.InvokeAsync (() => host = MountToggle (parent, events, out state, out target));
++        try {
++            await WaitFor (() => events.Shown > 0 && events.Built > 0, "Toggle builder did not run");
++            await MainThread.InvokeAsync (() => {
++                Collect ();
++                if (!target.IsAlive || state.Value || events.Changes.Count != 0)
++                    throw new Exception ("Invalid binding state during layout");
++                before = events.Built;
++                state.Value = true;
++            });
++            await WaitFor (() => events.Built > before, "SwiftUI did not rebuild the bound toggle");
++            await MainThread.InvokeAsync (() => {
++                if (!state.Value || !events.Changes.SequenceEqual ([true]))
++                    throw new Exception ("Toggle writeback duplicated or missing");
++            });
++        } finally {
++            await MainThread.InvokeAsync (() => Remove (host, state));
++        }
++        await WaitFor (() => { Collect (); return !target.IsAlive; }, "Toggle label callback leaked");
++        Console.WriteLine ("macios SwiftUI bound toggle update and callback release PASS");
++    }
++
 +    static async Task CheckBuilders (UIViewController parent) {
 +        var events = new Events ();
 +        UIHostingController host = null!;
@@ -15080,6 +15126,7 @@ index 0000000000000000000000000000000000000000..9c8bd671fb946803caf01e645ca1b440
 +            await CheckToolbar (parent, false);
 +            await CheckToolbar (parent, true);
 +            await CheckBuilders (parent);
++            await CheckBoundControls (parent);
 +            await MainThread.InvokeAsync (CheckBuilders);
 +            await Dialog (parent, false);
 +            await Dialog (parent, true);
@@ -18515,10 +18562,10 @@ index 0000000000000000000000000000000000000000..717188e5034d902249ac254632fb64d2
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b8c242031928372c623ccc9fcbabd123a29bcde2
+index 0000000000000000000000000000000000000000..80d409ba09ad299dcc03baa87bac6df1ef7c590f
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,683 @@
+@@ -0,0 +1,684 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -18912,6 +18959,7 @@ index 0000000000000000000000000000000000000000..b8c242031928372c623ccc9fcbabd123
 +               'NativeAOT enum names and raw values', 'cross-framework enum metadata and values',
 +               'RealityKit Metal descriptors and resource ownership',
 +               'RealityKit float animation frames and trim', 'RealityKit float action',
++               'SwiftUI bound toggle update and callback release',
 +               'SwiftUI nested content builders and release', 'string fields and lifetime',
 +               'ImageIO URL data decode and lifetime', 'RealityKit asynchronous image source',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
@@ -96792,13 +96840,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..17e794f99f31bb93d5b0d002737b2e75446c5051
+index 0000000000000000000000000000000000000000..7ca78268639f5dbc4f67ce6fcb2a23510c5e77c8
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 108
++  "packRevision": 109
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -100338,10 +100386,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..46c0ae02c5b92420e133dc1ad2d33d354ceebf0b
+index 0000000000000000000000000000000000000000..28b4f4f037f244956b1e442ef5340563be8caac0
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,541 @@
+@@ -0,0 +1,547 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -100764,6 +100812,12 @@ index 0000000000000000000000000000000000000000..46c0ae02c5b92420e133dc1ad2d33d35
 +        material = (key.startswith('RealityKit:') and record['name'] in reality_materials.CONSTRUCTORS
 +                    and record['status'] == 'swift-wrapper')
 +        entity = key.startswith('RealityKit:') and record['name'] in reality_entities.CONSTRUCTORS
++        if record.get('builderSpecialization'):
++            if (not swiftui or not record['name'].startswith('Picker.init(')
++                    or record['builderSpecialization'] != {'SelectionValue': 'String'}
++                    or record['builderSpecialization'] != declaration.get('specialization')
++                    or 'Binding<SelectionValue>' not in declaration.get('declaration', '')):
++                raise ValueError('Mismatched Picker binding specialization for ' + key)
 +        animation = bool(record.get('animationValue'))
 +        if animation:
 +            owner = record['name'].partition('.')[0]

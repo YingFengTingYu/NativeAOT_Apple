@@ -74,6 +74,8 @@ def audit(target, output, spec):
         print(f'{target.rid} {name}: {bound}/{total} Swift members, {available["introduced-later"]} newer unbound')
     regressions(managed, found)
     for row in report['symbols']:
+        if row.get('builderSpecialization') and row['status'] in BOUND:
+            declarations[row['module'] + ':' + row['id']]['specialization'] = row['builderSpecialization']
         if row.get('animationValue') and row['status'] in BOUND:
             declarations[row['module'] + ':' + row['id']]['specialization'] = {'Value': row['animationValue']}
     for key, call in overloads.items():

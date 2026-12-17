@@ -9,7 +9,8 @@ def shape(row, owners):
             or row['status'] not in ('available', 'introduced-later')):
         return None
     text = row['declaration']
-    if '@ContentBuilder ' not in text or re.search(r'\b(?:throws|async|rethrows|inout)\b', text):
+    binding = any(p in ('Binding<Bool>', 'Binding<String>', 'Binding<SelectionValue>') for p in row['parameters'])
+    if ('@ContentBuilder ' not in text and not binding) or re.search(r'\b(?:throws|async|rethrows|inout)\b', text):
         return None
     labels = member[5:-1].split(':')[:-1]
     if len(labels) != len(row['parameters']):
@@ -18,7 +19,13 @@ def shape(row, owners):
     for label, typ in zip(labels, row['parameters']):
         if typ in ('() -> Void', '@MainActor () -> Void') and label in ('action', 'primaryAction'):
             kinds.append('action')
-        elif re.fullmatch(r'\(\) -> \w+', typ) and re.search(
+        elif typ in ('Binding<Bool>', 'Binding<String>') and label in ('isOn', 'isExpanded', 'text'):
+            kinds.append(typ)
+        elif typ == 'Binding<SelectionValue>' and owner == 'Picker' and label == 'selection':
+            kinds.append(typ)
+        elif binding and (typ, label) in (('Text?', 'prompt'), ('Axis', 'axis')):
+            kinds.append(typ)
+        elif re.fullmatch(r'\(\) -> (?:\w+|some View)', typ) and re.search(
                 r'@ContentBuilder\s+' + re.escape(label) + r':\s*(?:@escaping\s+)?' + re.escape(typ) + r'\b', text):
             kinds.append('view')
         elif typ == 'S' and re.search(r'\bS : StringProtocol\b', text):
@@ -27,7 +34,8 @@ def shape(row, owners):
             kinds.append(typ)
         else:
             return None
-    return (owner, list(zip(labels, kinds))) if 'view' in kinds else None
+    bindings = sum(k.startswith('Binding<') for k in kinds)
+    return (owner, list(zip(labels, kinds))) if bindings == 1 or (not bindings and 'view' in kinds) else None
 
 
 def append(emitter, rows, owners):
@@ -43,36 +51,59 @@ def append(emitter, rows, owners):
         existing.add(row['id'])
         symbol = 'vsbbuilder' + hashlib.sha256(row['id'].encode()).hexdigest()[:16]
         method = 'Create' + owner
+        state = None
         formals, abi, native, steps, args, setup, inputs = [], [], [], [], [], [], []
         for index, (label, kind) in enumerate(parameters):
             var = 'title' if label == '_' else label
             raw, local = f'raw{index}', f'item{index}'
             prefix = '' if label == '_' else label + ': '
-            steps.append(f'ArgumentNullException.ThrowIfNull({var});')
+            if kind != 'Text?':
+                steps.append(f'ArgumentNullException.ThrowIfNull({var});')
             if kind == 'String':
                 formals.append(f'string {var}')
                 native.extend([f'_ {raw}: UnsafeRawPointer?', f'_ n{index}: Int'])
                 abi.extend([f'[In] byte[] {raw}', f'nint n{index}'])
                 steps.append(f'var {local} = Encoding.UTF8.GetBytes({var});')
                 args.extend([local, local + '.Length'])
-                inputs.append(prefix + f'vsbString({raw}, n{index})')
+                setup.append(f'let {local} = vsbString({raw}, n{index})')
+                inputs.append(prefix + local)
                 if label != '_':
                     method += 'With' + var[0].upper() + var[1:]
                 continue
-            native.append(f'_ {raw}: UnsafeMutableRawPointer')
+            optional = '?' if kind == 'Text?' else ''
+            native.append(f'_ {raw}: UnsafeMutableRawPointer{optional}')
             if kind == 'URL':
                 formals.append(f'SwiftFoundationUrl {var}')
                 abi.append(f'global::Foundation.ObjCHandle {raw}')
                 args.append(f'global::Foundation.SwiftFoundation.Borrow({var})')
-                inputs.append(prefix + f'Unmanaged<Foundation.NSURL>.fromOpaque({raw}).takeUnretainedValue() as Foundation.URL')
+                setup.append(f'let {local} = Unmanaged<Foundation.NSURL>.fromOpaque({raw}).takeUnretainedValue() as Foundation.URL')
+                inputs.append(prefix + local)
                 continue
             abi.append(f'SwiftHandle {raw}')
-            if kind in ('LocalizedStringKey', 'LocalizedStringResource'):
-                method += 'Localized' if kind == 'LocalizedStringKey' else 'Resource'
+            # VSBBoundContent reconstructs the control on each state update.
+            # Copy values and retain callbacks before leaving the P/Invoke frame.
+            if kind.startswith('Binding<'):
+                value = 'Bool' if kind == 'Binding<Bool>' else 'String'
+                formals.append(f'{value}Binding {var}')
+                args.append(f'{var}.Handle')
+                setup.append(f'let {local} = vsbBorrow({raw}, VSB{value}State.self).value')
+                state = local
+                inputs.append(prefix + 'binding')
+                continue
+            if kind == 'Text?':
+                formals.append(f'Text? {var}')
+                args.append(f'{var}?.Handle ?? SwiftHandle.Nil')
+                setup.append(f'let {local} = {raw}.map {{ vsbBorrow($0, SwiftUI.Text.self).value }}')
+                inputs.append(prefix + local)
+                continue
+            if kind in ('LocalizedStringKey', 'LocalizedStringResource', 'Axis'):
+                if kind != 'Axis':
+                    method += 'Localized' if kind == 'LocalizedStringKey' else 'Resource'
                 formals.append(f'{kind} {var}')
                 args.append(f'{var}.Handle')
-                module = 'SwiftUI' if kind == 'LocalizedStringKey' else 'Foundation'
-                inputs.append(prefix + f'vsbBorrow({raw}, {module}.{kind}.self).value')
+                module = 'Foundation' if kind == 'LocalizedStringResource' else 'SwiftUI'
+                setup.append(f'let {local} = vsbBorrow({raw}, {module}.{kind}.self).value')
+                inputs.append(prefix + local)
                 continue
             callback, bridge, call = (('Func<View>', 'PresentationFactory', 'build') if kind == 'view'
                                       else ('Action', 'ViewAction', 'perform'))
@@ -90,10 +121,14 @@ def append(emitter, rows, owners):
         entry = dict(module='SwiftUI', id=row['id'], name=row['name'], contentBuilder=True,
                      managed='SwiftBindings.SwiftUI.ViewFactory.' + method, status='swift-wrapper',
                      imports={'call': dict(method=symbol, entryPoint='@' + symbol + '@')})
+        if 'Binding<SelectionValue>' in row['parameters']:
+            entry['builderSpecialization'] = {'SelectionValue': 'String'}
         emitter.report.append(entry)
         minimum = row['introduced'] if row['status'] == 'introduced-later' else None
         emitter.wrappers[len(emitter.swift)] = (symbol, entry, minimum)
         invoke = f'SwiftUI.{owner}({", ".join(inputs)})'
+        if state:
+            invoke = f'VSBBoundContent(state: {state}) {{ binding in SwiftUI.AnyView({invoke}) }}'
         emitter.swift.append(f'@MainActor public func {symbol}({", ".join(native)}) -> UnsafeMutableRawPointer {{ '
                              + '; '.join(setup) + f'; return vsbRetain(SwiftUI.AnyView({invoke})) }}')
         steps.insert(0, 'global::UIKit.MainThread.VerifyAccess();')

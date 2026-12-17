@@ -15,7 +15,7 @@ SIMCTL = ['xcrun', 'simctl']
 
 
 FIXTURES = {'ToolbarGuide': 'ToolbarTests.swift.in', 'ScrollGuide': 'ScrollTests.swift.in',
-            'HelloVision': 'UIKitTests.swift.in'}
+            'HelloVision': 'UIKitTests.swift.in', 'ToggleGuide': 'ToggleTests.swift.in'}
 
 
 def write_test(root, identifier, minimum, sample):
@@ -112,6 +112,9 @@ def verify_interaction(sample, runner, console):
     if sample == 'HelloVision':
         # The stock template only reports the counter via the native button label.
         return 'UIKit C# template counter 0 -> 1 -> 2 PASS' in runner
+    if sample == 'ToggleGuide':
+        changes = [line.split('Show details=')[-1].strip() for line in console.splitlines() if 'Show details=' in line]
+        return 'SwiftUI switch 0 -> 1 -> 0 PASS' in runner and changes == ['True', 'False']
     if sample == 'ScrollGuide':
         return 'Swiped spectrum' in runner and verify_scroll(console)
     return sample == 'ToolbarGuide' and 'Tapped Archive' in runner and verify_press(console)
@@ -132,6 +135,9 @@ def test_guide(root, device, identifier, xcode, screenshot, sample):
                 subprocess.run([*SIMCTL, 'io', device, 'screenshot', screenshot], check=True, timeout=30)
             if sample == 'HelloVision':
                 print('UIKit C# template counter 0 -> 1 -> 2 PASS')
+                return
+            if sample == 'ToggleGuide':
+                print('SwiftUI switch XCUITest taps and C# binding updates PASS')
                 return
             if sample == 'ScrollGuide':
                 print('SwiftUI scroll XCUITest swipe and visible ID changes PASS')
@@ -155,6 +161,8 @@ if __name__ == '__main__':
     sample = parser.add_mutually_exclusive_group()
     sample.add_argument('--scroll', action='store_const', dest='name', const='ScrollGuide',
                         help='Run ScrollGuide and verify visible IDs after a swipe')
+    sample.add_argument('--toggle', action='store_const', dest='name', const='ToggleGuide',
+                        help='Tap the SwiftUI switch twice and check the native value and C# callbacks')
     sample.add_argument('--uikit', action='store_const', dest='name', const='HelloVision',
                         help='Tap the unmodified UIKit template twice and verify both counter values')
     parser.set_defaults(name='ToolbarGuide')

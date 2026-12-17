@@ -9,6 +9,14 @@ from check_toolbar import verify_interaction, verify_press, verify_scroll, write
 
 
 class GuideTests(unittest.TestCase):
+    def test_toggle_checks_native_state_and_both_callbacks(self):
+        marker = 'SwiftUI switch 0 -> 1 -> 0 PASS'
+        log = 'Show details=True\nShow details=False\n'
+        self.assertTrue(verify_interaction('ToggleGuide', marker, log))
+        self.assertFalse(verify_interaction('ToggleGuide', '', log))
+        self.assertFalse(verify_interaction('ToggleGuide', marker, log * 2))
+        self.assertFalse(verify_interaction('ToggleGuide', marker, 'Show details=True'))
+
     def test_uikit_counts_must_come_from_native_button_assertions(self):
         marker = 'UIKit C# template counter 0 -> 1 -> 2 PASS'
         self.assertTrue(verify_interaction('HelloVision', marker, ''))

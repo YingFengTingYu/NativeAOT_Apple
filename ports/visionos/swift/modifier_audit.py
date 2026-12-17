@@ -32,12 +32,26 @@ def targets(symbol, name):
     return aliases
 
 
+SECTION_ID = 's:7SwiftUI7SectionVA2A9EmptyViewVRs0_rlE10isExpanded7content6headerACyxq_AEGAA7BindingVySbG_q_yXExyXEtcfc'
+SECTION_ENTRY = 'sectionInitIsExpandedContentHeaderMangledName'
+
+
+def verify_section_interface(text):
+    signature = ('@_silgen_name("' + SECTION_ENTRY + '") @export(implementation) public init('
+                 'isExpanded: SwiftUICore.Binding<Swift.Bool>, @SwiftUICore.ContentBuilder content: () -> Content, '
+                 '@SwiftUICore.ContentBuilder header: () -> Parent)')
+    if ' '.join(text.split()).count(signature) != 1:
+        raise ValueError('Review SwiftUI Section exported initializer name and signature')
+
+
 def constructor_targets(name, symbol):
     """Keep the full allocating initializer signature when normalizing known SwiftUI spellings."""
     if not symbol.startswith('s:') or not symbol.endswith('fc'):
         raise ValueError('Not an initializer ID: ' + symbol)
     target = '$s' + symbol[2:-1] + 'C'
     aliases = {target}
+    if name == 'Section.init(isExpanded:content:header:)' and symbol == SECTION_ID:
+        aliases.add(SECTION_ENTRY)
     if name == 'Group.init(content:)':
         # As with ForEach, Swift's SIL retains the same-module extension.
         aliases.add(target.replace('7SwiftUI5GroupV7content', '7SwiftUI5GroupVAAE7content', 1))

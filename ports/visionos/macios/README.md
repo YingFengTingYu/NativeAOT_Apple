@@ -79,6 +79,12 @@ python3 ports/visionos/macios/check_toolbar.py ../macios-visionos --device "$VIS
 python3 ports/visionos/macios/check_toolbar.py ../macios-visionos --device "$VISION_SIM" --uikit --screenshot HelloVision.png
 ```
 
+验证 `BoolBinding` 时，XCUITest 连续点击两次开关，同时检查原生值是否从 0 变为 1 再回到 0，以及应用是否按顺序收到且仅收到两次 C# 回调。
+
+```sh
+python3 ports/visionos/macios/check_toolbar.py ../macios-visionos --device "$VISION_SIM" --toggle
+```
+
 如需验证滚动列表，在同一台模拟器上单独运行色谱示例。XCUITest 向上滑动后，脚本检查 C# 收到的可见 ID 范围是否从顶部移向尾部。
 
 ```sh

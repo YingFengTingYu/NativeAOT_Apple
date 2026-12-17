@@ -465,6 +465,19 @@ return VisionApplication.Main(menu, stack);
 
 尺寸范围包含两个端点。SwiftUI 根据继承的环境值和范围确定实际尺寸。两个端点相同时可固定尺寸，上限小于下限会在进入 Swift 范围构造前抛出异常。工具栏是否显示取决于视图所在的导航或标签容器。需要 visionOS 2 的 `ToolbarVisibility`、`ToolbarBackgroundVisibility` 和 visionOS 27 的三个 `ToolbarMinimization` 方法都带有版本检查。
 
+## 双向绑定控件
+
+`ViewFactory.CreateToggle` 和 `CreateDisclosureGroup` 接收 `BoolBinding`。`CreateTextField`、`CreateSecureField` 和 `CreateTextEditor` 接收 `StringBinding`。本版的 `CreatePicker` 只支持用字符串作为选择值。保留绑定直到视图退出，并在主线程读写 `Value`。下面的开关每次切换会向 C# 返回新值。
+
+<!-- visionos-guide ToggleGuide -->
+```csharp
+using SwiftBindings.SwiftUI;
+
+using var details = new BoolBinding(false, value => Console.WriteLine($"Show details={value}"));
+using var toggle = ViewFactory.CreateToggle("Show details", details);
+return VisionApplication.Main(toggle);
+```
+
 ## 环境变换与偏好值
 
 环境值从外层传给内层。可以用 `EnvironmentTransform.ForLineLimit` 读取继承的行数限制并返回新值。生成器按可读写的环境键提供类型匹配的回调。设置和变换都可用于视图或 `SceneConfiguration`。下面先构造变换，再在外层提供初始值，因此收到的 4 会变为 6。SwiftUI 可能多次求值，回调应当保持同步并避免副作用。
