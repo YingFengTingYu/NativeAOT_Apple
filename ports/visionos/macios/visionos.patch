@@ -7940,10 +7940,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8168cef31d1f4937fdbde20bcaf9cdfbaf326d2a
+index 0000000000000000000000000000000000000000..45c57a11695af7586a69edece4e413819299ad4d
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1601 @@
+@@ -0,0 +1,1651 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -8019,6 +8019,7 @@ index 0000000000000000000000000000000000000000..8168cef31d1f4937fdbde20bcaf9cdfb
 +supported.Add ("NSRange");
 +supported.Add ("Class");
 +supported.Add ("CAFrameRateRange");
++supported.Add ("CATransform3D");
 +supported.Add ("CGAffineTransform");
 +supported.Add ("UIEdgeInsets");
 +supported.Add ("NSDirectionalEdgeInsets");
@@ -9060,15 +9061,33 @@ index 0000000000000000000000000000000000000000..8168cef31d1f4937fdbde20bcaf9cdfb
 +// Keep the exact transform layout and the managed constructors in both bgen metadata and the product.
 +var transform = Read ("CoreAnimation/CATransform3D").DescendantNodes ().OfType<StructDeclarationSyntax> ()
 +    .Single (t => t.Identifier.Text == "CATransform3D");
-+var matrix = transform.WithAttributeLists (SelectAttributes (transform, "StructLayout"))
-+    .WithMembers (List (transform.Members.Where (m => m is FieldDeclarationSyntax ||
-+        m is MethodDeclarationSyntax method && method.Identifier.Text is "MakeTranslation" or "MakeScale")));
++var matrix = transform.WithAttributeLists (SelectAttributes (transform, "StructLayout"));
++// macios implements these two entry points in managed code. Reuse
++// its signatures but call the actual QuartzCore functions on visionOS.
++var constructors = matrix.Members.OfType<MethodDeclarationSyntax> ()
++    .Where (m => m.Identifier.Text is "MakeTranslation" or "MakeScale").ToArray ();
++if (constructors.Length != 2 || constructors.Any (m => m.ReturnType.ToString () != "CATransform3D" ||
++    m.ParameterList.Parameters.Count != 3 || m.ParameterList.Parameters.Any (p => p.Type?.ToString () != "nfloat")))
++    throw new InvalidOperationException ("Review QuartzCore transform constructors");
++matrix = matrix.ReplaceNodes (constructors, (m, _) => {
++    var import = (MethodDeclarationSyntax) ParseMemberDeclaration (
++        $"[DllImport (Constants.QuartzLibrary, EntryPoint = \"CATransform3D{m.Identifier.Text}\")] static extern void Native ();")!;
++    return m.WithAttributeLists (import.AttributeLists).AddModifiers (Token (SyntaxKind.ExternKeyword))
++        .WithBody (null).WithSemicolonToken (Token (SyntaxKind.SemicolonToken));
++});
++var mediaTime = Read ("CoreAnimation/CADefs").DescendantNodes ().OfType<MethodDeclarationSyntax> ()
++    .Single (m => m.Identifier.Text == "CurrentMediaTime");
++support.WriteLine ("namespace CoreAnimation { partial class CAAnimation {");
++support.WriteLine (ActiveSyntax (mediaTime).NormalizeWhitespace ().ToFullString ());
++support.WriteLine ("} }");
 +var frameRange = Read ("CoreAnimation/CAFrameRateRange").DescendantNodes ().OfType<StructDeclarationSyntax> ()
 +    .Single (t => t.Identifier.Text == "CAFrameRateRange");
 +File.WriteAllText ("obj/Transform.cs", """
++#nullable enable
++using CoreGraphics;
 +namespace ObjCRuntime {
 +    partial class Constants {
-+        internal const string QuartzLibrary = "/System/Library/Frameworks/QuartzCore.framework/QuartzCore";
++        internal const string QuartzLibrary = "__Internal";
 +    }
 +}
 +namespace CoreAnimation {
@@ -9076,7 +9095,7 @@ index 0000000000000000000000000000000000000000..8168cef31d1f4937fdbde20bcaf9cdfb
 +        [DllImport ("__Internal")] static extern CAFrameRateRange VisionDefaultFrameRateRange ();
 +        internal static CAFrameRateRange Default => VisionDefaultFrameRateRange ();
 +    }
-+""" + "\n" + matrix.WithoutTrivia ().ToFullString () + "\n" +
++""" + "\n" + ActiveSyntax (matrix).NormalizeWhitespace ().ToFullString () + "\n" +
 +    ActiveSyntax (frameRange.WithAttributeLists (SelectAttributes (frameRange, "StructLayout"))).NormalizeWhitespace ().ToFullString () + "\n}");
 +
 +
@@ -9099,6 +9118,37 @@ index 0000000000000000000000000000000000000000..8168cef31d1f4937fdbde20bcaf9cdfb
 +    .Single (t => t.Identifier.Text == "MTLTextureSwizzleChannels");
 +support.WriteLine ("namespace Metal {\n" +
 +    ActiveSyntax (swizzle.WithAttributeLists (SelectAttributes (swizzle, "StructLayout"))).NormalizeWhitespace () + "\n}");
++
++// Vertex conversion helpers live beside the generated classes in macios.
++// Reuse both overloads and the extension methods. The platform statically
++// links MetalKit, so only the import library and platform metadata change.
++foreach (var (file, ns, owner) in new [] {
++    ("Metal/MTLVertexDescriptor", "Metal", "MTLVertexDescriptor"),
++    ("ModelIO/MDLVertexDescriptor", "ModelIO", "MDLVertexDescriptor"),
++    ("Metal/Defs", "Metal", "MTLVertexFormatExtensions"),
++    ("ModelIO/MDLStructs", "ModelIO", "MDLVertexFormatExtensions"),
++}) {
++    var original = Read (file).DescendantNodes ().OfType<ClassDeclarationSyntax> ()
++        .Single (t => t.Identifier.Text == owner);
++    var conversions = original.Members.OfType<MethodDeclarationSyntax> ()
++        .Where (m => m.Modifiers.Any (SyntaxKind.StaticKeyword)).Select (m => {
++            var method = m.WithAttributeLists (default);
++            if (!m.Modifiers.Any (SyntaxKind.ExternKeyword))
++                return method;
++            var import = Attributes (m).Single (a => a.Name.ToString () == "DllImport");
++            if (import.ArgumentList!.Arguments.Single ().Expression.ToString () != "Constants.MetalKitLibrary")
++                throw new InvalidOperationException ("Unexpected vertex conversion library");
++            var directImport = import.ReplaceNode (import.ArgumentList.Arguments.Single ().Expression,
++                LiteralExpression (SyntaxKind.StringLiteralExpression, Literal ("__Internal")));
++            return method.AddAttributeLists (AttributeList (SingletonSeparatedList (directImport)));
++        }).ToArray ();
++    if (conversions.Length != (owner.EndsWith ("Extensions", StringComparison.Ordinal) ? 2 : 4))
++        throw new InvalidOperationException ("Review vertex conversion helpers on " + owner);
++    var projection = original.WithAttributeLists (default).WithMembers (List<MemberDeclarationSyntax> (conversions));
++    support.WriteLine ($"namespace {ns} {{ using Metal; using ModelIO;");
++    support.WriteLine (ActiveSyntax (projection).NormalizeWhitespace ().ToFullString ());
++    support.WriteLine ("}");
++}
 +
 +var affine = Read ("CoreGraphics/CGAffineTransform").DescendantNodes ().OfType<StructDeclarationSyntax> ()
 +    .Single (t => t.Identifier.Text == "CGAffineTransform");
@@ -14051,6 +14101,79 @@ index 0000000000000000000000000000000000000000..7e4d40ddbd9b9bf2e9ca0ff6ed64ac39
 +        Console.WriteLine ("macios SwiftUI focused values and release PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/Geometry.cs b/visionos/WindowProbe/Geometry.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7549d5be5f912853496705896813cb744e7d637
+--- /dev/null
++++ b/visionos/WindowProbe/Geometry.cs
+@@ -0,0 +1,67 @@
++using CoreAnimation;
++using CoreGraphics;
++using Metal;
++using ModelIO;
++using UIKit;
++
++static class Geometry {
++    static void Verify (MTLVertexDescriptor vertex) {
++        using var attributes = vertex.Attributes;
++        using var position = attributes.ObjectAtIndexedSubscript (0);
++        using var layouts = vertex.Layouts;
++        using var layout = layouts.ObjectAtIndexedSubscript (0);
++        if (position.Format != MTLVertexFormat.Float3 || position.BufferIndex != 0 ||
++            position.Offset != 4 || layout.Stride != 16)
++            throw new Exception ("MetalKit lost the vertex format, buffer, offset or stride");
++    }
++
++    internal static void Check () {
++        if (MTLVertexFormat.Float3.ToModelVertexFormat () != MDLVertexFormat.Float3 ||
++            MDLVertexFormat.Float3.ToMetalVertexFormat () != MTLVertexFormat.Float3)
++            throw new Exception ("Vertex format conversion mismatch");
++        using var source = MTLVertexDescriptor.Create ();
++        using var attributes = source.Attributes;
++        using var layouts = source.Layouts;
++        using var first = attributes.ObjectAtIndexedSubscript (0);
++        using var layout = layouts.ObjectAtIndexedSubscript (0);
++        first.Format = MTLVertexFormat.Float3;
++        first.Offset = 4;
++        first.BufferIndex = 0;
++        layout.Stride = 16;
++        using var model = MDLVertexDescriptor.FromMetal (source) ?? throw new Exception ("Missing ModelIO vertex descriptor");
++        using var converted = MTLVertexDescriptor.FromModelIO (model) ?? throw new Exception ("Missing Metal descriptor");
++        Verify (converted);
++        using var checkedModel = MDLVertexDescriptor.FromMetal (source, out var modelError);
++        if (checkedModel == null || modelError != null) throw new Exception ($"ModelIO conversion failed {modelError}");
++        using var checkedVertex = MTLVertexDescriptor.FromModelIO (checkedModel, out var vertexError);
++        if (checkedVertex == null || vertexError != null) throw new Exception ($"Metal conversion failed {vertexError}");
++        Verify (checkedVertex);
++        Console.WriteLine ("macios MetalKit vertex descriptor and format conversions PASS");
++
++        var time = CAAnimation.CurrentMediaTime ();
++        var range = CAFrameRateRange.Create (30, 90, 60);
++        if (!range.IsEqualTo (CAFrameRateRange.Create (30, 90, 60)) ||
++            range.IsEqualTo (CAFrameRateRange.Create (30, 90, 45)))
++            throw new Exception ("Frame rate range equality mismatch");
++        var identity = CATransform3D.Identity;
++        var move = CATransform3D.MakeTranslation (2, -4, 8);
++        var scale = CATransform3D.MakeScale (2, 4, 8);
++        var rotation = CATransform3D.MakeRotation (0.375f, 0, 0, 1);
++        if (!identity.IsIdentity || move.IsIdentity || !move.Equals (identity.Translate (2, -4, 8)) ||
++            !scale.Equals (identity.Scale (2, 4, 8)) || !rotation.Equals (identity.Rotate (0.375f, 0, 0, 1)) ||
++            !move.Concat (move.Invert ()).IsIdentity)
++            throw new Exception ("QuartzCore matrix operations mismatch");
++        var affine = CATransform3D.MakeFromAffine (CGAffineTransform.MakeTranslation (6, 7));
++        var point = CATransform3D.GetAffine (affine).TransformPoint (new CGPoint (1, -2));
++        if (!affine.IsAffine || move.IsAffine || point.X != 7 || point.Y != 5 ||
++            !double.IsFinite (time) || time > CAAnimation.CurrentMediaTime ())
++            throw new Exception ("QuartzCore affine conversion or clock failed");
++        Console.WriteLine ("macios QuartzCore frame ranges matrices and clock PASS");
++
++        using var layer = new CAReplicatorLayer { InstanceTransform = move };
++        using var cell = new UICollectionViewLayoutAttributes { Transform3D = scale };
++        if (!layer.InstanceTransform.Equals (move) || !cell.Transform3D.Equals (scale))
++            throw new Exception ("Layer or layout matrix failed to round trip");
++        Console.WriteLine ("macios replicated layer and collection matrices PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/GeometryReaders.cs b/visionos/WindowProbe/GeometryReaders.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..c5310499892703ccce5d01737cbec42ed1d03249
@@ -16534,10 +16657,10 @@ index 0000000000000000000000000000000000000000..5e6f816dbedb0e132b25df96ae820ca1
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f154ff8bd6f1f1ee25f5499c413fbd2ef1dd0e7d
+index 0000000000000000000000000000000000000000..acf91204532eb750a5a235baceb6b4e6f0ff4657
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1675 @@
+@@ -0,0 +1,1676 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -16655,6 +16778,7 @@ index 0000000000000000000000000000000000000000..f154ff8bd6f1f1ee25f5499c413fbd2e
 +    Coding.Check ();
 +    SpatialInitializers.Check ();
 +    Gradients.Check ();
++    Geometry.Check ();
 +    DiscoveredTypes.Check (window.RootViewController);
 +    CheckSwiftValues ();
 +    CheckSwiftHasher ();
@@ -20141,10 +20265,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..fb61e71f6ddfd48cb6b7688f83906a946f2015e5
+index 0000000000000000000000000000000000000000..8197ffef4e1784334631e1b9b17a975a1258fa4a
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,719 @@
+@@ -0,0 +1,721 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -20543,7 +20667,8 @@ index 0000000000000000000000000000000000000000..fb61e71f6ddfd48cb6b7688f83906a94
 +               'RealityKit blend shape names and empty array', 'RealityKit float action',
 +               'SwiftUI bound toggle update and callback release',
 +               'SwiftUI nested content builders and release', 'SwiftUI progress labels timer range and release', 'string fields and lifetime',
-+               'SwiftUI protocol color equality', 'SwiftUI fifteen gradient factories',
++               'MetalKit vertex descriptor and format conversions', 'QuartzCore frame ranges matrices and clock',
++               'replicated layer and collection matrices', 'SwiftUI protocol color equality', 'SwiftUI fifteen gradient factories',
 +               'SwiftUI style schedule and text factory calls', 'SwiftUI four gradient host sizes', 'SwiftUI mesh gradient copy and writeback',
 +               'SwiftUI document button source constructors', 'SwiftUI document URL overlap cancellation error and release',
 +               'ImageIO URL data decode and lifetime', 'RealityKit asynchronous image source',
@@ -20565,10 +20690,11 @@ index 0000000000000000000000000000000000000000..fb61e71f6ddfd48cb6b7688f83906a94
 +        raise ValueError('Simulator guard counted as a real tracked anchor constructor')
 +    for app, expected in [(device, True), (simulator, False)]:
 +        names = subprocess.check_output(['xcrun', 'nm', '-u', app / 'WindowProbe'], text=True).splitlines()
-+        image_imports = json.loads((HERE / 'functions.json').read_text())['ImageIO']
-+        missing = {'_' + name for name in image_imports} - set(names)
-+        if missing:
-+            raise ValueError(f'Missing ImageIO Mach-O imports in {app}: {sorted(missing)}')
++        functions = json.loads((HERE / 'functions.json').read_text())
++        for framework in ('ImageIO', 'MetalKit', 'QuartzCore'):
++            missing = {'_' + name for name in functions[framework]} - set(names)
++            if missing:
++                raise ValueError(f'Missing {framework} Mach-O imports in {app}: {sorted(missing)}')
 +        from fields import field_imports
 +        links = field_imports('visionos-arm64' if expected else 'visionossimulator-arm64')
 +        defined = set(subprocess.check_output(['xcrun', 'nm', '-gjU', app / 'WindowProbe'], text=True).splitlines())
@@ -22451,10 +22577,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..674c98c1fadf368b3cb9d8960388ef598754d846
+index 0000000000000000000000000000000000000000..e519d7bee5a6aab8f8bc68e7227a99a5308b6e5a
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,124807 @@
+@@ -0,0 +1,124887 @@
 +{
 +  "c:@ASAuthorizationAppleIDProviderCredentialRevokedNotification": [
 +    "AuthenticationServices.AuthenticationServicesConstants.ASAuthorizationAppleIDProviderCredentialRevokedNotification"
@@ -78091,6 +78217,54 @@ index 0000000000000000000000000000000000000000..674c98c1fadf368b3cb9d8960388ef59
 +  "c:@EKEventStoreChangedNotification": [
 +    "EventKit.EKEventStore.ChangedNotification"
 +  ],
++  "c:@F@CACurrentMediaTime": [
++    "CoreAnimation.CAAnimation.CurrentMediaTime"
++  ],
++  "c:@F@CAFrameRateRangeIsEqualToRange": [
++    "CoreAnimation.CAFrameRateRange.IsEqualTo"
++  ],
++  "c:@F@CAFrameRateRangeMake": [
++    "CoreAnimation.CAFrameRateRange.Create"
++  ],
++  "c:@F@CATransform3DConcat": [
++    "CoreAnimation.CATransform3D.Concat"
++  ],
++  "c:@F@CATransform3DEqualToTransform": [
++    "CoreAnimation.CATransform3D.Equals"
++  ],
++  "c:@F@CATransform3DGetAffineTransform": [
++    "CoreAnimation.CATransform3D.GetAffine"
++  ],
++  "c:@F@CATransform3DInvert": [
++    "CoreAnimation.CATransform3D.Invert"
++  ],
++  "c:@F@CATransform3DIsAffine": [
++    "CoreAnimation.CATransform3D.get_IsAffine"
++  ],
++  "c:@F@CATransform3DIsIdentity": [
++    "CoreAnimation.CATransform3D.get_IsIdentity"
++  ],
++  "c:@F@CATransform3DMakeAffineTransform": [
++    "CoreAnimation.CATransform3D.MakeFromAffine"
++  ],
++  "c:@F@CATransform3DMakeRotation": [
++    "CoreAnimation.CATransform3D.MakeRotation"
++  ],
++  "c:@F@CATransform3DMakeScale": [
++    "CoreAnimation.CATransform3D.MakeScale"
++  ],
++  "c:@F@CATransform3DMakeTranslation": [
++    "CoreAnimation.CATransform3D.MakeTranslation"
++  ],
++  "c:@F@CATransform3DRotate": [
++    "CoreAnimation.CATransform3D.Rotate"
++  ],
++  "c:@F@CATransform3DScale": [
++    "CoreAnimation.CATransform3D.Scale"
++  ],
++  "c:@F@CATransform3DTranslate": [
++    "CoreAnimation.CATransform3D.Translate"
++  ],
 +  "c:@F@CGBitmapContextCreate": [
 +    "CoreGraphics.CGBitmapContext..ctor"
 +  ],
@@ -78237,6 +78411,24 @@ index 0000000000000000000000000000000000000000..674c98c1fadf368b3cb9d8960388ef59
 +  ],
 +  "c:@F@CVPixelBufferUnlockBaseAddress": [
 +    "CoreVideo.CVPixelBuffer.Unlock"
++  ],
++  "c:@F@MTKMetalVertexDescriptorFromModelIO": [
++    "Metal.MTLVertexDescriptor.FromModelIO"
++  ],
++  "c:@F@MTKMetalVertexDescriptorFromModelIOWithError": [
++    "Metal.MTLVertexDescriptor.FromModelIO"
++  ],
++  "c:@F@MTKMetalVertexFormatFromModelIO": [
++    "ModelIO.MDLVertexFormatExtensions.ToMetalVertexFormat"
++  ],
++  "c:@F@MTKModelIOVertexDescriptorFromMetal": [
++    "ModelIO.MDLVertexDescriptor.FromMetal"
++  ],
++  "c:@F@MTKModelIOVertexDescriptorFromMetalWithError": [
++    "ModelIO.MDLVertexDescriptor.FromMetal"
++  ],
++  "c:@F@MTKModelIOVertexFormatFromMetal": [
++    "Metal.MTLVertexFormatExtensions.ToModelVertexFormat"
 +  ],
 +  "c:@F@MTLCreateSystemDefaultDevice": [
 +    "Metal.MTLDevice.get_SystemDefault"
@@ -102544,6 +102736,10 @@ index 0000000000000000000000000000000000000000..674c98c1fadf368b3cb9d8960388ef59
 +  "c:objc(cs)CAReplicatorLayer(py)instanceRedOffset": [
 +    "CoreAnimation.CAReplicatorLayer.get_InstanceRedOffset",
 +    "CoreAnimation.CAReplicatorLayer.set_InstanceRedOffset"
++  ],
++  "c:objc(cs)CAReplicatorLayer(py)instanceTransform": [
++    "CoreAnimation.CAReplicatorLayer.get_InstanceTransform",
++    "CoreAnimation.CAReplicatorLayer.set_InstanceTransform"
 +  ],
 +  "c:objc(cs)CAReplicatorLayer(py)preservesDepth": [
 +    "CoreAnimation.CAReplicatorLayer.get_PreservesDepth",
@@ -132062,6 +132258,10 @@ index 0000000000000000000000000000000000000000..674c98c1fadf368b3cb9d8960388ef59
 +    "UIKit.UICollectionViewLayoutAttributes.get_Transform",
 +    "UIKit.UICollectionViewLayoutAttributes.set_Transform"
 +  ],
++  "c:objc(cs)UICollectionViewLayoutAttributes(py)transform3D": [
++    "UIKit.UICollectionViewLayoutAttributes.get_Transform3D",
++    "UIKit.UICollectionViewLayoutAttributes.set_Transform3D"
++  ],
 +  "c:objc(cs)UICollectionViewLayoutAttributes(py)zIndex": [
 +    "UIKit.UICollectionViewLayoutAttributes.get_ZIndex",
 +    "UIKit.UICollectionViewLayoutAttributes.set_ZIndex"
@@ -133666,8 +133866,14 @@ index 0000000000000000000000000000000000000000..674c98c1fadf368b3cb9d8960388ef59
 +  "c:objc(cs)UIFocusMovementHint": [
 +    "UIKit.UIFocusMovementHint"
 +  ],
++  "c:objc(cs)UIFocusMovementHint(py)interactionTransform": [
++    "UIKit.UIFocusMovementHint.get_InteractionTransform"
++  ],
 +  "c:objc(cs)UIFocusMovementHint(py)movementDirection": [
 +    "UIKit.UIFocusMovementHint.get_MovementDirection"
++  ],
++  "c:objc(cs)UIFocusMovementHint(py)perspectiveTransform": [
++    "UIKit.UIFocusMovementHint.get_PerspectiveTransform"
 +  ],
 +  "c:objc(cs)UIFocusMovementHint(py)rotation": [
 +    "UIKit.UIFocusMovementHint.get_Rotation"
@@ -147471,10 +147677,10 @@ index 0000000000000000000000000000000000000000..662cdc0355618719d5f64d4881c8f83a
 +    prepare()
 diff --git a/visionos/functions.json b/visionos/functions.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..eef9f72ef62629f8848a2c07c108be79d663054a
+index 0000000000000000000000000000000000000000..bc4ad2e07bb2a8ddc6a6db17df6c50a3a3fc6a73
 --- /dev/null
 +++ b/visionos/functions.json
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,90 @@
 +{
 +  "CoreGraphics": {
 +    "CGBitmapContextCreate": "CoreGraphics.CGBitmapContext..ctor",
@@ -147533,6 +147739,32 @@ index 0000000000000000000000000000000000000000..eef9f72ef62629f8848a2c07c108be79
 +  },
 +  "Metal": {
 +    "MTLCreateSystemDefaultDevice": "Metal.MTLDevice.get_SystemDefault"
++  },
++  "MetalKit": {
++    "MTKMetalVertexDescriptorFromModelIO": "Metal.MTLVertexDescriptor.FromModelIO",
++    "MTKMetalVertexDescriptorFromModelIOWithError": "Metal.MTLVertexDescriptor.FromModelIO",
++    "MTKMetalVertexFormatFromModelIO": "ModelIO.MDLVertexFormatExtensions.ToMetalVertexFormat",
++    "MTKModelIOVertexDescriptorFromMetal": "ModelIO.MDLVertexDescriptor.FromMetal",
++    "MTKModelIOVertexDescriptorFromMetalWithError": "ModelIO.MDLVertexDescriptor.FromMetal",
++    "MTKModelIOVertexFormatFromMetal": "Metal.MTLVertexFormatExtensions.ToModelVertexFormat"
++  },
++  "QuartzCore": {
++    "CACurrentMediaTime": "CoreAnimation.CAAnimation.CurrentMediaTime",
++    "CAFrameRateRangeIsEqualToRange": "CoreAnimation.CAFrameRateRange.IsEqualTo",
++    "CAFrameRateRangeMake": "CoreAnimation.CAFrameRateRange.Create",
++    "CATransform3DConcat": "CoreAnimation.CATransform3D.Concat",
++    "CATransform3DEqualToTransform": "CoreAnimation.CATransform3D.Equals",
++    "CATransform3DGetAffineTransform": "CoreAnimation.CATransform3D.GetAffine",
++    "CATransform3DInvert": "CoreAnimation.CATransform3D.Invert",
++    "CATransform3DIsAffine": "CoreAnimation.CATransform3D.get_IsAffine",
++    "CATransform3DIsIdentity": "CoreAnimation.CATransform3D.get_IsIdentity",
++    "CATransform3DMakeAffineTransform": "CoreAnimation.CATransform3D.MakeFromAffine",
++    "CATransform3DMakeRotation": "CoreAnimation.CATransform3D.MakeRotation",
++    "CATransform3DMakeScale": "CoreAnimation.CATransform3D.MakeScale",
++    "CATransform3DMakeTranslation": "CoreAnimation.CATransform3D.MakeTranslation",
++    "CATransform3DRotate": "CoreAnimation.CATransform3D.Rotate",
++    "CATransform3DScale": "CoreAnimation.CATransform3D.Scale",
++    "CATransform3DTranslate": "CoreAnimation.CATransform3D.Translate"
 +  },
 +  "Security": {
 +    "SecTrustGetCertificateCount": "Security.SecTrust.get_Count",
@@ -153270,20 +153502,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..f407c40f9fb68ba500535dc9d1007c8d2140fa9d
+index 0000000000000000000000000000000000000000..ef30096043e4667d911fc506a510d7eb974b8209
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 124
++  "packRevision": 125
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..7227ed956de7cdc8775593f8f1324322db21c338
+index 0000000000000000000000000000000000000000..b9b8d28785cb8ef9b4f743b7230207704411d203
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,16705 @@
+@@ -0,0 +1,16709 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -157628,7 +157860,8 @@ index 0000000000000000000000000000000000000000..7227ed956de7cdc8775593f8f1324322
 +      "layoutAttributesForDecorationViewOfKind:withIndexPath:",
 +      "layoutAttributesForSupplementaryViewOfKind:withIndexPath:",
 +      "bounds",
-+      "transform"
++      "transform",
++      "transform3D"
 +    ],
 +    "UICollectionViewLayoutInvalidationContext": [
 +      "invalidateDataSourceCounts",
@@ -157870,7 +158103,9 @@ index 0000000000000000000000000000000000000000..7227ed956de7cdc8775593f8f1324322
 +    "UIFocusMovementHint": [
 +      "movementDirection",
 +      "rotation",
-+      "translation"
++      "translation",
++      "interactionTransform",
++      "perspectiveTransform"
 +    ],
 +    "UIFocusUpdateContext": [
 +      "previouslyFocusedView",
@@ -159828,7 +160063,8 @@ index 0000000000000000000000000000000000000000..7227ed956de7cdc8775593f8f1324322
 +      "instanceRedOffset",
 +      "instanceGreenOffset",
 +      "instanceBlueOffset",
-+      "instanceAlphaOffset"
++      "instanceAlphaOffset",
++      "instanceTransform"
 +    ],
 +    "CAScrollLayer": [
 +      "scrollMode",

@@ -362,6 +362,36 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'MetalKit vertex descriptor and format conversions': [
+        'c:@F@MTKMetalVertexDescriptorFromModelIO',
+        'c:@F@MTKMetalVertexDescriptorFromModelIOWithError',
+        'c:@F@MTKModelIOVertexDescriptorFromMetal',
+        'c:@F@MTKModelIOVertexDescriptorFromMetalWithError',
+        'c:@F@MTKMetalVertexFormatFromModelIO',
+        'c:@F@MTKModelIOVertexFormatFromMetal',
+    ],
+    'QuartzCore frame ranges matrices and clock': [
+        'c:@F@CACurrentMediaTime',
+        'c:@F@CAFrameRateRangeMake',
+        'c:@F@CAFrameRateRangeIsEqualToRange',
+        'c:@F@CATransform3DConcat',
+        'c:@F@CATransform3DEqualToTransform',
+        'c:@F@CATransform3DGetAffineTransform',
+        'c:@F@CATransform3DInvert',
+        'c:@F@CATransform3DIsAffine',
+        'c:@F@CATransform3DIsIdentity',
+        'c:@F@CATransform3DMakeAffineTransform',
+        'c:@F@CATransform3DMakeRotation',
+        'c:@F@CATransform3DMakeScale',
+        'c:@F@CATransform3DMakeTranslation',
+        'c:@F@CATransform3DRotate',
+        'c:@F@CATransform3DScale',
+        'c:@F@CATransform3DTranslate',
+    ],
+    'replicated layer and collection matrices': [
+        'c:objc(cs)CAReplicatorLayer(py)instanceTransform',
+        'c:objc(cs)UICollectionViewLayoutAttributes(py)transform3D',
+    ],
     'SwiftUI protocol color equality': [
         's:7SwiftUI10ShapeStylePA2A5ColorVRszrlE3redAEvpZ',
         's:7SwiftUI10ShapeStylePA2A5ColorVRszrlE4blueAEvpZ',
