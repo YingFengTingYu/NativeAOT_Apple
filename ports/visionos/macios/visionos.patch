@@ -1493,10 +1493,10 @@ index 0000000000000000000000000000000000000000..7745ae5d0b337cd77b9fe343fc9436f1
 +}
 diff --git a/visionos/CompositorProbe/Draw.cs b/visionos/CompositorProbe/Draw.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5c8bc867c87d9fb0b0d1430b8b573c69585b41c7
+index 0000000000000000000000000000000000000000..c09e9dd4fbaaab770584ffaba3de9ea07d29c610
 --- /dev/null
 +++ b/visionos/CompositorProbe/Draw.cs
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,181 @@
 +using System.Numerics;
 +using SwiftBindings.CompositorServices;
 +
@@ -1508,6 +1508,93 @@ index 0000000000000000000000000000000000000000..5c8bc867c87d9fb0b0d1430b8b573c69
 +            if (items[i] == 0) throw new Exception ("Missing Metal resource");
 +        try { _ = items[items.Count]; throw new Exception ("Accepted invalid texture index"); }
 +        catch (ArgumentOutOfRangeException) { }
++    }
++
++    public static void CheckRenderer (LayerRenderer renderer) {
++        renderer.WaitUntilRunning ();
++        using var state = renderer.StateValue;
++        using var active = LayerRendererStateValue.Running;
++        if (state.RawValue != active.RawValue) throw new Exception ("Renderer not active");
++        using var device = renderer.Device;
++        if (device.Name != renderer.DeviceName) throw new Exception ("Unexpected renderer device");
++        var original = renderer.Configuration;
++        using var config = renderer.ConfigurationSnapshot;
++        using var props = renderer.Properties;
++        if (props.ViewCount != original.ViewCount || (nuint)config.ColorFormat != original.ColorFormat ||
++            (nuint)config.DepthFormat != original.DepthFormat || config.IsFoveationEnabled != original.IsFoveationEnabled)
++            throw new Exception ("Snapshot differs from the live renderer");
++        using var layout = config.Layout;
++        config.Layout = layout;
++        var repeat = renderer.MinimumFrameRepeatCount;
++        renderer.MinimumFrameRepeatCount = repeat;
++        if (renderer.MinimumFrameRepeatCount != repeat) throw new Exception ("Frame repeat count lost");
++        try { renderer.MinimumFrameRepeatCount = -1; throw new Exception ("Negative frame count accepted"); }
++        catch (ArgumentOutOfRangeException) { }
++        var depth = config.DefaultDepthRange;
++        try { config.DefaultDepthRange = new Vector2 (1, 2); throw new Exception ("Invalid reverse depth accepted"); }
++        catch (ArgumentOutOfRangeException) { }
++        try { config.ColorFormat = (Metal.MTLPixelFormat)ulong.MaxValue; throw new Exception ("Invalid format accepted"); }
++        catch (ArgumentOutOfRangeException) { }
++        config.DefaultDepthRange = new Vector2 (depth.X, depth.Y * 2);
++        using var current = renderer.ConfigurationSnapshot;
++        if (config.DefaultDepthRange.Y != depth.Y * 2 || current.DefaultDepthRange != depth)
++            throw new Exception ("Snapshot mutated the live layer");
++        config.DefaultDepthRange = depth;
++        config.ColorFormat = current.ColorFormat;
++        config.DepthFormat = current.DepthFormat;
++        config.ColorUsage = current.ColorUsage;
++        config.DepthUsage = current.DepthUsage;
++        config.IsFoveationEnabled = current.IsFoveationEnabled;
++        config.GenerateFlippedRasterizationRateMaps = current.GenerateFlippedRasterizationRateMaps;
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++            using var max = current.MaxRenderQuality;
++            using var quality = renderer.RenderQuality;
++            using var bad = LayerRendererRenderQuality.CreateRawValue (float.NaN);
++            var format = current.TrackingAreasFormat;
++            if (format == Metal.MTLPixelFormat.Invalid) {
++                try { using var unused = props.TrackingAreasMaxValue; throw new Exception ("Tracking without a format"); }
++                catch (InvalidOperationException) { }
++            } else {
++                using var tracking = props.TrackingAreasMaxValue;
++                Console.WriteLine ($"Tracking limit {tracking.RawValue}");
++            }
++            try { renderer.RenderQuality = bad; throw new Exception ("NaN render quality accepted"); }
++            catch (ArgumentOutOfRangeException) { }
++            try { config.MaxRenderQuality = bad; throw new Exception ("NaN render limit accepted"); }
++            catch (ArgumentOutOfRangeException) { }
++            if (current.IsFoveationEnabled) {
++                renderer.RenderQuality = quality;
++                config.MaxRenderQuality = max;
++            } else {
++                try { renderer.RenderQuality = max; throw new Exception ("Quality write without foveation"); }
++                catch (InvalidOperationException) { }
++            }
++            config.TrackingAreasFormat = current.TrackingAreasFormat;
++            config.TrackingAreasUsage = current.TrackingAreasUsage;
++            config.DrawableRenderContextStencilFormat = current.DrawableRenderContextStencilFormat;
++            config.DrawableRenderContextRasterSampleCount = current.DrawableRenderContextRasterSampleCount;
++            Console.WriteLine ($"Quality={quality.RawValue} maximum={max.RawValue} trackingFormat={format} foveation={current.IsFoveationEnabled}");
++        }
++        // Only validate an unmodified snapshot. Explicitly assigning default
++        // values can opt into features that the original layer never requested.
++        using var recreated = LayerRendererProperties.CreateConfiguration (current);
++        if (recreated.ViewCount != props.ViewCount) throw new Exception ("Invalid reconstructed properties");
++        var topologies = recreated.TextureTopologies;
++        recreated.Dispose ();
++        current.Dispose ();
++        config.Dispose ();
++        try {
++            if (topologies.Length != original.TextureCount || topologies.Length == 0)
++                throw new Exception ("Missing texture topologies");
++            foreach (var topology in topologies) {
++                Console.WriteLine ($"Topology type={topology.TextureType} length={topology.ArrayLength}");
++                if (!Enum.IsDefined (topology.TextureType) || topology.ArrayLength == 0)
++                    throw new Exception ("Unexpected topology");
++            }
++        } finally { foreach (var topology in topologies) topology.Dispose (); }
++        try { _ = topologies[0].ArrayLength; throw new Exception ("Disposed topology still usable"); }
++        catch (ObjectDisposedException) { }
++        Console.WriteLine ("macios installed renderer configuration and topology PASS");
 +    }
 +
 +    public static void Check (scoped LayerDrawable target) {
@@ -7748,10 +7835,10 @@ index 0000000000000000000000000000000000000000..0f561c3cdd5c36a62581f4e97d51ed93
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5db76b3282c7abd5cdbcdbab5d36cf59b4bf8436
+index 0000000000000000000000000000000000000000..b526be304794f2229955d42078ceecedf22c2879
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,131 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
@@ -7781,6 +7868,8 @@ index 0000000000000000000000000000000000000000..5db76b3282c7abd5cdbcdbab5d36cf59
 +        internal static NSBundle AdoptBundle (nint retained) => Runtime.GetNSObject<NSBundle> (retained, owns: true)!;
 +        internal static NSError AdoptError (nint retained) => Runtime.GetNSObject<NSError> (retained, owns: true)!;
 +        internal static UIColor AdoptColor (nint retained) => Runtime.GetNSObject<UIColor> (retained, owns: true)!;
++        internal static global::Metal.IMTLDevice AdoptMetalDevice (nint retained) =>
++            Runtime.GetINativeObject<global::Metal.IMTLDevice> (retained, owns: true)!;
 +        internal static global::Metal.IMTLBuffer AdoptMetalBuffer (nint retained) =>
 +            Runtime.GetINativeObject<global::Metal.IMTLBuffer> (retained, owns: true)!;
 +        internal static global::Metal.IMTLTexture AdoptMetalTexture (nint retained) =>
@@ -17953,10 +18042,10 @@ index 0000000000000000000000000000000000000000..01606a549df8b06ff244cdf9e7bd38a0
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ce498119265cb5150ed8eec4c7b69f2845f836ef
+index 0000000000000000000000000000000000000000..8770ff6bcf32e3eb797f568b880a27bc67058b73
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,389 @@
+@@ -0,0 +1,391 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -18025,6 +18114,8 @@ index 0000000000000000000000000000000000000000..ce498119265cb5150ed8eec4c7b69f28
 +    if 'CompositorDraw.Check(' in original or 'bool launched =' in original:
 +        raise ValueError('Ocean was already instrumented for another target')
 +    instrumented = original.replace('    double wave =', '    CompositorDraw.Check(target);\n    double wave =')
++    instrumented = instrumented.replace('                bool first = true;',
++                                        '                CompositorDraw.CheckRenderer(layer);\n                bool first = true;')
 +    return instrumented.replace('return VisionApplication.Main(home, space,', """
 +bool launched = false;
 +VisionApplication.ScenePhaseChanged += phase => {
@@ -18290,7 +18381,7 @@ index 0000000000000000000000000000000000000000..ce498119265cb5150ed8eec4c7b69f28
 +            elif simulator and name == 'Orbit':
 +                run(app, identifier, device, ['installed RealityKit orbit'], 'workload-orbit', screenshot_delay=3)
 +            elif simulator and name == 'Ocean':
-+                run(app, identifier, device, ['installed compositor projection, timing and texture maps',
++                run(app, identifier, device, ['installed renderer configuration and topology', 'installed compositor projection, timing and texture maps',
 +                                              'installed compositor GPU completion'], 'workload-ocean')
 +            elif simulator and name == 'Documents':
 +                run(app, identifier, device, ['installed SwiftUI documents'], 'workload-documents', screenshot_delay=3)
@@ -18952,10 +19043,10 @@ index 0000000000000000000000000000000000000000..1f1a3fd545738be0788ef6c6995b41a9
 +    audit_compositor(parser.parse_args().record)
 diff --git a/visionos/enums.json b/visionos/enums.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e2b7f0673d692352482e8d3ed36b7c9eb3f93e14
+index 0000000000000000000000000000000000000000..7a58299c879183d7e1e55055624ab91e72d713dd
 --- /dev/null
 +++ b/visionos/enums.json
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,204 @@
 +{
 +  "UIKit": {
 +    "sources": [
@@ -19124,6 +19215,8 @@ index 0000000000000000000000000000000000000000..e2b7f0673d692352482e8d3ed36b7c9e
 +    ],
 +    "types": {
 +      "MTLPixelFormat": "MTLPixelFormat",
++      "MTLTextureType": "MTLTextureType",
++      "MTLTextureUsage": "MTLTextureUsage",
 +      "MTLVertexFormat": "MTLVertexFormat",
 +      "MTLCommandBufferStatus": "MTLCommandBufferStatus",
 +      "MTLResourceOptions": "MTLResourceOptions"
@@ -19132,6 +19225,16 @@ index 0000000000000000000000000000000000000000..e2b7f0673d692352482e8d3ed36b7c9e
 +      "MTLResourceOptions": "MTLResource"
 +    },
 +    "aliases": {
++      "MTLTextureType1D": "k1D",
++      "MTLTextureType1DArray": "k1DArray",
++      "MTLTextureType2D": "k2D",
++      "MTLTextureType2DArray": "k2DArray",
++      "MTLTextureType2DMultisample": "k2DMultisample",
++      "MTLTextureType2DMultisampleArray": "k2DMultisampleArray",
++      "MTLTextureType3D": "k3D",
++      "MTLTextureTypeCube": "kCube",
++      "MTLTextureTypeCubeArray": "kCubeArray",
++      "MTLTextureTypeTextureBuffer": "kTextureBuffer",
 +      "MTLVertexFormatUChar4Normalized_BGRA": "UChar4NormalizedBgra",
 +      "MTLVertexFormatFloatRGB9E5": "FloatRgb9E5",
 +      "MTLResourceCPUCacheModeDefaultCache": "CpuCacheModeDefault",
@@ -27279,10 +27382,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..8a1510b1b26b4044105a9ec1f50c907dfa0ba768
+index 0000000000000000000000000000000000000000..e660c9a288b2b945590badbd07d3b12d9be81a2d
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4888 @@
+@@ -0,0 +1,4890 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -28274,6 +28377,11 @@ index 0000000000000000000000000000000000000000..8a1510b1b26b4044105a9ec1f50c907d
 +        "CompositorServices:c:@F@cp_drawable_get_state",
 +        "CompositorServices:c:@F@cp_drawable_get_target",
 +        "CompositorServices:c:@F@cp_drawable_is_content_capture_protected",
++        "CompositorServices:c:@F@cp_layer_renderer_get_device",
++        "CompositorServices:c:@F@cp_layer_renderer_get_minimum_frame_repeat_count",
++        "CompositorServices:c:@F@cp_layer_renderer_get_render_quality",
++        "CompositorServices:c:@F@cp_layer_renderer_get_state",
++        "CompositorServices:c:@F@cp_layer_renderer_wait_until_running",
 +        "CompositorServices:c:@F@cp_view_get_transform",
 +        "CompositorServices:c:@F@cp_view_get_view_texture_map",
 +        "CompositorServices:c:@F@cp_view_texture_map_get_slice_index",
@@ -28298,6 +28406,11 @@ index 0000000000000000000000000000000000000000..8a1510b1b26b4044105a9ec1f50c907d
 +        "CompositorServices:s:So19cp_render_quality_tayABSfcfc",
 +        "CompositorServices:s:So23cp_layer_renderer_stateV8rawValueABSgs6UInt32V_tcfc",
 +        "CompositorServices:s:So24cp_layer_renderer_layoutV8rawValueABSgs6UInt32V_tcfc",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV13configurationAebCE13ConfigurationV_tKcfc",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV17textureTopologiesSaySo0c1_I11_topology_tVGvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV21trackingAreasMaxValueSo0c1_I18_area_render_valueavp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV9viewCountSivp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10propertiesAbCE10PropertiesVvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV16foveationEnabledAGvpZ",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV27progressiveImmersionEnabledAGvpZ",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV8rawValueAGs6UInt32V_tcfc",
@@ -28305,6 +28418,20 @@ index 0000000000000000000000000000000000000000..8a1510b1b26b4044105a9ec1f50c907d
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV27progressiveImmersionEnabledAGvpZ",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValueAGs6UInt32V_tcfc",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValues6UInt32Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10colorUsageSo010MTLTextureJ0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10depthUsageSo010MTLTextureJ0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11colorFormatSo08MTLPixelJ0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11depthFormatSo08MTLPixelJ0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV16maxRenderQualitySo0C17_render_quality_tavp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV17defaultDepthRanges5SIMD2VySfGvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18isFoveationEnabledSbvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18trackingAreasUsageSo010MTLTextureK0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV19trackingAreasFormatSo08MTLPixelK0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV34drawableRenderContextStencilFormatSo08MTLPixelM0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV36generateFlippedRasterizationRateMapsSbvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV38drawableRenderContextRasterSampleCountSivp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV6layoutSo0c1_d1_e1_I0Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13configurationAbCE13ConfigurationVvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV17minimumResolutions8DurationVvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV3nowAE7InstantVvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV4wait5until9toleranceyAE7InstantV_s8DurationVSgtF",
@@ -28347,11 +28474,6 @@ index 0000000000000000000000000000000000000000..8a1510b1b26b4044105a9ec1f50c907d
 +        "CompositorServices:c:@F@cp_frame_get_frame_index",
 +        "CompositorServices:c:@F@cp_frame_start_submission",
 +        "CompositorServices:c:@F@cp_frame_start_update",
-+        "CompositorServices:c:@F@cp_layer_renderer_get_device",
-+        "CompositorServices:c:@F@cp_layer_renderer_get_minimum_frame_repeat_count",
-+        "CompositorServices:c:@F@cp_layer_renderer_get_render_quality",
-+        "CompositorServices:c:@F@cp_layer_renderer_get_state",
-+        "CompositorServices:c:@F@cp_layer_renderer_wait_until_running",
 +        "CompositorServices:c:@F@cp_tracking_area_get_identifier",
 +        "CompositorServices:c:@F@cp_tracking_area_get_render_value",
 +        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE13predictTimingSo0a1_B9_timing_tVSgyF",
@@ -28364,11 +28486,6 @@ index 0000000000000000000000000000000000000000..8a1510b1b26b4044105a9ec1f50c907d
 +        "CompositorServices:s:So18cp_tracking_area_tV18CompositorServicesE14addHoverEffectyyAbCE0gH0VF",
 +        "CompositorServices:s:So18cp_tracking_area_tVABycfc",
 +        "CompositorServices:s:So21cp_view_texture_map_tVABycfc",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV13configurationAebCE13ConfigurationV_tKcfc",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV17textureTopologiesSaySo0c1_I11_topology_tVGvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV21trackingAreasMaxValueSo0c1_I18_area_render_valueavp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV9viewCountSivp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10propertiesAbCE10PropertiesVvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV16supportedLayouts7optionsSaySo0c1_d1_E7_layoutVGAE09SupportedJ7OptionsV_tF",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV17supportsFoveationSbvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV20defaultRenderQualitySo0C17_render_quality_tavp",
@@ -28377,20 +28494,6 @@ index 0000000000000000000000000000000000000000..8a1510b1b26b4044105a9ec1f50c907d
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV29supportedTrackingAreasFormatsSaySo14MTLPixelFormatVGvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV33supportedMinimumNearPlaneDistanceSfvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV44drawableRenderContextSupportedStencilFormatsSaySo14MTLPixelFormatVGvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10colorUsageSo010MTLTextureJ0Vvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10depthUsageSo010MTLTextureJ0Vvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11colorFormatSo08MTLPixelJ0Vvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11depthFormatSo08MTLPixelJ0Vvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV16maxRenderQualitySo0C17_render_quality_tavp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV17defaultDepthRanges5SIMD2VySfGvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18isFoveationEnabledSbvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18trackingAreasUsageSo010MTLTextureK0Vvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV19trackingAreasFormatSo08MTLPixelK0Vvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV34drawableRenderContextStencilFormatSo08MTLPixelM0Vvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV36generateFlippedRasterizationRateMapsSbvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV38drawableRenderContextRasterSampleCountSivp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV6layoutSo0c1_d1_e1_I0Vvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13configurationAbCE13ConfigurationVvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE14queryNextFrameSo0C8_frame_tVSgyF",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC27_CompositorServices_SwiftUIE14onSpatialEventyy0hI00kL10CollectionVcvp",
 +        "CompositorServices:s:So28cp_drawable_render_context_tVABycfc",
@@ -28432,9 +28535,11 @@ index 0000000000000000000000000000000000000000..8a1510b1b26b4044105a9ec1f50c907d
 +  },
 +  "CompositorServices.TextureTopology": {
 +    "visionos-arm64,visionossimulator-arm64": {
-+      "pending": [
++      "bound": [
 +        "CompositorServices:c:@F@cp_texture_topology_get_array_length",
-+        "CompositorServices:c:@F@cp_texture_topology_get_texture_type",
++        "CompositorServices:c:@F@cp_texture_topology_get_texture_type"
++      ],
++      "pending": [
 +        "CompositorServices:s:So21cp_texture_topology_tVABycfc"
 +      ]
 +    }
@@ -32477,13 +32582,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..942cfcc4b2b1b770d6784ab40643fd1d477501e6
+index 0000000000000000000000000000000000000000..98de70954333742c6eb1b3fbde5e8df324881940
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 92
++  "packRevision": 93
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -37637,7 +37742,7 @@ index 0000000000000000000000000000000000000000..e50476f4560d43bcae54df348ca6c73a
 +            self.assertEqual(load(selectors)['pending'], 1)
 diff --git a/visionos/test_hosted_probes.py b/visionos/test_hosted_probes.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..eb9582878102e2614c4c6484d2f72e7859f4daf9
+index 0000000000000000000000000000000000000000..511cdd2f087b24e41262a0ebb8e38d330a1de157
 --- /dev/null
 +++ b/visionos/test_hosted_probes.py
 @@ -0,0 +1,35 @@
@@ -37652,7 +37757,7 @@ index 0000000000000000000000000000000000000000..eb9582878102e2614c4c6484d2f72e78
 +    def test_ocean_instrumentation_is_single_use(self):
 +        original, _ = guide_projects((HERE / 'template/README.md').read_text())['Ocean']
 +        simulated = ocean_probe(original)
-+        for hook in ('CompositorDraw.Check(target)', 'bool launched =', 'installed compositor GPU completion PASS'):
++        for hook in ('CompositorDraw.Check(target)', 'CompositorDraw.CheckRenderer(layer)', 'bool launched =', 'installed compositor GPU completion PASS'):
 +            self.assertNotIn(hook, original)
 +            self.assertEqual(simulated.count(hook), 1)
 +        with self.assertRaisesRegex(ValueError, 'another target'):
