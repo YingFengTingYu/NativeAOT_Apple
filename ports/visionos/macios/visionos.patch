@@ -1519,10 +1519,10 @@ index 0000000000000000000000000000000000000000..24f9cf416b0f2122c6e789b7cc8ef3fb
 +</Project>
 diff --git a/visionos/EventProbe/Program.cs b/visionos/EventProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..79244b312398a6e3dc435d5e514e9dc8d4d28104
+index 0000000000000000000000000000000000000000..5e88a5cdc8d80581898f5c0f0394dcf4c4dc15ac
 --- /dev/null
 +++ b/visionos/EventProbe/Program.cs
-@@ -0,0 +1,473 @@
+@@ -0,0 +1,521 @@
 +using System.Numerics;
 +using System.Runtime.CompilerServices;
 +using SwiftBindings.RealityKit;
@@ -1697,6 +1697,7 @@ index 0000000000000000000000000000000000000000..79244b312398a6e3dc435d5e514e9dc8
 +        using var item = items.Entity ("é");
 +        Ensure (item != null, "No attachment on update");
 +        updates++;
++        if (updates == 1) CheckCoordinates (content, root);
 +        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26) && updates == 1) {
 +            using var first = item!.AsEntity ();
 +            content.Animate (() => {
@@ -1744,6 +1745,53 @@ index 0000000000000000000000000000000000000000..79244b312398a6e3dc435d5e514e9dc8
 +            using var dynamicId = dynamicPart.Id;
 +            Ensure (!id.Matches (dynamicId), "Reused a dynamic ID");
 +        }
++    }
++
++    static void CheckCoordinates (RealityViewContent content, Entity root) {
++        IRealityViewContent context = content;
++        using var scene = SceneRealityCoordinateSpace.Scene;
++        using var other = SceneRealityCoordinateSpace.Create ();
++        using var local = LocalCoordinateSpace.Create ();
++        using var global = GlobalCoordinateSpace.Create ();
++        using var outward = content.Transform (scene, local);
++        using var inward = content.Transform (local, scene);
++        using var viaProtocol = context.Transform (other, local);
++        using var reverse = context.Transform (local, other);
++        if (outward.Matrix != viaProtocol.Matrix || inward.Matrix != reverse.Matrix ||
++            !double.IsFinite (outward.Matrix.C0.X) || Math.Abs (outward.Matrix.C0.X * inward.Matrix.C0.X - 1) > 1e-4)
++            throw new Exception ("Scene and SwiftUI space transforms disagree");
++
++        static void Close (Vector3 actual, Vector3 expected, string label) {
++            if (!(Vector3.Distance (actual, expected) < 0.0001f))
++                throw new Exception ($"{label} roundtrip {actual} != {expected}");
++        }
++        var v = new Vector3 (0.02f, -0.03f, 0.05f);
++        using var point = content.ConvertPoint (v, root, local);
++        using var vector = content.ConvertVector (v, root, local);
++        using var size = content.ConvertSize (Vector3.Abs (v), scene, global);
++        Close (content.Convert (point, local, root), v, "point");
++        Close (content.Convert (vector, local, root), v, "vector");
++        Close (content.Convert (size, global, scene), Vector3.Abs (v), "size");
++
++        var rotation = Quaternion.CreateFromYawPitchRoll (0.2f, 0.3f, -0.1f);
++        using var orientation = content.ConvertRotation (rotation, scene, local);
++        var reconstructed = content.Convert (orientation, local, scene);
++        if (!(Math.Abs (Math.Abs (Quaternion.Dot (rotation, reconstructed)) - 1) < 1e-4f))
++            throw new Exception ("Changed orientation across coordinate spaces");
++        using var pose = Transform.CreateScaleRotationTranslation (Vector3.One, rotation, v);
++        using var affine = content.ConvertTransform (pose, scene, local);
++        using var back = content.Convert (affine, local, scene);
++        Close (back.Translation, v, "transform");
++        using var bounds = BoundingBox.CreateMinMax (-Vector3.Abs (v), Vector3.Abs (v));
++        using var rect = content.ConvertBoundingBox (bounds, scene, local);
++        using var result = content.Convert (rect, local, scene);
++        Close (result.Min, bounds.Min, "minimum");
++        Close (result.Max, bounds.Max, "maximum");
++
++        other.Dispose ();
++        try { using var bad = context.Transform (other, local); throw new Exception ("Disposed space accepted"); }
++        catch (ObjectDisposedException) { }
++        Console.WriteLine ("macios RealityKit coordinate conversions PASS");
 +    }
 +
 +    public void Start (RealityViewContent content, RealityViewAttachments items) {
@@ -15529,10 +15577,10 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8e164b5e68e78f5b115279e8d50fb20e1c5bfacd
+index 0000000000000000000000000000000000000000..009d85a191cbc36741b1e3d6c08722e39328852e
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,594 @@
+@@ -0,0 +1,595 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -15897,6 +15945,7 @@ index 0000000000000000000000000000000000000000..8e164b5e68e78f5b115279e8d50fb20e
 +        if rid == 'visionossimulator-arm64':
 +            run(app, identifier, device, ['SwiftUI discovered animation and accessibility members',
 +                                          'RealityKit root and child collection mutation',
++                                          'RealityKit coordinate conversions',
 +                                          'RealityKit component queries and iterator ownership',
 +                                          'RealityKit timed transform and matrix motion',
 +                                          'RealityKit attachments, placeholder and animation',
@@ -25434,7 +25483,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..ad53a60a18ca9606ce9bf2fb7f76c03b522abae2
+index 0000000000000000000000000000000000000000..5b87930304f457ec74a2f91af43ff6632ff9298e
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4666 @@
@@ -27245,12 +27294,12 @@ index 0000000000000000000000000000000000000000..ad53a60a18ca9606ce9bf2fb7f76c03b
 +      "bound": [
 +        "RealityKit:s:19_RealityKit_SwiftUI0A11ViewContentV7animate4body10completionyyyXE_yycSgtF",
 +        "RealityKit:s:19_RealityKit_SwiftUI0A11ViewContentV8entitiesAA0aE16EntityCollectionVvp",
-+        "RealityKit:s:19_RealityKit_SwiftUI0A11ViewContentV9subscribe2to2on13componentType_0A10Foundation17EventSubscriptionVxm_AH0M6Source_pSgAH9Component_pXpSgyxctAH0M0RzlF"
-+      ],
-+      "pending": [
-+        "RealityKit:s:19_RealityKit_SwiftUI0A11ViewContentV4BodyV4bodyQrvp",
++        "RealityKit:s:19_RealityKit_SwiftUI0A11ViewContentV9subscribe2to2on13componentType_0A10Foundation17EventSubscriptionVxm_AH0M6Source_pSgAH9Component_pXpSgyxctAH0M0RzlF",
 +        "RealityKit:s:19_RealityKit_SwiftUI0A11ViewContentV9transform4from2toSo19SPAffineTransform3Dax_q_t0A10Foundation0A15CoordinateSpaceRz0cD00mN8ProtocolR_r0_lF",
 +        "RealityKit:s:19_RealityKit_SwiftUI0A11ViewContentV9transform4from2toSo19SPAffineTransform3Dax_q_t0cD023CoordinateSpaceProtocolRz0A10Foundation0alM0R_r0_lF"
++      ],
++      "pending": [
++        "RealityKit:s:19_RealityKit_SwiftUI0A11ViewContentV4BodyV4bodyQrvp"
 +      ]
 +    }
 +  },
@@ -30404,13 +30453,13 @@ index 0000000000000000000000000000000000000000..daf7c30d859115041dfc7d8eea4b5919
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3fb10f2942756377aec6f0a80bf7791fd21677e5
+index 0000000000000000000000000000000000000000..d8df269007d56af009f300b2b245ab7113e822c2
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 74
++  "packRevision": 75
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -33317,10 +33366,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..598e462e1bb40e5caed1ecdb54c70cfdd930562d
+index 0000000000000000000000000000000000000000..eea5ee5fe79e8fa7cd41cad46e5aeb5f28a15ded
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,454 @@
+@@ -0,0 +1,479 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -33463,6 +33512,30 @@ index 0000000000000000000000000000000000000000..598e462e1bb40e5caed1ecdb54c70cfd
 +            expected = abi_signature(member, signatures[target])
 +            if expected != proof['signature'] or expected != signatures[proof['callee']]:
 +                raise ValueError('Wrong component overload for ' + key)
++
++
++def verify_coordinate_calls(records, declarations):
++    from coordinate_audit import CONVERSIONS, witness
++    from event_audit import demangle
++    checks = []
++    for key, record in records.items():
++        if not key.startswith('RealityKit:') or not record['name'].startswith(CONVERSIONS):
++            continue
++        proof = declarations.get(key, {}).get('coordinateCall', {})
++        entry = record.get('imports', {}).get('call', {}).get('entryPoint')
++        target = '$s' + key.removeprefix('RealityKit:s:')
++        if (not entry or proof.get('entryPoint') != entry or proof.get('target') != target
++                or not proof.get('signature') or bool(proof.get('callee')) == bool(proof.get('witness'))):
++            raise ValueError('Missing RealityKit coordinate dispatch evidence for ' + key)
++        checks.append((key, target, proof))
++    if checks:
++        signatures = demangle(sorted({s for _, target, proof in checks for s in (target, proof.get('callee', target))}))
++        for key, target, proof in checks:
++            order = witness(signatures[target])
++            if (proof['signature'] != signatures[target] or
++                    (order and proof.get('witness') != list(order)) or
++                    (not order and signatures.get(proof.get('callee')) != signatures[target])):
++                raise ValueError('Wrong RealityKit coordinate overload for ' + key)
 +
 +
 +def verify_event_calls(records, declarations):
@@ -33756,6 +33829,7 @@ index 0000000000000000000000000000000000000000..598e462e1bb40e5caed1ecdb54c70cfd
 +                raise ValueError('Inconsistent Swift symbol graph and macios projection')
 +            verify_coding(records, coverage.get('boundDeclarations', {}))
 +            verify_component_calls(records, coverage.get('boundDeclarations', {}))
++            verify_coordinate_calls(records, coverage.get('boundDeclarations', {}))
 +            verify_event_calls(records, coverage.get('boundDeclarations', {}))
 +            verify_provider_calls(records, coverage.get('boundDeclarations', {}), metadata['imports'])
 +            verify_tracking(records, coverage.get('boundDeclarations', {}))
@@ -34410,10 +34484,10 @@ index 0000000000000000000000000000000000000000..07403fb1941d8ae3b717f1f826065dfe
 +```
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..9dec8202af8a27a32ecb10c9b06b3560260106ae
+index 0000000000000000000000000000000000000000..3e9f160da03d31867691798c19973ea10a2e2905
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,719 @@
+@@ -0,0 +1,733 @@
 +import json
 +import subprocess
 +import unittest
@@ -34691,6 +34765,20 @@ index 0000000000000000000000000000000000000000..9dec8202af8a27a32ecb10c9b06b3560
 +
 +
 +class SwiftAuditTests(unittest.TestCase):
++    def test_coordinate_dispatch_is_bound_to_the_exact_overload_and_wrapper(self):
++        from swift_audit import verify_coordinate_calls
++        key = 'RealityKit:s:convertPoint'
++        rows = {key: dict(name='RealityCoordinateSpaceConverting.convert(point:from:to:)',
++                          imports={'call': dict(entryPoint='bridge')})}
++        proof = dict(entryPoint='bridge', target='$sconvertPoint', signature='point', callee='$sabiPoint')
++        with patch('event_audit.demangle', return_value={'$sconvertPoint': 'point', '$sabiPoint': 'point',
++                                                        '$sabiVector': 'vector'}):
++            verify_coordinate_calls(rows, {key: dict(coordinateCall=proof)})
++            for change in (dict(entryPoint='another'), dict(callee='$sabiVector'), dict(signature='vector'),
++                           dict(target='$sconvertVector'), dict(witness=['fake'])):
++                with self.assertRaisesRegex(ValueError, 'coordinate'):
++                    verify_coordinate_calls(rows, {key: dict(coordinateCall=dict(proof, **change))})
++
 +    def setUp(self):
 +        self.row = dict(module='Example', id='s:example', status='swift-wrapper',
 +                        managed='SwiftBindings.Example.Widget.Active', requires='2.0.0',
