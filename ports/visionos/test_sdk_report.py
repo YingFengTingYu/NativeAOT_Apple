@@ -1,0 +1,50 @@
+"""Protect SDK denominators, module identity and the boundary of simulator evidence."""
+import unittest
+
+from sdk_report import classify, compare, fingerprint, match_key
+
+
+class ReportTests(unittest.TestCase):
+    def setUp(self):
+        self.row = dict(kind='objective-c.method', declaration='- (void)draw;',
+                        status='available', introduced='1.0.0')
+
+    def test_no_export_never_earns_a_test(self):
+        result = classify('clang', self.row, None, 'draw', None, True, None)
+        self.assertEqual(result, dict(state='unmapped', reason='macios-definition-needs-review'))
+
+    def test_result_states(self):
+        def state(proof=None, access=None):
+            return classify('clang', self.row, ['View.Draw'], proof, access, False, None)['state']
+        self.assertEqual('generated', state())
+        self.assertEqual('simulator-tested', state('draw'))
+        self.assertEqual('restricted', state('draw', dict(kind='no-constructor')))
+        self.row['status'] = 'unavailable'
+        self.assertEqual('review', state('draw'))
+
+    def test_precise_id_and_origin_are_required(self):
+        key = 'c:objc(pl)UICoordinateSpace(py)bounds'
+        spec = {'UIKit': {'UICoordinateSpace': {'import': 'UIUtilities/UICoordinateSpace.h'}}}
+        self.assertEqual(('clang', 'UIKit', key), match_key('clang', 'UIUtilities', key, {}, spec))
+        self.assertEqual(('clang', 'Other', key), match_key('clang', 'Other', key, {}, spec))
+        self.assertEqual(('swift', 'SwiftUI', key),
+                         match_key('swift', 'SwiftUICore', key, {'SwiftUICore': 'SwiftUI'}, spec))
+
+    def test_swift_generator_diagnostic_preserved(self):
+        r = classify('swift', self.row, None, None, None, False, 'unsupported-async-signature')
+        self.assertEqual('unsupported-async-signature', r['reason'])
+
+    def test_detect_dropped_modules_availability_and_substitutions(self):
+        def baseline(rows):
+            return {'device': {'modules': {'clang/Kit': fingerprint(rows)}}}
+        current = baseline({'id': self.row, 'other': self.row})
+        compare(current, baseline({'other': self.row, 'id': self.row}))
+        for change in [{'device': {'modules': {}}}, baseline({'id': self.row}),
+                       baseline({'id': self.row, 'sameCount': self.row}),
+                       baseline({'id': self.row, 'other': dict(self.row, status='unavailable')})]:
+            with self.assertRaises(ValueError):
+                compare(current, change)
+
+
+if __name__ == '__main__':
+    unittest.main()

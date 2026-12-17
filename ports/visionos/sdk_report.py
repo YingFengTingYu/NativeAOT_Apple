@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Join SDK graphs with audited macios exports without counting smoke tests as whole frameworks."""
+import argparse
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+from sdk_index import HERE, MINIMUM, OUTPUT, TARGETS
+from config import FRAMEWORK
+
+BASELINE = HERE / 'sdk-index-baseline.json'
+
+# Only individual selectors with explicit assertions in RegistrarProbe/DeviceDelegates.cs.
+# A marker about a delegate never verifies all members on its class or protocol.
+EXERCISES = {
+    'text ranges and Unicode callback': [
+        'c:objc(pl)UITextViewDelegate(im)textView:shouldChangeTextInRanges:replacementText:',
+        'c:objc(cs)UITextView(py)selectedRanges', 'c:objc(cs)NSValue(cm)valueWithRange:',
+        'c:objc(cs)NSValue(py)rangeValue'],
+    'text and scroll delegate release': [
+        'c:objc(pl)UITextViewDelegate(im)textViewDidChange:',
+        'c:objc(pl)UIScrollViewDelegate(im)scrollViewShouldScrollToTop:'],
+    'MetalKit draw size color and release': [
+        'c:objc(cs)MTKView(im)draw', 'c:objc(cs)MTKView(py)clearColor',
+        'c:objc(pl)MTKViewDelegate(im)drawInMTKView:',
+        'c:objc(pl)MTKViewDelegate(im)mtkView:drawableSizeWillChange:'],
+    'virtual gamepad button and axis': [
+        'c:objc(cs)GCController(cm)controllerWithExtendedGamepad',
+        'c:objc(cs)GCControllerAxisInput(im)setValue:', 'c:objc(cs)GCControllerButtonInput(im)setValue:',
+        'c:objc(cs)GCControllerButtonInput(py)pressed'],
+    'audio category and speech range release': [
+        'c:objc(cs)AVAudioSession(cm)sharedInstance', 'c:objc(cs)AVAudioSession(py)category',
+        'c:objc(cs)AVSpeechUtterance(im)initWithString:',
+        'c:objc(pl)AVSpeechSynthesizerDelegate(im)speechSynthesizer:willSpeakRangeOfSpeechString:utterance:'],
+    'notification settings and release': [
+        'c:objc(cs)UNUserNotificationCenter(im)getNotificationSettingsWithCompletionHandler:',
+        'c:objc(pl)UNUserNotificationCenterDelegate(im)userNotificationCenter:openSettingsForNotification:'],
+}
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def exercised(obj):
+    """Use the same signed-off registrar run as macios/visionos/host.py."""
+    proof = obj / 'layer-copy.sha256'
+    if not proof.is_file():
+        return {}
+    probe = obj.parent / 'RegistrarProbe'
+    log, dll = obj / 'registrar.log', obj / 'Microsoft.visionOS.dll'
+    digest = hashlib.sha256()
+    paths = [log, obj.parent / 'AppRegistrar.cs', probe / 'LayerCopy.cs', dll]
+    for rid in TARGETS:
+        folder = Path('Release') / (FRAMEWORK + '-visionos') / rid
+        if (probe / 'bin' / folder / dll.name).read_bytes() != dll.read_bytes():
+            return {}
+        paths.extend(probe / 'obj' / folder / ('visionos.registrar.' + suffix) for suffix in ('m', 'g.cs'))
+    for path in paths:
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    if digest.hexdigest() != proof.read_text().strip():
+        return {}
+    contents = log.read_text(errors='replace')
+    return {key: marker for marker, ids in EXERCISES.items()
+            if 'macios ' + marker + ' PASS' in contents for key in ids}
+
+
+def reason(language, row, candidate, known):
+    if row['status'] in ('deprecated', 'unavailable'):
+        return row['status']
+    if known:
+        return known
+    kind = row['kind'].split('.', 1)[-1]
+    if language == 'clang':
+        if candidate:
+            return 'macios-definition-needs-review'
+        if kind in ('var', 'func', 'function', 'macro', 'enum.case', 'enum', 'struct', 'typedef', 'typealias', 'union'):
+            return 'no-audited-' + kind + '-mapping'
+        return 'no-audited-objc-mapping'
+    declaration = row['declaration']
+    if ' async' in declaration:
+        return 'unselected-async'
+    if '@escaping' in declaration or (' -> ' in declaration and ') -> ' in declaration.rpartition(')')[0]):
+        return 'unselected-closure'
+    if row.get('generic'):
+        return 'unselected-generic'
+    return 'no-swift-projection'
+
+
+def mappings(obj, rid, headers, modules):
+    swift = read(obj / rid / 'swift-inventory.json')
+    if (headers['minimum'], swift['minimum'], swift['target'], swift['sdk']) != (
+            MINIMUM, MINIMUM, TARGETS[rid][1], headers['sdk']):
+        raise ValueError('Rebuild mismatching projection inputs for ' + rid)
+    exports, gaps = {}, {}
+    for row in headers['symbols']:
+        key = 'clang', row['framework'], row['id']
+        if row.get('exports'):
+            exports[key] = row['exports']
+        if row.get('unboundReason'):
+            gaps[key] = row['unboundReason']
+    aliases = {}
+    for label, spec in modules.items():
+        for module in (spec.get('module', label), *spec.get('index', [])):
+            aliases[module] = label
+    for key, item in swift['bound'].items():
+        module, precise = key.split(':', 1)
+        exports['swift', module, precise] = [item['managed']]
+    for key, item in swift['notGenerated'].items():
+        module, precise = key.split(':', 1)
+        gaps['swift', module, precise] = item['reason']
+    return exports, gaps, aliases
+
+
+def match_key(lang, module, precise, aliases, reexports):
+    if lang == 'swift':
+        module = aliases.get(module, module)
+    else:
+        for owner, mappings in reexports.items():
+            for name, definition in mappings.items():
+                if module != definition['import'].split('/')[0]:
+                    continue
+                if precise.startswith('c:objc(pl)' + name + '(') or precise in (
+                        'c:objc(pl)' + name, 'c:@E@' + name):
+                    return lang, owner, precise
+    return lang, module, precise
+
+
+def classify(lang, row, names, proof, access, candidate, known):
+    if not names:
+        return dict(state='unmapped', reason=reason(lang, row, candidate, known))
+    if row['status'] in ('unavailable', 'deprecated'):
+        return dict(state='review', managed=names, reason='availability-' + row['status'])
+    if access:
+        return dict(state='restricted', managed=names, reason=access['kind'])
+    if proof:
+        return dict(state='simulator-tested', managed=names, marker=proof)
+    return dict(state='generated', managed=names)
+
+
+def fingerprint(symbols):
+    # Freeze IDs and availability, independent of managed support and compiler order.
+    data = [(key, item['status'], item['introduced']) for key, item in sorted(symbols.items())]
+    return hashlib.sha256(json.dumps(data, separators=(',', ':')).encode()).hexdigest()
+
+
+def compare(previous, current):
+    for rid, snapshot in previous.items():
+        graph = current.get(rid, {})
+        if graph != snapshot:
+            old, new = snapshot['modules'], graph.get('modules', {})
+            changed = sorted(k for k in old.keys() | new.keys() if old.get(k) != new.get(k))
+            raise ValueError(f'SDK index changed for {rid}. Review build and modules: {changed[:12]}')
+    if current.keys() != previous.keys():
+        raise ValueError('SDK target list changed')
+
+
+def report(index, obj, output, *, record=False):
+    jobs, catalog = read(index / 'modules.json'), read(obj / 'inventory.json')
+    spec = read(HERE / 'swift/platform.json')
+    reexports = read(obj.parent / 'reexports.json')
+    host = read(obj / 'host/coverage.json')
+    candidates = {(r['framework'], r['owner'] + '.' + r['selector'], r['isStatic'])
+                  for r in read(obj / 'candidates.json')}
+    tested = exercised(obj)
+    output.mkdir(exist_ok=True, parents=True)
+    totals, snapshot = {}, {}
+    for rid in TARGETS:
+        exports, gaps, aliases = mappings(obj, rid, catalog[rid], spec)
+        jobs_for_target = [j for j in jobs if j['target'] == rid]
+        if not jobs_for_target or any(j.get('error') or (j['sdk'], j['minimum'], j['triple']) !=
+                                      (catalog[rid]['sdk'], MINIMUM, TARGETS[rid][1]) for j in jobs_for_target):
+            raise ValueError('Refresh incomplete or mismatching SDK index for ' + rid)
+        modules = {}
+        snapshot[rid] = dict(build=jobs_for_target[0]['build'], sdk=catalog[rid]['sdk'], modules=modules)
+        by_module, matched = {}, set()
+        path = output / (rid + '.jsonl')
+        temp = path.with_suffix('.tmp')
+        with temp.open('w') as stream:
+            for job in jobs_for_target:
+                lang, module = job['language'], job['module']
+                label = lang + '/' + module
+                if label in modules or job['build'] != snapshot[rid]['build']:
+                    raise ValueError('Duplicate module or inconsistent SDK build at ' + label)
+                if 'empty' in job:
+                    modules[label] = 'empty'
+                    by_module[lang + '/' + module] = {'empty': job['empty']}
+                    continue
+                graph = read(index / rid / lang / (module + '.json'))
+                if dict(**graph['source'], counts=graph['counts']) != job:
+                    raise ValueError('Mixed SDK inputs at ' + str(job))
+                modules[label] = fingerprint(graph['symbols'])
+                counts, eligible, reasons = Counter(), Counter(), Counter()
+                for precise, row in graph['symbols'].items():
+                    key = match_key(lang, module, precise, aliases, reexports)
+                    if key in exports:
+                        matched.add(key)
+                    access = host['members'].get(key[1] + ':' + precise, {}).get('targets', {}).get(rid, {}).get('access')
+                    proof = tested.get(precise) if lang == 'clang' and TARGETS[rid][0] == 'xrsimulator' else None
+                    candidate = (module, row['name'], '.type.' in row['kind']) in candidates
+                    result = classify(lang, row, exports.get(key), proof, access, candidate, gaps.get(key))
+                    counts[result['state']] += 1
+                    if row['status'] in ('available', 'introduced-later'):
+                        eligible[result['state']] += 1
+                        if 'reason' in result:
+                            reasons[result['reason']] += 1
+                    stream.write(json.dumps(dict(module=module, language=lang, id=precise,
+                                                 name=row['name'], kind=row['kind'], availability=row['status'],
+                                                 introduced=row['introduced'], **result), ensure_ascii=False) + '\n')
+                by_module[lang + '/' + module] = dict(all=counts, eligible=eligible, reasons=reasons)
+        temp.replace(path)
+        unmatched = sorted(exports.keys() - matched)
+        summary = {}
+        for lang in ('clang', 'swift'):
+            group = [r for name, r in by_module.items() if name.startswith(lang + '/') and 'empty' not in r]
+            counts = {field: sum((r[field] for r in group), Counter()) for field in ('all', 'eligible', 'reasons')}
+            summary[lang] = counts
+            print(rid, lang, sum(counts['eligible'].values()), 'eligible module entries', dict(counts['eligible']))
+        print(rid, len(unmatched), 'audited exports outside full index')
+        totals[rid] = dict(sdk=catalog[rid]['sdk'], build=jobs_for_target[0]['build'], summary=summary,
+                           byModule=by_module, outsideIndex=unmatched)
+    (output / 'summary.json').write_text(json.dumps(totals, sort_keys=True, indent=2) + '\n')
+    if any(t['outsideIndex'] for t in totals.values()):
+        raise ValueError('Review audited mappings missing from the full index in summary.json')
+    if record:
+        BASELINE.write_text(json.dumps(snapshot, sort_keys=True, indent=2) + '\n')
+    else:
+        compare(read(BASELINE), snapshot)
+    return totals
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--index', type=Path, default=OUTPUT)
+    parser.add_argument('--obj', type=Path, required=True, help='macios visionos/obj after successful check.py')
+    parser.add_argument('--output', type=Path, default=OUTPUT / 'coverage')
+    parser.add_argument('--record-index', action='store_true', help='Pin reviewed SDK IDs after an Xcode upgrade')
+    args = parser.parse_args()
+    report(args.index, args.obj.resolve(), args.output, record=args.record_index)

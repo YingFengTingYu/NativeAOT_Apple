@@ -65,3 +65,25 @@ projections. Counts are per language, module and target. Re-exports and Swift
 imports of Objective-C declarations overlap. Never sum these as unique APIs.
 The cache includes the compiler, SDK build, target and extractor hash. Pass
 `--refresh` to force re-extraction. Keep the SDK-derived graphs local.
+
+After running the pinned macios `visionos/check.py` against the same SDK,
+run `python3 ports/visionos/sdk_report.py --obj ../macios-visionos/visionos/obj`.
+The local `visionos-index/coverage` directory contains a per-target JSONL
+file and a summary grouped by language, module, evidence and gap reason.
+Use the precise ID and module to look up the original declaration. The
+eligible subtotal includes later introductions. The full count retains
+unavailable and deprecated entries. A module entry is counted once per graph.
+
+* `generated` requires a macios DLL export or verified Swift projection.
+* `simulator-tested` is a conservative subset with explicit checks in the
+  registrar probe and a matching receipt for the DLL, log and generated thunks.
+  It does not indicate testing on hardware or exercise of every overload.
+* `restricted` preserves known limits from the host access audit.
+* `unmapped` includes generator gaps, missing projections and candidates.
+  `review` flags projected symbols with availability exclusions.
+
+The checked-in index fingerprints cover IDs and availability, including
+unmapped APIs. Review changes after an Xcode upgrade before running with
+`--record-index`. The macios export and Swift baselines separately protect
+existing bindings. Run both `test_sdk_index.py` and `test_sdk_report.py` here
+to test the inventory rules without invoking the compiler.
