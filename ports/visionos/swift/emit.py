@@ -1793,9 +1793,10 @@ class Emitter:
             if row['result'] in primitives or any(p in primitives for p in row['parameters']):
                 row = dict(row, parameters=[primitives.get(p, p) for p in row['parameters']],
                            result=primitives.get(row['result'], row['result']))
-            if 'TimeInterval' in row['parameters'] or row['result'] == 'TimeInterval':
-                row = dict(row, parameters=['Double' if t == 'TimeInterval' else t for t in row['parameters']],
-                           result='Double' if row['result'] == 'TimeInterval' else row['result'])
+            intervals = {'TimeInterval': 'Double', 'TimeInterval?': 'Double?'}
+            if any(t in intervals for t in (*row['parameters'], row['result'])):
+                row = dict(row, parameters=[intervals.get(t, t) for t in row['parameters']],
+                           result=intervals.get(row['result'], row['result']))
             if name == 'ARKit' and selection is not None and owners.get(owner, {}).get('provider'):
                 # Only a concrete, nonthrowing stream can share the provider iterator ABI.
                 updates = re.fullmatch(r'some AsyncSequence<([A-Za-z]\w*(?:\.[A-Za-z]\w*)*), Never>', row['result'])
@@ -2203,7 +2204,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             entry['binaryFloat'] = row['binary_float']
         if row.get('coding'):
             entry['coding'] = row['coding']
-        base = f'{module}.{owner}'
+        if row.get('animationValue'):
+            entry['animationValue'] = row['animationValue']
+        base = module + '.' + info.get('specializedType', owner)
         prefix_swift = module if kind == 'func' else base
         if instance:
             prefix_swift = 'receiver' if asynchronous else f'vsbBorrow(me, {base}.self).value'

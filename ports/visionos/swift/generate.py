@@ -230,6 +230,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                 rows = [row for row in rows if row['id'] != reality_tracked.ID]
             if common is not None:
                 rows = [r for r in rows if r['id'] in common]
+            if spec.get('animationValues'):
+                import reality_animation
+                if name != 'RealityKit' or spec['animationValues'] != ['Float']:
+                    raise ValueError('Unsupported animation specialization')
+                rows, types = reality_animation.project(rows, types)
             emitter.module(name, rows, types, protocols, adapters=reserved,
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()))

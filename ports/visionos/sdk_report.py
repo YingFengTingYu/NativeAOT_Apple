@@ -66,6 +66,23 @@ def exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'RealityKit float animation frames and trim': [
+        's:17RealityFoundation17FromToByAnimationVAASfRszrlE7byValueSfSgvp',
+        's:17RealityFoundation17FromToByAnimationV8durationSdvp',
+        's:17RealityFoundation17FromToByAnimationVAASfRszrlE9fromValueSfSgvp',
+        's:17RealityFoundation17FromToByAnimationV4name4from2to2by8duration6timing10isAdditive10bindTarget10blendLayer10repeatMode04fillT09trimStart0V3End0V8Duration6offset5delay5speedACyxGSS_xSgA2VSdAA0F14TimingFunctionVSbAA04BindP0OSgs5Int32VAA0f6RepeatT0OAA0f4FillT0VSdSgA6_A6_S2dSftcfc',
+        's:17RealityFoundation17FromToByAnimationV4nameSSvp',
+        's:17RealityFoundation17FromToByAnimationVAASfRszrlE7toValueSfSgvp',
+        's:17RealityFoundation17FromToByAnimationV9trimStartSdSgvp',
+        's:17RealityFoundation16SampledAnimationV13frameIntervalSfvp',
+        's:17RealityFoundation16SampledAnimationVAASfRszrlE6framesSaySfGvp',
+        's:17RealityFoundation16SampledAnimationV6frames4name9tweenMode13frameInterval10isAdditive10bindTarget10blendLayer06repeatH004fillH09trimStart0S3End0S8Duration6offset5delay5speedACyxGSayxG_SSAA05TweenH0OSfSbAA04BindN0OSgs5Int32VAA0d6RepeatH0OAA0d4FillH0VSdSgA4_A4_S2dSftcfc'],
+    'RealityKit float action': [
+        's:17RealityFoundation14FromToByActionV2byxSgvp',
+        's:17RealityFoundation14FromToByActionV4fromxSgvp',
+        's:17RealityFoundation14FromToByActionV4from2to6timing10isAdditiveACyxGxSg_xAA23AnimationTimingFunctionVSbtcfc',
+        's:17RealityFoundation14FromToByActionV10isAdditiveSbvp',
+        's:17RealityFoundation14FromToByActionV2toxSgvp'],
     'SwiftUI nested content builders and release': [
         's:7SwiftUI5GroupV7contentACyxGxyXE_tcfc',
         's:7SwiftUI6ButtonV6action5labelACyxGyyc_xyXEtcfc',
@@ -235,6 +252,9 @@ def report(index, obj, output, *, record=False):
     totals, snapshot = {}, {}
     for rid in TARGETS:
         exports, gaps, aliases = mappings(obj, rid, catalog[rid], spec)
+        specializations = {k: d['specialization'] for k, d in
+                           read(obj / rid / 'swift-inventory.json')['boundDeclarations'].items()
+                           if 'specialization' in d}
         peer, = (target for target in TARGETS if target != rid)
         peer_jobs = {(j['language'], j['module']) for j in jobs if j['target'] == peer and not j.get('empty')}
         jobs_for_target = [j for j in jobs if j['target'] == rid]
@@ -271,6 +291,8 @@ def report(index, obj, output, *, record=False):
                     proof = tested[lang].get(precise) if TARGETS[rid][0] == 'xrsimulator' else None
                     candidate = (module, row['name'], '.type.' in row['kind']) in candidates
                     result = classify(lang, row, exports.get(key), proof, access, candidate, gaps.get(key))
+                    if lang == 'swift' and key in exports and key[1] + ':' + precise in specializations:
+                        result['specialization'] = specializations[key[1] + ':' + precise]
                     peer_status = other.get(precise, {}).get('status', 'absent')
                     if peer_status not in ('available', 'introduced-later'):
                         result['otherTarget'] = peer_status

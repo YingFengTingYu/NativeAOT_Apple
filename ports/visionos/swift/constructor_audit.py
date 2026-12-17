@@ -16,6 +16,7 @@ import compositor_layers
 import environment_keys
 import reality_entities
 import reality_materials
+import reality_animation
 from mesh_audit import mesh_calls
 
 
@@ -88,7 +89,8 @@ def check_calls(sil, linked, rows):
         material = (row['module'] == 'RealityKit' and row['status'] == 'swift-wrapper'
                     and row['name'] in reality_materials.CONSTRUCTORS)
         entity = row['module'] == 'RealityKit' and row['name'] in reality_entities.CONSTRUCTORS
-        if row['module'] != 'SwiftUI' and not spatial and not material and not entity:
+        animation = row.get('animationValue') and '.init(' in row['name']
+        if row['module'] != 'SwiftUI' and not (spatial or material or entity or animation):
             continue
         if row['status'] not in ('swift-wrapper', 'adapter'):
             continue
@@ -142,7 +144,7 @@ def check_calls(sil, linked, rows):
             target, body = matches[0]
             verified[key] = dict(entryPoint=entry, body=body, swiftModifier=target)
             continue
-        if not (spatial or material or entity or row.get('contentBuilder')) and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
+        if not (spatial or material or entity or animation or row.get('contentBuilder')) and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
                                        'ForEach.init(', 'VStack.init(', 'ScrollView.init(',
                                        'ScrollPosition.init(', 'TabViewCustomization.init()',
                                        'Button.init(', 'TextField.init(', 'NavigationStack.init(', 'GeometryReader.init(', 'GeometryReader3D.init(')):
@@ -165,6 +167,8 @@ def check_calls(sil, linked, rows):
         if entry not in linked or entry not in functions:
             raise ValueError('Missing compiled initializer wrapper for ' + key)
         targets = reality_materials.targets(row['name'], row['id']) if material else {constructor}
+        if animation:
+            targets = reality_animation.targets(row['name'], row['id'])
         if row['module'] == 'SwiftUI':
             targets = modifier_audit.constructor_targets(row['name'], row['id'])
         if entity:
