@@ -13,6 +13,32 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'notification provider and interruption level': [
+        'c:objc(cs)UNMutableNotificationContent(py)interruptionLevel',
+        'c:objc(cs)UNNotificationContent(im)contentByUpdatingWithProvider:error:',
+        'c:objc(pl)UNNotificationContentProviding',
+        'c:@UNAuthorizationOptionNone',
+        'c:@UNNotificationActionOptionNone',
+        'c:@UNNotificationCategoryOptionNone',
+        'c:@UNNotificationPresentationOptionNone',
+    ],
+    'MetalKit mixed texture array and error': [
+        'c:objc(cs)MTKTextureLoader(im)newTexturesWithContentsOfURLs:options:completionHandler:',
+    ],
+    'MetalKit ModelIO mesh buffer readback': [
+        'c:objc(cs)MTKMeshBufferAllocator(im)initWithDevice:',
+        'c:objc(pl)MDLMeshBufferAllocator(im)newBuffer:type:',
+        'c:objc(pl)MDLMeshBuffer(py)length',
+        'c:objc(pl)MDLMeshBuffer(py)type',
+        'c:objc(pl)MDLMeshBuffer(im)fillData:offset:',
+        'c:objc(cs)MTKMeshBuffer(py)length',
+        'c:objc(cs)MTKMeshBuffer(py)type',
+        'c:objc(cs)MTKMeshBuffer(py)allocator',
+        'c:objc(cs)MTKMeshBuffer(py)offset',
+        'c:objc(cs)MTKMeshBuffer(py)buffer',
+        'c:objc(pl)MTLBuffer(im)contents',
+        'c:objc(pl)MTLBuffer(py)length',
+    ],
     'AVKit player assignment and detach': [
         'c:objc(cs)AVPlayer(py)muted',
         'c:objc(cs)AVPlayer(py)volume',

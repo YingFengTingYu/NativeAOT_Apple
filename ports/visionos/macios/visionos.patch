@@ -4086,16 +4086,17 @@ index 0000000000000000000000000000000000000000..357b955e1d3b1e6b6548802d75d1665a
 +}
 diff --git a/visionos/RegistrarProbe/DeviceDelegates.cs b/visionos/RegistrarProbe/DeviceDelegates.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3b8b2b034c2f38a9eefebfdbc70461d326cd943f
+index 0000000000000000000000000000000000000000..6cf6ad42d3190578d7b08170de7c94e3c85205aa
 --- /dev/null
 +++ b/visionos/RegistrarProbe/DeviceDelegates.cs
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,368 @@
 +using AVFoundation;
 +using CoreGraphics;
 +using Foundation;
 +using GameController;
 +using Metal;
 +using MetalKit;
++using ModelIO;
 +using UIKit;
 +using UserNotifications;
 +using System.Runtime.Versioning;
@@ -4316,12 +4317,40 @@ index 0000000000000000000000000000000000000000..3b8b2b034c2f38a9eefebfdbc70461d3
 +            using var loaded = loader.FromData (bytes, null, out var error);
 +            if (error != null || loaded == null || loaded.Width != 1 || loaded.Height != 1)
 +                throw new Exception ($"MetalKit synchronous texture load failed {error}");
++            var path = Path.Combine (Path.GetTempPath (), Guid.NewGuid () + ".png");
++            if (!bytes.Save (path, true)) throw new Exception ("Cannot create temporary texture");
++            using var valid = new NSUrl (path, false);
++            using var missing = new NSUrl (path + ".missing", false);
++            loader.FromUrls ([valid, missing], null, (textures, failure) => {
++                try {
++                    if (failure != null && textures is [{ Width: 1, Height: 1 }, null])
++                        Console.WriteLine ("macios MetalKit mixed texture array and error PASS");
++                } finally {
++                    foreach (var item in textures) item?.Dispose ();
++                    failure?.Dispose ();
++                    File.Delete (path);
++                }
++            });
 +            loader.FromData (bytes, null, (texture, failure) => {
 +                using (texture) {
 +                    if (failure == null && texture != null && texture.Width == 1 && texture.Height == 1)
 +                        Console.WriteLine ("macios MetalKit synchronous and callback textures PASS");
 +                }
 +            });
++        }
++        using (var allocator = new MTKMeshBufferAllocator (device)) {
++            using var storage = allocator.CreateBuffer (64, MDLMeshBufferType.Vertex);
++            if (storage == null || storage.Length != 64 || storage.Type != MDLMeshBufferType.Vertex)
++                throw new Exception ("ModelIO mesh storage mismatch");
++            using var mesh = ObjCRuntime.Runtime.GetNSObject<MTKMeshBuffer> (storage.Handle);
++            if (mesh == null || mesh.Length != 64 || mesh.Type != MDLMeshBufferType.Vertex ||
++                mesh.Allocator != allocator || mesh.Buffer.Length < 64)
++                throw new Exception ("MetalKit buffer does not match its ModelIO view");
++            using var payload = NSData.FromArray ([23, 47, 11, 41]);
++            storage.FillData (payload, 4);
++            if (System.Runtime.InteropServices.Marshal.ReadByte (mesh.Buffer.Contents, checked ((int) mesh.Offset + 5)) != 47)
++                throw new Exception ("MetalKit buffer does not contain the ModelIO bytes");
++            Console.WriteLine ("macios MetalKit ModelIO mesh buffer readback PASS");
 +        }
 +        using (var remote = GCController.GetMicroGamepadController ()) {
 +            var micro = remote.MicroGamepad ?? throw new Exception ("No virtual micro gamepad");
@@ -4495,10 +4524,10 @@ index 0000000000000000000000000000000000000000..dcb9c1c5263ca37d33d23e87b56f10b8
 +}
 diff --git a/visionos/RegistrarProbe/Frameworks.cs b/visionos/RegistrarProbe/Frameworks.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1b86c5fe242c28bfc258bd68e448c4a21aa57092
+index 0000000000000000000000000000000000000000..aff3d5de8644baf2fb3d577a94979f60123ab511
 --- /dev/null
 +++ b/visionos/RegistrarProbe/Frameworks.cs
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,124 @@
 +using AVFoundation;
 +using CloudKit;
 +using Intents;
@@ -4532,6 +4561,27 @@ index 0000000000000000000000000000000000000000..1b86c5fe242c28bfc258bd68e448c4a2
 +            if (context == null || context.Handle == ObjCRuntime.NativeHandle.Zero)
 +                throw new Exception ("No attributed message context");
 +            Console.WriteLine ("macios notification attributed intent context PASS");
++            using var notification = new UNMutableNotificationContent {
++                Body = "Local", InterruptionLevel = UNNotificationInterruptionLevel.TimeSensitive
++            };
++            if (UserNotificationsConstants.UNAuthorizationOptionNone != 0 ||
++                UserNotificationsConstants.UNNotificationActionOptionNone != 0 ||
++                UserNotificationsConstants.UNNotificationCategoryOptionNone != 0 ||
++                UserNotificationsConstants.UNNotificationPresentationOptionNone != 0)
++                throw new Exception ("Unexpected notification option constants");
++            if (notification.InterruptionLevel != UNNotificationInterruptionLevel.TimeSensitive ||
++                (ulong) notification.InterruptionLevel != 2UL)
++                throw new Exception ("Notification interruption level mismatch");
++            // Without communication notifications entitlements the OS may
++            // return a UNError. Validate both legal results without delivery.
++            using var updated = notification.Update (context, out var updateError);
++            using (updateError) {
++                if ((updated == null) == (updateError == null) ||
++                    (updateError != null && string.IsNullOrEmpty (updateError.Domain)))
++                    throw new Exception ("Invalid notification update result");
++                Console.WriteLine ($"Notification context result {updateError?.Domain ?? "updated"}");
++            }
++            Console.WriteLine ("macios notification provider and interruption level PASS");
 +        }
 +
 +        using var locale = new NSLocale ("en_US_POSIX");
@@ -7823,10 +7873,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..38b2d5aff6cca934ef98b52908d33c8dbb76a77f
+index 0000000000000000000000000000000000000000..9e3e0b46263c3ed235e15f055a4b8aacf97e8985
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1542 @@
+@@ -0,0 +1,1572 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -8054,9 +8104,10 @@ index 0000000000000000000000000000000000000000..38b2d5aff6cca934ef98b52908d33c8d
 +                .WithAttributeLists (default)).NormalizeWhitespace ().ToFullString ());
 +    }
 +    if (framework == "MetalKit" && types.ContainsKey ("MTKTextureLoader")) {
-+        var callback = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ()
-+            .Single (d => d.Identifier.Text == "MTKTextureLoaderCallback");
-+        api.WriteLine (ActiveSyntax (callback.WithAttributeLists (default)).NormalizeWhitespace ().ToFullString ());
++        var callbacks = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ();
++        foreach (var handler in new [] { "MTKTextureLoaderCallback", "MTKTextureLoaderArrayCallback" })
++            api.WriteLine (ActiveSyntax (callbacks.Single (d => d.Identifier.Text == handler)
++                .WithAttributeLists (default)).NormalizeWhitespace ().ToFullString ());
 +    }
 +    if (framework == "WebKit") {
 +        var delegates = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ();
@@ -8164,6 +8215,17 @@ index 0000000000000000000000000000000000000000..38b2d5aff6cca934ef98b52908d33c8d
 +                    .SelectMany (i => i.Members).Where (m => Export (m) == selector).ToArray ();
 +                if (inherited.Length == 1)
 +                    candidates = new [] { inherited [0].WithAttributeLists (SelectAttributes (inherited [0], "Export", "NullAllowed", "Static")) };
++            }
++            // MetalKit redeclares four properties from ModelIO's mesh buffer
++            // protocol. The concrete allocator getter is covariant.
++            if (nativeName == "MTKMeshBuffer" && candidates.Length == 0 &&
++                decl.BaseList?.Types.Any (b => b.Type.ToString () == "MDLMeshBuffer") == true) {
++                var property = Read ("modelio").DescendantNodes ().OfType<InterfaceDeclarationSyntax> ()
++                    .Single (i => i.Identifier.Text == "MDLMeshBuffer").Members.OfType<PropertyDeclarationSyntax> ()
++                    .Single (p => Export (p) == selector);
++                if (selector == "allocator")
++                    property = property.WithType (IdentifierName ("MTKMeshBufferAllocator"));
++                candidates = new [] { property.WithAttributeLists (SelectAttributes (property, "Export", "NullAllowed")) };
 +            }
 +            // macios puts the NSCoder initializer on the NSCoding protocol.
 +            // Import it only when both the conformance and the native initializer exist.
@@ -8352,10 +8414,13 @@ index 0000000000000000000000000000000000000000..38b2d5aff6cca934ef98b52908d33c8d
 +                if (framework == "Metal" && nativeName.EndsWith ("DescriptorArray", StringComparison.Ordinal) &&
 +                    selector is "objectAtIndexedSubscript:" or "setObject:atIndexedSubscript:")
 +                    attributes = SelectAttributes (member, "Export", "NullAllowed");
++                if (nativeName == "MTKMesh" && selector == "newMeshesFromAsset:device:sourceMeshes:error:")
++                    attributes = SelectAttributes (member, "Export", "Static", "NullAllowed");
 +                // All synchronous newTexture* selectors return retained textures.
 +                // The block receives a borrowed texture and must retain it instead.
-+                if (nativeName == "MTKTextureLoader" && selector.StartsWith ("newTextureWith", StringComparison.Ordinal) &&
-+                    selector.EndsWith (":error:", StringComparison.Ordinal))
++                if ((nativeName == "MTKTextureLoader" && selector.StartsWith ("newTexture", StringComparison.Ordinal) &&
++                     selector.EndsWith (":error:", StringComparison.Ordinal)) ||
++                    (nativeName is "MDLMeshBufferAllocator" or "MTKMesh" && selector.StartsWith ("new", StringComparison.Ordinal)))
 +                    attributes = attributes.Add (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("Release"))))
 +                        .WithTarget (AttributeTargetSpecifier (Token (SyntaxKind.ReturnKeyword))));
 +                if (framework == "Metal" && nativeOnly) {
@@ -8578,6 +8643,13 @@ index 0000000000000000000000000000000000000000..38b2d5aff6cca934ef98b52908d33c8d
 +            api.WriteLine (projection.NormalizeWhitespace ().ToFullString ());
 +            continue;
 +        }
++        // The notification service recognizes only the native SDK providers.
++        // Retain the actual macios conformances, including Intents categories.
++        if (nativeName is "UNNotificationAttributedMessageContext" or "INSendMessageIntent" or "INStartCallIntent" or "MTKMeshBufferAllocator") {
++            var contract = nativeName == "MTKMeshBufferAllocator" ? "MDLMeshBufferAllocator" : "UNNotificationContentProviding";
++            var inherited = decl.BaseList!.Types.Single (b => b.Type.ToString () == contract);
++            projection = projection.WithBaseList (BaseList (SingletonSeparatedList (inherited)));
++        }
 +        if (nativeName == "UITextView")
 +            projection = projection.WithBaseList (BaseList (SingletonSeparatedList<BaseTypeSyntax> (SimpleBaseType (IdentifierName ("UITextInput")))));
 +        if (nativeName == "GCControllerInputState")
@@ -8684,6 +8756,12 @@ index 0000000000000000000000000000000000000000..38b2d5aff6cca934ef98b52908d33c8d
 +using var enumSources = JsonDocument.Parse (File.ReadAllText ("enums.json"));
 +using var enums = new StreamWriter ("obj/Enums.cs");
 +enums.WriteLine ("using System; using System.Runtime.Versioning; using ObjCRuntime;");
++// Use the same storage probe for preselected macios enums and discovered
++// enums. Some SDKs change the signedness or width of an upstream definition.
++using var abi = JsonDocument.Parse (File.ReadAllText ("obj/enum-surface.json"));
++var storage = abi.RootElement.EnumerateArray ().Where (g => g.GetProperty ("existing").GetBoolean ())
++    .ToDictionary (g => (g.GetProperty ("module").GetString ()!, g.GetProperty ("name").GetString ()!),
++                   g => g.GetProperty ("storage").GetString ()!);
 +foreach (var (module, types) in enumGroups) {
 +    enums.WriteLine ($"namespace {namespaces.GetValueOrDefault (module, module)} {{");
 +    var roots = enumSources.RootElement.GetProperty (module).GetProperty ("sources")
@@ -8691,6 +8769,8 @@ index 0000000000000000000000000000000000000000..38b2d5aff6cca934ef98b52908d33c8d
 +    var declarations = roots.SelectMany (root => root.DescendantNodes ().OfType<EnumDeclarationSyntax> ()).ToList ();
 +    foreach (var (type, cases) in types) {
 +        var decl = declarations.Single (e => e.Identifier.Text == type);
++        if (storage.TryGetValue ((module, type), out var underlying))
++            decl = decl.WithBaseList (BaseList (SingletonSeparatedList<BaseTypeSyntax> (SimpleBaseType (ParseTypeName (underlying)))));
 +        // macios supplies a zero option for these flags even though the SDK
 +        // does not name it. Only reuse a literal zero from the source.
 +        if (type is "NSDataBase64DecodingOptions" or "NSDataBase64EncodingOptions" &&
@@ -19879,10 +19959,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..166cd641cf90a0a98d3d05f9297c260ac22f9d6a
+index 0000000000000000000000000000000000000000..533811e8d08deb77c8a2f050ec1647d4c00f1640
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,714 @@
+@@ -0,0 +1,715 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -20421,7 +20501,8 @@ index 0000000000000000000000000000000000000000..166cd641cf90a0a98d3d05f9297c260a
 +        run(app, identifier, device, ['AVKit player assignment and detach', 'Core Image and Model IO material',
 +                                      'Core Data entities contact and picker', 'motion location haptics and speech queries',
 +                                      'CloudKit local record and zone', 'Intents airport and message',
-+                                      'notification attributed intent context', 'Foundation formatter nil and bundle path', 'mutable collection projections', 'UIKit segmented control and text field',
++                                      'notification provider and interruption level', 'MetalKit mixed texture array and error',
++                                      'MetalKit ModelIO mesh buffer readback', 'notification attributed intent context', 'Foundation formatter nil and bundle path', 'mutable collection projections', 'UIKit segmented control and text field',
 +                                      'UIKit table and configuration copy', 'Bezier path and Core Animation spring',
 +                                      'audio unit equalizer bands', 'TextKit attributed replacement and ranges', 'MetalKit synchronous and callback textures',
 +                                      'gamepad button native block and collection', 'gamepad snapshots and protocol lifetime',
@@ -22207,10 +22288,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e724d12ed0
+index 0000000000000000000000000000000000000000..f73f58be73ceb1310d8e4e368cf0d653d7399cad
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,111514 @@
+@@ -0,0 +1,111943 @@
 +{
 +  "c:@AVAssetChapterMetadataGroupsDidChangeNotification": [
 +    "AVFoundation.AVFoundationConstants.AVAssetChapterMetadataGroupsDidChangeNotification"
@@ -32495,6 +32576,33 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  ],
 +  "c:@E@CGImagePixelFormatInfo@kCGImagePixelFormatRGBCIF10": [
 +    "CoreGraphics.CGImagePixelFormatInfo.kCGImagePixelFormatRGBCIF10"
++  ],
++  "c:@E@CGImagePropertyOrientation": [
++    "ImageIO.CGImagePropertyOrientation"
++  ],
++  "c:@E@CGImagePropertyOrientation@kCGImagePropertyOrientationDown": [
++    "ImageIO.CGImagePropertyOrientation.Down"
++  ],
++  "c:@E@CGImagePropertyOrientation@kCGImagePropertyOrientationDownMirrored": [
++    "ImageIO.CGImagePropertyOrientation.DownMirrored"
++  ],
++  "c:@E@CGImagePropertyOrientation@kCGImagePropertyOrientationLeft": [
++    "ImageIO.CGImagePropertyOrientation.Left"
++  ],
++  "c:@E@CGImagePropertyOrientation@kCGImagePropertyOrientationLeftMirrored": [
++    "ImageIO.CGImagePropertyOrientation.LeftMirrored"
++  ],
++  "c:@E@CGImagePropertyOrientation@kCGImagePropertyOrientationRight": [
++    "ImageIO.CGImagePropertyOrientation.Right"
++  ],
++  "c:@E@CGImagePropertyOrientation@kCGImagePropertyOrientationRightMirrored": [
++    "ImageIO.CGImagePropertyOrientation.RightMirrored"
++  ],
++  "c:@E@CGImagePropertyOrientation@kCGImagePropertyOrientationUp": [
++    "ImageIO.CGImagePropertyOrientation.Up"
++  ],
++  "c:@E@CGImagePropertyOrientation@kCGImagePropertyOrientationUpMirrored": [
++    "ImageIO.CGImagePropertyOrientation.UpMirrored"
 +  ],
 +  "c:@E@CGImagePropertyTGACompression": [
 +    "ImageIO.CGImagePropertyTGACompression"
@@ -71724,6 +71832,15 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@E@UIEditingInteractionConfiguration@UIEditingInteractionConfigurationNone": [
 +    "UIKit.UIEditingInteractionConfiguration.None"
 +  ],
++  "c:@E@UIEventButtonMask": [
++    "UIKit.UIEventButtonMask"
++  ],
++  "c:@E@UIEventButtonMask@UIEventButtonMaskPrimary": [
++    "UIKit.UIEventButtonMask.Primary"
++  ],
++  "c:@E@UIEventButtonMask@UIEventButtonMaskSecondary": [
++    "UIKit.UIEventButtonMask.Secondary"
++  ],
 +  "c:@E@UIEventSubtype": [
 +    "UIKit.UIEventSubtype"
 +  ],
@@ -75180,6 +75297,18 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@E@UIViewKeyframeAnimationOptions@UIViewKeyframeAnimationOptionRepeat": [
 +    "UIKit.UIViewKeyframeAnimationOptions.Repeat"
 +  ],
++  "c:@E@UIViewLayoutRegionAdaptivityAxis": [
++    "UIKit.UIViewLayoutRegionAdaptivityAxis"
++  ],
++  "c:@E@UIViewLayoutRegionAdaptivityAxis@UIViewLayoutRegionAdaptivityAxisHorizontal": [
++    "UIKit.UIViewLayoutRegionAdaptivityAxis.Horizontal"
++  ],
++  "c:@E@UIViewLayoutRegionAdaptivityAxis@UIViewLayoutRegionAdaptivityAxisNone": [
++    "UIKit.UIViewLayoutRegionAdaptivityAxis.None"
++  ],
++  "c:@E@UIViewLayoutRegionAdaptivityAxis@UIViewLayoutRegionAdaptivityAxisVertical": [
++    "UIKit.UIViewLayoutRegionAdaptivityAxis.Vertical"
++  ],
 +  "c:@E@UIViewReservedRegionQueryOptions": [
 +    "UIKit.UIViewReservedRegionQueryOptions"
 +  ],
@@ -75599,6 +75728,21 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  ],
 +  "c:@E@UNNotificationContentExtensionResponseOption@UNNotificationContentExtensionResponseOptionDoNotDismiss": [
 +    "UserNotificationsUI.UNNotificationContentExtensionResponseOption.DoNotDismiss"
++  ],
++  "c:@E@UNNotificationInterruptionLevel": [
++    "UserNotifications.UNNotificationInterruptionLevel"
++  ],
++  "c:@E@UNNotificationInterruptionLevel@UNNotificationInterruptionLevelActive": [
++    "UserNotifications.UNNotificationInterruptionLevel.Active"
++  ],
++  "c:@E@UNNotificationInterruptionLevel@UNNotificationInterruptionLevelCritical": [
++    "UserNotifications.UNNotificationInterruptionLevel.Critical"
++  ],
++  "c:@E@UNNotificationInterruptionLevel@UNNotificationInterruptionLevelPassive": [
++    "UserNotifications.UNNotificationInterruptionLevel.Passive"
++  ],
++  "c:@E@UNNotificationInterruptionLevel@UNNotificationInterruptionLevelTimeSensitive": [
++    "UserNotifications.UNNotificationInterruptionLevel.TimeSensitive"
 +  ],
 +  "c:@E@UNNotificationPresentationOptions": [
 +    "UserNotifications.UNNotificationPresentationOptions"
@@ -76331,6 +76475,21 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  ],
 +  "c:@E@WKMediaCaptureType@WKMediaCaptureTypeMicrophone": [
 +    "WebKit.WKMediaCaptureType.Microphone"
++  ],
++  "c:@E@WKMediaPlaybackState": [
++    "WebKit.WKMediaPlaybackState"
++  ],
++  "c:@E@WKMediaPlaybackState@WKMediaPlaybackStateNone": [
++    "WebKit.WKMediaPlaybackState.None"
++  ],
++  "c:@E@WKMediaPlaybackState@WKMediaPlaybackStatePaused": [
++    "WebKit.WKMediaPlaybackState.Paused"
++  ],
++  "c:@E@WKMediaPlaybackState@WKMediaPlaybackStatePlaying": [
++    "WebKit.WKMediaPlaybackState.Playing"
++  ],
++  "c:@E@WKMediaPlaybackState@WKMediaPlaybackStateSuspended": [
++    "WebKit.WKMediaPlaybackState.Suspended"
 +  ],
 +  "c:@E@WKNavigationActionPolicy": [
 +    "WebKit.WKNavigationActionPolicy"
@@ -79038,6 +79197,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@MIDICIProfileWasUpdatedNotification": [
 +    "CoreMIDI.CoreMIDIConstants.MIDICIProfileWasUpdatedNotification"
 +  ],
++  "c:@MIDIChannelsWholePort": [
++    "CoreMIDI.CoreMIDIConstants.MIDIChannelsWholePort"
++  ],
 +  "c:@MIDINetworkBonjourServiceType": [
 +    "CoreMIDI.CoreMIDIConstants.MIDINetworkBonjourServiceType"
 +  ],
@@ -79116,8 +79278,14 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@MTKTextureLoaderOriginTopLeft": [
 +    "MetalKit.MetalKitConstants.MTKTextureLoaderOriginTopLeft"
 +  ],
++  "c:@MTLAttributeStrideStatic": [
++    "Metal.MetalConstants.MTLAttributeStrideStatic"
++  ],
 +  "c:@MTLBinaryArchiveDomain": [
 +    "Metal.MetalConstants.MTLBinaryArchiveDomain"
++  ],
++  "c:@MTLBufferLayoutStrideDynamic": [
++    "Metal.MetalConstants.MTLBufferLayoutStrideDynamic"
 +  ],
 +  "c:@MTLCaptureErrorDomain": [
 +    "Metal.MetalConstants.MTLCaptureErrorDomain"
@@ -79446,6 +79614,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@NSExtensionJavaScriptPreprocessingResultsKey": [
 +    "Foundation.FoundationConstants.NSExtensionJavaScriptPreprocessingResultsKey"
 +  ],
++  "c:@NSFetchRequestExpressionType": [
++    "CoreData.CoreDataConstants.NSFetchRequestExpressionType"
++  ],
 +  "c:@NSFileAppendOnly": [
 +    "Foundation.FoundationConstants.NSFileAppendOnly"
 +  ],
@@ -79649,6 +79820,18 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  ],
 +  "c:@NSHTTPCookieVersion": [
 +    "Foundation.FoundationConstants.NSHTTPCookieVersion"
++  ],
++  "c:@NSHashTableCopyIn": [
++    "Foundation.FoundationConstants.NSHashTableCopyIn"
++  ],
++  "c:@NSHashTableObjectPointerPersonality": [
++    "Foundation.FoundationConstants.NSHashTableObjectPointerPersonality"
++  ],
++  "c:@NSHashTableStrongMemory": [
++    "Foundation.FoundationConstants.NSHashTableStrongMemory"
++  ],
++  "c:@NSHashTableWeakMemory": [
++    "Foundation.FoundationConstants.NSHashTableWeakMemory"
 +  ],
 +  "c:@NSHelpAnchorErrorKey": [
 +    "Foundation.NSError.HelpAnchorErrorKey"
@@ -79878,6 +80061,18 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@NSManagedObjectContextWillSaveNotification": [
 +    "CoreData.NSManagedObjectContext.WillSaveNotification"
 +  ],
++  "c:@NSMapTableCopyIn": [
++    "Foundation.FoundationConstants.NSMapTableCopyIn"
++  ],
++  "c:@NSMapTableObjectPointerPersonality": [
++    "Foundation.FoundationConstants.NSMapTableObjectPointerPersonality"
++  ],
++  "c:@NSMapTableStrongMemory": [
++    "Foundation.FoundationConstants.NSMapTableStrongMemory"
++  ],
++  "c:@NSMapTableWeakMemory": [
++    "Foundation.FoundationConstants.NSMapTableWeakMemory"
++  ],
 +  "c:@NSMarkdownSourcePositionAttributeName": [
 +    "Foundation.FoundationConstants.NSMarkdownSourcePositionAttributeName"
 +  ],
@@ -80061,6 +80256,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@NSNetServicesErrorDomain": [
 +    "Foundation.NSError.NSNetServicesErrorDomain"
 +  ],
++  "c:@NSNotFound": [
++    "Foundation.FoundationConstants.NSNotFound"
++  ],
 +  "c:@NSOSStatusErrorDomain": [
 +    "Foundation.NSError.OsStatusErrorDomain"
 +  ],
@@ -80072,6 +80270,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  ],
 +  "c:@NSOldStyleException": [
 +    "Foundation.FoundationConstants.NSOldStyleException"
++  ],
++  "c:@NSOperationQueueDefaultMaxConcurrentOperationCount": [
++    "Foundation.FoundationConstants.NSOperationQueueDefaultMaxConcurrentOperationCount"
 +  ],
 +  "c:@NSPOSIXErrorDomain": [
 +    "Foundation.NSError.PosixErrorDomain"
@@ -81156,6 +81357,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@NSUnderlyingErrorKey": [
 +    "Foundation.NSError.UnderlyingErrorKey"
 +  ],
++  "c:@NSUndoCloseGroupingRunLoopOrdering": [
++    "Foundation.FoundationConstants.NSUndoCloseGroupingRunLoopOrdering"
++  ],
 +  "c:@NSUndoManagerCheckpointNotification": [
 +    "Foundation.NSUndoManager.CheckpointNotification"
 +  ],
@@ -81264,6 +81468,12 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@PHImageResultRequestIDKey": [
 +    "Photos.PhotosConstants.PHImageResultRequestIDKey"
 +  ],
++  "c:@PHInvalidAssetResourceDataRequestID": [
++    "Photos.PhotosConstants.PHInvalidAssetResourceDataRequestID"
++  ],
++  "c:@PHInvalidImageRequestID": [
++    "Photos.PhotosConstants.PHInvalidImageRequestID"
++  ],
 +  "c:@PHLivePhotoInfoCancelledKey": [
 +    "Photos.PhotosConstants.PHLivePhotoInfoCancelledKey"
 +  ],
@@ -81272,6 +81482,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  ],
 +  "c:@PHLivePhotoInfoIsDegradedKey": [
 +    "Photos.PhotosConstants.PHLivePhotoInfoIsDegradedKey"
++  ],
++  "c:@PHLivePhotoRequestIDInvalid": [
++    "Photos.PhotosConstants.PHLivePhotoRequestIDInvalid"
 +  ],
 +  "c:@PHLivePhotoShouldRenderAtPlaybackTime": [
 +    "Photos.PhotosConstants.PHLivePhotoShouldRenderAtPlaybackTime"
@@ -81792,6 +82005,18 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@UIFocusDidUpdateNotification": [
 +    "UIKit.UIKitConstants.UIFocusDidUpdateNotification"
 +  ],
++  "c:@UIFocusGroupPriorityCurrentlyFocused": [
++    "UIKit.UIKitConstants.UIFocusGroupPriorityCurrentlyFocused"
++  ],
++  "c:@UIFocusGroupPriorityIgnored": [
++    "UIKit.UIKitConstants.UIFocusGroupPriorityIgnored"
++  ],
++  "c:@UIFocusGroupPriorityPreviouslyFocused": [
++    "UIKit.UIKitConstants.UIFocusGroupPriorityPreviouslyFocused"
++  ],
++  "c:@UIFocusGroupPriorityPrioritized": [
++    "UIKit.UIKitConstants.UIFocusGroupPriorityPrioritized"
++  ],
 +  "c:@UIFocusMovementDidFailNotification": [
 +    "UIKit.UIKitConstants.UIFocusMovementDidFailNotification"
 +  ],
@@ -82074,6 +82299,27 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@UILargeContentViewerInteractionEnabledStatusDidChangeNotification": [
 +    "UIKit.UIKitConstants.UILargeContentViewerInteractionEnabledStatusDidChangeNotification"
 +  ],
++  "c:@UILayoutPriorityDefaultHigh": [
++    "UIKit.UIKitConstants.UILayoutPriorityDefaultHigh"
++  ],
++  "c:@UILayoutPriorityDefaultLow": [
++    "UIKit.UIKitConstants.UILayoutPriorityDefaultLow"
++  ],
++  "c:@UILayoutPriorityDragThatCanResizeScene": [
++    "UIKit.UIKitConstants.UILayoutPriorityDragThatCanResizeScene"
++  ],
++  "c:@UILayoutPriorityDragThatCannotResizeScene": [
++    "UIKit.UIKitConstants.UILayoutPriorityDragThatCannotResizeScene"
++  ],
++  "c:@UILayoutPriorityFittingSizeLevel": [
++    "UIKit.UIKitConstants.UILayoutPriorityFittingSizeLevel"
++  ],
++  "c:@UILayoutPriorityRequired": [
++    "UIKit.UIKitConstants.UILayoutPriorityRequired"
++  ],
++  "c:@UILayoutPrioritySceneSizeStayPut": [
++    "UIKit.UIKitConstants.UILayoutPrioritySceneSizeStayPut"
++  ],
 +  "c:@UIListContentImageStandardDimension": [
 +    "UIKit.UIKitConstants.UIListContentImageStandardDimension"
 +  ],
@@ -82340,6 +82586,12 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  ],
 +  "c:@UISplitViewControllerAutomaticDimension": [
 +    "UIKit.UIKitConstants.UISplitViewControllerAutomaticDimension"
++  ],
++  "c:@UIStackViewSpacingUseDefault": [
++    "UIKit.UIKitConstants.UIStackViewSpacingUseDefault"
++  ],
++  "c:@UIStackViewSpacingUseSystem": [
++    "UIKit.UIKitConstants.UIStackViewSpacingUseSystem"
 +  ],
 +  "c:@UIStateRestorationViewControllerStoryboardKey": [
 +    "UIKit.UIKitConstants.UIStateRestorationViewControllerStoryboardKey"
@@ -82731,8 +82983,14 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@UIWindowSceneSessionRoleVolumetricApplication": [
 +    "UIKit.UIKitConstants.UIWindowSceneSessionRoleVolumetricApplication"
 +  ],
++  "c:@UNAuthorizationOptionNone": [
++    "UserNotifications.UserNotificationsConstants.UNAuthorizationOptionNone"
++  ],
 +  "c:@UNErrorDomain": [
 +    "UserNotifications.UserNotificationsConstants.UNErrorDomain"
++  ],
++  "c:@UNNotificationActionOptionNone": [
++    "UserNotifications.UserNotificationsConstants.UNNotificationActionOptionNone"
 +  ],
 +  "c:@UNNotificationAttachmentOptionsThumbnailClippingRectKey": [
 +    "UserNotifications.UserNotificationsConstants.UNNotificationAttachmentOptionsThumbnailClippingRectKey"
@@ -82746,11 +83004,17 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@UNNotificationAttachmentOptionsTypeHintKey": [
 +    "UserNotifications.UserNotificationsConstants.UNNotificationAttachmentOptionsTypeHintKey"
 +  ],
++  "c:@UNNotificationCategoryOptionNone": [
++    "UserNotifications.UserNotificationsConstants.UNNotificationCategoryOptionNone"
++  ],
 +  "c:@UNNotificationDefaultActionIdentifier": [
 +    "UserNotifications.UserNotificationsConstants.UNNotificationDefaultActionIdentifier"
 +  ],
 +  "c:@UNNotificationDismissActionIdentifier": [
 +    "UserNotifications.UserNotificationsConstants.UNNotificationDismissActionIdentifier"
++  ],
++  "c:@UNNotificationPresentationOptionNone": [
++    "UserNotifications.UserNotificationsConstants.UNNotificationPresentationOptionNone"
 +  ],
 +  "c:@VNAnimalBodyPoseObservationJointNameLeftBackElbow": [
 +    "Vision.VisionConstants.VNAnimalBodyPoseObservationJointNameLeftBackElbow"
@@ -82923,14 +83187,125 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@VNBarcodeSymbologyUPCE": [
 +    "Vision.VisionConstants.VNBarcodeSymbologyUPCE"
 +  ],
++  "c:@VNCalculateImageAestheticsScoresRequestRevision1": [
++    "Vision.VisionConstants.VNCalculateImageAestheticsScoresRequestRevision1"
++  ],
++  "c:@VNClassifyImageRequestRevision1": [
++    "Vision.VisionConstants.VNClassifyImageRequestRevision1"
++  ],
++  "c:@VNClassifyImageRequestRevision2": [
++    "Vision.VisionConstants.VNClassifyImageRequestRevision2"
++  ],
 +  "c:@VNComputeStageMain": [
 +    "Vision.VisionConstants.VNComputeStageMain"
 +  ],
 +  "c:@VNComputeStagePostProcessing": [
 +    "Vision.VisionConstants.VNComputeStagePostProcessing"
 +  ],
++  "c:@VNCoreMLRequestRevision1": [
++    "Vision.VisionConstants.VNCoreMLRequestRevision1"
++  ],
++  "c:@VNDetectAnimalBodyPoseRequestRevision1": [
++    "Vision.VisionConstants.VNDetectAnimalBodyPoseRequestRevision1"
++  ],
++  "c:@VNDetectBarcodesRequestRevision3": [
++    "Vision.VisionConstants.VNDetectBarcodesRequestRevision3"
++  ],
++  "c:@VNDetectBarcodesRequestRevision4": [
++    "Vision.VisionConstants.VNDetectBarcodesRequestRevision4"
++  ],
++  "c:@VNDetectContourRequestRevision1": [
++    "Vision.VisionConstants.VNDetectContourRequestRevision1"
++  ],
++  "c:@VNDetectDocumentSegmentationRequestRevision1": [
++    "Vision.VisionConstants.VNDetectDocumentSegmentationRequestRevision1"
++  ],
++  "c:@VNDetectFaceCaptureQualityRequestRevision1": [
++    "Vision.VisionConstants.VNDetectFaceCaptureQualityRequestRevision1"
++  ],
++  "c:@VNDetectFaceCaptureQualityRequestRevision2": [
++    "Vision.VisionConstants.VNDetectFaceCaptureQualityRequestRevision2"
++  ],
++  "c:@VNDetectFaceCaptureQualityRequestRevision3": [
++    "Vision.VisionConstants.VNDetectFaceCaptureQualityRequestRevision3"
++  ],
++  "c:@VNDetectFaceLandmarksRequestRevision2": [
++    "Vision.VisionConstants.VNDetectFaceLandmarksRequestRevision2"
++  ],
++  "c:@VNDetectFaceLandmarksRequestRevision3": [
++    "Vision.VisionConstants.VNDetectFaceLandmarksRequestRevision3"
++  ],
++  "c:@VNDetectFaceRectanglesRequestRevision2": [
++    "Vision.VisionConstants.VNDetectFaceRectanglesRequestRevision2"
++  ],
++  "c:@VNDetectFaceRectanglesRequestRevision3": [
++    "Vision.VisionConstants.VNDetectFaceRectanglesRequestRevision3"
++  ],
++  "c:@VNDetectHorizonRequestRevision1": [
++    "Vision.VisionConstants.VNDetectHorizonRequestRevision1"
++  ],
++  "c:@VNDetectHumanBodyPose3DRequestRevision1": [
++    "Vision.VisionConstants.VNDetectHumanBodyPose3DRequestRevision1"
++  ],
++  "c:@VNDetectHumanBodyPoseRequestRevision1": [
++    "Vision.VisionConstants.VNDetectHumanBodyPoseRequestRevision1"
++  ],
++  "c:@VNDetectHumanHandPoseRequestRevision1": [
++    "Vision.VisionConstants.VNDetectHumanHandPoseRequestRevision1"
++  ],
++  "c:@VNDetectHumanRectanglesRequestRevision1": [
++    "Vision.VisionConstants.VNDetectHumanRectanglesRequestRevision1"
++  ],
++  "c:@VNDetectHumanRectanglesRequestRevision2": [
++    "Vision.VisionConstants.VNDetectHumanRectanglesRequestRevision2"
++  ],
++  "c:@VNDetectRectanglesRequestRevision1": [
++    "Vision.VisionConstants.VNDetectRectanglesRequestRevision1"
++  ],
++  "c:@VNDetectTextRectanglesRequestRevision1": [
++    "Vision.VisionConstants.VNDetectTextRectanglesRequestRevision1"
++  ],
++  "c:@VNDetectTrajectoriesRequestRevision1": [
++    "Vision.VisionConstants.VNDetectTrajectoriesRequestRevision1"
++  ],
 +  "c:@VNErrorDomain": [
 +    "Vision.VisionConstants.VNErrorDomain"
++  ],
++  "c:@VNGenerateAttentionBasedSaliencyImageRequestRevision1": [
++    "Vision.VisionConstants.VNGenerateAttentionBasedSaliencyImageRequestRevision1"
++  ],
++  "c:@VNGenerateAttentionBasedSaliencyImageRequestRevision2": [
++    "Vision.VisionConstants.VNGenerateAttentionBasedSaliencyImageRequestRevision2"
++  ],
++  "c:@VNGenerateForegroundInstanceMaskRequestRevision1": [
++    "Vision.VisionConstants.VNGenerateForegroundInstanceMaskRequestRevision1"
++  ],
++  "c:@VNGenerateImageFeaturePrintRequestRevision1": [
++    "Vision.VisionConstants.VNGenerateImageFeaturePrintRequestRevision1"
++  ],
++  "c:@VNGenerateImageFeaturePrintRequestRevision2": [
++    "Vision.VisionConstants.VNGenerateImageFeaturePrintRequestRevision2"
++  ],
++  "c:@VNGenerateObjectnessBasedSaliencyImageRequestRevision1": [
++    "Vision.VisionConstants.VNGenerateObjectnessBasedSaliencyImageRequestRevision1"
++  ],
++  "c:@VNGenerateObjectnessBasedSaliencyImageRequestRevision2": [
++    "Vision.VisionConstants.VNGenerateObjectnessBasedSaliencyImageRequestRevision2"
++  ],
++  "c:@VNGenerateOpticalFlowRequestRevision1": [
++    "Vision.VisionConstants.VNGenerateOpticalFlowRequestRevision1"
++  ],
++  "c:@VNGenerateOpticalFlowRequestRevision2": [
++    "Vision.VisionConstants.VNGenerateOpticalFlowRequestRevision2"
++  ],
++  "c:@VNGeneratePersonInstanceMaskRequestRevision1": [
++    "Vision.VisionConstants.VNGeneratePersonInstanceMaskRequestRevision1"
++  ],
++  "c:@VNGeneratePersonSegmentationRequestRevision1": [
++    "Vision.VisionConstants.VNGeneratePersonSegmentationRequestRevision1"
++  ],
++  "c:@VNHomographicImageRegistrationRequestRevision1": [
++    "Vision.VisionConstants.VNHomographicImageRegistrationRequestRevision1"
 +  ],
 +  "c:@VNHumanBodyPose3DObservationJointNameCenterHead": [
 +    "Vision.VisionConstants.VNHumanBodyPose3DObservationJointNameCenterHead"
@@ -83172,11 +83547,44 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@VNImageOptionProperties": [
 +    "Vision.VisionConstants.VNImageOptionProperties"
 +  ],
++  "c:@VNRecognizeAnimalsRequestRevision1": [
++    "Vision.VisionConstants.VNRecognizeAnimalsRequestRevision1"
++  ],
++  "c:@VNRecognizeAnimalsRequestRevision2": [
++    "Vision.VisionConstants.VNRecognizeAnimalsRequestRevision2"
++  ],
++  "c:@VNRecognizeTextRequestRevision3": [
++    "Vision.VisionConstants.VNRecognizeTextRequestRevision3"
++  ],
 +  "c:@VNRecognizedPoint3DGroupKeyAll": [
 +    "Vision.VisionConstants.VNRecognizedPoint3DGroupKeyAll"
 +  ],
 +  "c:@VNRecognizedPointGroupKeyAll": [
 +    "Vision.VisionConstants.VNRecognizedPointGroupKeyAll"
++  ],
++  "c:@VNRequestRevisionUnspecified": [
++    "Vision.VisionConstants.VNRequestRevisionUnspecified"
++  ],
++  "c:@VNTrackHomographicImageRegistrationRequestRevision1": [
++    "Vision.VisionConstants.VNTrackHomographicImageRegistrationRequestRevision1"
++  ],
++  "c:@VNTrackObjectRequestRevision1": [
++    "Vision.VisionConstants.VNTrackObjectRequestRevision1"
++  ],
++  "c:@VNTrackObjectRequestRevision2": [
++    "Vision.VisionConstants.VNTrackObjectRequestRevision2"
++  ],
++  "c:@VNTrackOpticalFlowRequestRevision1": [
++    "Vision.VisionConstants.VNTrackOpticalFlowRequestRevision1"
++  ],
++  "c:@VNTrackRectangleRequestRevision1": [
++    "Vision.VisionConstants.VNTrackRectangleRequestRevision1"
++  ],
++  "c:@VNTrackTranslationalImageRegistrationRequestRevision1": [
++    "Vision.VisionConstants.VNTrackTranslationalImageRegistrationRequestRevision1"
++  ],
++  "c:@VNTranslationalImageRegistrationRequestRevision1": [
++    "Vision.VisionConstants.VNTranslationalImageRegistrationRequestRevision1"
 +  ],
 +  "c:@VTFrameProcessorErrorDomain": [
 +    "VideoToolbox.VideoToolboxConstants.VTFrameProcessorErrorDomain"
@@ -83993,6 +84401,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  ],
 +  "c:@kCFNetworkProxiesProxyAutoConfigURLString": [
 +    "CFNetwork.CFNetworkConstants.kCFNetworkProxiesProxyAutoConfigURLString"
++  ],
++  "c:@kCFNotFound": [
++    "CoreFoundation.CoreFoundationConstants.kCFNotFound"
 +  ],
 +  "c:@kCFNumberFormatterAlwaysShowDecimalSeparator": [
 +    "CoreFoundation.CoreFoundationConstants.kCFNumberFormatterAlwaysShowDecimalSeparator"
@@ -84987,6 +85398,12 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@kCGEXRToneMappingGammaKneeLow": [
 +    "CoreGraphics.CoreGraphicsConstants.kCGEXRToneMappingGammaKneeLow"
 +  ],
++  "c:@kCGFontIndexInvalid": [
++    "CoreGraphics.CoreGraphicsConstants.kCGFontIndexInvalid"
++  ],
++  "c:@kCGFontIndexMax": [
++    "CoreGraphics.CoreGraphicsConstants.kCGFontIndexMax"
++  ],
 +  "c:@kCGFontVariationAxisDefaultValue": [
 +    "CoreGraphics.CoreGraphicsConstants.kCGFontVariationAxisDefaultValue"
 +  ],
@@ -84998,6 +85415,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  ],
 +  "c:@kCGFontVariationAxisName": [
 +    "CoreGraphics.CoreGraphicsConstants.kCGFontVariationAxisName"
++  ],
++  "c:@kCGGlyphMax": [
++    "CoreGraphics.CoreGraphicsConstants.kCGGlyphMax"
 +  ],
 +  "c:@kCGImageAnimationDelayTime": [
 +    "ImageIO.ImageIOConstants.kCGImageAnimationDelayTime"
@@ -90381,6 +90801,18 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:@kIOSurfaceWidth": [
 +    "IOSurface.IOSurfaceConstants.kIOSurfaceWidth"
 +  ],
++  "c:@kMIDI1UPMaxSysexSize": [
++    "CoreMIDI.CoreMIDIConstants.kMIDI1UPMaxSysexSize"
++  ],
++  "c:@kMIDIDeviceIDFunctionBlock": [
++    "CoreMIDI.CoreMIDIConstants.kMIDIDeviceIDFunctionBlock"
++  ],
++  "c:@kMIDIDeviceIDUMPGroup": [
++    "CoreMIDI.CoreMIDIConstants.kMIDIDeviceIDUMPGroup"
++  ],
++  "c:@kMIDIObjectType_ExternalMask": [
++    "CoreMIDI.CoreMIDIConstants.kMIDIObjectType_ExternalMask"
++  ],
 +  "c:@kMIDIPropertyAdvanceScheduleTimeMuSec": [
 +    "CoreMIDI.CoreMIDIConstants.kMIDIPropertyAdvanceScheduleTimeMuSec"
 +  ],
@@ -90524,6 +90956,21 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  ],
 +  "c:@kMIDIPropertyUniqueID": [
 +    "CoreMIDI.CoreMIDIConstants.kMIDIPropertyUniqueID"
++  ],
++  "c:@kMIDIUInteger14Max": [
++    "CoreMIDI.CoreMIDIConstants.kMIDIUInteger14Max"
++  ],
++  "c:@kMIDIUInteger28Max": [
++    "CoreMIDI.CoreMIDIConstants.kMIDIUInteger28Max"
++  ],
++  "c:@kMIDIUInteger2Max": [
++    "CoreMIDI.CoreMIDIConstants.kMIDIUInteger2Max"
++  ],
++  "c:@kMIDIUInteger4Max": [
++    "CoreMIDI.CoreMIDIConstants.kMIDIUInteger4Max"
++  ],
++  "c:@kMIDIUInteger7Max": [
++    "CoreMIDI.CoreMIDIConstants.kMIDIUInteger7Max"
 +  ],
 +  "c:@kSecAttrAccessControl": [
 +    "Security.SecurityConstants.kSecAttrAccessControl"
@@ -105282,6 +105729,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:objc(cs)MTKMesh": [
 +    "MetalKit.MTKMesh"
 +  ],
++  "c:objc(cs)MTKMesh(cm)newMeshesFromAsset:device:sourceMeshes:error:": [
++    "MetalKit.MTKMesh.FromAsset"
++  ],
 +  "c:objc(cs)MTKMesh(im)initWithMesh:device:error:": [
 +    "MetalKit.MTKMesh..ctor"
 +  ],
@@ -105304,11 +105754,23 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:objc(cs)MTKMeshBuffer": [
 +    "MetalKit.MTKMeshBuffer"
 +  ],
++  "c:objc(cs)MTKMeshBuffer(py)allocator": [
++    "MetalKit.MTKMeshBuffer.get_Allocator"
++  ],
 +  "c:objc(cs)MTKMeshBuffer(py)buffer": [
 +    "MetalKit.MTKMeshBuffer.get_Buffer"
 +  ],
++  "c:objc(cs)MTKMeshBuffer(py)length": [
++    "MetalKit.MTKMeshBuffer.get_Length"
++  ],
 +  "c:objc(cs)MTKMeshBuffer(py)offset": [
 +    "MetalKit.MTKMeshBuffer.get_Offset"
++  ],
++  "c:objc(cs)MTKMeshBuffer(py)type": [
++    "MetalKit.MTKMeshBuffer.get_Type"
++  ],
++  "c:objc(cs)MTKMeshBuffer(py)zone": [
++    "MetalKit.MTKMeshBuffer.get_Zone"
 +  ],
 +  "c:objc(cs)MTKMeshBufferAllocator": [
 +    "MetalKit.MTKMeshBufferAllocator"
@@ -105365,6 +105827,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:objc(cs)MTKTextureLoader(im)newTextureWithData:options:error:": [
 +    "MetalKit.MTKTextureLoader.FromData"
 +  ],
++  "c:objc(cs)MTKTextureLoader(im)newTextureWithMDLTexture:options:completionHandler:": [
++    "MetalKit.MTKTextureLoader.FromTexture"
++  ],
 +  "c:objc(cs)MTKTextureLoader(im)newTextureWithMDLTexture:options:error:": [
 +    "MetalKit.MTKTextureLoader.FromTexture"
 +  ],
@@ -105374,8 +105839,14 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:objc(cs)MTKTextureLoader(im)newTextureWithName:scaleFactor:bundle:options:error:": [
 +    "MetalKit.MTKTextureLoader.FromName"
 +  ],
++  "c:objc(cs)MTKTextureLoader(im)newTexturesWithContentsOfURLs:options:completionHandler:": [
++    "MetalKit.MTKTextureLoader.FromUrls"
++  ],
 +  "c:objc(cs)MTKTextureLoader(im)newTexturesWithContentsOfURLs:options:error:": [
 +    "MetalKit.MTKTextureLoader.FromUrls"
++  ],
++  "c:objc(cs)MTKTextureLoader(im)newTexturesWithNames:scaleFactor:bundle:options:completionHandler:": [
++    "MetalKit.MTKTextureLoader.FromNames"
 +  ],
 +  "c:objc(cs)MTKTextureLoader(py)device": [
 +    "MetalKit.MTKTextureLoader.get_Device"
@@ -128954,6 +129425,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:objc(cs)UNNotificationContent": [
 +    "UserNotifications.UNNotificationContent"
 +  ],
++  "c:objc(cs)UNNotificationContent(im)contentByUpdatingWithProvider:error:": [
++    "UserNotifications.UNNotificationContent.Update"
++  ],
 +  "c:objc(cs)UNNotificationContent(py)attachments": [
 +    "UserNotifications.UNNotificationContent.get_Attachments"
 +  ],
@@ -129109,6 +129583,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  ],
 +  "c:objc(cs)UNNotificationTrigger(py)repeats": [
 +    "UserNotifications.UNNotificationTrigger.get_Repeats"
++  ],
++  "c:objc(cs)UNPushNotificationTrigger": [
++    "UserNotifications.UNPushNotificationTrigger"
 +  ],
 +  "c:objc(cs)UNTextInputNotificationAction": [
 +    "UserNotifications.UNTextInputNotificationAction"
@@ -130711,8 +131188,38 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +  "c:objc(pl)MDLAssetResolver(im)resolveAssetNamed:": [
 +    "ModelIO.IMDLAssetResolver.ResolveAsset"
 +  ],
++  "c:objc(pl)MDLMeshBuffer": [
++    "ModelIO.IMDLMeshBuffer"
++  ],
++  "c:objc(pl)MDLMeshBuffer(im)fillData:offset:": [
++    "ModelIO.IMDLMeshBuffer.FillData"
++  ],
++  "c:objc(pl)MDLMeshBuffer(py)allocator": [
++    "ModelIO.IMDLMeshBuffer.get_Allocator"
++  ],
++  "c:objc(pl)MDLMeshBuffer(py)length": [
++    "ModelIO.IMDLMeshBuffer.get_Length"
++  ],
++  "c:objc(pl)MDLMeshBuffer(py)type": [
++    "ModelIO.IMDLMeshBuffer.get_Type"
++  ],
++  "c:objc(pl)MDLMeshBuffer(py)zone": [
++    "ModelIO.IMDLMeshBuffer.get_Zone"
++  ],
 +  "c:objc(pl)MDLMeshBufferAllocator": [
 +    "ModelIO.IMDLMeshBufferAllocator"
++  ],
++  "c:objc(pl)MDLMeshBufferAllocator(im)newBuffer:type:": [
++    "ModelIO.IMDLMeshBufferAllocator.CreateBuffer"
++  ],
++  "c:objc(pl)MDLMeshBufferAllocator(im)newBufferFromZone:data:type:": [
++    "ModelIO.IMDLMeshBufferAllocator.CreateBuffer"
++  ],
++  "c:objc(pl)MDLMeshBufferAllocator(im)newBufferFromZone:length:type:": [
++    "ModelIO.IMDLMeshBufferAllocator.CreateBuffer"
++  ],
++  "c:objc(pl)MDLMeshBufferAllocator(im)newBufferWithData:type:": [
++    "ModelIO.IMDLMeshBufferAllocator.CreateBuffer"
 +  ],
 +  "c:objc(pl)MDLMeshBufferAllocator(im)newZone:": [
 +    "ModelIO.IMDLMeshBufferAllocator.CreateZone"
@@ -133526,6 +134033,9 @@ index 0000000000000000000000000000000000000000..a61f3e5532ddc08d975a4a4010c089e7
 +    "UIKit.UIWindowSceneDelegate.get_Window",
 +    "UIKit.UIWindowSceneDelegate.set_Window"
 +  ],
++  "c:objc(pl)UNNotificationContentProviding": [
++    "UserNotifications.IUNNotificationContentProviding"
++  ],
 +  "c:objc(pl)UNUserNotificationCenterDelegate": [
 +    "UserNotifications.UNUserNotificationCenterDelegate",
 +    "UserNotifications.IUNUserNotificationCenterDelegate"
@@ -133745,10 +134255,10 @@ index 0000000000000000000000000000000000000000..da124dd6f45aa0608755a45ff1c11f25
 +]
 diff --git a/visionos/fields.py b/visionos/fields.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..532757ed5149b4425042f3180a05c8975173c584
+index 0000000000000000000000000000000000000000..662cdc0355618719d5f64d4881c8f83a89e4d352
 --- /dev/null
 +++ b/visionos/fields.py
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,184 @@
 +"""Resolve Cocoa string fields and numeric constants using both target compilers, including typed aliases."""
 +from collections import Counter
 +import json
@@ -133762,7 +134272,7 @@ index 0000000000000000000000000000000000000000..532757ed5149b4425042f3180a05c897
 +    return {row['name']: row for row in rows
 +            if row['framework'] in modules and row['status'] in ('available', 'introduced-later')
 +            and row['kind'] == 'var' and re.fullmatch('[A-Za-z][A-Za-z0-9_]*', row['name'])
-+            and row['id'] == 'c:@' + row['name'] and row['declaration'].startswith('extern ')}
++            and row['id'] == 'c:@' + row['name'] and row['declaration'].startswith(('extern ', 'static const '))}
 +
 +
 +# Use an explicit C return type at the ABI boundary even for aliases of long.
@@ -133860,6 +134370,8 @@ index 0000000000000000000000000000000000000000..532757ed5149b4425042f3180a05c897
 +            numbers[name] = numeric_member(name, row['framework'], ns)
 +            emit_numeric(managed, native, name, numbers[name], kinds[0][name], version)
 +            continue
++        if any(t[name]['declaration'].startswith('static ') for t in tables):
++            continue  # Static constants have no imported NSString symbol.
 +        fields[name] = dict(module=row['framework'], version=version)
 +        expr = f'(__bridge void *){name}' if kinds[0][name] == 1 else f'(void *){name}'
 +        guard = f'if (@available(visionOS {version}, *)) ' if version else ''
@@ -139730,20 +140242,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..43a4a6921a5858af9958615e47248a54b39cd4ba
+index 0000000000000000000000000000000000000000..94a810098678dd4a4a39d6bacfea57f9afabe96e
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 121
++  "packRevision": 122
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3b70c0abdfd05e978176f26cd82452d0744aaec2
+index 0000000000000000000000000000000000000000..2f71cfb6ada4d67e24cd2292de0d0e043463e032
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,13150 @@
+@@ -0,0 +1,13160 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -147917,7 +148429,8 @@ index 0000000000000000000000000000000000000000..3b70c0abdfd05e978176f26cd82452d0
 +      "targetContentIdentifier",
 +      "threadIdentifier",
 +      "filterCriteria",
-+      "attachments"
++      "attachments",
++      "contentByUpdatingWithProvider:error:"
 +    ],
 +    "UNMutableNotificationContent": [
 +      "title",
@@ -148036,7 +148549,8 @@ index 0000000000000000000000000000000000000000..3b70c0abdfd05e978176f26cd82452d0
 +    "UNNotificationServiceExtension": [
 +      "didReceiveNotificationRequest:withContentHandler:",
 +      "serviceExtensionTimeWillExpire"
-+    ]
++    ],
++    "UNPushNotificationTrigger": []
 +  },
 +  "AVFAudio": {
 +    "AVAudioSession": [
@@ -149574,7 +150088,10 @@ index 0000000000000000000000000000000000000000..3b70c0abdfd05e978176f26cd82452d0
 +      "newTextureWithCGImage:options:completionHandler:",
 +      "newTextureWithName:scaleFactor:bundle:options:completionHandler:",
 +      "newTexturesWithContentsOfURLs:options:error:",
-+      "newTextureWithMDLTexture:options:error:"
++      "newTextureWithMDLTexture:options:error:",
++      "newTexturesWithContentsOfURLs:options:completionHandler:",
++      "newTexturesWithNames:scaleFactor:bundle:options:completionHandler:",
++      "newTextureWithMDLTexture:options:completionHandler:"
 +    ],
 +    "MTKMesh": [
 +      "vertexBuffers",
@@ -149582,11 +150099,16 @@ index 0000000000000000000000000000000000000000..3b70c0abdfd05e978176f26cd82452d0
 +      "vertexCount",
 +      "name",
 +      "initWithMesh:device:error:",
-+      "vertexDescriptor"
++      "vertexDescriptor",
++      "newMeshesFromAsset:device:sourceMeshes:error:"
 +    ],
 +    "MTKMeshBuffer": [
 +      "buffer",
-+      "offset"
++      "offset",
++      "allocator",
++      "length",
++      "zone",
++      "type"
 +    ],
 +    "MTKMeshBufferAllocator": [
 +      "initWithDevice:",
@@ -152906,10 +153428,10 @@ index 0000000000000000000000000000000000000000..d948058b893ff1dd84c04c02e4fef910
 +}
 diff --git a/visionos/native-protocols.json b/visionos/native-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..851887a1e2f0b3affd88d6c070b6dc419a0efb40
+index 0000000000000000000000000000000000000000..e927fda7ed2849eb02150f7ff8fae81eb3dd3cf2
 --- /dev/null
 +++ b/visionos/native-protocols.json
-@@ -0,0 +1,993 @@
+@@ -0,0 +1,1007 @@
 +{
 +  "UIKit": {
 +    "UILayoutGuideAspectFitting": [
@@ -153888,7 +154410,11 @@ index 0000000000000000000000000000000000000000..851887a1e2f0b3affd88d6c070b6dc41
 +    ],
 +    "MDLMeshBufferAllocator": [
 +      "newZone:",
-+      "newZoneForBuffersWithSize:andType:"
++      "newZoneForBuffersWithSize:andType:",
++      "newBuffer:type:",
++      "newBufferWithData:type:",
++      "newBufferFromZone:length:type:",
++      "newBufferFromZone:data:type:"
 +    ],
 +    "MDLMeshBufferZone": [
 +      "capacity",
@@ -153900,7 +154426,17 @@ index 0000000000000000000000000000000000000000..851887a1e2f0b3affd88d6c070b6dc41
 +    "MDLTransformOp": [
 +      "name",
 +      "IsInverseOp"
++    ],
++    "MDLMeshBuffer": [
++      "length",
++      "allocator",
++      "type",
++      "zone",
++      "fillData:offset:"
 +    ]
++  },
++  "UserNotifications": {
++    "UNNotificationContentProviding": []
 +  }
 +}
 diff --git a/visionos/platform_build.py b/visionos/platform_build.py
@@ -156732,10 +157268,10 @@ index 0000000000000000000000000000000000000000..94f8ae3777dd6b467aa2aa67ee35bbc9
 +        self.assertNotIn('exports', rows[1])
 diff --git a/visionos/test_fields.py b/visionos/test_fields.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..9c06316f51f65202c1cd1367cd2cc06e7effc3e7
+index 0000000000000000000000000000000000000000..347b9789848964200790f8956a301aa383082f1b
 --- /dev/null
 +++ b/visionos/test_fields.py
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,92 @@
 +import unittest
 +
 +from audit import match_fields
@@ -156750,6 +157286,8 @@ index 0000000000000000000000000000000000000000..9c06316f51f65202c1cd1367cd2cc06e
 +
 +    def test_graph_filter(self):
 +        self.assertEqual(candidates([self.row], {'Kit'}), {'Key': self.row})
++        local = dict(self.row, declaration='static const NSUInteger Key;')
++        self.assertEqual(candidates([local], {'Kit'}), {'Key': local})
 +        for change in (dict(kind='method'), dict(framework='Other'), dict(id='c:@Something'),
 +                       dict(status='deprecated'), dict(status='unavailable'), dict(declaration='static int Key;')):
 +            self.assertFalse(candidates([dict(self.row, **change)], {'Kit'}))
