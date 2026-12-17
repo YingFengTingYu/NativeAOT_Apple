@@ -93,9 +93,12 @@ def compare(previous, current, *, allow_new_header_frameworks=False):
                 if not expected or updated.get('modifierCall', {}).get('swiftModifier') != expected:
                     losses.append(f'{label} lost SwiftUI modifier dispatch')
             if 'sceneCalls' in target:
-                expected = target['sceneCalls'].get('call', {}).get('signature')
-                actual = updated.get('sceneCalls', {}).get('call', {}).get('signature')
-                if not expected or actual != expected:
+                # Scene methods and indexer accessors have separate native signatures.
+                expected = target['sceneCalls']
+                actual = updated.get('sceneCalls', {})
+                if not expected or any(not proof.get('signature') or
+                                       actual.get(role, {}).get('signature') != proof['signature']
+                                       for role, proof in expected.items()):
                     losses.append(f'{label} lost RealityKit scene dispatch')
             now = requirements(updated)
             for role, version in requirements(target).items():

@@ -36,6 +36,22 @@ class CoverageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'lost .* dispatch'):
                 compare(previous, current)
 
+    def test_scene_indexer_guards_each_native_accessor_independently(self):
+        previous = report()
+        getter = dict(signature='Entity.subscript.getter : (Path) -> Entity?', entryPoint='$sBridge')
+        targets(previous)['device']['sceneCalls'] = dict(get=getter)
+        current = deepcopy(previous)
+        targets(current)['device']['sceneCalls']['get']['entryPoint'] = '$sRegenerated'
+        self.assertFalse(compare(previous, current))
+        setter = dict(signature='Entity.subscript.setter : (Path, Entity?) -> ()')
+        targets(previous)['device']['sceneCalls']['set'] = setter
+        for changed in (dict(get=getter), dict(set=setter), dict(get=setter, set=getter),
+                        dict(call=getter, set=setter), dict(get={}, set=setter)):
+            targets(current)['device']['sceneCalls'] = changed
+            with self.assertRaisesRegex(ValueError, 'lost RealityKit scene dispatch'):
+                compare(previous, current)
+        self.assertFalse(compare(previous, deepcopy(previous)))
+
     def test_ray_correction_preserves_the_normalized_api_and_requires_both_proofs(self):
         raw = 'Spatial:s:So7SPRay3Da6origin9directionABSo9SPPoint3Da_So10SPVector3Datcfc'
         peer = raw.replace('a6origin', 'a7SpatialE6origin')
