@@ -21,7 +21,10 @@ def append_members(emitter, rows, stem, members):
             raise ValueError('Expected one RealityKit declaration for ' + signature)
         row, = options
         floor = row['introduced'] if row['status'] == 'introduced-later' else None
-        roles = {'call'} if kind not in ('property', 'subscript') else {'get', 'set'} if '{ get set }' in signature else {'get'}
+        roles = {'call'}
+        if kind in ('property', 'subscript'):
+            writable = '{ get set }' in signature or (signature.startswith('var ') and '{' not in signature)
+            roles = {'get', 'set'} if writable else {'get'}
         if roles != set(links):
             raise ValueError('Incomplete RealityKit projection for ' + name)
         imports = {role: dict(method=token, entryPoint='@' + token + '@') for role, token in links.items()}
@@ -35,9 +38,10 @@ def append_members(emitter, rows, stem, members):
                 raise ValueError('Missing RealityKit wrapper or guard ' + token)
             swift = swift.replace('@available(visionOS @' + token + '@, *)', f'@available(visionOS {floor}, *)' if floor else '')
             managed = managed.replace(f'/*also-available:{token}*/', f'/*available:{token}*/')
+            managed = managed.replace(f'/*also-guard:{token}*/', f'/*guard:{token}*/')
             emitter.wrappers[len(emitter.swift)] = token, entry, floor
             emitter.swift.append(body)
-    if '@available(visionOS @' in swift or '/*also-available:' in managed:
+    if '@available(visionOS @' in swift or '/*also-available:' in managed or '/*also-guard:' in managed:
         raise ValueError('Unknown availability token in ' + stem)
     emitter.swift[swift_index] = swift
     emitter.managed[managed_index] = managed

@@ -189,7 +189,9 @@ def swift_inventory(inventories):
                     method = 'RealityKit.' + name.partition('(')[0]
                     roles = {'call'}
                     if path or symbol.endswith(('vp', 'ip')):
-                        roles = {'get', 'set'} if '{ get set }' in row['declaration'] else {'get'}
+                        declaration = row['declaration'].strip()
+                        writable = '{ get set }' in declaration or (declaration.startswith('var ') and '{' not in declaration)
+                        roles = {'get', 'set'} if writable else {'get'}
                     if module != 'RealityKit' or set(calls) != roles or set(imports) != roles:
                         raise ValueError('Incomplete RealityKit scene evidence for ' + key)
                     for role, proof in calls.items():

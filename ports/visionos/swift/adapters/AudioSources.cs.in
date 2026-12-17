@@ -1,0 +1,168 @@
+namespace SwiftBindings.RealityKit
+{
+    public sealed class AudioTime : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+
+        [DllImport("__Internal", EntryPoint = "@vsbaudiotime@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New(ulong host, long sample, double rate, byte kind);
+        [DllImport("__Internal", EntryPoint = "@vsbaudiohosttime@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern ulong After(double seconds);
+
+        public AudioTime(ulong hostTime) => Handle = new SwiftHandle(New(hostTime, 0, 0, 0));
+
+        public AudioTime(long sampleTime, double sampleRate, ulong? hostTime = null)
+        {
+            if (!double.IsFinite(sampleRate) || sampleRate <= 0) throw new ArgumentOutOfRangeException(nameof(sampleRate));
+            Handle = new SwiftHandle(New(hostTime ?? 0, sampleTime, sampleRate, hostTime == null ? (byte)1 : (byte)2));
+        }
+
+        public static AudioTime FromNow(TimeSpan delay)
+        {
+            if (delay < TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(delay));
+            return new AudioTime(After(delay.TotalSeconds));
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    public sealed partial class AudioResource
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbaudiofile@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Load([In] byte[] path, nint count, ref SwiftError error);
+
+        /// <summary>Synchronously load a local file using RealityKit's default audio file configuration.</summary>
+        public static AudioResource LoadFile(string path)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentException.ThrowIfNullOrWhiteSpace(path);
+            var bytes = new UTF8Encoding(false, true).GetBytes(global::System.IO.Path.GetFullPath(path));
+            SwiftError error = default;
+            nint value = Load(bytes, bytes.Length, ref error);
+            SwiftHandle.Check(error, nameof(LoadFile));
+            return new(value);
+        }
+    }
+
+    /// <summary>Interleaved float PCM with one native render consumer. Stop the controller to stop playback.</summary>
+    /*also-available:vsbgeneratorplay*/public sealed class AudioSampleStream : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        public int Channels { get; }
+        public int CapacityFrames { get; }
+        private readonly object writer = new();
+
+        [DllImport("__Internal", EntryPoint = "@vsbnewpcm@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Create(nint channels, nint frames);
+        [DllImport("__Internal", EntryPoint = "@vsbwritepcm@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint Append(SwiftHandle stream, float* data, nint frames);
+        [DllImport("__Internal", EntryPoint = "@vsbconsumedpcm@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Consumed(SwiftHandle stream);
+
+        public AudioSampleStream(int channels, int capacityFrames)
+        {
+            /*also-guard:vsbgeneratorplay*/
+            if (channels <= 0 || channels > ushort.MaxValue) throw new ArgumentOutOfRangeException(nameof(channels));
+            if (capacityFrames <= 0 || capacityFrames > int.MaxValue / sizeof(float) / channels)
+                throw new ArgumentOutOfRangeException(nameof(capacityFrames));
+            Channels = channels;
+            CapacityFrames = capacityFrames;
+            Handle = new SwiftHandle(Create(channels, capacityFrames));
+        }
+
+        /// <summary>Return the number of complete frames accepted. Retry the remaining samples when space is available.</summary>
+        public unsafe int Write(ReadOnlySpan<float> samples)
+        {
+            if (samples.Length % Channels != 0) throw new ArgumentException("Expected complete audio frames.", nameof(samples));
+            if (samples.IsEmpty) return 0;
+            lock (writer) {
+                fixed (float* data = samples) return checked((int)Append(Handle, data, samples.Length / Channels));
+            }
+        }
+
+        public long ConsumedFrames => Consumed(Handle);
+        public void Dispose() => Handle.Dispose();
+    }
+
+    public sealed partial class AudioGeneratorConfiguration
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbaudiolayout@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern uint Layout(byte stereo);
+        public static uint Mono => Layout(0);
+        public static uint Stereo => Layout(1);
+
+        [DllImport("__Internal", EntryPoint = "@vsbgeneratorconfig@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbgeneratorconfig(uint layout, [In] byte[]? group, nint count);
+        /*available:vsbgeneratorconfig*/public static AudioGeneratorConfiguration Create(
+            uint? layoutTag = null, string? mixGroupName = null)
+        {
+            /*guard:vsbgeneratorconfig*/ byte[]? group = mixGroupName == null ? null : Encoding.UTF8.GetBytes(mixGroupName);
+            return new(vsbgeneratorconfig(layoutTag ?? Mono, group, group?.Length ?? -1));
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsbgetlayouttag@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern uint vsbgetlayouttag(SwiftHandle config);
+        [DllImport("__Internal", EntryPoint = "@vsbsetlayouttag@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void vsbsetlayouttag(SwiftHandle config, uint tag);
+        /*available:vsbgetlayouttag*/public uint LayoutTag
+        {
+            /*access:vsbgetlayouttag*/get { /*guard:vsbgetlayouttag*/ return vsbgetlayouttag(Handle); }
+            /*access:vsbsetlayouttag*/set { /*guard:vsbsetlayouttag*/ vsbsetlayouttag(Handle, value); }
+        }
+    }
+
+    public sealed partial class Entity
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbscheduleaudio@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbscheduleaudio(SwiftHandle entity, SwiftHandle resource, SwiftHandle time, ref SwiftError error);
+        /*available:vsbscheduleaudio*/public AudioPlaybackController PlayAudio(AudioResource resource, AudioTime at)
+        {
+            /*guard:vsbscheduleaudio*/ global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(resource);
+            ArgumentNullException.ThrowIfNull(at);
+            SwiftError error = default;
+            nint value = vsbscheduleaudio(Handle, resource.Handle, at.Handle, ref error);
+            SwiftHandle.Check(error, nameof(PlayAudio));
+            return new(value);
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsbgeneratorplay@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbgeneratorplay(SwiftHandle entity, SwiftHandle config, SwiftHandle source, ref SwiftError error);
+        /*available:vsbgeneratorplay*/public AudioGeneratorController PlayAudio(AudioGeneratorConfiguration configuration, AudioSampleStream source)
+        {
+            /*guard:vsbgeneratorplay*/ global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(configuration);
+            ArgumentNullException.ThrowIfNull(source);
+            SwiftError error = default;
+            nint value = vsbgeneratorplay(Handle, configuration.Handle, source.Handle, ref error);
+            SwiftHandle.Check(error, nameof(PlayAudio));
+            return new(value);
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsbgeneratorprepare@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbgeneratorprepare(SwiftHandle entity, SwiftHandle config, SwiftHandle source, ref SwiftError error);
+        /*available:vsbgeneratorprepare*/public AudioGeneratorController PrepareAudio(AudioGeneratorConfiguration configuration, AudioSampleStream source)
+        {
+            /*guard:vsbgeneratorprepare*/ global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(configuration);
+            ArgumentNullException.ThrowIfNull(source);
+            SwiftError error = default;
+            nint value = vsbgeneratorprepare(Handle, configuration.Handle, source.Handle, ref error);
+            SwiftHandle.Check(error, nameof(PrepareAudio));
+            return new(value);
+        }
+    }
+}

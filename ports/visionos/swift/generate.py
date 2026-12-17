@@ -189,6 +189,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                 if name != 'RealityKit' or 'Entity.ComponentSet' not in (types or ()):
                     raise ValueError('Component serialization needs the RealityKit component set')
                 reserved.update(reality_representation.MEMBERS)
+            if spec.get('audioSources'):
+                import reality_audio
+                if name != 'RealityKit' or not reality_audio.TYPES.issubset(types or ()):
+                    raise ValueError('Audio sources require the RealityKit entity and audio types')
+                reserved.update(reality_audio.MEMBERS)
             emitter.module(name, rows, types, protocols, adapters=reserved,
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()))
@@ -250,6 +255,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 reality_motion.append(emitter, rows)
             if spec.get('componentRepresentation'):
                 reality_representation.append(emitter, rows)
+            if spec.get('audioSources'):
+                reality_audio.append(emitter, rows)
             if spec.get('coordinateSpaces'):
                 from reality_coordinates import append_coordinates
                 if ('CoordinateSpaceProtocol' not in frameworks.get('SwiftUI', {}).get('viewProtocols', ())

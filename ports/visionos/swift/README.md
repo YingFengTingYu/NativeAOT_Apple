@@ -1555,6 +1555,26 @@ using var snapshot = body.GetBody();
 
 运行 `python3 ports/visionos/swift/check_view_bodies.py --device "$VISION_SIM"` 可以验证两种目标的 Swift 编译，以及模拟器上四种构造方式、动画、导出和回调释放。省略 `--device` 只检查编译。加入 `--optimized` 可用与工作负载相同的 Swift 优化参数复查引用计数和释放时机。macios 的 `EventProbe` 还会从 C# 检查已释放对象、附件和弱引用回收。
 
+## RealityKit 音频播放
+
+visionOS 2 起可以在已加入场景的实体上预备或播放 PCM 流。以下代码在主线程运行，示例数据为静音。控制器和流在播放期间应保持可用，结束时调用 `Stop()` 并分别释放。
+
+```csharp
+using var config = AudioGeneratorConfiguration.Create();
+using var source = new AudioSampleStream(channels: 1, capacityFrames: 8192);
+var accepted = source.Write(new float[4096]);
+using var player = entity.PrepareAudio(config, source);
+player.Play();
+// 继续向 source 写入采样，完成后停止。
+player.Stop();
+```
+
+`AudioSampleStream.Write` 接收交错排列的 32 位浮点 PCM，返回已接收的帧数。缓冲区满时由调用者保留未写入的部分。每帧包含各声道的一个样本。默认配置是单声道，立体声使用 `AudioGeneratorConfiguration.Stereo`。生成器的声道数必须与配置标签相符。每个流只连接一个控制器。可在后台线程补充样本，不会在音频渲染线程上调用托管委托。原生回调读取预分配的环形缓冲区，遇到欠载时补零。`ConsumedFrames` 仅统计已读取的输入帧。此封装不向 C# 暴露音频线程的原始时间戳和输出指针。
+
+visionOS 27 起可用 `entity.PlayAudio(resource, at)` 定时播放。用 `AudioTime.FromNow(TimeSpan.FromMilliseconds(150))` 创建相对于当前主机时钟的时刻，也可直接传主机时间或采样时间和采样率。`AudioResource.LoadFile(path)` 在主线程按默认配置同步加载本地文件，适合小文件。定时播放返回的控制器、音频资源和时间对象均需释放。
+
+`python3 ports/visionos/swift/check_audio.py --device "$VISION_SIM"` 会检查原生渲染回调的声道顺序、容量、循环写入、补零和释放。macios 的 `EventProbe` 在实际场景预备并播放静音流，检查两条流的消费进度、重复连接拒绝、停止和静音 WAV 文件定时播放完成。
+
 ## 按名称写入 Reality 文件组件
 
 从 visionOS 27 起，`EntityComponentSet.SetRepresentation` 接受带模块名的组件名称和 JSON 字符串。Swift 桥接会按 JSON 的结构编码这些数据，支持布尔值、带符号和无符号的 64 位整数、双精度浮点数、字符串、空值、数组和对象。使用标准 JSON 值，避免依赖自定义 Swift 编码策略。无效 JSON 和 RealityKit 拒绝的组件名会导致 `InvalidOperationException`。
