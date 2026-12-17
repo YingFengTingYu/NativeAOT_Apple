@@ -12,6 +12,7 @@ from coordinate_audit import coordinate_calls
 from coding_audit import coding_calls
 from scenes import scene_symbol
 import modifier_audit
+import environment_keys
 import reality_entities
 import reality_materials
 from mesh_audit import mesh_calls
@@ -172,6 +173,7 @@ def check_calls(sil, linked, rows):
         if len(calls) != 1:
             raise ValueError('Initializer overload mismatch for ' + key + ' in ' + entry)
         verified[key] = dict(entryPoint=entry, constructor=calls[0])
+    verified.update(environment_keys.audit(functions, linked, rows))
     verified.update(coordinate_calls(functions, linked, rows))
     verified.update(mesh_calls(functions, linked, rows))
     verified.update(coding_calls(sil, functions, linked, rows))

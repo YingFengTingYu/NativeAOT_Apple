@@ -439,6 +439,21 @@ return VisionApplication.Main(preview);
 
 在主线程设置 `EnvironmentValues`，再通过 `CaptureLocale()` 等方法取出指定键和当前值。之后修改或释放原环境不会改变已捕获的值。对于引用类型，快照保留对象引用。生成器只为当前目标有读写绑定的键生成捕获方法，并沿用该键的系统版本限制。`Text` 和视图的 `TypesettingLanguage("fr-FR", true)` 可以单独指定排版语言。
 
+`EnvironmentValues.CustomValues` 和 `TraitValues` 分别使用 SwiftUI 的普通环境键和 UIKit 桥接键。两个键各存一份字符串字典，适合给多层视图传递命名选项。赋值会复制字典，读取返回独立快照。键按 Swift 字符串相等规则去重。这里使用两种预定义的 Swift 键，任意 Swift 键类型仍需额外特化。
+
+`TextModel` 使用按可观察对象类型索引的下标，和 `EnvironmentModel` 共享 `FocusedTextModel`。设为 `null` 可以清除对象。`ManagedObjectContext` 保留 Core Data 上下文。用 `new SwiftBindings.CoreData.ManagedObjectContext()` 可创建主队列上下文，用 `IsSameContext` 核对身份。这里只提供上下文的传递和名称访问，未绑定 Core Data 的全部持久化操作。
+
+```csharp
+using var settings = EnvironmentValues.Create();
+settings.CustomValues = new Dictionary<string, string> { ["title"] = "海洋" };
+using var setting = settings.CaptureCustomValues();
+using var reader = EnvironmentReader.Create(values =>
+    Text.CreateVerbatim(values.CustomValues.GetValueOrDefault("title", "")));
+using var content = reader.Environment(setting);
+```
+
+`EnvironmentReader.Create` 在 SwiftUI 更新时借出当前视图的环境，回调结束即释放这个包装对象。回调需返回新视图。读取 `TextModel` 或 `ManagedObjectContext` 得到的对象由调用者单独释放。重载审计使用 Swift 编译器输出分别核对三个下标和上下文属性的读写方法。
+
 visionOS 26 起，`AnyView.LineHeight` 和 `EnvironmentValues.LineHeight` 都接受 `SwiftBindings.Foundation.AttributedStringLineHeight`。可以使用 `Variable`、`Normal`、`Tight`、`Loose`，或者调用 `Exact(points)`、`Multiple(factor)`、`Leading(increase)`。传入 `null` 可清空行高设置。将环境中的行高保存为 `CaptureLineHeight()`，可将同一设置应用于多个视图。
 
 <!-- visionos-guide RegionGuide -->

@@ -144,6 +144,14 @@ def swift_inventory(inventories):
                             or proof.get('pixelGetter') != '$s' + symbol[2:-1] + 'g'):
                         raise ValueError('Inconsistent Core Video getter evidence for ' + key)
                     target['pixelBufferCall'] = proof
+                if module == 'SwiftUI' and name in ('EnvironmentValues.subscript(_:)', 'EnvironmentValues.managedObjectContext'):
+                    calls = row.get('environmentCalls', {})
+                    if (set(calls) != {'get', 'set'} or calls.keys() != imports.keys() or
+                            any(proof.get('entryPoint') != imports[role]['entryPoint'] or
+                                proof.get('target') != '$s' + symbol.removeprefix('s:')[:-1] + role[0] or
+                                not proof.get('callee') or not proof.get('signature') for role, proof in calls.items())):
+                        raise ValueError('Incomplete SwiftUI environment evidence for ' + key)
+                    target['environmentCalls'] = calls
                 if 'componentCalls' in row:
                     calls = row['componentCalls']
                     if (module != 'RealityKit' or not name.startswith('Entity.ComponentSet.')

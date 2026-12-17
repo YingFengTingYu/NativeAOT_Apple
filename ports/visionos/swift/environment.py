@@ -100,7 +100,7 @@ public sealed partial class EnvironmentValues {''']
         links = row.get('imports', {})
         if not {'get', 'set'} <= links.keys() or row['status'] != 'swift-wrapper':
             continue
-        key = row['name'].partition('.')[2]
+        key = row.get('environmentKeyPath', row['name'].partition('.')[2])
         if not re.fullmatch(r'[a-zA-Z]\w*', key):
             raise ValueError('Invalid environment property ' + key)
         name = row['managed'].split('.')[-1]
@@ -111,7 +111,10 @@ public sealed partial class EnvironmentValues {''']
                      if minimum else '')
         guard = ('global::VisionOS.Platform.Require(' + minimum.replace('.', ', ') + '); ' if minimum else '')
         value = row['environmentType']
-        transforms.append(f'''    {attribute}public static EnvironmentTransform For{name}(Func<{value}, {value}> transform) {{
+        # A model or context getter returns an owned wrapper. Do not hide that
+        # ownership inside the value-only transform delegate.
+        if not row.get('environmentReference'):
+            transforms.append(f'''    {attribute}public static EnvironmentTransform For{name}(Func<{value}, {value}> transform) {{
         {guard}ArgumentNullException.ThrowIfNull(transform);
         return new EnvironmentTransform(static values => values.Capture{name}(), values => values.{name} = transform(values.{name}));
     }}''')
