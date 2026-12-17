@@ -3904,10 +3904,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..362a47e98bb614167159f15c998cbfb0fc5226f6
+index 0000000000000000000000000000000000000000..9f961c4f3ebe16581185ad1aefcf0865827268f7
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,408 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -3984,6 +3984,14 @@ index 0000000000000000000000000000000000000000..362a47e98bb614167159f15c998cbfb0
 +[WindowProbe](WindowProbe/Program.cs) 给可见的 SwiftUI 文本设置标签、输入别名、提示、标题和特征，检查集合修改和无效标题级别。[ViewActions](WindowProbe/ViewActions.cs) 把第二个 SwiftUI 子视图挂到窗口再移除。临时 AnyView 先释放，然后检查 C# onAppear 和 onDisappear 的主线程回调、顺序以及最后一个 Swift 引用解除后委托对象可回收。该测试不模拟 VoiceOver、悬停手势或用户重新居中。
 +
 +[布局测试](WindowProbe/GeometryReaders.cs) 在运行中的 SwiftUI 控制器中嵌套两种 GeometryReader，将视图从 300 点缩到 216 点。测试核对尺寸变化回调中的新旧宽度和 54 点深度，检查布局代理与三维回调参数的失效时机，再替换根视图并验证回调对象回收。[镜像测试](WindowProbe/DiscoveredTypes.cs) 验证原始值释放后仍可读取镜像、镜像释放后仍可读取独立字段，以及无效下标、嵌套镜像和已释放句柄的处理。
++
++[动画测试](WindowProbe/AnimationClocks.cs) 将曲线通过 `AsAnimationDefinition()` 交给
++`BlendTreeSourceNode`，通过 `AsBlendTreeNode()` 组成混合树，再从
++`FloatBlendTreeAnimation` 生成 `AnimationResource`。协议对象保存 Swift 值的独立副本。
++读取 `Sources` 后需分别释放数组内的每个托管对象。混合树泛型目前投影为 Float，
++其他类型的闭合特化和自定义 Swift 协议实现未包含在这组接口中。SDK 27.2 的模拟器上，
++只含一个输入的混合节点会在 CoreRE 注册资源时崩溃。允许编辑未完成的树，
++生成资源前会检查混合节点至少有两个输入且叶节点有来源，否则返回 Swift 错误。
 +
 +[空间变换测试](WindowProbe/DiscoveredTypes.cs) 将同一组 Spatial 结构体传入 SwiftUI 和 RealityKit，校验三维旋转、包围盒、投影矩阵、父子坐标和手势属性的写回。UIHostingController 从 UIKit 得到二维尺寸，测量三维布局时需要给视图明确的深度。测试对照三元组与 RotationAxis3D 两个重载的尺寸。[场景测试](EventProbe/Program.cs) 还会检查运行中场景的坐标变换。ARKit 测试读取中立骨架关节的坐标空间，不涉及实时追踪。
 +
@@ -11229,10 +11237,10 @@ index 0000000000000000000000000000000000000000..819af3e8b82c105f02ae0febe8fc154b
 +}
 diff --git a/visionos/WindowProbe/AnimationClocks.cs b/visionos/WindowProbe/AnimationClocks.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1968f0ceee540a3e0bc611879bcf7cf3285ae3d2
+index 0000000000000000000000000000000000000000..4ae456dad118e23fbe249b13ef17debbb2667210
 --- /dev/null
 +++ b/visionos/WindowProbe/AnimationClocks.cs
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,176 @@
 +using System.Numerics;
 +using SwiftBindings.RealityKit;
 +using UIKit;
@@ -11251,6 +11259,7 @@ index 0000000000000000000000000000000000000000..1968f0ceee540a3e0bc611879bcf7cf3
 +        if (curve.TrimStart != 0.25) throw new Exception ("Animation trim setter lost value");
 +        curve.TrimStart = null;
 +        if (curve.TrimStart != null) throw new Exception ("Animation trim was not cleared");
++        CheckBlend (curve, repeat, fill);
 +        float[] frames = [0, 0.5f, 1];
 +        using var samples = FloatSampledAnimation.CreateFramesNameTweenModeFrameIntervalIsAdditiveBindTargetBlendLayerRepeatModeFillModeTrimStartTrimEndTrimDurationOffsetDelaySpeed (
 +            frames, "Opacity", tween, 0.25f, false, null, 0, repeat, fill, null, null, null, 0, 0, 1);
@@ -11273,6 +11282,100 @@ index 0000000000000000000000000000000000000000..1968f0ceee540a3e0bc611879bcf7cf3
 +            Console.WriteLine ("macios RealityKit float action PASS");
 +        }
 +        Console.WriteLine ("macios RealityKit float animation frames and trim PASS");
++    }
++
++    static void CheckBlend (FloatFromToByAnimation curve, AnimationRepeatMode repeat, AnimationFillMode fill) {
++        using var target = BindTarget.Opacity;
++        using var definition = curve.AsAnimationDefinition ();
++        definition.Name = "曲线";
++        definition.BindTarget = target;
++        definition.BlendLayer = 2;
++        definition.TrimStart = 0.125;
++        definition.TrimEnd = 1.875;
++        definition.TrimDuration = 1.5;
++        definition.Offset = 0.25;
++        definition.Delay = 0.5;
++        definition.Speed = 1.25f;
++        definition.RepeatMode = repeat;
++        definition.FillMode = fill;
++        using var dest = definition.BindTarget;
++        using var repeats = definition.RepeatMode;
++        using var fills = definition.FillMode;
++        if (!BindTarget.AreEqual (target, dest) || !AnimationRepeatMode.AreEqual (repeat, repeats) ||
++            fills.RawValue != fill.RawValue || definition.Name != "曲线" || curve.Name != "渐变" ||
++            definition.BlendLayer != 2 || definition.TrimStart != 0.125 || definition.TrimEnd != 1.875 ||
++            definition.TrimDuration != 1.5 || definition.Offset != 0.25 || definition.Delay != 0.5 ||
++            definition.Speed != 1.25f || definition.Duration <= 0)
++            throw new Exception ("AnimationDefinition value mutation or snapshot failed");
++
++        using var source = curve.AsAnimationDefinition ();
++        source.BindTarget = target;
++        using var trim = source.Trimmed (0.25, null, 1);
++        using var loop = source.RepeatingForever ();
++        using var count = source.Repeated ((nint) 2);
++        using var fractional = source.Repeated (2.5);
++        using var loopMode = loop.RepeatMode;
++        if (trim.TrimStart != 0.25 || trim.TrimDuration != 1 || source.TrimStart != null ||
++            AnimationRepeatMode.AreEqual (loopMode, repeat) || count.Duration <= 0 || fractional.Duration <= 0)
++            throw new Exception ("Animation protocol extension returned an invalid definition");
++        Console.WriteLine ("macios RealityKit animation definition snapshots and repeats PASS");
++
++        using var weight = BlendWeight.Value (1);
++        using var leaf = BlendTreeSourceNode.CreateSourceNameWeight (source, "叶子", weight);
++        leaf.Source = null;
++        if (leaf.Source != null) throw new Exception ("Optional source did not clear");
++        leaf.Source = source;
++        using var copy = leaf.Source;
++        if (copy?.Name != source.Name) throw new Exception ("Animation source did not round-trip");
++        using var node = leaf.AsBlendTreeNode ();
++        node.Name = "子节点";
++        node.Weight = weight;
++        using var blend = BlendTreeBlendNode.CreateSourcesNameWeightIsAdditive ([node], "根", weight, false);
++        using var incomplete = blend.AsBlendTreeNode ();
++        using var other = source.Trimmed (0, null, 1);
++        other.Name = "第二条";
++        using var otherLeaf = BlendTreeSourceNode.CreateSourceNameWeight (other, "乙", weight);
++        using var second = otherLeaf.AsBlendTreeNode ();
++        blend.Sources = [node, second];
++        second.Dispose ();
++        node.Dispose ();
++        leaf.Dispose ();
++        var children = blend.Sources;
++        try {
++            if (children.Length != 2 || children[0].Name != "子节点" || children[1].Name != "乙")
++                throw new Exception ("Blend tree did not retain the child value");
++            using var readWeight = children[0].Weight;
++            if (!BlendWeight.AreEqual (readWeight, weight)) throw new Exception ("Lost child weight");
++        } finally {
++            foreach (var child in children) child.Dispose ();
++        }
++        using var root = blend.AsBlendTreeNode ();
++        using var tree = FloatBlendTreeAnimation.CreateNameIsAdditiveBindTargetBlendLayerRepeatModeFillModeTrimStartTrimEndTrimDurationOffsetDelaySpeed (
++            incomplete, "测试混合", false, target, 0, repeat, fill, null, null, null, 0, 0, 1);
++        using (var invalid = tree.AsAnimationDefinition ()) {
++            try {
++                using var rejected = AnimationResource.Generate (invalid);
++                throw new Exception ("One-input blend unexpectedly produced a resource");
++            } catch (InvalidOperationException e) when (e.Message.Contains ("Swift threw")) { }
++        }
++        tree.Root = root;
++        using var readRoot = tree.Root;
++        using var treeTarget = tree.BindTarget;
++        using var treeRepeat = tree.RepeatMode;
++        using var treeFill = tree.FillMode;
++        if (readRoot.Name != "根" || tree.Name != "测试混合" || tree.IsAdditive || tree.BlendLayer != 0 ||
++            tree.Offset != 0 || tree.Delay != 0 || tree.Speed != 1 || tree.TrimStart != null || tree.TrimEnd != null ||
++            tree.TrimDuration != null || tree.Duration <= 0 || !BindTarget.AreEqual (treeTarget, target) ||
++            !AnimationRepeatMode.AreEqual (treeRepeat, repeat) || treeFill.RawValue != fill.RawValue)
++            throw new Exception ("Unexpected blend tree parameters or root");
++        using var treeDefinition = tree.AsAnimationDefinition ();
++        using var clip = AnimationResource.Generate (treeDefinition);
++        treeDefinition.Dispose ();
++        tree.Dispose ();
++        using var playback = clip.Definition;
++        if (playback.Name != "测试混合" || playback.Duration <= 0)
++            throw new Exception ("Generated resource lost its animation definition");
++        Console.WriteLine ("macios RealityKit blend tree arrays and generated resource PASS");
 +    }
 +
 +    public static void Check () {
@@ -22292,10 +22395,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7fb94eb8cd8e66b1d2ae995b5f94c4bdd3da6b81
+index 0000000000000000000000000000000000000000..a3829eea6e89a1a37cf8d45ddccf738ffddfa4c6
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,731 @@
+@@ -0,0 +1,733 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -22693,6 +22796,8 @@ index 0000000000000000000000000000000000000000..7fb94eb8cd8e66b1d2ae995b5f94c4bd
 +               'IK collections, solver, writeback and error rollback', 'RealityKit associated labels, arrays, ownership and coding', 'SwiftUI associated layout, hover and image values', 'RealityKit orientation and material SIMD cases',
 +               'NativeAOT enum names and raw values', 'cross-framework enum metadata and values',
 +               'RealityKit Metal descriptors and resource ownership',
++               'RealityKit animation definition snapshots and repeats',
++               'RealityKit blend tree arrays and generated resource',
 +               'RealityKit float animation frames and trim', 'RealityKit double vector and quaternion animation values',
 +               'RealityKit copied transform frames', 'RealityKit joint name and channel round trip',
 +               'RealityKit blend shape names and empty array', 'RealityKit float action',
@@ -201102,13 +201207,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..83ce1b61f6db62ce353ad18e2ab950852da131f7
+index 0000000000000000000000000000000000000000..f7e8337a42b6de3b7ab5f66c1b6164dc16938fd1
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 145
++  "packRevision": 146
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644

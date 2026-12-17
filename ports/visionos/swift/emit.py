@@ -1238,7 +1238,7 @@ def gap_reason(row, owner, types, attempted):
         return attempted
     if row['status'] not in ('available', 'introduced-later'):
         raise ValueError('Not a pending public signature: ' + row['name'])
-    if owner and owner['kind'] == 'protocol':
+    if owner and owner['kind'] == 'protocol' and not owner.get('boxedProtocol'):
         return 'generic-protocol-member' if row['generic'] else 'protocol-member'
     # Inspect the raw shape without mutating the original availability. This is
     # diagnostic only. A supported shape still needs a compiled projection.
@@ -1628,7 +1628,7 @@ class Emitter:
         # Only specialize concrete nested types with a known non-generic
         # chain of parents. An open generic parent cannot be named in Swift.
         owners = {}
-        for row in sorted((r for r in rows if r['kind'] in ('class', 'struct', 'enum')),
+        for row in sorted((r for r in rows if r['kind'] in ('class', 'struct', 'enum') or r.get('boxedProtocol')),
                           key=lambda r: len(r['path'])):
             if row['generic'] or (len(row['path']) > 1 and owner_name(row) not in owners):
                 continue
@@ -3044,6 +3044,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     sw = f'input{i}'
                 if setter and row.get('accessibility_traits'):
                     sw = f'UIKit.UIAccessibilityTraits(rawValue: {sw})'
+                if row.get('validateBlend'):
+                    sw = 'vsbValidateBlend(' + sw + ')'
                 label = '_' if setter or keyed else labels(row)[i]
                 expr.append(sw if label == '_' else identifier(label) + ': ' + sw)
             if not can_import:

@@ -15,6 +15,28 @@ class Animations(unittest.TestCase):
         extra = dict(name='Other', index=1, depth=0)
         self.assertFalse(animation.constraints(dict(swiftGenerics=dict(parameters=[extra]))))
 
+    def test_blend_protocols_keep_identity_and_availability(self):
+        from types import SimpleNamespace
+        emitter = SimpleNamespace(swift=[], managed=[], wrappers={})
+        types = sorted(animation.NODES | {'FloatBlendTreeAnimation', 'AnimationResource'})
+        rows = [dict(path=[k], name=k, kind='protocol' if k in animation.PROTOCOLS else 'struct',
+                     generic=False, status='available') for k in sorted(set(types) | animation.PROTOCOLS)]
+        member = dict(path=['BlendTreeBlendNode', 'sources'], id='original', name='BlendTreeBlendNode.sources',
+                      generic=False, parameters=[], result='[any BlendTreeNode]')
+        unavailable = dict(member, generic=True)
+        projected, owners = animation.blends(emitter, rows + [member, unavailable], types)
+        self.assertEqual(set(owners), set(types) | animation.PROTOCOLS)
+        self.assertEqual(projected[-2], dict(member, result='[BlendTreeNode]'))
+        self.assertEqual(projected[-1], unavailable)
+        self.assertEqual({r['name'] for r in projected if r.get('boxedProtocol')}, animation.PROTOCOLS)
+        self.assertEqual(len(emitter.wrappers), len(animation.NODES))
+        for token, entry, _ in emitter.wrappers.values():
+            self.assertIn('/*guard:' + token + '*/', '\\n'.join(emitter.managed))
+        for proto in animation.PROTOCOLS:
+            decl, = (r for r in rows if r['name'] == proto)
+            with self.assertRaises(ValueError):
+                animation.blends(emitter, [dict(r, status='unavailable') if r == decl else r for r in rows], types)
+
     def test_specialize_only_supported_members(self):
         owners = [dict(name=t, kind='struct', generic=True, animationValues=['Float'], path=[t], status='available',
                        declaration=f'struct {t}<Value> where Value : AnimatableData') for t in animation.OWNERS]

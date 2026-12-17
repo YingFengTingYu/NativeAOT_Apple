@@ -1,6 +1,7 @@
 """Closed RealityKit animation bindings, preserving the original declaration IDs."""
 
-OWNERS = {'FromToByAnimation', 'SampledAnimation', 'FromToByAction'}
+OWNERS = {'FromToByAnimation', 'SampledAnimation', 'FromToByAction', 'BlendTreeAnimation'}
+FLOAT_ONLY = {'FromToByAction', 'BlendTreeAnimation'}
 
 
 # Preserve both the specialized spelling and the defining Swift type ID.
@@ -45,7 +46,7 @@ def project(rows, types, values=('Float',), helpers=None):
             continue
         emitted = False
         for value in values:
-            if value not in supported or (owner == 'FromToByAction' and value != 'Float'):
+            if value not in supported or (owner in FLOAT_ONLY and value != 'Float'):
                 continue
             alias = prefix(value, owner)
             if len(path) == 1:
@@ -77,7 +78,7 @@ def project(rows, types, values=('Float',), helpers=None):
             emitted = True
         if not emitted:
             result.append(r)
-    expected = {prefix(v, t) for t in OWNERS for v in values if t != 'FromToByAction' or v == 'Float'}
+    expected = {prefix(v, t) for t in OWNERS for v in values if t not in FLOAT_ONLY or v == 'Float'}
     if selected != expected:
         raise ValueError('Missing generic RealityKit animation definitions')
     return result, sorted(set(types) | selected)
@@ -102,3 +103,88 @@ def targets(name, symbol):
             return {current}
         return {current, legacy[:-len(tail)] + f'SdSgA{slot + 1}_A{slot + 1}_S2dSftcfC'}
     return {current}
+
+
+# Swift owns the existential container. The C# handles never reinterpret the
+# memory of a concrete animation or expose Swift witness tables to NativeAOT.
+PROTOCOLS = {'AnimationDefinition', 'BlendTreeNode'}
+NODES = {'BlendTreeSourceNode', 'BlendTreeBlendNode'}
+ERASED = {'any AnimationDefinition': 'AnimationDefinition',
+          '(any AnimationDefinition)?': 'AnimationDefinition?',
+          'any BlendTreeNode': 'BlendTreeNode', '[any BlendTreeNode]': '[BlendTreeNode]'}
+
+
+def blends(emitter, rows, types):
+    declarations = {r['name']: r for r in rows if len(r['path']) == 1}
+    for name in PROTOCOLS:
+        proto = declarations.get(name)
+        if not proto or proto['kind'] != 'protocol' or proto['status'] != 'available' or proto['generic']:
+            raise ValueError('Missing RealityKit blend protocol ' + name)
+    targets = PROTOCOLS | NODES | {'FloatBlendTreeAnimation', 'AnimationResource'}
+    if not targets - PROTOCOLS <= set(types):
+        raise ValueError('Incomplete RealityKit blend types')
+    emitter.swift.append(BLEND_VALIDATION)
+    result = []
+    for row in rows:
+        if len(row['path']) == 1 and row['name'] in PROTOCOLS:
+            row = dict(row, boxedProtocol=True)
+        elif len(row['path']) == 2 and row['path'][0] in targets and not row['generic']:
+            if (row['name'] == 'AnimationResource.generate(with:)' and
+                    row['parameters'] == ['any AnimationDefinition'] and row['result'] == 'AnimationResource'):
+                if 'throws' not in row['declaration'].split():
+                    raise ValueError('Expected a throwing RealityKit resource generator')
+                row = dict(row, validateBlend=True)
+            row = dict(row, parameters=[ERASED.get(p, p) for p in row['parameters']],
+                       result=ERASED.get(row['result'], row['result']))
+        result.append(row)
+    emitter.managed.append('namespace SwiftBindings.RealityKit {')
+    for name in sorted(types):
+        decl = declarations.get(name, {})
+        native = decl.get('specializedType', name)
+        if name in NODES:
+            proto = 'BlendTreeNode'
+        elif native.startswith(('FromToByAnimation<', 'SampledAnimation<', 'BlendTreeAnimation<')):
+            proto = 'AnimationDefinition'
+        else:
+            continue
+        if decl['status'] != 'available':
+            raise ValueError('Unexpected availability for blend conversion ' + name)
+        token = 'vsbconvert' + name
+        # Let swiftc determine the floor of the *closed* type too. For
+        # example, BlendShapeWeights shipped later than SampledAnimation.
+        entry = dict(id=token, module='RealityKit', name=name + '.As' + proto)
+        emitter.wrappers[len(emitter.swift)] = (token, entry, None)
+        emitter.swift.append(f"""public func {token}(_ input: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {{
+    let value: any RealityKit.{proto} = vsbBorrow(input, RealityKit.{native}.self).value
+    return Unmanaged.passRetained(VSBStorage<any RealityKit.{proto}>(value)).toOpaque()
+}}""")
+        emitter.managed.append(f"""public sealed partial class {name} {{
+    [DllImport("__Internal", EntryPoint = "@{token}@")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    private static extern nint {token}(SwiftHandle source);
+    public {proto} As{proto}() {{ /*guard:{token}*/ return new({token}(Handle)); }}
+}}""")
+    emitter.managed.append('}')
+    return result, sorted(set(types) | PROTOCOLS)
+
+
+# A one-input blend crashes in CoreRE during asset registration on the 27.2
+# simulator, even with a pure Swift caller. Keep editable, incomplete trees
+# usable until the caller tries to turn one into a playable resource.
+BLEND_VALIDATION = """
+private enum VSBBlendError: Error { case insufficientSources, missingSource }
+private func vsbValidateBlend(_ definition: any RealityKit.AnimationDefinition) throws -> any RealityKit.AnimationDefinition {
+    guard let tree = definition as? RealityKit.BlendTreeAnimation<Float> else { return definition }
+    var pending: [any RealityKit.BlendTreeNode] = [tree.root]
+    while let node = pending.popLast() {
+        if let blend = node as? RealityKit.BlendTreeBlendNode {
+            guard blend.sources.count >= 2 else { throw VSBBlendError.insufficientSources }
+            pending.append(contentsOf: blend.sources)
+        } else if let leaf = node as? RealityKit.BlendTreeSourceNode {
+            guard let source = leaf.source else { throw VSBBlendError.missingSource }
+            if let nested = source as? RealityKit.BlendTreeAnimation<Float> { pending.append(nested.root) }
+        }
+    }
+    return definition
+}
+"""
