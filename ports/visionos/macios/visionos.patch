@@ -1493,15 +1493,16 @@ index 0000000000000000000000000000000000000000..7745ae5d0b337cd77b9fe343fc9436f1
 +}
 diff --git a/visionos/CompositorProbe/Draw.cs b/visionos/CompositorProbe/Draw.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a756593dc11b4ea08b50cf42a06483f0afd89664
+index 0000000000000000000000000000000000000000..9ab82f99490dce0fbba9fc7fa5e2020288b890b9
 --- /dev/null
 +++ b/visionos/CompositorProbe/Draw.cs
-@@ -0,0 +1,240 @@
+@@ -0,0 +1,290 @@
 +using System.Numerics;
 +using SwiftBindings.CompositorServices;
 +
 +static class CompositorDraw {
 +    static int checkedFrame;
++    static ushort trackingLimit;
 +    static LayerRendererCapabilities? lastCapabilities;
 +    static LayerRendererConfiguration? lastConfig;
 +    static Vector2 expectedDepth;
@@ -1539,6 +1540,12 @@ index 0000000000000000000000000000000000000000..a756593dc11b4ea08b50cf42a06483f0
 +            if (!supported.Contains (config.ColorFormat)) throw new Exception ("No matching color attachment");
 +            var stencil = capabilities.DrawableRenderContextSupportedStencilFormats;
 +            var tracking = capabilities.SupportedTrackingAreasFormats;
++            if (tracking.Contains (Metal.MTLPixelFormat.R8Uint))
++                config.TrackingAreasFormat = Metal.MTLPixelFormat.R8Uint;
++            else if (tracking.Contains (Metal.MTLPixelFormat.R16Uint))
++                config.TrackingAreasFormat = Metal.MTLPixelFormat.R16Uint;
++            else
++                throw new Exception ("Expected a tracking attachment on the test simulator");
 +            Console.WriteLine ($"Color formats={supported.Length}, stencil={stencil.Length}, tracking={string.Join (",", tracking)}, quality={quality.RawValue}");
 +        }
 +        expectedDepth = new Vector2 (config.DefaultDepthRange.X, Math.Max (0.2f, config.DefaultDepthRange.Y * 2));
@@ -1610,12 +1617,16 @@ index 0000000000000000000000000000000000000000..a756593dc11b4ea08b50cf42a06483f0
 +            using var quality = renderer.RenderQuality;
 +            using var bad = LayerRendererRenderQuality.CreateRawValue (float.NaN);
 +            var format = current.TrackingAreasFormat;
++            if ((format == Metal.MTLPixelFormat.Invalid) != reject)
++                throw new Exception ("Tracking attachment did not follow layer configuration");
 +            if (format == Metal.MTLPixelFormat.Invalid) {
 +                try { using var unused = props.TrackingAreasMaxValue; throw new Exception ("Tracking without a format"); }
 +                catch (InvalidOperationException) { }
 +            } else {
 +                using var tracking = props.TrackingAreasMaxValue;
-+                Console.WriteLine ($"Tracking limit {tracking.RawValue}");
++                trackingLimit = tracking.RawValue;
++                if (trackingLimit == 0) throw new Exception ("Missing tracking values");
++                Console.WriteLine ($"Tracking limit {trackingLimit}");
 +            }
 +            try { renderer.RenderQuality = bad; throw new Exception ("NaN render quality accepted"); }
 +            catch (ArgumentOutOfRangeException) { }
@@ -1656,6 +1667,45 @@ index 0000000000000000000000000000000000000000..a756593dc11b4ea08b50cf42a06483f0
 +        Console.WriteLine ("macios installed renderer configuration and topology PASS");
 +    }
 +
++    [System.Runtime.Versioning.SupportedOSPlatform ("visionos26.0")]
++    static void CheckTracking (scoped LayerDrawable target) {
++        var textures = target.TrackingAreasTextures;
++        CheckResources (textures);
++        using var id = LayerRendererDrawableTrackingAreaIdentifier.CreateRawValue (0x10000000aUL);
++        using var invalid = LayerRendererDrawableTrackingAreaIdentifier.Invalid;
++        try { _ = target.AddTrackingArea (invalid); throw new Exception ("Accepted invalid identifier"); }
++        catch (ArgumentOutOfRangeException) { }
++        try { _ = default (LayerTrackingArea).Identifier; throw new Exception ("Empty area allowed"); }
++        catch (InvalidOperationException) { }
++        if (trackingLimit == 0) {
++            if (textures.Count != 0) throw new Exception ("Unexpected tracking texture");
++            try { _ = target.AddTrackingArea (id); throw new Exception ("Tracking without an attachment"); }
++            catch (InvalidOperationException) { }
++            Console.WriteLine ("macios installed tracking disabled PASS");
++            return;
++        }
++        if (textures.Count == 0) throw new Exception ("No tracking textures");
++        var first = target.AddTrackingArea (id);
++        try { _ = target.AddTrackingArea (id); throw new Exception ("Duplicate identifier accepted"); }
++        catch (ArgumentException) { }
++        using var effect = LayerRendererDrawableTrackingAreaHoverEffect.Automatic;
++        first.AddHoverEffect (effect);
++        var copy = first;
++        try { copy.AddHoverEffect (effect); throw new Exception ("Second hover effect allowed"); }
++        catch (InvalidOperationException) { }
++        using var id2 = LayerRendererDrawableTrackingAreaIdentifier.CreateRawValue (10);
++        var second = target.AddTrackingArea (id2);
++        using var key = first.Identifier;
++        using var otherKey = second.Identifier;
++        using var a = first.RenderValue;
++        using var b = second.RenderValue;
++        if (key.RawValue != id.RawValue || otherKey.RawValue != id2.RawValue || a.RawValue == 0 ||
++            b.RawValue == 0 || a.RawValue == b.RawValue || a.RawValue > trackingLimit || b.RawValue > trackingLimit)
++            throw new Exception ("Lost tracking area identity or render value");
++        Console.WriteLine ($"Tracking textures={textures.Count} id={key.RawValue} values={a.RawValue},{b.RawValue}");
++        Console.WriteLine ("macios installed drawable tracking and hover PASS");
++    }
++
 +    public static void Check (scoped LayerDrawable target) {
 +        if (Interlocked.Exchange (ref checkedFrame, 1) != 0) return;
 +        var views = target.Views;
@@ -1672,7 +1722,7 @@ index 0000000000000000000000000000000000000000..a756593dc11b4ea08b50cf42a06483f0
 +        using var copied = target.DeviceAnchor;
 +        if ((pose is null) != (copied is null)) throw new Exception ("Device anchor optionality lost");
 +        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
-+            CheckResources (target.TrackingAreasTextures);
++            CheckTracking (target);
 +            using var display = target.Target;
 +            using var builtIn = LayerRendererDrawableTarget.BuiltIn;
 +            using var capture = LayerRendererDrawableTarget.Capture;
@@ -18122,10 +18172,10 @@ index 0000000000000000000000000000000000000000..d3a0d5a6fd3ab5dce66c35579b3e4feb
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f7b726e5ff1e7e958b32e1e97b0eb9be3e443b12
+index 0000000000000000000000000000000000000000..cd3896c6cea1295a24ca7a5420d797acadf74b55
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,402 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -18467,9 +18517,11 @@ index 0000000000000000000000000000000000000000..f7b726e5ff1e7e958b32e1e97b0eb9be
 +            elif simulator and name == 'Orbit':
 +                run(app, identifier, device, ['installed RealityKit orbit'], 'workload-orbit', screenshot_delay=3)
 +            elif simulator and name == 'Ocean':
-+                run(app, identifier, device, ['installed compositor configuration callback', 'installed renderer configuration and topology', 'installed compositor projection, timing and texture maps',
++                run(app, identifier, device, ['installed compositor configuration callback', 'installed renderer configuration and topology',
++                                              'installed drawable tracking and hover', 'installed compositor projection, timing and texture maps',
 +                                              'installed compositor GPU completion'], 'workload-ocean')
 +                run(app, identifier, device, ['installed layer configuration rejection', 'installed renderer configuration and topology',
++                                              'installed tracking disabled',
 +                                              'installed compositor GPU completion'], 'workload-ocean-rollback',
 +                    options=('--reject-layer',))
 +            elif simulator and name == 'Documents':
@@ -27471,7 +27523,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..a49b4d2cfe5c46db5d6ab2cf67d162c391cb4447
+index 0000000000000000000000000000000000000000..bacdf67235b94ff151d2de34630f86e8516f4724
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4894 @@
@@ -28464,6 +28516,7 @@ index 0000000000000000000000000000000000000000..a49b4d2cfe5c46db5d6ab2cf67d162c3
 +        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_invalidated",
 +        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_paused",
 +        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_running",
++        "CompositorServices:c:@F@cp_drawable_add_tracking_area",
 +        "CompositorServices:c:@F@cp_drawable_get_depth_range",
 +        "CompositorServices:c:@F@cp_drawable_get_frame_timing",
 +        "CompositorServices:c:@F@cp_drawable_get_presentation_frame_index",
@@ -28475,6 +28528,8 @@ index 0000000000000000000000000000000000000000..a49b4d2cfe5c46db5d6ab2cf67d162c3
 +        "CompositorServices:c:@F@cp_layer_renderer_get_render_quality",
 +        "CompositorServices:c:@F@cp_layer_renderer_get_state",
 +        "CompositorServices:c:@F@cp_layer_renderer_wait_until_running",
++        "CompositorServices:c:@F@cp_tracking_area_get_identifier",
++        "CompositorServices:c:@F@cp_tracking_area_get_render_value",
 +        "CompositorServices:c:@F@cp_view_get_transform",
 +        "CompositorServices:c:@F@cp_view_get_view_texture_map",
 +        "CompositorServices:c:@F@cp_view_texture_map_get_slice_index",
@@ -28495,6 +28550,7 @@ index 0000000000000000000000000000000000000000..a49b4d2cfe5c46db5d6ab2cf67d162c3
 +        "CompositorServices:s:So17cp_frame_timing_tV18CompositorServicesE19trackableAnchorTimeSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp",
 +        "CompositorServices:s:So18cp_drawable_targetV8rawValueABSgs6UInt32V_tcfc",
 +        "CompositorServices:s:So18cp_tracking_area_tV18CompositorServicesE11HoverEffectV9automaticAEvpZ",
++        "CompositorServices:s:So18cp_tracking_area_tV18CompositorServicesE14addHoverEffectyyAbCE0gH0VF",
 +        "CompositorServices:s:So19cp_render_quality_ta8rawValueABSf_tcfc",
 +        "CompositorServices:s:So19cp_render_quality_tayABSfcfc",
 +        "CompositorServices:s:So23cp_layer_renderer_stateV8rawValueABSgs6UInt32V_tcfc",
@@ -28565,7 +28621,6 @@ index 0000000000000000000000000000000000000000..a49b4d2cfe5c46db5d6ab2cf67d162c3
 +      ],
 +      "pending": [
 +        "CompositorServices:c:@F@cp_drawable_add_render_context",
-+        "CompositorServices:c:@F@cp_drawable_add_tracking_area",
 +        "CompositorServices:c:@F@cp_drawable_encode_present",
 +        "CompositorServices:c:@F@cp_drawable_render_context_draw_mask_on_stencil_attachment",
 +        "CompositorServices:c:@F@cp_drawable_render_context_end_encoding",
@@ -28575,8 +28630,6 @@ index 0000000000000000000000000000000000000000..a49b4d2cfe5c46db5d6ab2cf67d162c3
 +        "CompositorServices:c:@F@cp_frame_get_frame_index",
 +        "CompositorServices:c:@F@cp_frame_start_submission",
 +        "CompositorServices:c:@F@cp_frame_start_update",
-+        "CompositorServices:c:@F@cp_tracking_area_get_identifier",
-+        "CompositorServices:c:@F@cp_tracking_area_get_render_value",
 +        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE13predictTimingSo0a1_B9_timing_tVSgyF",
 +        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE14queryDrawablesSaySo0A11_drawable_tVGyF",
 +        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE39binocularFrustumMatrixForDrawableTarget08drawableJ010convention16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0Vs5SIMD4VySfGs5SIMD2VySfGtF",
@@ -28584,7 +28637,6 @@ index 0000000000000000000000000000000000000000..a49b4d2cfe5c46db5d6ab2cf67d162c3
 +        "CompositorServices:s:So10cp_frame_tVABycfc",
 +        "CompositorServices:s:So13cp_drawable_tVABycfc",
 +        "CompositorServices:s:So17cp_frame_timing_tVABycfc",
-+        "CompositorServices:s:So18cp_tracking_area_tV18CompositorServicesE14addHoverEffectyyAbCE0gH0VF",
 +        "CompositorServices:s:So18cp_tracking_area_tVABycfc",
 +        "CompositorServices:s:So21cp_view_texture_map_tVABycfc",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE14queryNextFrameSo0C8_frame_tVSgyF",
@@ -32675,13 +32727,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..ec636b79818b89582879b9e98c7bbb80430d6805
+index 0000000000000000000000000000000000000000..b3ed6c65e55875de00eac20a6039a398fa4e74cf
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 94
++  "packRevision": 95
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
