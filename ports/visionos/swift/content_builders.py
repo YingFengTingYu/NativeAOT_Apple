@@ -2,6 +2,8 @@
 import hashlib
 import re
 
+import tab_builders
+
 
 VALUE_VIEWS = {'Button', 'Label', 'ProgressView', 'ContentUnavailableView', 'ShareLink', 'Link', 'LabeledContent'}
 
@@ -82,15 +84,22 @@ def append(emitter, rows, owners):
     existing = {r['id'] for r in emitter.report if r['module'] == 'SwiftUI' and
                 r['status'] in ('swift-wrapper', 'swift-async', 'adapter', 'direct')}
     names = set()
+    tabs = 'Tab' in owners
+    if tabs:
+        tab_builders.handles(emitter)
     emitter.managed.append('namespace SwiftBindings.SwiftUI { public static class ViewFactory {')
     for row in rows:
-        plan = shape(row, owners)
+        tab = None
+        if tabs and row['kind'] == 'init' and row['status'] in ('available', 'introduced-later'):
+            tab = tab_builders.plan(row['name'], row['declaration'], row['parameters'])
+        plan = ('Tab', tab[0]) if tab else shape(row, owners)
         if plan is None or row['id'] in existing:
             continue
         owner, parameters = plan
         existing.add(row['id'])
         symbol = 'vsbbuilder' + hashlib.sha256(row['id'].encode()).hexdigest()[:16]
-        method = 'Create' + owner
+        result = tab_builders.FAMILIES[tab[1]['Value']] if tab else 'AnyView'
+        method = 'Create' + (result if tab else owner)
         state = None
         formals, abi, native, steps, args, setup, inputs = [], [], [], [], [], [], []
         for index, (label, kind) in enumerate(parameters):
@@ -141,7 +150,7 @@ def append(emitter, rows, owners):
                 args.extend([local, local + '.Length'])
                 setup.append(f'let {local} = vsbString({raw}, n{index})')
                 inputs.append(prefix + local)
-                if label != '_':
+                if label != '_' and not (tab and label == 'value'):
                     method += 'With' + var[0].upper() + var[1:]
                 continue
             optional = '?' if kind.endswith('?') else ''
@@ -213,6 +222,8 @@ def append(emitter, rows, owners):
         entry = dict(module='SwiftUI', id=row['id'], name=row['name'], contentBuilder=True,
                      managed='SwiftBindings.SwiftUI.ViewFactory.' + method, status='swift-wrapper',
                      imports={'call': dict(method=symbol, entryPoint='@' + symbol + '@')})
+        if tab:
+            entry['builderSpecialization'] = tab[1]
         if 'Binding<SelectionValue>' in row['parameters']:
             entry['builderSpecialization'] = {'SelectionValue': 'String'}
         if 'V?' in row['parameters']:
@@ -223,16 +234,23 @@ def append(emitter, rows, owners):
         invoke = f'SwiftUI.{owner}({", ".join(inputs)})'
         if state:
             invoke = f'VSBBoundContent(state: {state}) {{ binding in SwiftUI.AnyView({invoke}) }}'
-        setup.append(f'return vsbRetain(SwiftUI.AnyView({invoke}))')
+        if tab:
+            value, label = tab[1]['Value'], tab[1]['Label']
+            setup.append(f'let tab = SwiftUI.Tab<{value}, SwiftUI.AnyView, SwiftUI.{label}>({", ".join(inputs)})')
+            setup.append(f'return vsbRetain(SwiftUI.AnyTabContent<{value}>(tab))')
+        else:
+            setup.append(f'return vsbRetain(SwiftUI.AnyView({invoke}))')
         emitter.swift.append(f'@MainActor public func {symbol}({", ".join(native)}) -> UnsafeMutableRawPointer {{ '
                              + '; '.join(setup) + ' }')
         steps.insert(0, 'global::UIKit.MainThread.VerifyAccess();')
-        steps.append(f'return new AnyView({symbol}({", ".join(args)}));')
+        steps.append(f'return new {result}({symbol}({", ".join(args)}));')
         body = '\n        '.join(steps)
         emitter.managed.append(f'''    [DllImport("__Internal", EntryPoint = "@{symbol}@")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
     private static extern nint {symbol}({", ".join(abi)});
-    /*available:{symbol}*/public static AnyView {method}({", ".join(formals)}) {{
+    /*available:{symbol}*/public static {result} {method}({", ".join(formals)}) {{
         /*guard:{symbol}*/{body}
     }}''')
+    if tabs and 'TabView' in owners:
+        tab_builders.append_views(emitter, rows)
     emitter.managed.append('} }')

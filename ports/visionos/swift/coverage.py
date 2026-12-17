@@ -73,6 +73,8 @@ def audit(target, output, spec):
                 # A managed method name alone cannot distinguish Swift overloads.
                 declarations[key] = {field: row[field] for field in
                                      ('name', 'kind', 'declaration', 'introduced', 'generic')}
+                if name == 'SwiftUI' and row['name'].startswith(('Tab.init(', 'TabView.init(')):
+                    declarations[key]['parameters'] = row['parameters']
             elif state in ('available', 'introduced-later'):
                 owner = owners.get(owner_name(row))
                 why = gap_reason(row, owner, types, statuses.get(key))

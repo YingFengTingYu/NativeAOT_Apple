@@ -9782,10 +9782,10 @@ index 0000000000000000000000000000000000000000..50eb09ebd21a16356c495dd62b596ee6
 +}
 diff --git a/visionos/SwiftExports.cs b/visionos/SwiftExports.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d8a3cfc1caae6272a37f606c2114f1999092b286
+index 0000000000000000000000000000000000000000..64f2489f6c7a40c95b75abba34d48349df0b8feb
 --- /dev/null
 +++ b/visionos/SwiftExports.cs
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,190 @@
 +// Inspect the IL of the product, without executing or loading visionOS code.
 +using System.Collections.Generic;
 +using System.IO;
@@ -9910,6 +9910,27 @@ index 0000000000000000000000000000000000000000..d8a3cfc1caae6272a37f606c2114f199
 +        }
 +    }
 +
++    // Resolve concrete value and array handle types from ECMA-335 signatures.
++    // Two TabView overloads intentionally share one generic Swift entry point.
++    static string? TabSelection (MetadataReader md, MethodDefinition method) {
++        var reader = md.GetBlobReader (method.Signature);
++        var header = reader.ReadSignatureHeader ();
++        if (header.IsGeneric || header.IsInstance || reader.ReadCompressedInteger () != 2)
++            return null;
++        string ReadType () {
++            if (reader.ReadSignatureTypeCode () != SignatureTypeCode.TypeHandle)
++                throw new InvalidDataException ("Expected TabView peer");
++            var handle = (TypeDefinitionHandle) reader.ReadTypeHandle ();
++            return FullName (md, md.GetTypeDefinition (handle));
++        }
++        if (ReadType () != "SwiftBindings.SwiftUI.AnyView")
++            throw new InvalidDataException ("Unexpected TabView result");
++        var selection = ReadType ();
++        if (reader.ReadSignatureTypeCode () != SignatureTypeCode.SZArray)
++            throw new InvalidDataException ("Expected TabView array");
++        return selection + "," + ReadType () + "[]";
++    }
++
 +    public static void Write (PEReader pe, MetadataReader md, string output) {
 +        var members = new HashSet<string> ();
 +        var imports = new Dictionary<string, string> ();
@@ -9945,7 +9966,10 @@ index 0000000000000000000000000000000000000000..d8a3cfc1caae6272a37f606c2114f199
 +                var calls = Calls (pe, md, method, out var guard);
 +                if (calls.Count != 0) {
 +                    var supported = Exports.Supported (md, method.GetCustomAttributes ()) ?? properties.GetValueOrDefault (item);
-+                    callers.Add (new { member = full, calls, guard, supported });
++                    if (full == "SwiftBindings.SwiftUI.ViewFactory.CreateTabView")
++                        callers.Add (new { member = full, calls, guard, supported, selection = TabSelection (md, method) });
++                    else
++                        callers.Add (new { member = full, calls, guard, supported });
 +                }
 +            }
 +        }
@@ -15829,10 +15853,10 @@ index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874
 +}
 diff --git a/visionos/WindowProbe/Presentations.cs b/visionos/WindowProbe/Presentations.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5e6f816dbedb0e132b25df96ae820ca1e855ffbb
+index 0000000000000000000000000000000000000000..26f0b6abf068b239c95000d6d624e15c1e917fa3
 --- /dev/null
 +++ b/visionos/WindowProbe/Presentations.cs
-@@ -0,0 +1,938 @@
+@@ -0,0 +1,1073 @@
 +using System.Runtime.CompilerServices;
 +using CoreGraphics;
 +using SwiftBindings.SwiftUI;
@@ -16468,6 +16492,140 @@ index 0000000000000000000000000000000000000000..5e6f816dbedb0e132b25df96ae820ca1
 +        Console.WriteLine ("macios SwiftUI progress labels timer range and release PASS");
 +    }
 +
++    sealed class TabObserver {
++        public int Built, Labels;
++        public View Content () {
++            if (!MainThread.IsMainThread) throw new Exception ("Off-thread tab content");
++            Built++;
++            return Text.CreateVerbatim ("页面");
++        }
++        public View Label () {
++            Labels++;
++            return Text.CreateVerbatim ("标签");
++        }
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static WeakReference TabOverloads () {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) throw new PlatformNotSupportedException ();
++        var observer = new TabObserver ();
++        using var key = LocalizedStringKey.Create ("消息");
++        using var localized = new LocalizedStringResource ("消息");
++        using var search = TabRole.Search;
++        ViewFactory.CreateTabWithImage ("消息", "tab-icon", observer.Content).Dispose ();
++        ViewFactory.CreateTabWithImage ("消息", "tab-icon", null, observer.Content).Dispose ();
++        ViewFactory.CreateTabWithSystemImage ("消息", "envelope", observer.Content).Dispose ();
++        ViewFactory.CreateTabWithSystemImage ("消息", "envelope", null, observer.Content).Dispose ();
++        ViewFactory.CreateTabLocalizedWithImage (key, "tab-icon", observer.Content).Dispose ();
++        ViewFactory.CreateTabLocalizedWithImage (key, "tab-icon", null, observer.Content).Dispose ();
++        ViewFactory.CreateTabLocalizedWithSystemImage (key, "envelope", observer.Content).Dispose ();
++        ViewFactory.CreateTabLocalizedWithSystemImage (key, "envelope", null, observer.Content).Dispose ();
++        ViewFactory.CreateTabResourceWithImage (localized, "tab-icon", observer.Content).Dispose ();
++        ViewFactory.CreateTabResourceWithImage (localized, "tab-icon", null, observer.Content).Dispose ();
++        ViewFactory.CreateTabResourceWithSystemImage (localized, "envelope", observer.Content).Dispose ();
++        ViewFactory.CreateTabResourceWithSystemImage (localized, "envelope", null, observer.Content).Dispose ();
++        ViewFactory.CreateTab (observer.Content).Dispose ();
++        ViewFactory.CreateTab (search, observer.Content).Dispose ();
++        ViewFactory.CreateTab (observer.Content, observer.Label).Dispose ();
++        ViewFactory.CreateTab (null, observer.Content, observer.Label).Dispose ();
++        ViewFactory.CreateStringTabWithImage ("消息", "tab-icon", "收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateStringTabWithImage ("消息", "tab-icon", "收件箱", null, observer.Content).Dispose ();
++        ViewFactory.CreateStringTabWithSystemImage ("消息", "envelope", "收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateStringTabWithSystemImage ("消息", "envelope", "收件箱", null, observer.Content).Dispose ();
++        ViewFactory.CreateStringTabLocalizedWithImage (key, "tab-icon", "收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateStringTabLocalizedWithImage (key, "tab-icon", "收件箱", null, observer.Content).Dispose ();
++        ViewFactory.CreateStringTabLocalizedWithSystemImage (key, "envelope", "收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateStringTabLocalizedWithSystemImage (key, "envelope", "收件箱", null, observer.Content).Dispose ();
++        ViewFactory.CreateStringTabResourceWithImage (localized, "tab-icon", "收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateStringTabResourceWithImage (localized, "tab-icon", "收件箱", null, observer.Content).Dispose ();
++        ViewFactory.CreateStringTabResourceWithSystemImage (localized, "envelope", "收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateStringTabResourceWithSystemImage (localized, "envelope", "收件箱", null, observer.Content).Dispose ();
++        ViewFactory.CreateStringTab ("收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateStringTab ("收件箱", search, observer.Content).Dispose ();
++        ViewFactory.CreateStringTab ("收件箱", observer.Content, observer.Label).Dispose ();
++        ViewFactory.CreateStringTab ("收件箱", null, observer.Content, observer.Label).Dispose ();
++        ViewFactory.CreateOptionalStringTabWithImage ("消息", "tab-icon", "收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTabWithImage ("消息", "tab-icon", "收件箱", null, observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTabWithSystemImage ("消息", "envelope", "收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTabWithSystemImage ("消息", "envelope", "收件箱", null, observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTabLocalizedWithImage (key, "tab-icon", "收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTabLocalizedWithImage (key, "tab-icon", "收件箱", null, observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTabLocalizedWithSystemImage (key, "envelope", "收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTabLocalizedWithSystemImage (key, "envelope", "收件箱", null, observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTabResourceWithImage (localized, "tab-icon", "收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTabResourceWithImage (localized, "tab-icon", "收件箱", null, observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTabResourceWithSystemImage (localized, "envelope", "收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTabResourceWithSystemImage (localized, "envelope", "收件箱", null, observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTab ("收件箱", observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTab ("收件箱", search, observer.Content).Dispose ();
++        ViewFactory.CreateOptionalStringTab ("收件箱", observer.Content, observer.Label).Dispose ();
++        ViewFactory.CreateOptionalStringTab ("收件箱", null, observer.Content, observer.Label).Dispose ();
++
++        if (observer.Built != 48 || observer.Labels != 6)
++            throw new Exception ($"Unexpected tab calls {observer.Built} / {observer.Labels}");
++        using var plain = ViewFactory.CreateTabWithSystemImage ("Plain", "book", observer.Content);
++        using var root = ViewFactory.CreateTabView (plain);
++        using var optional = ViewFactory.CreateOptionalStringTabWithSystemImage ("Optional", "book", "item", observer.Content);
++        using var choice = new OptionalStringBinding ("item");
++        using var second = ViewFactory.CreateTabView (choice, optional);
++        using var plainHost = new UIHostingController (root);
++        using var optionalHost = new UIHostingController (second);
++        _ = plainHost.SizeThatFits (new CGSize (640, 360));
++        _ = optionalHost.SizeThatFits (new CGSize (640, 360));
++        if (choice.Value != "item") throw new Exception ("Optional selection did not survive hosting");
++        return new WeakReference (observer);
++    }
++
++    sealed class TabPages {
++        public int First, Second;
++        public View Page (bool second) {
++            using var label = Text.CreateVerbatim (second ? "详情" : "概览");
++            using var view = label.AsAnyView ();
++            return view.OnAppear (() => { if (second) Second++; else First++; });
++        }
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static UIHostingController MountTabs (UIViewController parent, StringBinding selection, TabPages pages) {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) throw new PlatformNotSupportedException ();
++        using var left = ViewFactory.CreateStringTabWithSystemImage ("概览", "house", "首页", () => pages.Page (false));
++        using var right = ViewFactory.CreateStringTabWithSystemImage ("详情", "book", "第二", () => pages.Page (true));
++        using var root = ViewFactory.CreateTabView (selection, left, right);
++        var host = new UIHostingController (root);
++        parent.AddChildViewController (host);
++        host.View!.Frame = new CGRect (30, 50, 600, 420);
++        parent.View!.AddSubview (host.View);
++        host.DidMoveToParentViewController (parent);
++        return host;
++    }
++
++    static async Task CheckTabs (UIViewController parent) {
++        WeakReference observer = null!;
++        await MainThread.InvokeAsync (() => observer = TabOverloads ());
++        await WaitFor (() => { Collect (); return !observer.IsAlive; }, "Tab builder leaked after disposal");
++        Console.WriteLine ("macios SwiftUI tab content label and role factories PASS");
++        var pages = new TabPages ();
++        UIHostingController host = null!;
++        StringBinding selection = null!;
++        await MainThread.InvokeAsync (() => {
++            selection = new StringBinding ("首页");
++            host = MountTabs (parent, selection, pages);
++        });
++        try {
++            await WaitFor (() => pages.First > 0, "First tab was not shown");
++            await MainThread.InvokeAsync (() => {
++                if (pages.Second != 0) throw new Exception ("Inactive tab appeared before selection");
++                selection.Value = "第二";
++            });
++            await WaitFor (() => pages.Second > 0, "Tab selection was not observed");
++            await MainThread.InvokeAsync (() => selection.Value = "首页");
++            await WaitFor (() => pages.First > 1, "First tab did not reappear");
++        } finally {
++            await MainThread.InvokeAsync (() => Remove (host, selection));
++        }
++        Console.WriteLine ("macios SwiftUI tab host and selection changes PASS");
++    }
++
 +    static async Task CheckBuilders (UIViewController parent) {
 +        var events = new Events ();
 +        UIHostingController host = null!;
@@ -16746,6 +16904,7 @@ index 0000000000000000000000000000000000000000..5e6f816dbedb0e132b25df96ae820ca1
 +            await CheckTransforms (parent);
 +            await CheckToolbar (parent, false);
 +            await CheckToolbar (parent, true);
++            await CheckTabs (parent);
 +            await CheckBuilders (parent);
 +            await CheckBoundControls (parent);
 +            await CheckProgress (parent);
@@ -20383,10 +20542,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..fd29a6cfaeb3026804a443d16cde0c22db8ae3c9
+index 0000000000000000000000000000000000000000..2a96cc9babd53fb3b96e3e7a0c433e1dd14c2659
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,724 @@
+@@ -0,0 +1,725 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -20785,6 +20944,7 @@ index 0000000000000000000000000000000000000000..fd29a6cfaeb3026804a443d16cde0c22
 +               'RealityKit copied transform frames', 'RealityKit joint name and channel round trip',
 +               'RealityKit blend shape names and empty array', 'RealityKit float action',
 +               'SwiftUI bound toggle update and callback release',
++               'SwiftUI tab content label and role factories', 'SwiftUI tab host and selection changes',
 +               'SwiftUI nested content builders and release', 'SwiftUI progress labels timer range and release', 'string fields and lifetime',
 +               'MetalKit vertex descriptor and format conversions', 'QuartzCore frame ranges matrices and clock',
 +               'replicated layer and collection matrices', 'SwiftUI protocol color equality', 'SwiftUI fifteen gradient factories',
@@ -174547,13 +174707,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..c9783d827dbd55e82472e70cb6b24291c9db57e2
+index 0000000000000000000000000000000000000000..44d0e204a92ab3059301ffca9cf3880e99182125
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 128
++  "packRevision": 129
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -199448,10 +199608,10 @@ index 0000000000000000000000000000000000000000..b1f1f75ac4c8e870f0a93784a6e5a2c5
 +    suggest(parser.parse_args().classes)
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..02f51dba1cce45e343e88341d7bbd5aab979f468
+index 0000000000000000000000000000000000000000..028de121882de3b7719eec19e2d0774562b9e1e9
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,571 @@
+@@ -0,0 +1,586 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import hashlib
@@ -199539,18 +199699,24 @@ index 0000000000000000000000000000000000000000..02f51dba1cce45e343e88341d7bbd5aa
 +            if method in used or imports.get(method) != link['entryPoint']:
 +                raise ValueError(f'Duplicate or mismatched P/Invoke {key} -> {method}')
 +            bodies = [body for body in callers[caller] if method in body['calls']]
-+            if len(bodies) != 1:
++            if (caller == 'SwiftBindings.SwiftUI.ViewFactory.CreateTabView' and
++                    row.get('builderSpecialization') == {'SelectionValue': 'String or String?'}):
++                expected_types = {f'SwiftBindings.SwiftUI.{p}StringBinding,SwiftBindings.SwiftUI.{p}StringTab[]'
++                                  for p in ('', 'Optional')}
++                if len(bodies) != 2 or {b.get('selection') for b in bodies} != expected_types:
++                    raise ValueError('Expected distinct tab selection overloads for ' + key)
++            elif len(bodies) != 1:
 +                raise ValueError(f'No unique direct call from {caller} to {method} for {key}')
-+            body, = bodies
-+            before = body['calls'][:body['calls'].index(method)]
-+            minimum = link.get('requires', row.get('requires'))
-+            if minimum and ('VisionOS.Platform.Require' not in before or body.get('guard') != minimum):
-+                raise ValueError(f"Expected {minimum} runtime availability check before {caller} -> {method}, "
-+                                 f"found {body.get('guard')}")
-+            expected = 'visionos' + minimum.removesuffix('.0') if minimum else None
-+            if body.get('supported') != expected:
-+                raise ValueError(f"Wrong SupportedOSPlatform on {caller} -> {method}: expected {expected}, "
-+                                 f"found {body.get('supported')}")
++            for body in bodies:
++                before = body['calls'][:body['calls'].index(method)]
++                minimum = link.get('requires', row.get('requires'))
++                if minimum and ('VisionOS.Platform.Require' not in before or body.get('guard') != minimum):
++                    raise ValueError(f"Expected {minimum} runtime availability check before {caller} -> {method}, "
++                                     f"found {body.get('guard')}")
++                expected = 'visionos' + minimum.removesuffix('.0') if minimum else None
++                if body.get('supported') != expected:
++                    raise ValueError(f"Wrong SupportedOSPlatform on {caller} -> {method}: expected {expected}, "
++                                     f"found {body.get('supported')}")
 +            used.add(method)
 +        projected[key] = {k: row[k] for k in ('name', 'status', 'managed', 'managedSetter', 'imports', 'requires', 'binaryFloat',
 +                                                 'spatialInit', 'animationValue', 'meshElement', 'builderSpecialization', 'factoryProtocol') if k in row}
@@ -199886,7 +200052,16 @@ index 0000000000000000000000000000000000000000..02f51dba1cce45e343e88341d7bbd5aa
 +                      and 'Binding<SelectionValue>' in text)
 +            progress = (record['name'].startswith('ProgressView.init(') and spec == {'V': 'Double'}
 +                        and 'V : BinaryFloatingPoint' in text and 'value: V?' in text and 'total: V' in text)
-+            if not swiftui or not (picker or progress) or spec != declaration.get('specialization'):
++            tab = False
++            if record['name'].startswith(('Tab.init(', 'TabView.init(')):
++                import tab_builders
++                plan = tab_builders.plan(record['name'], text, declaration.get('parameters', []))
++                if plan:
++                    family = tab_builders.FAMILIES[plan[1]['Value']]
++                    tab = spec == plan[1] and record['managed'].split('.')[-1].startswith('Create' + family)
++                elif record['name'].startswith('TabView.init('):
++                    tab = spec == tab_builders.view_plan(text.strip()) and record['managed'].endswith('.CreateTabView')
++            if not swiftui or not (picker or progress or tab) or spec != declaration.get('specialization'):
 +                raise ValueError('Mismatched SwiftUI constructor specialization for ' + key)
 +        mesh = record.get('meshElement')
 +        if mesh:
@@ -202204,6 +202379,41 @@ index 0000000000000000000000000000000000000000..cf068fedf217c1d618cc3b0465bda51c
 +        for change in [dict(status='deprecated'), dict(minimum=[27, 1, 0]),
 +                       dict(id='b'), dict(selectors=['isEnabled'])]:
 +            self.assertFalse(self.run_proposal([dict(self.row, **change)]))
+diff --git a/visionos/test_tab_overloads.py b/visionos/test_tab_overloads.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7d1fe2a3f33f13e1c06542f9c5460259b0bf0501
+--- /dev/null
++++ b/visionos/test_tab_overloads.py
+@@ -0,0 +1,29 @@
++import unittest
++
++from swift_audit import match_swift
++
++
++class TabSelectionTests(unittest.TestCase):
++    def test_reject_duplicate_mixed_or_unguarded_selection_bindings(self):
++        name = 'SwiftBindings.SwiftUI.ViewFactory.CreateTabView'
++        method = 'SwiftBindings.SwiftUI.ViewFactory.vsbselection'
++        symbol = '$sActual'
++        row = dict(name='TabView.init(selection:content:)', id='s:Tab', module='SwiftUI',
++                   managed=name, status='swift-wrapper', requires='2.0.0',
++                   builderSpecialization={'SelectionValue': 'String or String?'},
++                   imports={'call': dict(method='vsbselection', entryPoint=symbol)})
++        def caller(prefix):
++            key = 'SwiftBindings.SwiftUI.' + prefix
++            return dict(member=name, calls=['VisionOS.Platform.Require', method], guard='2.0.0',
++                        supported='visionos2.0', selection=key + 'StringBinding,' + key + 'StringTab[]')
++        direct, optional = caller(''), caller('Optional')
++        def verify(callers):
++            return match_swift([row], dict(members=[name], imports={method: symbol}, callers=callers), {symbol})
++        self.assertEqual(list(verify([direct, optional])), ['SwiftUI:s:Tab'])
++        for bad in [direct, dict(optional, selection=optional['selection'].replace('OptionalStringTab', 'StringTab')),
++                    dict(optional, supported=None), dict(optional, guard=None),
++                    dict(optional, calls=[method, 'VisionOS.Platform.Require'])]:
++            with self.assertRaises(ValueError):
++                verify([direct, bad])
++        with self.assertRaises(ValueError):
++            verify([direct])
 diff --git a/visionos/workload.py b/visionos/workload.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..4da03130ecd56f18a48bcdca230f5400fc01ee46
