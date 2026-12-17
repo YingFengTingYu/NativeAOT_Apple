@@ -135,6 +135,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                         'AffineTransform3D' not in emitter.spatial or not manipulation_modifiers.TYPES.issubset(types or ())):
                     raise ValueError('Manipulation modifiers require SwiftUI input types, coordinate spaces and Spatial')
                 reserved.update(manipulation_modifiers.METHODS)
+            if spec.get('sceneTaskModifiers'):
+                import scene_task_modifiers
+                if name != 'SwiftUI' or not spec.get('scenes') or 'AnyView' not in (types or ()):
+                    raise ValueError('Scene tasks and accessibility charts require SwiftUI scene and view adapters')
+                reserved.update(scene_task_modifiers.METHODS)
             if spec.get('textRendering'):
                 import text_rendering
                 if name != 'SwiftUI' or 'AnyView' not in (types or ()):
@@ -182,6 +187,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 subview_modifiers.append(emitter, rows)
             if spec.get('manipulationModifiers'):
                 manipulation_modifiers.append(emitter, rows)
+            if spec.get('sceneTaskModifiers'):
+                scene_task_modifiers.append(emitter, rows)
             if spec.get('textRendering'):
                 text_rendering.append(emitter, rows)
             if spec.get('environmentKeys'):

@@ -800,6 +800,25 @@ if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2))
 
 `StrokeStyle` 的线帽和连接类型分别用 `CoreGraphics.CGLineCap` 和 `CGLineJoin` 表示。读取 `Dash` 得到独立的 `double[]`，修改后需重新赋值才能改变原生描边。空数组表示实线。
 
+## 场景后台任务
+
+通过 `SceneBackgroundTask.AppRefresh(identifier, handler)` 或 `SceneBackgroundTask.UrlSession(identifier, handler)` 创建注册信息，再将 `configuration.BackgroundTask(registration)` 返回的配置用于应用场景。两种入口都接收 `Func<CancellationToken, Task>`，Swift 会等待托管任务结束，并在取消时通知该次执行的令牌。处理器应及时响应取消，界面更新要切回主线程。
+
+应用刷新需要应用自行配置后台模式、允许的任务标识并向系统提交请求。URL 会话入口的标识应与后台会话一致。系统决定实际唤醒时机。`registration.RunOnAppear(content)` 以视图任务运行同一处理器，适合调试正常结束和视图移除时的取消。此操作不会提交后台请求。当前专门支持指定标识的两种注册方式。
+
+## 为分类图表添加无障碍描述
+
+`CategoryChart` 提供一个分类横轴、一个数值纵轴和一个数据系列。用 `view.AccessibilityChartDescriptor(chart)` 将它附到图表视图。示例使用中文分类名和含小数的数据。
+
+```csharp
+using var chart = new CategoryChart("降水", "按季节统计", "季节", "毫米", "总量",
+    ["春", "夏", "秋", "冬"], [42.5, 87, 31, 10], 0, 100);
+using var accessible = view.AccessibilityChartDescriptor(chart);
+host.RootView = accessible;
+```
+
+分类与数值要一一对应并至少有一项。纵轴范围必须严格递增，所有数据应为范围内的有限值。创建时复制输入数组。在主线程调用 `chart.CreateDescriptor()` 可检查原生描述的 `LabelsAndAxes`、`Categories` 和 `Values`。调用 `descriptor.Update(next)` 可以将另一份模型应用到同一个原生描述对象。更新已挂载的视图时应使用新的模型重新构造修饰器。
+
 ## SwiftUI 变更通知和异步任务
 
 `AnyView.OnChange` 和 `SceneConfiguration.OnChange` 可以接收无参数回调或前后两个值。启用 `initial` 后，首次回调的两个值相同。这里和 `TaskWithId` 都用 Swift String 表示可比较的键。要让 SwiftUI 比较两次输入，需在同一个视图位置上更新键。相同的键不会重启任务。

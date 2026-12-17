@@ -1,0 +1,150 @@
+namespace SwiftBindings.SwiftUI
+{
+    using System.Threading;
+
+    /// <summary>A single series with categorical X labels and a bounded numeric Y axis.</summary>
+    public sealed class CategoryChart : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+
+        [DllImport("__Internal", EntryPoint = "@vsbnewcategorychart@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New(SwiftHandle labels, SwiftHandle categories, [In] double[] points,
+            double low, double high, byte continuous);
+        [DllImport("__Internal", EntryPoint = "@vsbmakechart@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Make(SwiftHandle source);
+
+        public CategoryChart(string title, string summary, string categoryAxis, string valueAxis, string series,
+                             string[] categories, double[] values, double minimum, double maximum, bool continuous = false)
+        {
+            ArgumentNullException.ThrowIfNull(categories);
+            ArgumentNullException.ThrowIfNull(values);
+            if (categories.Length == 0 || categories.Length != values.Length)
+                throw new ArgumentException("Supply one data point per category.", nameof(values));
+            if (!double.IsFinite(minimum) || !double.IsFinite(maximum) || minimum >= maximum)
+                throw new ArgumentOutOfRangeException(nameof(maximum), "The numeric axis needs a finite increasing range.");
+            foreach (var value in values)
+                if (!double.IsFinite(value) || value < minimum || value > maximum)
+                    throw new ArgumentOutOfRangeException(nameof(values));
+            using var labels = StringLabels.Pack([title, summary, categoryAxis, valueAxis, series]);
+            using var names = StringLabels.Pack(categories);
+            Handle = new SwiftHandle(New(labels, names, values, minimum, maximum, continuous ? (byte)1 : (byte)0));
+        }
+
+        public CategoryChartDescriptor CreateDescriptor()
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            return new CategoryChartDescriptor(Make(Handle));
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    /// <summary>Inspect and update the same AXChartDescriptor used by the SwiftUI adapter.</summary>
+    public sealed class CategoryChartDescriptor : IDisposable
+    {
+        private readonly SwiftHandle handle;
+        internal CategoryChartDescriptor(nint raw) => handle = new SwiftHandle(raw);
+
+        [DllImport("__Internal", EntryPoint = "@vsbchartlabels@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Labels(SwiftHandle descriptor, byte categories);
+        [DllImport("__Internal", EntryPoint = "@vsbchartvalues@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Points(SwiftHandle descriptor);
+        [DllImport("__Internal", EntryPoint = "@vsbupdatechart@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void Apply(SwiftHandle chart, SwiftHandle descriptor);
+
+        public (string Title, string Summary, string CategoryAxis, string ValueAxis, string Series) LabelsAndAxes
+        {
+            get
+            {
+                global::UIKit.MainThread.VerifyAccess();
+                var text = StringLabels.Read(Labels(handle, 0));
+                return (text[0], text[1], text[2], text[3], text[4]);
+            }
+        }
+
+        public string[] Categories
+        {
+            get { global::UIKit.MainThread.VerifyAccess(); return StringLabels.Read(Labels(handle, 1)); }
+        }
+
+        public double[] Values
+        {
+            get { global::UIKit.MainThread.VerifyAccess(); return SwiftHandle.ReadValues<double>(Points(handle)); }
+        }
+
+        public void Update(CategoryChart chart)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(chart);
+            Apply(chart.Handle, handle);
+        }
+
+        public void Dispose() => handle.Dispose();
+    }
+
+    public sealed class SceneBackgroundTask : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        [DllImport("__Internal", EntryPoint = "@vsbnewscenetask@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New([In] byte[] id, nint count, byte url, SwiftHandle action);
+        [DllImport("__Internal", EntryPoint = "@vsbrunscenetask@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Run(SwiftHandle task, SwiftHandle content);
+
+        private SceneBackgroundTask(string identifier, bool urlSession, Func<CancellationToken, Task> action)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(identifier);
+            ArgumentNullException.ThrowIfNull(action);
+            byte[] bytes = Encoding.UTF8.GetBytes(identifier);
+            using var handler = ViewTask.Retain(action);
+            Handle = new SwiftHandle(New(bytes, bytes.Length, urlSession ? (byte)1 : (byte)0, handler));
+        }
+
+        public static SceneBackgroundTask AppRefresh(string identifier, Func<CancellationToken, Task> action)
+            => new(identifier, false, action);
+        public static SceneBackgroundTask UrlSession(string identifier, Func<CancellationToken, Task> action)
+            => new(identifier, true, action);
+
+        /// <summary>Run the registered action as a SwiftUI view task, independent of system background scheduling.</summary>
+        public AnyView RunOnAppear(AnyView content)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(content);
+            return new AnyView(Run(Handle, content.Handle));
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    public sealed partial class SceneConfiguration
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbscenebackground@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbscenebackground(SwiftHandle scene, SwiftHandle task);
+        /*available:vsbscenebackground*/public SceneConfiguration BackgroundTask(SceneBackgroundTask task)
+        {
+            /*guard:vsbscenebackground*/ global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(task);
+            return new SceneConfiguration(vsbscenebackground(Handle, task.Handle));
+        }
+    }
+
+    public sealed partial class AnyView
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbaccessibilitychart@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbaccessibilitychart(SwiftHandle view, SwiftHandle chart);
+        /*available:vsbaccessibilitychart*/public AnyView AccessibilityChartDescriptor(CategoryChart chart)
+        {
+            /*guard:vsbaccessibilitychart*/ global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(chart);
+            return new AnyView(vsbaccessibilitychart(Handle, chart.Handle));
+        }
+    }
+}
