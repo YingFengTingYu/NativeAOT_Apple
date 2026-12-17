@@ -58,6 +58,14 @@ def shape(row, owners):
     labels = member[5:-1].split(':')[:-1]
     if len(labels) != len(row['parameters']):
         return None
+    multi = owner == 'Picker' and 'sources' in labels
+    if multi:
+        start = labels.index('sources')
+        if (labels[start:start+2] != ['sources', 'selection'] or
+                row['parameters'][start:start+2] != ['C', 'KeyPath<C.Element, Binding<SelectionValue>>'] or
+                'sources: C, selection: KeyPath<C.Element, Binding<SelectionValue>>' not in text or
+                not re.search(r'where C : RandomAccessCollection(?:, S : StringProtocol)?(?:, C.Element == Binding<SelectionValue>)?$', text)):
+            return None
     kinds = []
     for label, typ in zip(labels, row['parameters']):
         if typ in ('() -> Void', '@MainActor () -> Void') and label in ('action', 'primaryAction'):
@@ -65,6 +73,10 @@ def shape(row, owners):
         elif typ in ('Binding<Bool>', 'Binding<String>') and label in ('isOn', 'isExpanded', 'text'):
             kinds.append(typ)
         elif typ == 'Binding<SelectionValue>' and owner == 'Picker' and label == 'selection':
+            kinds.append(typ)
+        elif multi and label in ('sources', 'selection'):
+            kinds.append('PickerSources' if label == 'sources' else 'PickerKeyPath')
+        elif owner == 'Picker' and label == 'image' and typ == 'ImageResource':
             kinds.append(typ)
         elif owner == 'Button' and label == 'role' and typ in ('ButtonRole', 'ButtonRole?'):
             kinds.append(typ)
@@ -121,6 +133,9 @@ def append(emitter, rows, owners):
         formals, abi, native, steps, args, setup, inputs = [], [], [], [], [], [], []
         for index, (label, kind) in enumerate(parameters):
             var = 'title' if label == '_' else label
+            if kind == 'PickerKeyPath':
+                inputs.append(r'selection: \.self')
+                continue
             if kind == 'ReferenceDataDocument':
                 inputs.append('for: VSBReferenceDataDocument.self')
                 continue
@@ -164,14 +179,17 @@ def append(emitter, rows, owners):
                 continue
             if not kind.endswith('?'):
                 steps.append(f'ArgumentNullException.ThrowIfNull({var});')
-            if kind == 'String':
+            if kind in ('String', 'ImageResource'):
                 formals.append(f'string {var}')
                 native.extend([f'_ {raw}: UnsafeRawPointer?', f'_ n{index}: Int'])
                 abi.extend([f'[In] byte[] {raw}', f'nint n{index}'])
                 steps.append(f'var {local} = Encoding.UTF8.GetBytes({var});')
                 args.extend([local, local + '.Length'])
                 setup.append(f'let {local} = vsbString({raw}, n{index})')
-                inputs.append(prefix + local)
+                if kind == 'ImageResource':
+                    inputs.append(prefix + f'DeveloperToolsSupport.ImageResource(name: {local}, bundle: .main)')
+                else:
+                    inputs.append(prefix + local)
                 if label != '_' and not (tab and label == 'value'):
                     method += 'With' + var[0].upper() + var[1:]
                 continue
@@ -187,6 +205,15 @@ def append(emitter, rows, owners):
             abi.append(f'SwiftHandle {raw}')
             # VSBBoundContent reconstructs the control on each state update.
             # Copy values and retain callbacks before leaving the P/Invoke frame.
+            if kind == 'PickerSources':
+                formals.append('StringBinding[] sources')
+                steps.append('if (sources.Length == 0) throw new ArgumentException("Expected at least one selection.", nameof(sources));')
+                steps.append(f'using var {local} = SwiftHandle.Pack(sources, static s => s.Handle);')
+                args.append(local)
+                setup.append(f'let {local} = VSBPickerStates(vsbUnpackArray({raw}, VSBStringState.self))')
+                state = local
+                inputs.append('sources: bindings')
+                continue
             if kind.startswith('Binding<'):
                 value = 'Bool' if kind == 'Binding<Bool>' else 'String'
                 formals.append(f'{value}Binding {var}')
@@ -256,13 +283,18 @@ def append(emitter, rows, owners):
             entry['builderSpecialization'] = tab[1]
         if 'Binding<SelectionValue>' in row['parameters']:
             entry['builderSpecialization'] = {'SelectionValue': 'String'}
+        multiple = ('sources', 'PickerSources') in parameters
+        if multiple:
+            entry['builderSpecialization'] = {'C': '[Binding<String>]', 'SelectionValue': 'String'}
         if 'V?' in row['parameters']:
             entry['builderSpecialization'] = {'V': 'Double'}
         emitter.report.append(entry)
         minimum = row['introduced'] if row['status'] == 'introduced-later' else None
         emitter.wrappers[len(emitter.swift)] = (symbol, entry, minimum)
         invoke = f'SwiftUI.{owner}({", ".join(inputs)})'
-        if state:
+        if multiple:
+            invoke = f'VSBPickerContent(states: {state}) {{ bindings in SwiftUI.AnyView({invoke}) }}'
+        elif state:
             invoke = f'VSBBoundContent(state: {state}) {{ binding in SwiftUI.AnyView({invoke}) }}'
         if tab:
             value, label = tab[1]['Value'], tab[1]['Label']

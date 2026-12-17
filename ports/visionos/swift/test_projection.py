@@ -924,6 +924,20 @@ class NestedTypeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             enum_payload({'entry': '%1 = init_enum_data_addr %4, #Blend.fixed!enumelt'}, {'entry'}, row)
 
+    def test_picker_requires_exact_multi_source_binding_and_keypath(self):
+        from content_builders import shape
+        text = ('nonisolated init<C>(sources: C, selection: KeyPath<C.Element, Binding<SelectionValue>>, '
+                '@ContentBuilder content: () -> Content, @ContentBuilder label: () -> Label) '
+                'where C : RandomAccessCollection')
+        parameters = ['C', 'KeyPath<C.Element, Binding<SelectionValue>>', '() -> Content', '() -> Label']
+        row = item(['Picker', 'init(sources:selection:content:label:)'], 'init', text, 'Picker', parameters)
+        plan = shape(row, {'Picker'})
+        self.assertEqual([('sources', 'PickerSources'), ('selection', 'PickerKeyPath')], plan[1][:2])
+        for a, b in [('KeyPath', 'WritableKeyPath'), ('RandomAccessCollection', 'Sequence'),
+                     ('Binding<SelectionValue>', 'Binding<Bool>')]:
+            self.assertIsNone(shape(dict(row, declaration=text.replace(a, b)), {'Picker'}))
+        self.assertIsNone(shape(dict(row, parameters=['C', 'String', *parameters[2:]]), {'Picker'}))
+
     def test_enum_payloads_require_matching_labels_and_explicit_arguments(self):
         from emit import lower_case
         def lowered(selector, payload):

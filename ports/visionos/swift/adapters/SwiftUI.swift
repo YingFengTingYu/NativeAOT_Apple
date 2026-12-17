@@ -1,4 +1,6 @@
 import UniformTypeIdentifiers
+import Combine
+import DeveloperToolsSupport
 
 // Every copy of the SwiftUI closure retains the same target. The temporary
 // storage used by the P/Invoke is released as soon as the modifier returns.
@@ -121,6 +123,34 @@ private struct VSBPresentationItem: Identifiable {
 @MainActor private func vsbPresentationBinding(_ source: Binding<String?>) -> Binding<VSBPresentationItem?> {
     Binding(get: { source.wrappedValue.map(VSBPresentationItem.init(id:)) },
             set: { value, transaction in source.transaction(transaction).wrappedValue = value?.id })
+}
+
+// Observe each source independently. A change from SwiftUI or managed
+// code rebuilds the picker, without retaining the observer in a cycle.
+@MainActor private final class VSBPickerStates: ObservableObject {
+    private var subscriptions: [AnyCancellable] = []
+    let sources: [VSBStringState]
+
+    init(_ sources: [VSBStringState]) {
+        self.sources = sources
+        subscriptions = sources.map { source in
+            source.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        }
+    }
+}
+
+@MainActor private struct VSBPickerContent: SwiftUI.View {
+    @ObservedObject var states: VSBPickerStates
+    let content: @MainActor ([Binding<String>]) -> AnyView
+
+    var body: some SwiftUI.View {
+        let items = states.sources.map { source in
+            Binding(get: { source.value }, set: { value, txn in
+                withTransaction(txn) { source.value = value }
+            })
+        }
+        content(items)
+    }
 }
 
 @MainActor private struct VSBBoundContent<Value>: SwiftUI.View {
