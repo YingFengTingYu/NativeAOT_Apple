@@ -10,9 +10,51 @@ from config import FRAMEWORK
 
 BASELINE = HERE / 'sdk-index-baseline.json'
 
-# Only individual selectors with explicit assertions in RegistrarProbe/DeviceDelegates.cs.
+# Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'mutable collection projections': [
+        'c:objc(cs)NSMutableDictionary(im)addEntriesFromDictionary:',
+        'c:objc(cs)NSMutableSet(im)initWithCapacity:',
+        'c:objc(cs)NSMutableSet(im)removeAllObjects',
+    ],
+    'Foundation formatter nil and bundle path': [
+        'c:objc(cs)NSNumberFormatter(py)minimumIntegerDigits',
+        'c:objc(cs)NSNumberFormatter(py)locale',
+        'c:objc(cs)NSNumberFormatter(im)numberFromString:',
+        'c:objc(cs)NSNumberFormatter(im)stringFromNumber:',
+        'c:objc(cs)NSFileManager(cpy)defaultManager',
+        'c:objc(cs)NSFileManager(im)fileExistsAtPath:'],
+    'UIKit segmented control and text field': [
+        'c:objc(cs)UITextField(py)placeholder',
+        'c:objc(cs)UITextField(py)text',
+        'c:objc(cs)UISegmentedControl(im)insertSegmentWithTitle:atIndex:animated:',
+        'c:objc(cs)UISegmentedControl(py)numberOfSegments',
+        'c:objc(cs)UISegmentedControl(im)titleForSegmentAtIndex:',
+        'c:objc(cs)UISegmentedControl(py)selectedSegmentIndex'],
+    'UIKit table and configuration copy': [
+        'c:objc(cs)UITableView(im)initWithFrame:style:',
+        'c:objc(cs)UITableView(py)rowHeight',
+        'c:objc(cs)UIListContentConfiguration(cm)cellConfiguration',
+        'c:objc(cs)UIListContentConfiguration(py)text',
+        'c:objc(cs)UIListContentView(im)initWithConfiguration:',
+        'c:objc(cs)UIListContentView(py)configuration'],
+    'Bezier path and Core Animation spring': [
+        'c:objc(cs)UIBezierPath(im)moveToPoint:',
+        'c:objc(cs)UIBezierPath(im)addLineToPoint:',
+        'c:objc(cs)UIBezierPath(im)closePath',
+        'c:objc(cs)UIBezierPath(py)bounds',
+        'c:objc(cs)UIBezierPath(im)containsPoint:',
+        'c:objc(cs)CASpringAnimation(py)mass',
+        'c:objc(cs)CASpringAnimation(py)stiffness',
+        'c:objc(cs)CASpringAnimation(py)damping',
+        'c:objc(cs)CASpringAnimation(py)settlingDuration',
+        'c:objc(cs)CABasicAnimation(py)fromValue'],
+    'audio unit equalizer bands': [
+        'c:objc(cs)AVAudioUnitEQ(im)initWithNumberOfBands:',
+        'c:objc(cs)AVAudioUnitEQ(py)globalGain',
+        'c:objc(cs)AVAudioUnitEQ(py)bands',
+        'c:objc(cs)AVAudioUnitEQFilterParameters(py)gain'],
     'gamepad button native block and collection': [
         'c:objc(cs)GCControllerButtonInput(py)valueChangedHandler'],
     'gamepad snapshots and protocol lifetime': [
