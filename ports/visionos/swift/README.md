@@ -415,6 +415,8 @@ using var configured = view.Environment(setting);
 
 `Button.Create` 直接显示字符串。`CreateLocalized` 和 `CreateResource` 分别接收本地化键和资源。按钮由 SwiftUI 持有时，绑定会保持 C# 操作的引用，直到最后一个持有该按钮的视图或场景释放。按钮操作在主线程执行。
 
+需要自定义标签时，使用 `ViewFactory.CreateButton(action, label)`。标为 `Func<View>` 的内容闭包应在每次调用时创建一个新视图。桥接层会在 SwiftUI 取得该视图后释放临时的 C# 包装。请在主线程调用这些工厂。下例的按钮也可以写成 `Button.Create("Archive", () => Console.WriteLine("Archive requested"))`。
+
 `ButtonStyle` 可接收 C# 回调。SwiftUI 会在需要时重新计算标签，回调可以读取配置的 `IsPressed`、`Role` 和 `Label`。配置仅在本次回调中有效。读取的标签与角色各自有独立的 Swift 句柄。
 
 `Modifier(content => ...)` 使用 SwiftUI 的 ViewModifier 实现，系统可多次调用它。带内容构建器的 `Animation`、`Transaction` 和 `AccessibilityLabel` 重载在构造期间同步接收占位视图。回调可以对它继续应用修饰符，也可以原样返回。占位视图只在回调中有效。同步构建失败时会把原异常传回 C#。事务编辑会在内容更新时执行，初次显示不一定触发。
@@ -428,7 +430,9 @@ using var view = title.AsAnyView();
 using var nav = ToolbarPlacement.NavigationBar;
 using var tabs = ToolbarPlacement.TabBar;
 using var shown = Visibility.Visible;
-using var button = Button.Create("Archive", () => Console.WriteLine("Archive requested"));
+using var button = ViewFactory.CreateButton(
+    () => Console.WriteLine("Archive requested"),
+    () => Text.CreateVerbatim("Archive"));
 using var action = button.ButtonStyle(config =>
 {
     using var label = config.Label;

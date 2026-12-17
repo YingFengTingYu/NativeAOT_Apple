@@ -110,6 +110,30 @@ class SceneTests(unittest.TestCase):
 
 
 class MetalTests(unittest.TestCase):
+    def test_realitykit_borrows_checked_commands_and_adopts_owned_results(self):
+        from emit import qualify_platform_types, cs_type, adopt_object
+        row = dict(kind='method', name='LowLevelBuffer.read(using:)', parameters=['any MTLCommandBuffer'],
+                   result='any MTLBuffer', declaration='final func read(using commandBuffer: any MTLCommandBuffer) -> any MTLBuffer')
+        projected = qualify_platform_types(row, 'RealityKit')
+        self.assertEqual(cs_type(projected['parameters'][0]), 'global::Metal.IMTLCommandBuffer')
+        self.assertEqual(cs_type(projected['result']), 'global::Metal.IMTLBuffer')
+        self.assertIn('AdoptMetalBuffer', adopt_object(projected['result']))
+        app = qualify_platform_types(row, 'AppSwift')
+        self.assertEqual(app['parameters'], row['parameters'])
+        self.assertEqual(app['result'], row['result'])
+        unsafe = dict(row, name='Contents.Slice.slice(unsafeBuffer:)', parameters=['any MTLBuffer'])
+        self.assertEqual(qualify_platform_types(unsafe, 'RealityKit')['parameters'], ['any MTLBuffer'])
+
+    def test_texture_channels_and_optional_protocol_positions(self):
+        from emit import qualify_platform_types, cs_type, abi_type
+        row = dict(kind='method', name='check', parameters=['(any MTLTexture)?', '(any MTLBuffer)?', 'MTLIndexType'],
+                   result='MTLTextureSwizzleChannels', declaration='')
+        result = qualify_platform_types(row, 'RealityKit')
+        self.assertEqual([cs_type(t) for t in result['parameters']],
+                         ['global::Metal.IMTLTexture?', 'global::Metal.IMTLBuffer?', 'global::Metal.MTLIndexType'])
+        self.assertEqual(abi_type(result['result']), ('UInt32', 'uint'))
+        self.assertEqual(cs_type(result['result']), 'global::Metal.MTLTextureSwizzleChannels')
+
     def test_only_read_only_results_use_a_retained_protocol_object(self):
         from emit import qualify_platform_types, cs_type, abi_type, adopt_object, retain_object
         row = dict(kind='property', parameters=[], result='(any MTLTexture)?',

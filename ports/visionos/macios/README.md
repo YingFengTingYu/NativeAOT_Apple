@@ -6,12 +6,15 @@
 python3 visionos-macios/bootstrap.py --output "$PWD/cli"
 source "$PWD/cli/activate.sh"
 dotnet workload install visionos --source "$VISIONOS_WORKLOAD_FEED" --skip-manifest-update
+dotnet workload list
 dotnet new visionos -n HelloVision
 dotnet publish HelloVision -c Release -r visionossimulator-arm64 -o out/sim
 dotnet publish HelloVision -c Release -r visionos-arm64 -o out/device
 ```
 
 `net11.0-visionos` 项目自动引用 `Microsoft.visionOS.dll`。两个发布目录分别包含 `HelloVision.app`。默认临时签名可用于检查真机产物，安装到头显还需开发签名和描述文件。可在离线包内打开 `api/visionos-api.html` 查看宿主成员、适用版本和调用限制。
+
+创建应用时请选用运行时源码树以外的目录。`NativeAOT_Apple/Directory.Build.props` 为编译运行时关闭了 `MSBuildEnableWorkloadResolver`。如果把应用建在这个目录或其 `artifacts` 子目录下，即使已安装工作负载，发布时也可能收到 `NETSDK1139`。
 
 ## 从源码构建应用 SDK
 

@@ -80,6 +80,11 @@ unavailable and deprecated entries. A module entry is counted once per graph.
   the generated thunks or published app binaries. A pass does not indicate
   testing on hardware or exercise of every overload. The optional
   `otherTarget` field records a missing or excluded peer declaration.
+  For string fields the probe reads each constant from a real framework
+  and emits a fingerprint of the exact native symbol to C# property map.
+  This verifies string access only. It cannot verify system notification delivery.
+* `specialization` records the concrete type argument of a closed RealityKit
+  animation projection. A Float projection gives no evidence for other types.
 * `restricted` preserves known limits from the host access audit.
 * `unmapped` includes generator gaps, missing projections and candidates.
   `review` flags projected symbols with availability exclusions.

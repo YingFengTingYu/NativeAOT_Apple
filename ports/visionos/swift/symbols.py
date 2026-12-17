@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import reality_animation
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 if not (Path(sys.path[0]) / 'config.py').exists():
@@ -145,7 +146,6 @@ def inventory(graph, minimum):
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
                          status=availability(symbol, minimum)))
         if path[0] in ('FromToByAnimation', 'FromToByAction', 'SampledAnimation'):
-            import reality_animation
             rows[-1]['floatAnimation'] = reality_animation.constraints(symbol)
         if framework == 'ARKit' and symbol['identifier']['precise'] in anchors:
             rows[-1]['arkit_anchor'] = True

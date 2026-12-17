@@ -7145,10 +7145,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9c0f5859ae633f1de4bfea9308d3d6152d6a15ef
+index 0000000000000000000000000000000000000000..c293057dc1b70096e79fd59301e0ac2b1d9bebc8
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1218 @@
+@@ -0,0 +1,1223 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -7922,6 +7922,11 @@ index 0000000000000000000000000000000000000000..9c0f5859ae633f1de4bfea9308d3d615
 +File.AppendAllText ("obj/Transform.cs", "\nnamespace Metal {\n" +
 +    ActiveSyntax (clearColor.WithAttributeLists (SelectAttributes (clearColor, "StructLayout"))).NormalizeWhitespace () + "\n}\n");
 +
++var swizzle = Read ("Metal/Defs").DescendantNodes ().OfType<StructDeclarationSyntax> ()
++    .Single (t => t.Identifier.Text == "MTLTextureSwizzleChannels");
++support.WriteLine ("namespace Metal {\n" +
++    ActiveSyntax (swizzle.WithAttributeLists (SelectAttributes (swizzle, "StructLayout"))).NormalizeWhitespace () + "\n}");
++
 +var affine = Read ("CoreGraphics/CGAffineTransform").DescendantNodes ().OfType<StructDeclarationSyntax> ()
 +    .Single (t => t.Identifier.Text == "CGAffineTransform");
 +var operations = affine.Members.Where (m => m switch {
@@ -8369,10 +8374,10 @@ index 0000000000000000000000000000000000000000..9c0f5859ae633f1de4bfea9308d3d615
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8ec5009aa7eec99a20ba637e13b301f8f920b6dd
+index 0000000000000000000000000000000000000000..50eb09ebd21a16356c495dd62b596ee629884cad
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,141 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
@@ -8386,10 +8391,13 @@ index 0000000000000000000000000000000000000000..8ec5009aa7eec99a20ba637e13b301f8
 +        internal static ObjCHandle BorrowImage (global::CoreGraphics.CGImage value) => new (value);
 +        internal static ObjCHandle BorrowImageSource (global::ImageIO.CGImageSource value) => new (value);
 +        internal static ObjCHandle BorrowPixels (global::CoreVideo.CVPixelBuffer value) => new (value);
-+        internal static ObjCHandle BorrowTexture (global::Metal.IMTLTexture value) {
++        internal static ObjCHandle BorrowTexture (global::Metal.IMTLTexture value) => BorrowMetal (value, "MTLTexture");
++        internal static ObjCHandle BorrowBuffer (global::Metal.IMTLBuffer value) => BorrowMetal (value, "MTLBuffer");
++        internal static ObjCHandle BorrowCommandBuffer (global::Metal.IMTLCommandBuffer value) => BorrowMetal (value, "MTLCommandBuffer");
++        static ObjCHandle BorrowMetal (INativeObject value, string protocol) {
 +            var result = new ObjCHandle (value);
-+            if (!Runtime.Conforms (result.DangerousGetHandle (), "MTLTexture"))
-+                throw new ArgumentException ("Expected a native MTLTexture.", nameof (value));
++            if (!Runtime.Conforms (result.DangerousGetHandle (), protocol))
++                throw new ArgumentException ($"Expected a native {protocol}.", nameof (value));
 +            return result;
 +        }
 +        internal static ObjCHandle BorrowDevice (global::GameController.IGCDevice value) {
@@ -12821,10 +12829,11 @@ index 0000000000000000000000000000000000000000..c5310499892703ccce5d01737cbec42e
 +}
 diff --git a/visionos/WindowProbe/Graphics.cs b/visionos/WindowProbe/Graphics.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2ec8d2ba13470c236e7011034ab169f771c0aea9
+index 0000000000000000000000000000000000000000..07d54e424816fe5525c2f4102787068ac68716ce
 --- /dev/null
 +++ b/visionos/WindowProbe/Graphics.cs
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,205 @@
++using RK = SwiftBindings.RealityKit;
 +using CoreAnimation;
 +using CoreGraphics;
 +using Foundation;
@@ -12834,6 +12843,53 @@ index 0000000000000000000000000000000000000000..2ec8d2ba13470c236e7011034ab169f7
 +using System.Runtime.InteropServices;
 +
 +static class GraphicsProbe {
++    [System.Runtime.Versioning.SupportedOSPlatform ("visionos27.0")]
++    static void CheckRealityResources (IMTLCommandQueue queue) {
++        using var layout = RK.LowLevelMeshLayout.CreateBufferIndexBufferOffsetBufferStrideStepFunctionStepRate (
++            0, 0, 16, MTLVertexStepFunction.PerVertex, 1);
++        using var mesh = RK.LowLevelMeshDescriptor.CreateVertexCapacityVertexAttributesVertexLayoutsIndexCapacityIndexTypeInstanceCapacity (
++            8, [], [layout], 12, MTLIndexType.UInt16, 1);
++        if (layout.StepFunction != MTLVertexStepFunction.PerVertex || mesh.IndexType != MTLIndexType.UInt16)
++            throw new Exception ("Invalid RealityKit vertex descriptor");
++        mesh.IndexType = MTLIndexType.UInt32;
++        if (mesh.IndexType != MTLIndexType.UInt32) throw new Exception ("Index type setter failed");
++        try {
++            mesh.IndexType = (MTLIndexType) 127;
++            throw new Exception ("Unknown index type accepted");
++        } catch (ArgumentOutOfRangeException) { }
++
++        var rgba = new MTLTextureSwizzleChannels {
++            Red = MTLTextureSwizzle.Red, Green = MTLTextureSwizzle.Green,
++            Blue = MTLTextureSwizzle.Blue, Alpha = MTLTextureSwizzle.Alpha
++        };
++        using var image = RK.LowLevelTextureDescriptor.CreateTextureTypePixelFormatWidthHeightDepthMipmapLevelCountArrayLengthTextureUsageSwizzle (
++            MTLTextureType.k2D, MTLPixelFormat.RGBA8Unorm, 16, 8, 1, 1, 1,
++            MTLTextureUsage.ShaderRead | MTLTextureUsage.ShaderWrite, rgba);
++        var actual = image.Swizzle;
++        if (actual.Red != rgba.Red || actual.Green != rgba.Green || actual.Blue != rgba.Blue || actual.Alpha != rgba.Alpha ||
++            image.PixelFormat != MTLPixelFormat.RGBA8Unorm || image.TextureType != MTLTextureType.k2D ||
++            image.TextureUsage != (MTLTextureUsage.ShaderRead | MTLTextureUsage.ShaderWrite))
++            throw new Exception ("Wrong texture swizzle, format or usage");
++        using var texture = RK.LowLevelTexture.CreateDescriptor (image);
++        using var target = texture.Read ();
++        if (target.Width != 16 || target.Height != 8 || target.PixelFormat != MTLPixelFormat.RGBA8Unorm)
++            throw new Exception ("Low-level Metal texture has wrong dimensions");
++        using var desc = RK.LowLevelBufferDescriptor.CreateCapacitySizeMultiple (256, 16);
++        using var data = RK.LowLevelBuffer.CreateDescriptor (desc);
++        using var commands = queue.CommandBuffer () ?? throw new Exception ("Missing RealityKit command buffer");
++        using var buffer = data.Read (commands);
++        commands.Commit ();
++        commands.WaitUntilCompleted ();
++        if (commands.Status != MTLCommandBufferStatus.Completed || buffer.Length < 256)
++            throw new Exception ("Metal buffer read failed");
++        commands.Dispose ();
++        try {
++            using var invalid = data.Read (commands);
++            throw new Exception ("Disposed command buffer accepted");
++        } catch (ObjectDisposedException) { }
++        Console.WriteLine ("macios RealityKit Metal descriptors and resource ownership PASS");
++    }
++
 +    static void CheckCommands (IMTLDevice device) {
 +        using var buffer = device.CreateBuffer (256, MTLResourceOptions.StorageModeShared)
 +            ?? throw new Exception ("Missing shared Metal buffer");
@@ -12845,6 +12901,8 @@ index 0000000000000000000000000000000000000000..2ec8d2ba13470c236e7011034ab169f7
 +        GC.KeepAlive (buffer);
 +        using var bounded = device.CreateCommandQueue (2) ?? throw new Exception ("Missing bounded queue");
 +        using var queue = device.CreateCommandQueue () ?? throw new Exception ("Missing queue");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27))
++            CheckRealityResources (queue);
 +        queue.Label = "visionOS queue";
 +        var handle = queue.Handle;
 +        using var commands = queue.CommandBuffer () ?? throw new Exception ("Missing command buffer");
@@ -18229,10 +18287,10 @@ index 0000000000000000000000000000000000000000..717188e5034d902249ac254632fb64d2
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..2fee0855b6d486c81733898eb0a9c96cacc3f949
+index 0000000000000000000000000000000000000000..623f968ff6fb970b5b17087ef18d78c433b74ce9
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,680 @@
+@@ -0,0 +1,681 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -18622,6 +18680,7 @@ index 0000000000000000000000000000000000000000..2fee0855b6d486c81733898eb0a9c96c
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'SwiftUI graphics context color matrix', 'RealityKit asynchronous audio resource ownership',
 +               'RealityKit asynchronous texture slices and ownership',
++               'RealityKit Metal descriptors and resource ownership',
 +               'RealityKit float animation frames and trim', 'RealityKit float action',
 +               'SwiftUI nested content builders and release', 'string fields and lifetime',
 +               'ImageIO URL data decode and lifetime', 'RealityKit asynchronous image source',
@@ -19929,10 +19988,10 @@ index 0000000000000000000000000000000000000000..1f1a3fd545738be0788ef6c6995b41a9
 +    audit_compositor(parser.parse_args().record)
 diff --git a/visionos/enums.json b/visionos/enums.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..2e4af3b389fcb6dc980c90c8017e58cc2e7e2b33
+index 0000000000000000000000000000000000000000..4223c8ed60ec50252b62d0281bbd5551ef47aa8c
 --- /dev/null
 +++ b/visionos/enums.json
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,284 @@
 +{
 +  "UIKit": {
 +    "sources": [
@@ -20123,6 +20182,10 @@ index 0000000000000000000000000000000000000000..2e4af3b389fcb6dc980c90c8017e58cc
 +      "MTLTextureType": "MTLTextureType",
 +      "MTLTextureUsage": "MTLTextureUsage",
 +      "MTLVertexFormat": "MTLVertexFormat",
++      "MTLVertexStepFunction": "MTLVertexStepFunction",
++      "MTLTextureSwizzle": "MTLTextureSwizzle",
++      "MTLPrimitiveType": "MTLPrimitiveType",
++      "MTLIndexType": "MTLIndexType",
 +      "MTLCommandBufferStatus": "MTLCommandBufferStatus",
 +      "MTLResourceOptions": "MTLResourceOptions",
 +      "MTLStorageMode": "MTLStorageMode"
@@ -43546,13 +43609,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..fe9ed01b94408e04f1c2cc177bfeca4222170816
+index 0000000000000000000000000000000000000000..f70752492450f19265ddd955eba1ded8b982840e
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 104
++  "packRevision": 105
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644

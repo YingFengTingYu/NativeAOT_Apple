@@ -1354,7 +1354,9 @@ def concrete_aliases(rows, types):
 # spelling. Only SDK declarations pass through this qualification step.
 # Swift protocol existentials have no stable pointer ABI. Only project
 # read-only results, retaining the underlying Objective-C object once.
-METAL_ENUMS = {'Metal.MTLVertexFormat', 'Metal.MTLPixelFormat', 'Metal.MTLTextureUsage', 'Metal.MTLTextureType'}
+SWIZZLE = 'Metal.MTLTextureSwizzleChannels'
+METAL_ENUMS = {'Metal.MTLVertexFormat', 'Metal.MTLPixelFormat', 'Metal.MTLTextureUsage', 'Metal.MTLTextureType',
+               'Metal.MTLVertexStepFunction', 'Metal.MTLPrimitiveType', 'Metal.MTLIndexType'}
 METAL_RESULTS = {
     'any MTLBuffer': 'Metal.MTLBuffer',
     '(any MTLTexture)?': 'Metal.MTLTexture?',
@@ -1399,6 +1401,10 @@ TRACKING_INPUTS = {
     'CoreVideo.CVPixelBuffer': ('global::CoreVideo.CVPixelBuffer', 'BorrowPixels'),
     'GameController.GCDevice': ('global::GameController.IGCDevice', 'BorrowDevice'),
     'any Metal.MTLTexture': ('global::Metal.IMTLTexture', 'BorrowTexture'),
+    'any Metal.MTLBuffer': ('global::Metal.IMTLBuffer', 'BorrowBuffer'),
+    'any Metal.MTLCommandBuffer': ('global::Metal.IMTLCommandBuffer', 'BorrowCommandBuffer'),
+    '(any Metal.MTLBuffer)?': ('global::Metal.IMTLBuffer?', 'BorrowBuffer'),
+    '(any Metal.MTLTexture)?': ('global::Metal.IMTLTexture?', 'BorrowTexture'),
 }
 ORIENTATION = 'ImageIO.CGImagePropertyOrientation'
 
@@ -1424,7 +1430,9 @@ def tracking_inputs(row):
 def qualify_platform_types(row, module):
     def qualify(t):
         name = t.removesuffix('?')
-        if module == 'CompositorServices' and 'Metal.' + t in METAL_ENUMS:
+        if module == 'RealityKit' and t == 'MTLTextureSwizzleChannels':
+            return SWIZZLE
+        if module in ('CompositorServices', 'RealityKit') and 'Metal.' + t in METAL_ENUMS:
             return 'Metal.' + t
         if module in ('CompositorServices', 'RealityKit', 'SwiftUI') and name == 'Duration':
             return 'Swift.' + t
@@ -1464,13 +1472,25 @@ def qualify_platform_types(row, module):
         inputs = {'CGImageSource': 'ImageIO.CGImageSource',
                   'CGImage': 'CoreGraphics.CGImage', '[CGImage]': '[CoreGraphics.CGImage]',
                   'any GCDevice': 'GameController.GCDevice', 'any MTLTexture': 'any Metal.MTLTexture'}
+    if module == 'RealityKit' and 'async' not in row.get('declaration', '').split():
+        inputs.update({'any MTLCommandBuffer': 'any Metal.MTLCommandBuffer',
+                       'any MTLTexture': 'any Metal.MTLTexture',
+                       '(any MTLTexture)?': '(any Metal.MTLTexture)?',
+                       '(any MTLBuffer)?': '(any Metal.MTLBuffer)?'})
+        # Unsafe mip/slice constructors require separate range and lifetime checks.
+        if row.get('name', '').startswith('ComputeGraphResource.BufferInfo.init('):
+            inputs['any MTLBuffer'] = 'any Metal.MTLBuffer'
+        if row.get('kind') == 'method':
+            results = {'any MTLBuffer': 'Metal.MTLBuffer', '(any MTLBuffer)?': 'Metal.MTLBuffer?',
+                       'any MTLTexture': 'Metal.MTLTexture'}
+            row = dict(row, result=results.get(row['result'], row['result']))
     return dict(row, sdk_projection=True, parameters=[inputs.get(t, qualify(t)) for t in row['parameters']],
                 result=qualify(row['result']))
 
 
 def external_value(t):
     return (t.removesuffix('?') == DURATION or t.removesuffix('?') in OBJC_OBJECTS
-            or t in TRACKING_INPUTS or t == '[CoreGraphics.CGImage]' or t in METAL_ENUMS or t in (FILE_TYPE, ORIENTATION)
+            or t in TRACKING_INPUTS or t == '[CoreGraphics.CGImage]' or t in METAL_ENUMS or t in (FILE_TYPE, ORIENTATION, SWIZZLE)
             or t.removesuffix('?') in EXTERNAL_BOXES)
 
 
@@ -1506,7 +1526,7 @@ def cs_type(typ):
         return '(float, float)?'
     if typ in ROTOR_TYPES:
         return ROTOR_TYPES[typ]
-    if typ in LINE_ENUMS or typ in METAL_ENUMS or typ == 'UIKit.UIKeyboardType':
+    if typ in LINE_ENUMS or typ in METAL_ENUMS or typ in ('UIKit.UIKeyboardType', SWIZZLE):
         return 'global::' + typ
     if element := value_array(typ):
         return cs_type(element) + '[]'
@@ -1548,6 +1568,8 @@ def cs_type(typ):
 
 
 def abi_type(typ):
+    if typ == SWIZZLE:
+        return 'UInt32', 'uint'
     if typ in METAL_ENUMS:
         return 'UInt64', 'ulong'
     if typ in LINE_ENUMS:
@@ -2756,17 +2778,23 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         copies.append(f'let array{i} = {sw}')
                         sw = f'array{i}'
                 elif typ in TRACKING_INPUTS:
-                    framework = typ.removeprefix('any ').split('.')[0]
+                    optional_metal = typ.startswith('(any Metal.') and typ.endswith(')?')
+                    protocol = typ[1:-2] if optional_metal else typ
+                    framework = protocol.removeprefix('any ').split('.')[0]
                     if 'import ' + framework not in self.swift:
                         self.swift.append('import ' + framework)
-                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer' + ('?' if optional_metal else ''))
                     pinvoke_params.append(f'global::Foundation.ObjCHandle {sw}')
-                    steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
-                    call.append(f'global::Foundation.SwiftFoundation.{TRACKING_INPUTS[typ][1]}({variable})')
-                    if typ in ('GameController.GCDevice', 'any Metal.MTLTexture'):
+                    if not optional_metal:
+                        steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    borrow = f'global::Foundation.SwiftFoundation.{TRACKING_INPUTS[typ][1]}({variable})'
+                    call.append(f'{variable} is null ? global::Foundation.ObjCHandle.Nil : {borrow}' if optional_metal else borrow)
+                    if typ == 'GameController.GCDevice' or protocol.startswith('any Metal.'):
                         # The managed adapter validates native conformance first.
-                        proto = typ.removeprefix('any ')
-                        sw = f'(Unmanaged<AnyObject>.fromOpaque({sw}).takeUnretainedValue() as! any {proto})'
+                        proto = protocol.removeprefix('any ')
+                        raw = '$0' if optional_metal else sw
+                        cast = f'(Unmanaged<AnyObject>.fromOpaque({raw}).takeUnretainedValue() as! any {proto})'
+                        sw = f'{sw}.map {{ {cast} }}' if optional_metal else cast
                     else:
                         sw = f'Unmanaged<{typ}>.fromOpaque({sw}).takeUnretainedValue()'
                         if typ == 'Foundation.NSAttributedString':
@@ -2873,6 +2901,17 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         # The C# lane buffer is pinned only during the initial call.
                         copies.append(f'let lanes{i} = {sw}')
                         sw = f'lanes{i}'
+                elif typ == SWIZZLE:
+                    parts = []
+                    for channel in ('Red', 'Green', 'Blue', 'Alpha'):
+                        value = f'{variable}.{channel}'
+                        steps.append(f'if (!global::System.Enum.IsDefined({value})) throw new ArgumentOutOfRangeException(nameof({variable}));')
+                        token = sw + channel
+                        swift_params.append(f'_ {token}: UInt8')
+                        pinvoke_params.append(f'byte {token}')
+                        call.append(f'(byte){value}')
+                        parts.append(f'{channel.lower()}: Metal.MTLTextureSwizzle(rawValue: {token})!')
+                    sw = SWIZZLE + '(' + ', '.join(parts) + ')'
                 elif typ in METAL_ENUMS:
                     # OptionSet values can be combined. Closed enums require a named SDK value.
                     flags = typ == 'Metal.MTLTextureUsage'
@@ -3033,6 +3072,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'({code}).map {{ vsbPackMap($0) }}' if ret.endswith('?') else f'vsbPackMap({code})'
                 elif array_element(ret):
                     code = f'({code}).map {{ vsbPackArray($0) }}' if ret.endswith('?') else f'vsbPackArray({code})'
+                elif ret == SWIZZLE:
+                    # Pack numeric lanes explicitly instead of assuming a C struct calling convention.
+                    code = ('{ v in UInt32(v.red.rawValue) | (UInt32(v.green.rawValue) << 8) | '
+                            '(UInt32(v.blue.rawValue) << 16) | (UInt32(v.alpha.rawValue) << 24) }(' + code + ')')
                 elif ret in METAL_ENUMS:
                     code = f'UInt64(({code}).rawValue)'
                 elif ret in LINE_ENUMS:
@@ -3195,6 +3238,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = f'SwiftHandle.Unpack(data, static item => new {managed_name(array_element(ret))}(item))'
                     if ret.endswith('?'):
                         value = 'data == 0 ? null : ' + value
+                elif ret == SWIZZLE:
+                    parts = [f'{key} = (global::Metal.MTLTextureSwizzle)((data >> {shift}) & 255)'
+                             for key, shift in zip(('Red', 'Green', 'Blue', 'Alpha'), (0, 8, 16, 24))]
+                    value = 'new global::Metal.MTLTextureSwizzleChannels { ' + ', '.join(parts) + ' }'
                 elif ret in LINE_ENUMS or ret in METAL_ENUMS:
                     value = f'({cs_type(ret)})data'
                 elif ret in OPTIONAL_SCALARS:
