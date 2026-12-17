@@ -153,7 +153,11 @@ python3 ports/visionos/macios/catalog.py --swift ../macios-visionos/visionos/obj
 python3 ports/visionos/macios/catalog.py --headers ../macios-visionos/visionos/obj ./visionos-headers.html
 ```
 
-这个视图按框架与 Clang 符号 ID 合并两个目标。它只把审计确认的 bgen 直接导出标记为已映射。分母包括选定头文件里的类型、方法、属性、枚举常量、函数、宏等公开声明，排除不可用和已弃用的声明。兼容旧签名所需的已弃用类型也不计入。可按声明种类筛选。遇到没有直接导出的成员，请同时查看宿主索引中的专用封装和 Swift 索引中的映射。
+这个视图按框架与 Clang 符号 ID 合并两个目标。它按产物审计 bgen 导出、原生函数和常量的调用点，以及枚举类型、字段、原始值和可用版本。分母包括选定头文件的公开声明。列在 `visionos/enum-frameworks.json` 的框架只加入枚举及其成员。不可用和已弃用的声明单独保留。兼容旧签名所需的已弃用类型也不计入。可按声明种类筛选。遇到没有直接导出的成员，请同时查看宿主索引中的专用封装和 Swift 索引中的映射。
+
+枚举值由两套 SDK 的 Clang 分别求值，同时验证底层位宽和符号。生成器优先使用 macios 的同名枚举和成员名，保留已发布的托管名称。基础类型有冲突的旧成员会标注 `enum-storage-mismatch`。对于 NSString、CFStringRef 和数值常量，两个目标须就类型和版本达成一致。模拟器会遍历字符串常量，并抽查部分数值与枚举。编译验证不能证明这些框架的运行时行为。
+
+全量对照请使用主目录说明中的 `sdk_index.py` 和 `sdk_report.py`。它们单独列出各模块的公开符号，包含尚未进入平台生成器的框架。重导出的同一 Clang ID 可能在几个模块出现。请分别读取各语言和目标的统计。
 
 ## 对比两次构建的覆盖率
 

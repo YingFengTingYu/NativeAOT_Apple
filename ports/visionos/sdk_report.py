@@ -66,6 +66,12 @@ def exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'cross-framework enum metadata and values': [
+        'c:@E@AVAssetExportSessionStatus@AVAssetExportSessionStatusCompleted',
+        'c:@E@AVAudioSessionErrorCode@AVAudioSessionErrorCodeBadParam',
+        'c:@E@CHHapticEngineStoppedReason@CHHapticEngineStoppedReasonGameControllerDisconnect',
+        'c:@E@CTLineBreakMode@kCTLineBreakByTruncatingTail', 'c:@E@MTRAccessControlChangeType@MTRAccessControlChangeTypeAdded',
+        'c:@E@CNAuthorizationStatus@CNAuthorizationStatusAuthorized', 'c:@E@cp_drawable_state@cp_drawable_state_rendering'],
     'accessibility trait roundtrip and layout notification': [
         'c:@UIAccessibilityTraitButton', 'c:@UIAccessibilityTraitSelected', 'c:@UIAccessibilityTraitNone',
         'c:@GCKeyCodeKeyA', 'c:@F@UIAccessibilityIsVoiceOverRunning', 'c:@UIAccessibilityLayoutChangedNotification',
