@@ -49,7 +49,7 @@ private final class VSBLayerDrawable {
 }
 
 public func vsblayerframe(_ raw: UnsafeMutableRawPointer, _ wait: UInt8, _ context: Int,
-        _ invoke: @convention(c) (Int, UInt64, Double, UnsafeMutableRawPointer?) -> UInt8) -> UInt8 {
+        _ invoke: @convention(c) (Int, UInt64, Double, UnsafeMutableRawPointer?, UnsafeMutableRawPointer?) -> UInt8) -> UInt8 {
     let session = vsbBorrow(raw, VSBLayerContext.self).value.session
     guard session.lock.try() else { return 2 }
     defer { session.lock.unlock() }
@@ -62,7 +62,10 @@ public func vsblayerframe(_ raw: UnsafeMutableRawPointer, _ wait: UInt8, _ conte
         let seconds = Double(time.seconds) + Double(time.attoseconds) * 1e-18
         let index = frame.frameIndex
         frame.startUpdate()
-        let ready = invoke(context, index, seconds, nil)
+        let update = VSBStorage(frame)
+        let ready = withExtendedLifetime(update) {
+            invoke(context, index, seconds, Unmanaged.passUnretained(update).toOpaque(), nil)
+        }
         frame.endUpdate()
         LayerRenderer.Clock().wait(until: timing.optimalInputTime)
         guard renderer.state == .running else { return 0 }
@@ -82,7 +85,7 @@ public func vsblayerframe(_ raw: UnsafeMutableRawPointer, _ wait: UInt8, _ conte
                 flippedMapsEnabled: renderer.configuration.generateFlippedRasterizationRateMaps,
                 trackingLimit: session.trackingLimit)
             let encoded = withExtendedLifetime(target) {
-                invoke(context, index, seconds, Unmanaged.passUnretained(target).toOpaque())
+                invoke(context, index, seconds, nil, Unmanaged.passUnretained(target).toOpaque())
             }
             if encoded == 0 { success = false; break }
         }

@@ -980,6 +980,40 @@ return VisionApplication.Main(app);
 
 回调抛出异常时，桥接层丢弃未完成的编码，在获取到的每个 drawable 上呈现透明帧，结束提交后重新抛出原异常。测试分别在更新和编码阶段注入错误，并检查后续四次实际提交的 GPU 完成状态。当前 API 不自动设置设备锚点或投影矩阵。
 
+### 在帧更新阶段裁剪场景
+
+`TryRenderFrameWithUpdate` 的首个回调在 `startUpdate` 与 `endUpdate` 之间执行。它提供仅当次回调有效的帧对象。可以保留计算出的矩阵。更新后系统仍可取消这一帧，所以编码回调可能不会执行。
+
+<!-- visionos-guide LayerCullingGuide -->
+```csharp
+using System.Numerics;
+using SwiftBindings.CompositorServices;
+
+static class Culling
+{
+    public static bool Render(LayerRenderer layer, Action<ulong, Matrix4x4> prepare)
+    {
+        return layer.TryRenderFrameWithUpdate(frame => {
+            if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26)) return;
+            using var display = LayerRendererDrawableTarget.BuiltIn;
+            using var axis = AxisDirectionConvention.RightUpBack;
+            var count = frame.DrawableTargetViewCount(display);
+            if (count == 0) return;
+            var extra = new Vector4(0.1f);
+            var range = new Vector2(float.PositiveInfinity, 0.05f);
+            var matrix = count > 1
+                ? frame.BinocularFrustumMatrixForDrawableTarget(display, axis, extra, range)
+                : frame.MonocularFrustumMatrixForDrawableTarget(display, axis, 0, extra, range);
+            prepare(frame.FrameIndex, matrix);
+        }, drawable => drawable.Clear(0, 0.1, 0.3));
+    }
+
+    public static void Main() { }
+}
+```
+
+`increaseTangents` 的四个分量控制视锥扩大量。反向深度按远、近排列。裁剪范围应覆盖最终绘制范围，并为预测与实际姿态的差异留出余量。实际渲染时按每个视图调用 `LayerDrawable.ComputeProjection`。
+
 ### 在创建图层时配置渲染器
 
 visionOS 2.0 起，可在创建图层时传入配置回调。下面的独立示例构造一个场景。需要显示窗口和提交绘制命令时，使用 SDK 里的 Ocean 示例，将 `StartRenderer` 传给 `CompositorLayer.Create`。

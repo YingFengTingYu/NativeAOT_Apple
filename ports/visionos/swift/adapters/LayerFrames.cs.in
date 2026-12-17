@@ -1,6 +1,7 @@
 namespace SwiftBindings.CompositorServices
 {
     public readonly record struct LayerFrame(ulong Index, double PresentationTimeSeconds);
+    public delegate void LayerUpdateHandler(scoped LayerFrameUpdate frame);
     public delegate void LayerRenderHandler(scoped LayerDrawable drawable);
 
     /// <summary>Valid only inside the encoder callback. Finish all encoders before returning.
@@ -54,27 +55,28 @@ namespace SwiftBindings.CompositorServices
 
     public sealed partial class LayerRenderer
     {
-        private sealed class Submission(LayerRenderHandler encode, Action<LayerFrame>? update)
+        private sealed class Submission(LayerRenderHandler encode, Action<LayerFrame>? update, LayerUpdateHandler? prepare)
         {
             internal System.Runtime.ExceptionServices.ExceptionDispatchInfo? Error;
 
-            internal void Invoke(LayerFrame frame, nint drawable)
+            internal void Invoke(LayerFrame frame, nint current, nint drawable)
             {
-                if (drawable == 0) update?.Invoke(frame);
-                else encode(new LayerDrawable(drawable, frame));
+                if (drawable != 0) encode(new LayerDrawable(drawable, frame));
+                else if (prepare != null) prepare(new LayerFrameUpdate(current, frame));
+                else update?.Invoke(frame);
             }
         }
 
         [DllImport("__Internal", EntryPoint = "@vsblayerframe@")]
         [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
         private static extern unsafe byte Submit(SwiftHandle layer, byte wait, nint context,
-            delegate* unmanaged<nint, ulong, double, nint, byte> invoke);
+            delegate* unmanaged<nint, ulong, double, nint, nint, byte> invoke);
 
         [UnmanagedCallersOnly]
-        private static byte OnFrame(nint context, ulong index, double time, nint drawable)
+        private static byte OnFrame(nint context, ulong index, double time, nint current, nint drawable)
         {
             var submission = (Submission)GCHandle.FromIntPtr(context).Target!;
-            try { submission.Invoke(new LayerFrame(index, time), drawable); return 1; }
+            try { submission.Invoke(new LayerFrame(index, time), current, drawable); return 1; }
             catch (Exception error)
             {
                 submission.Error = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
@@ -84,13 +86,25 @@ namespace SwiftBindings.CompositorServices
 
         /// <summary>Submit one frame on a render thread. Returns false for paused, invalidated
         /// or cancelled frames. Copies of this renderer share the same submission lock.</summary>
-        public unsafe bool TryRenderFrame(LayerRenderHandler encode, Action<LayerFrame>? update = null,
-                                          bool waitForCompletion = false)
+        public bool TryRenderFrame(LayerRenderHandler encode, Action<LayerFrame>? update = null,
+                                   bool waitForCompletion = false) =>
+            SubmitFrame(encode, update, null, waitForCompletion);
+
+        /// <summary>Prepare culling in the update phase, then encode any drawables that survive cancellation.</summary>
+        public bool TryRenderFrameWithUpdate(LayerUpdateHandler prepare, LayerRenderHandler encode,
+                                             bool waitForCompletion = false)
+        {
+            ArgumentNullException.ThrowIfNull(prepare);
+            return SubmitFrame(encode, null, prepare, waitForCompletion);
+        }
+
+        private unsafe bool SubmitFrame(LayerRenderHandler encode, Action<LayerFrame>? update,
+                                        LayerUpdateHandler? prepare, bool waitForCompletion)
         {
             ArgumentNullException.ThrowIfNull(encode);
             if (global::UIKit.MainThread.IsMainThread)
                 throw new InvalidOperationException("Render frames off the main thread.");
-            var submission = new Submission(encode, update);
+            var submission = new Submission(encode, update, prepare);
             var token = GCHandle.Alloc(submission);
             try
             {

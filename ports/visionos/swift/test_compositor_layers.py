@@ -83,6 +83,16 @@ class LayerTests(unittest.TestCase):
                         swift.index('configuration = copy.value'))
         self.assertEqual(native_target('s:defaultvpZ', 'get'), '$sdefaultvgZ')
 
+    def test_culling_checks_view_count_before_native_matrix_call(self):
+        append_drawables(self.emitter, self.rows, DEPENDENCIES)
+        for mode, guard in [('monocular', 'index < frame.drawableTargetViewCount(target: display)'),
+                            ('binocular', 'frame.drawableTargetViewCount(target: display) > 1')]:
+            code = next(s for s in self.emitter.swift if 'func vsbupdate' + mode + '(' in s)
+            self.assertLess(code.index(guard), code.index('frame.' + mode + 'FrustumMatrixForDrawableTarget'))
+            self.assertIn('vsbCopyLayerMatrix(matrix, output)', code)
+        key = 'cp_frame_get_drawable_target_view_count'
+        self.assertEqual(native_target('c:@F@' + key, 'call'), key)
+
     def test_tracking_requires_unique_ids_capacity_and_one_effect(self):
         append_drawables(self.emitter, self.rows, DEPENDENCIES)
         create = next(s for s in self.emitter.swift if 'func vsbaddarea(' in s)

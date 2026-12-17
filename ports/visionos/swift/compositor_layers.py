@@ -44,6 +44,22 @@ MEMBERS[DRAW + 'computeProjection(convention:viewIndex:)'] = (
     'LayerDrawable.ComputeProjection', {'call': 'vsbdrawprojection'})
 
 
+FRAME = 'LayerRenderer.Frame.'
+MEMBERS[FRAME + 'frameIndex'] = (
+    'var frameIndex: LayerFrameIndex { get }', 'LayerFrameUpdate.FrameIndex', {'get': 'vsbupdateindex'})
+MEMBERS[FRAME + 'drawableTargetViewCount(target:)'] = (
+    'func drawableTargetViewCount(target drawable_target: LayerRenderer.Drawable.Target) -> Int',
+    'LayerFrameUpdate.DrawableTargetViewCount', {'call': 'vsbupdateviews'})
+for mode in ('monocular', 'binocular'):
+    method = mode + 'FrustumMatrixForDrawableTarget'
+    index = 'viewIndex:' if mode == 'monocular' else ''
+    extra = 'viewIndex: Int, ' if index else ''
+    MEMBERS[FRAME + method + f'(drawableTarget:convention:{index}increaseTangents:depthRange:)'] = (
+        f'func {method}(drawableTarget: LayerRenderer.Drawable.Target, convention: AxisDirectionConvention = .rightUpBack, '
+        f'{extra}increaseTangents: SIMD4<Float>, depthRange: SIMD2<Float>) -> matrix_float4x4',
+        'LayerFrameUpdate.' + method[0].upper() + method[1:], {'call': 'vsbupdate' + mode})
+
+
 AREA = DRAW + 'TrackingArea.'
 MEMBERS[DRAW + 'addTrackingArea(identifier:)'] = (
     f'func addTrackingArea(identifier: {AREA}Identifier) -> {DRAW}TrackingArea',
@@ -102,7 +118,7 @@ def append_drawables(emitter, rows, types):
     if not DEPENDENCIES.issubset(types):
         raise ValueError('Missing compositor view or timing types')
     raw_values(emitter, rows, types)
-    templates = ['ConfiguredLayer', 'LayerViews', 'LayerRenderer', 'LayerTracking']
+    templates = ['ConfiguredLayer', 'LayerViews', 'LayerRenderer', 'LayerTracking', 'LayerFrameUpdate']
     swift = '\n'.join((HERE / (t + '.swift')).read_text() for t in templates)
     managed = '\n'.join((HERE / (t + '.cs.in')).read_text() for t in templates)
     for field, result, constructor in (
@@ -230,7 +246,8 @@ def native_target(key, role):
         name = key[5:]
         if role == 'get':
             return name
-        if role == 'call' and name in ('cp_layer_renderer_wait_until_running', 'cp_drawable_add_tracking_area'):
+        if role == 'call' and name in ('cp_layer_renderer_wait_until_running', 'cp_drawable_add_tracking_area',
+                                       'cp_frame_get_drawable_target_view_count'):
             return name
         if role == 'set' and name in ('cp_drawable_get_depth_range', 'cp_layer_renderer_get_render_quality',
                                        'cp_layer_renderer_get_minimum_frame_repeat_count'):
