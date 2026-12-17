@@ -85,6 +85,8 @@ def compare(previous, current, *, allow_new_header_frameworks=False, allow_new_s
             if updated['status'] == 'pending':
                 losses.append(f'{label} became pending')
                 continue
+            if target.get('specialization') != updated.get('specialization'):
+                losses.append(f'{label} changed generic specialization')
             if updated['detail'] != target['detail']:
                 original = corrected_ray_constructor(before, after, key, rid)
                 if original is not None:

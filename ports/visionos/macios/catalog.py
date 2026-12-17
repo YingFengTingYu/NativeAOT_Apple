@@ -138,6 +138,23 @@ def swift_inventory(inventories):
                 if not valid_imports(module, name, value, imports):
                     raise ValueError('Incomplete Swift import evidence for ' + key)
                 target.update(status=value['status'], detail=value['managed'], requires=value.get('requires'))
+                specialization = value.get('builderSpecialization')
+                if 'animationValue' in value:
+                    specialization = {'Value': value['animationValue']}
+                # Previous archives recorded the concrete type only on the
+                # original declaration. Check that exact managed family too.
+                if not specialization and row.get('specialization'):
+                    owner = name.split('.')[0]
+                    if (module == 'RealityKit' and owner in ('SampledAnimation', 'FromToByAnimation', 'FromToByAction')
+                            and value['managed'].startswith('SwiftBindings.RealityKit.Float' + owner + '.')):
+                        specialization = {'Value': 'Float'}
+                    elif (module == 'SwiftUI' and owner == 'Picker'
+                          and value['managed'].startswith('SwiftBindings.SwiftUI.ViewFactory.CreatePicker')):
+                        specialization = {'SelectionValue': 'String'}
+                if row.get('specialization') != specialization:
+                    raise ValueError('Inconsistent Swift generic specialization for ' + key)
+                if specialization:
+                    target['specialization'] = specialization
                 if imports:
                     target['accessors'] = {role: link.get('requires', value.get('requires'))
                                            for role, link in imports.items()}
@@ -249,8 +266,18 @@ def swift_inventory(inventories):
                     proof = calls.get('get', {})
                     entry = imports.get('get', {}).get('entryPoint')
                     getter = module + '.' + name + '.getter : '
+                    dispatch = proof.get('call', '').startswith('$s')
+                    if key == 'RealityKit:s:17RealityFoundation15TextureResourceC8DrawableC7textureSo10MTLTexture_pvp':
+                        # SIL can reach this getter through a class_method slot.
+                        # Reuse the build audit's exact slot and method type.
+                        sys.path.insert(0, str(HERE.parent / 'swift'))
+                        try:
+                            from mesh_audit import TEXTURE, TEXTURE_SLOT
+                        finally:
+                            sys.path.pop(0)
+                        dispatch |= name == TEXTURE and all(proof.get(k) == v for k, v in TEXTURE_SLOT.items())
                     if (set(calls) != {'get'} or not entry or proof.get('entryPoint') != entry
-                            or not proof.get('body', '').startswith(entry) or not proof.get('call', '').startswith('$s')
+                            or not proof.get('body', '').startswith(entry) or not dispatch
                             or not proof.get('signature', '').startswith(getter)):
                         raise ValueError('Inconsistent Metal getter evidence for ' + key)
                     target['metalCalls'] = calls

@@ -2863,10 +2863,10 @@ index 0000000000000000000000000000000000000000..ec1801019f9e3b023b09481abcbe5e27
 +}
 diff --git a/visionos/Exports.cs b/visionos/Exports.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4e5e11ea8cf185a7b5b7f9571696c4b64c0cd5f7
+index 0000000000000000000000000000000000000000..dea6692556fc4b725ceafbf6b6c8dbce37f5adaf
 --- /dev/null
 +++ b/visionos/Exports.cs
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,190 @@
 +// Read the product metadata without loading any target code into the host.
 +using System.Collections.Generic;
 +using System.IO;
@@ -3018,6 +3018,22 @@ index 0000000000000000000000000000000000000000..4e5e11ea8cf185a7b5b7f9571696c4b6
 +                        throw new InvalidOperationException ($"Invalid initializer factory for {managed}.{factory}");
 +                }
 +                var selector = FirstString (md, binding.GetCustomAttributes (), "ExportAttribute");
++                // Sealed macios methods have no overridable export. Only
++                // recognize the literal passed to Selector.GetHandle in a
++                // direct, unambiguous message send to the native object.
++                if (selector == null && !protocol && factory == null &&
++                    (binding.Attributes & (MethodAttributes.Virtual | MethodAttributes.Static)) == 0 &&
++                    managed == "UIKit.UIGestureRecognizer" && md.StringComparer.Equals (method.Name, "IgnorePress")) {
++                    var literals = new List<string> ();
++                    var calls = SwiftExports.Calls (pe, md, binding, out _, selectors: literals);
++                    if (!literals.SequenceEqual (new [] { "ignorePress:forEvent:" }) ||
++                        calls.Count (c => c == "ObjCRuntime.Selector.GetHandle") != 1 ||
++                        calls.Count (c => c == "ObjCRuntime.Messaging.void_objc_msgSend_NativeHandle_NativeHandle") != 1 ||
++                        calls.IndexOf ("ObjCRuntime.Selector.GetHandle") >=
++                        calls.IndexOf ("ObjCRuntime.Messaging.void_objc_msgSend_NativeHandle_NativeHandle"))
++                        throw new InvalidOperationException ("Invalid sealed IgnorePress dispatch");
++                    selector = literals[0];
++                }
 +                if (selector == null)
 +                    continue;
 +                var supported = Supported (md, method.GetCustomAttributes ()) ?? properties.GetValueOrDefault (item);
@@ -3999,10 +4015,10 @@ index 0000000000000000000000000000000000000000..357b955e1d3b1e6b6548802d75d1665a
 +}
 diff --git a/visionos/RegistrarProbe/DeviceDelegates.cs b/visionos/RegistrarProbe/DeviceDelegates.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8a750a570df76d4ff71e6accb40387ed0b113e33
+index 0000000000000000000000000000000000000000..5f91e5c77687f9a7b652764f62c535f2953f1cbd
 --- /dev/null
 +++ b/visionos/RegistrarProbe/DeviceDelegates.cs
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,190 @@
 +using AVFoundation;
 +using CoreGraphics;
 +using Foundation;
@@ -4082,6 +4098,21 @@ index 0000000000000000000000000000000000000000..8a750a570df76d4ff71e6accb40387ed
 +    internal static WeakReference[] Check (UIView root) {
 +        var peers = new List<WeakReference> ();
 +        using var text = new UITextView { Text = "abcdef", Editable = true, Selectable = true };
++        using (var keyboard = new UIView (new CGRect (0, 0, 240, 80))) {
++            text.InputView = keyboard;
++            text.BorderStyle = UITextViewBorderStyle.RoundedRect;
++            if (text.InputView?.Handle != keyboard.Handle || text.BorderStyle != UITextViewBorderStyle.RoundedRect)
++                throw new Exception ("Text input view or border style mismatch");
++            text.InputView = null;
++            text.BorderStyle = UITextViewBorderStyle.None;
++            if (text.InputView != null || text.BorderStyle != UITextViewBorderStyle.None)
++                throw new Exception ("Text input view did not detach");
++        }
++        using (var traits = UITraitCollection.FromDisplayGamut (UIDisplayGamut.P3)) {
++            if (traits.DisplayGamut != UIDisplayGamut.P3)
++                throw new Exception ("Incorrect display gamut in new trait collection");
++        }
++        Console.WriteLine ("macios text input view detach and display gamut PASS");
 +        using (var callbacks = new TextCallbacks ()) {
 +            text.Delegate = callbacks;
 +            peers.Add (new WeakReference (callbacks));
@@ -4140,6 +4171,13 @@ index 0000000000000000000000000000000000000000..8a750a570df76d4ff71e6accb40387ed
 +
 +        var audio = AVAudioSession.SharedInstance ();
 +        if (string.IsNullOrEmpty (audio.Category.ToString ())) throw new Exception ("No audio category");
++        if (!Enum.IsDefined (audio.RouteSharingPolicy) || !Enum.IsDefined (audio.PromptStyle))
++            throw new Exception ("Unexpected audio session enum value");
++        Console.WriteLine ("macios audio route sharing policy and prompt style PASS");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2, 2)) {
++            Console.WriteLine ($"macios input support echo={audio.IsEchoCancelledInputAvailable} injection={audio.IsMicrophoneInjectionAvailable}");
++            Console.WriteLine ("macios audio input capability queries PASS");
++        }
 +        using var speech = new AVSpeechSynthesizer ();
 +        using var words = new AVSpeechUtterance ("abcde");
 +        using (var callbacks = new SpeechCallbacks ()) {
@@ -7284,10 +7322,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..180d58f8549962d3a26c0644992b651534ddc4c9
+index 0000000000000000000000000000000000000000..1f6b26a0208f5388961260000ecf98b7d1c7e510
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1269 @@
+@@ -0,0 +1,1282 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -7344,6 +7382,13 @@ index 0000000000000000000000000000000000000000..180d58f8549962d3a26c0644992b6515
 +supported.UnionWith (objectTypes);
 +var enumGroups = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, Dictionary<string, long>>>> (File.ReadAllText ("obj/enum-cases.json"))!;
 +supported.UnionWith (enumGroups.Values.SelectMany (group => group.Keys));
++// Include new public enums when proposing signatures. A proposal still
++// needs both target declarations, a bgen build and an export audit.
++using var enumCatalog = JsonDocument.Parse (File.ReadAllText ("obj/enum-surface.json"));
++supported.UnionWith (enumCatalog.RootElement.EnumerateArray ()
++    .Where (item => !item.GetProperty ("existing").GetBoolean () &&
++        requested.ContainsKey (item.GetProperty ("module").GetString ()!))
++    .Select (item => item.GetProperty ("name").GetString ()!));
 +supported.Add ("NSOperatingSystemVersion");
 +supported.Add ("NSRange");
 +supported.Add ("Class");
@@ -7526,7 +7571,11 @@ index 0000000000000000000000000000000000000000..180d58f8549962d3a26c0644992b6515
 +                continue;
 +            var member = group.First ();
 +            suggestions.Add (new { framework, owner = nativeName, selector = group.Key,
-+                isStatic = Attributes (member).Any (a => a.Name.ToString () == "Static") });
++                isStatic = Attributes (member).Any (a => a.Name.ToString () == "Static"),
++                property = member is PropertyDeclarationSyntax,
++                signature = member is PropertyDeclarationSyntax prop ? prop.Type.ToString () :
++                    ((MethodDeclarationSyntax) member).ReturnType.ToString () +
++                    ((MethodDeclarationSyntax) member).ParameterList.WithoutTrivia ().NormalizeWhitespace ().ToFullString () });
 +        }
 +        var selected = new List<MemberDeclarationSyntax> ();
 +        foreach (var selector in selectors) {
@@ -7649,7 +7698,9 @@ index 0000000000000000000000000000000000000000..180d58f8549962d3a26c0644992b6515
 +                // UIKit redeclares inherited selectors on these concrete classes.
 +                // UIKeyCommand uses NSString for the discoverability title
 +                // where UICommand uses the managed string projection.
-+                if (nativeName == "UIKeyCommand" && selector == "discoverabilityTitle")
++                // UITextView also supplies the setter for UIResponder's read-only inputView.
++                if ((nativeName == "UIKeyCommand" && selector == "discoverabilityTitle") ||
++                    (nativeName == "UITextView" && selector == "inputView"))
 +                    attributes = attributes.Add (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("New")))));
 +                if (nativeName == "UIAlertController" && selector == "title" ||
 +                    nativeName == "UIKeyCommand" && selector is "alternates" or "attributes" or "image" or "propertyList" or "state" or "title" ||
@@ -8706,10 +8757,10 @@ index 0000000000000000000000000000000000000000..50eb09ebd21a16356c495dd62b596ee6
 +}
 diff --git a/visionos/SwiftExports.cs b/visionos/SwiftExports.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e4e9772fde5b17fd63ca3a85eb1828ee16a906d8
+index 0000000000000000000000000000000000000000..d8a3cfc1caae6272a37f606c2114f1999092b286
 --- /dev/null
 +++ b/visionos/SwiftExports.cs
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,166 @@
 +// Inspect the IL of the product, without executing or loading visionOS code.
 +using System.Collections.Generic;
 +using System.IO;
@@ -8741,14 +8792,18 @@ index 0000000000000000000000000000000000000000..e4e9772fde5b17fd63ca3a85eb1828ee
 +
 +    // Read instruction boundaries to distinguish a call token from operand data.
 +    internal static List<string> Calls (PEReader pe, MetadataReader md, MethodDefinition method, out string? guard,
-+                                        List<MethodDefinitionHandle>? targets = null, bool includeConstruction = false) {
++                                        List<MethodDefinitionHandle>? targets = null, bool includeConstruction = false,
++                                        List<string>? selectors = null) {
 +        guard = null;
 +        var constants = new List<int> (3);
++        string? literal = null;
 +        bool dispatched = false;
 +        var calls = new List<string> ();
 +        if (method.RelativeVirtualAddress == 0) return calls;
 +        var reader = pe.GetMethodBody (method.RelativeVirtualAddress).GetILReader ();
 +        while (reader.RemainingBytes != 0) {
++            var previous = literal;
++            literal = null;
 +            ushort code = reader.ReadByte ();
 +            if (code == 0xfe) code = (ushort) (0xfe00 | reader.ReadByte ());
 +            if (code >= OpCodes.Ldc_I4_0.Value && code <= OpCodes.Ldc_I4_8.Value) {
@@ -8760,6 +8815,10 @@ index 0000000000000000000000000000000000000000..e4e9772fde5b17fd63ca3a85eb1828ee
 +                continue;
 +            }
 +            if (code != OpCodes.Call.Value) constants.Clear ();
++            if (selectors != null && code == OpCodes.Ldstr.Value) {
++                literal = md.GetUserString (MetadataTokens.UserStringHandle (reader.ReadInt32 () & 0x00ffffff));
++                continue;
++            }
 +            if (code == OpCodes.Call.Value ||
 +                (includeConstruction && (code == OpCodes.Callvirt.Value || code == OpCodes.Newobj.Value))) {
 +                var handle = MetadataTokens.EntityHandle (reader.ReadInt32 ());
@@ -8771,6 +8830,8 @@ index 0000000000000000000000000000000000000000..e4e9772fde5b17fd63ca3a85eb1828ee
 +                var target = md.GetMethodDefinition ((MethodDefinitionHandle) handle);
 +                var type = md.GetTypeDefinition (target.GetDeclaringType ());
 +                var call = FullName (md, type) + "." + md.GetString (target.Name);
++                if (previous != null && call == "ObjCRuntime.Selector.GetHandle")
++                    selectors!.Add (previous);
 +                if (code == OpCodes.Newobj.Value) call = "new " + call;
 +                if (!dispatched && call == "VisionOS.Platform.Require" && constants.Count == 3)
 +                    guard = string.Join (".", constants);
@@ -18562,10 +18623,10 @@ index 0000000000000000000000000000000000000000..717188e5034d902249ac254632fb64d2
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..80d409ba09ad299dcc03baa87bac6df1ef7c590f
+index 0000000000000000000000000000000000000000..c8bcde7eb9dad6dfe7ba48e4f529483ddd2f6ff4
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,684 @@
+@@ -0,0 +1,686 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -19084,7 +19145,9 @@ index 0000000000000000000000000000000000000000..80d409ba09ad299dcc03baa87bac6df1
 +            raise ValueError(f'Missing explicit background notification mode in {app}')
 +        if rid != 'visionossimulator-arm64':
 +            continue
-+        run(app, identifier, device, ['text ranges and Unicode callback', 'text and scroll delegate release',
++        run(app, identifier, device, ['text input view detach and display gamut',
++                                      'audio route sharing policy and prompt style', 'audio input capability queries',
++                                      'text ranges and Unicode callback', 'text and scroll delegate release',
 +                                      'MetalKit draw size color and release', 'virtual gamepad button and axis',
 +                                      'audio category and speech range release', 'notification settings and release',
 +                                      'five detached managed delegates collected',
@@ -20869,10 +20932,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16707c91ab
+index 0000000000000000000000000000000000000000..b43a7ed0964ab2b42783e9666aed3fca23702415
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,70038 @@
+@@ -0,0 +1,70720 @@
 +{
 +  "c:@AVAudioApplicationInputMuteStateChangeNotification": [
 +    "AVFoundation.AVAudioApplication.InputMuteStateChangeNotification"
@@ -81261,6 +81324,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)AVAudioApplication(py)inputMuted": [
 +    "AVFoundation.AVAudioApplication.get_InputMuted"
 +  ],
++  "c:objc(cs)AVAudioApplication(py)microphoneInjectionPermission": [
++    "AVFoundation.AVAudioApplication.get_MicrophoneInjectionPermission"
++  ],
 +  "c:objc(cs)AVAudioApplication(py)recordPermission": [
 +    "AVFoundation.AVAudioApplication.get_RecordPermission"
 +  ],
@@ -81342,6 +81408,15 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)AVAudioSession(py)inputNumberOfChannels": [
 +    "AVFoundation.AVAudioSession.get_InputNumberOfChannels"
 +  ],
++  "c:objc(cs)AVAudioSession(py)inputOrientation": [
++    "AVFoundation.AVAudioSession.get_InputOrientation"
++  ],
++  "c:objc(cs)AVAudioSession(py)isEchoCancelledInputAvailable": [
++    "AVFoundation.AVAudioSession.get_IsEchoCancelledInputAvailable"
++  ],
++  "c:objc(cs)AVAudioSession(py)isMicrophoneInjectionAvailable": [
++    "AVFoundation.AVAudioSession.get_IsMicrophoneInjectionAvailable"
++  ],
 +  "c:objc(cs)AVAudioSession(py)maximumInputNumberOfChannels": [
 +    "AVFoundation.AVAudioSession.get_MaximumInputNumberOfChannels"
 +  ],
@@ -81369,6 +81444,12 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)AVAudioSession(py)preferredInputNumberOfChannels": [
 +    "AVFoundation.AVAudioSession.GetPreferredInputNumberOfChannels"
 +  ],
++  "c:objc(cs)AVAudioSession(py)preferredInputOrientation": [
++    "AVFoundation.AVAudioSession.get_PreferredInputOrientation"
++  ],
++  "c:objc(cs)AVAudioSession(py)preferredMicrophoneInjectionMode": [
++    "AVFoundation.AVAudioSession.get_PreferredMicrophoneInjectionMode"
++  ],
 +  "c:objc(cs)AVAudioSession(py)preferredOutputNumberOfChannels": [
 +    "AVFoundation.AVAudioSession.GetPreferredOutputNumberOfChannels"
 +  ],
@@ -81380,6 +81461,12 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)AVAudioSession(py)prefersNoInterruptionsFromSystemAlerts": [
 +    "AVFoundation.AVAudioSession.get_PrefersNoInterruptionsFromSystemAlerts"
++  ],
++  "c:objc(cs)AVAudioSession(py)promptStyle": [
++    "AVFoundation.AVAudioSession.get_PromptStyle"
++  ],
++  "c:objc(cs)AVAudioSession(py)routeSharingPolicy": [
++    "AVFoundation.AVAudioSession.get_RouteSharingPolicy"
 +  ],
 +  "c:objc(cs)AVAudioSession(py)sampleRate": [
 +    "AVFoundation.AVAudioSession.get_SampleRate"
@@ -81425,6 +81512,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)AVSpeechSynthesizer": [
 +    "AVFoundation.AVSpeechSynthesizer"
++  ],
++  "c:objc(cs)AVSpeechSynthesizer(cpy)personalVoiceAuthorizationStatus": [
++    "AVFoundation.AVSpeechSynthesizer.get_PersonalVoiceAuthorizationStatus"
 +  ],
 +  "c:objc(cs)AVSpeechSynthesizer(im)continueSpeaking": [
 +    "AVFoundation.AVSpeechSynthesizer.ContinueSpeaking"
@@ -81511,12 +81601,23 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)CAAnimation(cm)animation": [
 +    "CoreAnimation.CAAnimation.CreateAnimation"
 +  ],
++  "c:objc(cs)CAAnimation(cm)defaultValueForKey:": [
++    "CoreAnimation.CAAnimation.DefaultValue"
++  ],
 +  "c:objc(cs)CAAnimation(im)shouldArchiveValueForKey:": [
 +    "CoreAnimation.CAAnimation.ShouldArchiveValueForKey"
++  ],
++  "c:objc(cs)CAAnimation(py)preferredFrameRateRange": [
++    "CoreAnimation.CAAnimation.get_PreferredFrameRateRange",
++    "CoreAnimation.CAAnimation.set_PreferredFrameRateRange"
 +  ],
 +  "c:objc(cs)CAAnimation(py)removedOnCompletion": [
 +    "CoreAnimation.CAAnimation.get_RemovedOnCompletion",
 +    "CoreAnimation.CAAnimation.set_RemovedOnCompletion"
++  ],
++  "c:objc(cs)CAAnimation(py)timingFunction": [
++    "CoreAnimation.CAAnimation.get_TimingFunction",
++    "CoreAnimation.CAAnimation.set_TimingFunction"
 +  ],
 +  "c:objc(cs)CADisplayLink": [
 +    "CoreAnimation.CADisplayLink"
@@ -82056,6 +82157,15 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)CKShareMetadata(py)containerIdentifier": [
 +    "CloudKit.CKShareMetadata.get_ContainerIdentifier"
 +  ],
++  "c:objc(cs)CKShareMetadata(py)participantPermission": [
++    "CloudKit.CKShareMetadata.get_Permission"
++  ],
++  "c:objc(cs)CKShareMetadata(py)participantRole": [
++    "CloudKit.CKShareMetadata.get_ParticipantRole"
++  ],
++  "c:objc(cs)CKShareMetadata(py)participantStatus": [
++    "CloudKit.CKShareMetadata.get_Status"
++  ],
 +  "c:objc(cs)GCController": [
 +    "GameController.GCController"
 +  ],
@@ -82314,6 +82424,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)INIntent(py)intentDescription": [
 +    "Intents.INIntent.get_IntentDescription"
++  ],
++  "c:objc(cs)INIntent(py)shortcutAvailability": [
++    "Intents.INIntent.get_ShortcutAvailability",
++    "Intents.INIntent.set_ShortcutAvailability"
 +  ],
 +  "c:objc(cs)INIntent(py)suggestedInvocationPhrase": [
 +    "Intents.INIntent.get_SuggestedInvocationPhrase",
@@ -82664,6 +82778,21 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)NSCalendar(cpy)currentCalendar": [
 +    "Foundation.NSCalendar.get_CurrentCalendar"
 +  ],
++  "c:objc(cs)NSCalendar(im)compareDate:toDate:toUnitGranularity:": [
++    "Foundation.NSCalendar.CompareDate"
++  ],
++  "c:objc(cs)NSCalendar(im)component:fromDate:": [
++    "Foundation.NSCalendar.GetComponentFromDate"
++  ],
++  "c:objc(cs)NSCalendar(im)dateByAddingUnit:value:toDate:options:": [
++    "Foundation.NSCalendar.DateByAddingUnit"
++  ],
++  "c:objc(cs)NSCalendar(im)dateBySettingHour:minute:second:ofDate:options:": [
++    "Foundation.NSCalendar.DateBySettingsHour"
++  ],
++  "c:objc(cs)NSCalendar(im)dateBySettingUnit:value:ofDate:options:": [
++    "Foundation.NSCalendar.DateBySettingUnit"
++  ],
 +  "c:objc(cs)NSCalendar(im)dateWithEra:year:month:day:hour:minute:second:nanosecond:": [
 +    "Foundation.NSCalendar.Date"
 +  ],
@@ -82672,6 +82801,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)NSCalendar(im)initWithCalendarIdentifier:": [
 +    "Foundation.NSCalendar..ctor"
++  ],
++  "c:objc(cs)NSCalendar(im)isDate:equalToDate:toUnitGranularity:": [
++    "Foundation.NSCalendar.IsEqualToUnitGranularity"
 +  ],
 +  "c:objc(cs)NSCalendar(im)isDate:inSameDayAsDate:": [
 +    "Foundation.NSCalendar.IsInSameDay"
@@ -82687,6 +82819,24 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)NSCalendar(im)isDateInYesterday:": [
 +    "Foundation.NSCalendar.IsDateInYesterday"
++  ],
++  "c:objc(cs)NSCalendar(im)maximumRangeOfUnit:": [
++    "Foundation.NSCalendar.MaximumRange"
++  ],
++  "c:objc(cs)NSCalendar(im)minimumRangeOfUnit:": [
++    "Foundation.NSCalendar.MinimumRange"
++  ],
++  "c:objc(cs)NSCalendar(im)nextDateAfterDate:matchingHour:minute:second:options:": [
++    "Foundation.NSCalendar.FindNextDateAfterDateMatching"
++  ],
++  "c:objc(cs)NSCalendar(im)nextDateAfterDate:matchingUnit:value:options:": [
++    "Foundation.NSCalendar.FindNextDateAfterDateMatching"
++  ],
++  "c:objc(cs)NSCalendar(im)ordinalityOfUnit:inUnit:forDate:": [
++    "Foundation.NSCalendar.Ordinality"
++  ],
++  "c:objc(cs)NSCalendar(im)rangeOfUnit:inUnit:forDate:": [
++    "Foundation.NSCalendar.Range"
 +  ],
 +  "c:objc(cs)NSCalendar(im)startOfDayForDate:": [
 +    "Foundation.NSCalendar.StartOfDayForDate"
@@ -83001,8 +83151,14 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)NSDate(cpy)distantPast": [
 +    "Foundation.NSDate.get_DistantPast"
 +  ],
++  "c:objc(cs)NSDate(im)compare:": [
++    "Foundation.NSDate.Compare"
++  ],
 +  "c:objc(cs)NSDate(im)dateByAddingTimeInterval:": [
 +    "Foundation.NSDate.AddSeconds"
++  ],
++  "c:objc(cs)NSDate(im)descriptionWithLocale:": [
++    "Foundation.NSDate.DescriptionWithLocale"
 +  ],
 +  "c:objc(cs)NSDate(im)earlierDate:": [
 +    "Foundation.NSDate.EarlierDate"
@@ -83133,14 +83289,23 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)NSItemProvider": [
 +    "Foundation.NSItemProvider"
 +  ],
++  "c:objc(cs)NSItemProvider(im)canLoadObjectOfClass:": [
++    "Foundation.NSItemProvider.CanLoadObject"
++  ],
 +  "c:objc(cs)NSItemProvider(im)hasItemConformingToTypeIdentifier:": [
 +    "Foundation.NSItemProvider.HasItemConformingTo"
++  ],
++  "c:objc(cs)NSItemProvider(im)hasRepresentationConformingToTypeIdentifier:fileOptions:": [
++    "Foundation.NSItemProvider.HasConformingRepresentation"
 +  ],
 +  "c:objc(cs)NSItemProvider(im)init": [
 +    "Foundation.NSItemProvider..ctor"
 +  ],
 +  "c:objc(cs)NSItemProvider(im)initWithContentsOfURL:": [
 +    "Foundation.NSItemProvider..ctor"
++  ],
++  "c:objc(cs)NSItemProvider(im)registeredTypeIdentifiersWithFileOptions:": [
++    "Foundation.NSItemProvider.GetRegisteredTypeIdentifiers"
 +  ],
 +  "c:objc(cs)NSItemProvider(py)registeredTypeIdentifiers": [
 +    "Foundation.NSItemProvider.get_RegisteredTypeIdentifiers"
@@ -83316,8 +83481,14 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)NSLocale(cm)canonicalLocaleIdentifierFromString:": [
 +    "Foundation.NSLocale.CanonicalLocaleIdentifierFromString"
 +  ],
++  "c:objc(cs)NSLocale(cm)characterDirectionForLanguage:": [
++    "Foundation.NSLocale.GetCharacterDirection"
++  ],
 +  "c:objc(cs)NSLocale(cm)componentsFromLocaleIdentifier:": [
 +    "Foundation.NSLocale.ComponentsFromLocaleIdentifier"
++  ],
++  "c:objc(cs)NSLocale(cm)lineDirectionForLanguage:": [
++    "Foundation.NSLocale.GetLineDirection"
 +  ],
 +  "c:objc(cs)NSLocale(cm)localeIdentifierFromComponents:": [
 +    "Foundation.NSLocale.LocaleIdentifierFromComponents"
@@ -83355,8 +83526,20 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)NSLocale(im)initWithLocaleIdentifier:": [
 +    "Foundation.NSLocale..ctor"
 +  ],
++  "c:objc(cs)NSLocale(im)localizedStringForCalendarIdentifier:": [
++    "Foundation.NSLocale.GetLocalizedCalendarIdentifier"
++  ],
++  "c:objc(cs)NSLocale(py)calendarIdentifier": [
++    "Foundation.NSLocale.get_CalendarIdentifier"
++  ],
++  "c:objc(cs)NSLocale(py)languageIdentifier": [
++    "Foundation.NSLocale.get_LanguageIdentifier"
++  ],
 +  "c:objc(cs)NSLocale(py)localeIdentifier": [
 +    "Foundation.NSLocale.get_LocaleIdentifier"
++  ],
++  "c:objc(cs)NSLocale(py)regionCode": [
++    "Foundation.NSLocale.get_RegionCode"
 +  ],
 +  "c:objc(cs)NSNotification": [
 +    "Foundation.NSNotification"
@@ -83460,6 +83643,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)NSNumber(im)compare:": [
 +    "Foundation.NSNumber.Compare"
 +  ],
++  "c:objc(cs)NSNumber(im)descriptionWithLocale:": [
++    "Foundation.NSNumber.DescriptionWithLocale"
++  ],
 +  "c:objc(cs)NSNumber(py)boolValue": [
 +    "Foundation.NSNumber.get_BoolValue"
 +  ],
@@ -83536,6 +83722,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)NSOperationQueue(py)name": [
 +    "Foundation.NSOperationQueue.get_Name",
 +    "Foundation.NSOperationQueue.set_Name"
++  ],
++  "c:objc(cs)NSOperationQueue(py)qualityOfService": [
++    "Foundation.NSOperationQueue.get_QualityOfService",
++    "Foundation.NSOperationQueue.set_QualityOfService"
 +  ],
 +  "c:objc(cs)NSOperationQueue(py)suspended": [
 +    "Foundation.NSOperationQueue.get_Suspended",
@@ -83749,6 +83939,21 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)NSString(im)capitalizedStringWithLocale:": [
 +    "Foundation.NSString.Capitalize"
 +  ],
++  "c:objc(cs)NSString(im)commonPrefixWithString:options:": [
++    "Foundation.NSString.CommonPrefix"
++  ],
++  "c:objc(cs)NSString(im)compare:": [
++    "Foundation.NSString.Compare"
++  ],
++  "c:objc(cs)NSString(im)compare:options:": [
++    "Foundation.NSString.Compare"
++  ],
++  "c:objc(cs)NSString(im)compare:options:range:": [
++    "Foundation.NSString.Compare"
++  ],
++  "c:objc(cs)NSString(im)compare:options:range:locale:": [
++    "Foundation.NSString.Compare"
++  ],
 +  "c:objc(cs)NSString(im)componentsSeparatedByCharactersInSet:": [
 +    "Foundation.NSString.SeparateComponents"
 +  ],
@@ -83802,6 +84007,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)NSString(im)variantFittingPresentationWidth:": [
 +    "Foundation.NSString.GetVariantFittingPresentationWidth"
++  ],
++  "c:objc(cs)NSString(py)absolutePath": [
++    "Foundation.NSString.get_IsAbsolutePath"
 +  ],
 +  "c:objc(cs)NSString(py)lastPathComponent": [
 +    "Foundation.NSString.get_LastPathComponent"
@@ -83891,6 +84099,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)NSTimeZone(im)isDaylightSavingTimeForDate:": [
 +    "Foundation.NSTimeZone.IsDaylightSavingsTime"
++  ],
++  "c:objc(cs)NSTimeZone(im)localizedName:locale:": [
++    "Foundation.NSTimeZone.GetLocalizedName"
 +  ],
 +  "c:objc(cs)NSTimeZone(im)nextDaylightSavingTimeTransitionAfterDate:": [
 +    "Foundation.NSTimeZone.NextDaylightSavingTimeTransitionAfter"
@@ -84201,8 +84412,17 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)NSURLRequest(py)allowsExpensiveNetworkAccess": [
 +    "Foundation.NSUrlRequest.get_AllowsExpensiveNetworkAccess"
 +  ],
++  "c:objc(cs)NSURLRequest(py)allowsPersistentDNS": [
++    "Foundation.NSUrlRequest.get_AllowsPersistentDns"
++  ],
 +  "c:objc(cs)NSURLRequest(py)assumesHTTP3Capable": [
 +    "Foundation.NSUrlRequest.get_AssumesHttp3Capable"
++  ],
++  "c:objc(cs)NSURLRequest(py)attribution": [
++    "Foundation.NSUrlRequest.get_Attribution"
++  ],
++  "c:objc(cs)NSURLRequest(py)cookiePartitionIdentifier": [
++    "Foundation.NSUrlRequest.get_CookiePartitionIdentifier"
 +  ],
 +  "c:objc(cs)NSURLRequest(py)mainDocumentURL": [
 +    "Foundation.NSUrlRequest.get_MainDocumentURL"
@@ -84666,6 +84886,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIAlertController(py)preferredStyle": [
 +    "UIKit.UIAlertController.get_PreferredStyle"
 +  ],
++  "c:objc(cs)UIAlertController(py)severity": [
++    "UIKit.UIAlertController.get_Severity",
++    "UIKit.UIAlertController.set_Severity"
++  ],
 +  "c:objc(cs)UIAlertController(py)title": [
 +    "UIKit.UIAlertController.get_Title",
 +    "UIKit.UIAlertController.set_Title"
@@ -84809,8 +85033,23 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIArrangementViewController(im)init": [
 +    "UIKit.UIArrangementViewController..ctor"
 +  ],
++  "c:objc(cs)UIArrangementViewController(im)placementForViewController:": [
++    "UIKit.UIArrangementViewController.GetPlacement"
++  ],
++  "c:objc(cs)UIArrangementViewController(im)setViewController:forPlacement:": [
++    "UIKit.UIArrangementViewController.SetViewController"
++  ],
++  "c:objc(cs)UIArrangementViewController(im)setViewController:forPlacement:animated:": [
++    "UIKit.UIArrangementViewController.SetViewController"
++  ],
++  "c:objc(cs)UIArrangementViewController(im)viewControllerForPlacement:": [
++    "UIKit.UIArrangementViewController.GetViewController"
++  ],
 +  "c:objc(cs)UIBarButtonItem": [
 +    "UIKit.UIBarButtonItem"
++  ],
++  "c:objc(cs)UIBarButtonItem(cm)fixedSpaceItem": [
++    "UIKit.UIBarButtonItem.CreateFixedSpaceItem"
 +  ],
 +  "c:objc(cs)UIBarButtonItem(cm)fixedSpaceItemOfWidth:": [
 +    "UIKit.UIBarButtonItem.GetFixedSpaceItem"
@@ -84818,11 +85057,45 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIBarButtonItem(cm)flexibleSpaceItem": [
 +    "UIKit.UIBarButtonItem.get_FlexibleSpaceItem"
 +  ],
++  "c:objc(cs)UIBarButtonItem(im)backButtonBackgroundImageForState:barMetrics:": [
++    "UIKit.UIBarButtonItem.GetBackButtonBackgroundImage"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)backButtonBackgroundVerticalPositionAdjustmentForBarMetrics:": [
++    "UIKit.UIBarButtonItem.GetBackButtonBackgroundVerticalPositionAdjustment"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)backgroundImageForState:barMetrics:": [
++    "UIKit.UIBarButtonItem.GetBackgroundImage"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)backgroundImageForState:style:barMetrics:": [
++    "UIKit.UIBarButtonItem.GetBackgroundImage"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)backgroundVerticalPositionAdjustmentForBarMetrics:": [
++    "UIKit.UIBarButtonItem.GetBackgroundVerticalPositionAdjustment"
++  ],
 +  "c:objc(cs)UIBarButtonItem(im)initWithCustomView:": [
 +    "UIKit.UIBarButtonItem..ctor"
 +  ],
 +  "c:objc(cs)UIBarButtonItem(im)removeAllSymbolEffects": [
 +    "UIKit.UIBarButtonItem.RemoveAllSymbolEffects"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)setBackButtonBackgroundImage:forState:barMetrics:": [
++    "UIKit.UIBarButtonItem.SetBackButtonBackgroundImage"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)setBackButtonBackgroundVerticalPositionAdjustment:forBarMetrics:": [
++    "UIKit.UIBarButtonItem.SetBackButtonBackgroundVerticalPositionAdjustment"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)setBackgroundImage:forState:barMetrics:": [
++    "UIKit.UIBarButtonItem.SetBackgroundImage"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)setBackgroundImage:forState:style:barMetrics:": [
++    "UIKit.UIBarButtonItem.SetBackgroundImage"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)setBackgroundVerticalPositionAdjustment:forBarMetrics:": [
++    "UIKit.UIBarButtonItem.SetBackgroundVerticalPositionAdjustment"
++  ],
++  "c:objc(cs)UIBarButtonItem(py)axisBehavior": [
++    "UIKit.UIBarButtonItem.get_AxisBehavior",
++    "UIKit.UIBarButtonItem.set_AxisBehavior"
 +  ],
 +  "c:objc(cs)UIBarButtonItem(py)changesSelectionAsPrimaryAction": [
 +    "UIKit.UIBarButtonItem.get_ChangesSelectionAsPrimaryAction",
@@ -84836,6 +85109,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UIBarButtonItem.get_Hidden",
 +    "UIKit.UIBarButtonItem.set_Hidden"
 +  ],
++  "c:objc(cs)UIBarButtonItem(py)identifier": [
++    "UIKit.UIBarButtonItem.get_Identifier",
++    "UIKit.UIBarButtonItem.set_Identifier"
++  ],
 +  "c:objc(cs)UIBarButtonItem(py)menu": [
 +    "UIKit.UIBarButtonItem.get_Menu",
 +    "UIKit.UIBarButtonItem.set_Menu"
@@ -84844,9 +85121,17 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UIBarButtonItem.get_MenuRepresentation",
 +    "UIKit.UIBarButtonItem.set_MenuRepresentation"
 +  ],
++  "c:objc(cs)UIBarButtonItem(py)paddingRemoved": [
++    "UIKit.UIBarButtonItem.get_PaddingRemoved",
++    "UIKit.UIBarButtonItem.set_PaddingRemoved"
++  ],
 +  "c:objc(cs)UIBarButtonItem(py)possibleTitles": [
 +    "UIKit.UIBarButtonItem.get_PossibleTitles",
 +    "UIKit.UIBarButtonItem.set_PossibleTitles"
++  ],
++  "c:objc(cs)UIBarButtonItem(py)preferredMenuElementOrder": [
++    "UIKit.UIBarButtonItem.get_PreferredMenuElementOrder",
++    "UIKit.UIBarButtonItem.set_PreferredMenuElementOrder"
 +  ],
 +  "c:objc(cs)UIBarButtonItem(py)primaryAction": [
 +    "UIKit.UIBarButtonItem.get_PrimaryAction",
@@ -84855,6 +85140,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIBarButtonItem(py)selected": [
 +    "UIKit.UIBarButtonItem.get_Selected",
 +    "UIKit.UIBarButtonItem.set_Selected"
++  ],
++  "c:objc(cs)UIBarButtonItem(py)style": [
++    "UIKit.UIBarButtonItem.get_Style",
++    "UIKit.UIBarButtonItem.set_Style"
 +  ],
 +  "c:objc(cs)UIBarButtonItem(py)symbolAnimationEnabled": [
 +    "UIKit.UIBarButtonItem.get_SymbolAnimationEnabled",
@@ -84867,6 +85156,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIBarButtonItem(py)tintColor": [
 +    "UIKit.UIBarButtonItem.get_TintColor",
 +    "UIKit.UIBarButtonItem.set_TintColor"
++  ],
++  "c:objc(cs)UIBarButtonItem(py)visibilityPriority": [
++    "UIKit.UIBarButtonItem.get_VisibilityPriority",
++    "UIKit.UIBarButtonItem.set_VisibilityPriority"
 +  ],
 +  "c:objc(cs)UIBarButtonItem(py)width": [
 +    "UIKit.UIBarButtonItem.get_Width",
@@ -84969,6 +85262,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UIButton.get_AutomaticallyUpdatesConfiguration",
 +    "UIKit.UIButton.set_AutomaticallyUpdatesConfiguration"
 +  ],
++  "c:objc(cs)UIButton(py)behavioralStyle": [
++    "UIKit.UIButton.get_BehavioralStyle"
++  ],
 +  "c:objc(cs)UIButton(py)buttonType": [
 +    "UIKit.UIButton.get_ButtonType"
 +  ],
@@ -85008,6 +85304,18 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UIButton.get_PointerInteractionEnabled",
 +    "UIKit.UIButton.set_PointerInteractionEnabled"
 +  ],
++  "c:objc(cs)UIButton(py)preferredBehavioralStyle": [
++    "UIKit.UIButton.get_PreferredBehavioralStyle",
++    "UIKit.UIButton.set_PreferredBehavioralStyle"
++  ],
++  "c:objc(cs)UIButton(py)preferredMenuElementOrder": [
++    "UIKit.UIButton.get_PreferredMenuElementOrder",
++    "UIKit.UIButton.set_PreferredMenuElementOrder"
++  ],
++  "c:objc(cs)UIButton(py)role": [
++    "UIKit.UIButton.get_Role",
++    "UIKit.UIButton.set_Role"
++  ],
 +  "c:objc(cs)UIButton(py)subtitleLabel": [
 +    "UIKit.UIButton.get_SubtitleLabel"
 +  ],
@@ -85034,6 +85342,12 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)UIColor(cm)colorWithRed:green:blue:alpha:": [
 +    "UIKit.UIColor.FromRGBA"
++  ],
++  "c:objc(cs)UIColor(cm)colorWithRed:green:blue:alpha:exposure:": [
++    "UIKit.UIColor.FromRgbaExposure"
++  ],
++  "c:objc(cs)UIColor(cm)colorWithRed:green:blue:alpha:linearExposure:": [
++    "UIKit.UIColor.FromRgbaLinearExposure"
 +  ],
 +  "c:objc(cs)UIColor(cm)colorWithWhite:alpha:": [
 +    "UIKit.UIColor.FromWhiteAlpha"
@@ -85200,8 +85514,14 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIColor(cpy)yellowColor": [
 +    "UIKit.UIColor.get_Yellow"
 +  ],
++  "c:objc(cs)UIColor(im)colorByApplyingContentHeadroom:": [
++    "UIKit.UIColor.FromContentHeadroom"
++  ],
 +  "c:objc(cs)UIColor(im)colorWithAlphaComponent:": [
 +    "UIKit.UIColor.ColorWithAlpha"
++  ],
++  "c:objc(cs)UIColor(im)colorWithProminence:": [
++    "UIKit.UIColor.ApplyProminence"
 +  ],
 +  "c:objc(cs)UIColor(im)resolvedColorWithTraitCollection:": [
 +    "UIKit.UIColor.GetResolvedColor"
@@ -85220,6 +85540,15 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)UIColor(py)accessibilityName": [
 +    "UIKit.UIColor.get_AccessibilityName"
++  ],
++  "c:objc(cs)UIColor(py)linearExposure": [
++    "UIKit.UIColor.get_LinearExposure"
++  ],
++  "c:objc(cs)UIColor(py)prominence": [
++    "UIKit.UIColor.get_Prominence"
++  ],
++  "c:objc(cs)UIColor(py)standardDynamicRangeColor": [
++    "UIKit.UIColor.get_StandardDynamicRangeColor"
 +  ],
 +  "c:objc(cs)UICommand": [
 +    "UIKit.UICommand"
@@ -85286,6 +85615,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIContentUnavailableConfiguration(cm)searchConfiguration": [
 +    "UIKit.UIContentUnavailableConfiguration.CreateSearchConfiguration"
 +  ],
++  "c:objc(cs)UIContentUnavailableConfiguration(py)alignment": [
++    "UIKit.UIContentUnavailableConfiguration.get_Alignment",
++    "UIKit.UIContentUnavailableConfiguration.set_Alignment"
++  ],
 +  "c:objc(cs)UIContentUnavailableConfiguration(py)attributedText": [
 +    "UIKit.UIContentUnavailableConfiguration.get_AttributedText",
 +    "UIKit.UIContentUnavailableConfiguration.set_AttributedText"
@@ -85346,6 +85679,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIContextMenuConfiguration(py)badgeCount": [
 +    "UIKit.UIContextMenuConfiguration.get_BadgeCount",
 +    "UIKit.UIContextMenuConfiguration.set_BadgeCount"
++  ],
++  "c:objc(cs)UIContextMenuConfiguration(py)preferredMenuElementOrder": [
++    "UIKit.UIContextMenuConfiguration.get_PreferredMenuElementOrder",
++    "UIKit.UIContextMenuConfiguration.set_PreferredMenuElementOrder"
 +  ],
 +  "c:objc(cs)UIControl": [
 +    "UIKit.UIControl"
@@ -85440,6 +85777,15 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UIControl.get_ToolTip",
 +    "UIKit.UIControl.set_ToolTip"
 +  ],
++  "c:objc(cs)UIControl(py)toolTipInteraction": [
++    "UIKit.UIControl.get_ToolTipInteraction"
++  ],
++  "c:objc(cs)UIControl(py)touchInside": [
++    "UIKit.UIControl.get_TouchInside"
++  ],
++  "c:objc(cs)UIControl(py)tracking": [
++    "UIKit.UIControl.get_Tracking"
++  ],
 +  "c:objc(cs)UICornerConfiguration": [
 +    "UIKit.UICornerConfiguration"
 +  ],
@@ -85522,11 +85868,17 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UIDevice.get_BatteryMonitoringEnabled",
 +    "UIKit.UIDevice.set_BatteryMonitoringEnabled"
 +  ],
++  "c:objc(cs)UIDevice(py)batteryState": [
++    "UIKit.UIDevice.get_BatteryState"
++  ],
 +  "c:objc(cs)UIDevice(py)localizedModel": [
 +    "UIKit.UIDevice.get_LocalizedModel"
 +  ],
 +  "c:objc(cs)UIDevice(py)model": [
 +    "UIKit.UIDevice.get_Model"
++  ],
++  "c:objc(cs)UIDevice(py)multitaskingSupported": [
++    "UIKit.UIDevice.get_IsMultitaskingSupported"
 +  ],
 +  "c:objc(cs)UIDevice(py)name": [
 +    "UIKit.UIDevice.get_Name"
@@ -85543,6 +85895,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)UIDevice(py)systemVersion": [
 +    "UIKit.UIDevice.get_SystemVersion"
++  ],
++  "c:objc(cs)UIDevice(py)userInterfaceIdiom": [
++    "UIKit.UIDevice.get_UserInterfaceIdiom"
 +  ],
 +  "c:objc(cs)UIEvent": [
 +    "UIKit.UIEvent"
@@ -85726,6 +86081,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIGestureRecognizer(im)canPreventGestureRecognizer:": [
 +    "UIKit.UIGestureRecognizer.CanPreventGestureRecognizer"
 +  ],
++  "c:objc(cs)UIGestureRecognizer(im)ignorePress:forEvent:": [
++    "UIKit.UIGestureRecognizer.IgnorePress"
++  ],
 +  "c:objc(cs)UIGestureRecognizer(im)ignoreTouch:forEvent:": [
 +    "UIKit.UIGestureRecognizer.IgnoreTouch"
 +  ],
@@ -85834,6 +86192,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIImage(cm)animatedResizableImageNamed:capInsets:duration:": [
 +    "UIKit.UIImage.CreateAnimatedImage"
 +  ],
++  "c:objc(cs)UIImage(cm)animatedResizableImageNamed:capInsets:resizingMode:duration:": [
++    "UIKit.UIImage.CreateAnimatedImage"
++  ],
 +  "c:objc(cs)UIImage(cm)imageNamed:": [
 +    "UIKit.UIImage.FromBundle"
 +  ],
@@ -85900,13 +86261,22 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIImage(im)imageWithHorizontallyFlippedOrientation": [
 +    "UIKit.UIImage.GetImageWithHorizontallyFlippedOrientation"
 +  ],
++  "c:objc(cs)UIImage(im)imageWithRenderingMode:": [
++    "UIKit.UIImage.ImageWithRenderingMode"
++  ],
 +  "c:objc(cs)UIImage(im)imageWithTintColor:": [
++    "UIKit.UIImage.ApplyTintColor"
++  ],
++  "c:objc(cs)UIImage(im)imageWithTintColor:renderingMode:": [
 +    "UIKit.UIImage.ApplyTintColor"
 +  ],
 +  "c:objc(cs)UIImage(im)imageWithoutBaseline": [
 +    "UIKit.UIImage.GetImageWithoutBaseline"
 +  ],
 +  "c:objc(cs)UIImage(im)resizableImageWithCapInsets:": [
++    "UIKit.UIImage.CreateResizableImage"
++  ],
++  "c:objc(cs)UIImage(im)resizableImageWithCapInsets:resizingMode:": [
 +    "UIKit.UIImage.CreateResizableImage"
 +  ],
 +  "c:objc(cs)UIImage(im)stretchableImageWithLeftCapWidth:topCapHeight:": [
@@ -85933,6 +86303,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIImage(py)hasBaseline": [
 +    "UIKit.UIImage.get_HasBaseline"
 +  ],
++  "c:objc(cs)UIImage(py)imageOrientation": [
++    "UIKit.UIImage.get_Orientation"
++  ],
 +  "c:objc(cs)UIImage(py)images": [
 +    "UIKit.UIImage.get_Images"
 +  ],
@@ -85941,6 +86314,12 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)UIImage(py)leftCapWidth": [
 +    "UIKit.UIImage.get_LeftCapWidth"
++  ],
++  "c:objc(cs)UIImage(py)renderingMode": [
++    "UIKit.UIImage.get_RenderingMode"
++  ],
++  "c:objc(cs)UIImage(py)resizingMode": [
++    "UIKit.UIImage.get_ResizingMode"
 +  ],
 +  "c:objc(cs)UIImage(py)scale": [
 +    "UIKit.UIImage.get_CurrentScale"
@@ -86090,6 +86469,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UILabel.get_AttributedText",
 +    "UIKit.UILabel.set_AttributedText"
 +  ],
++  "c:objc(cs)UILabel(py)baselineAdjustment": [
++    "UIKit.UILabel.get_BaselineAdjustment",
++    "UIKit.UILabel.set_BaselineAdjustment"
++  ],
 +  "c:objc(cs)UILabel(py)enabled": [
 +    "UIKit.UILabel.get_Enabled",
 +    "UIKit.UILabel.set_Enabled"
@@ -86106,6 +86489,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UILabel.get_HighlightedTextColor",
 +    "UIKit.UILabel.set_HighlightedTextColor"
 +  ],
++  "c:objc(cs)UILabel(py)lineBreakStrategy": [
++    "UIKit.UILabel.get_LineBreakStrategy",
++    "UIKit.UILabel.set_LineBreakStrategy"
++  ],
 +  "c:objc(cs)UILabel(py)minimumScaleFactor": [
 +    "UIKit.UILabel.get_MinimumScaleFactor",
 +    "UIKit.UILabel.set_MinimumScaleFactor"
@@ -86117,6 +86504,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UILabel(py)preferredMaxLayoutWidth": [
 +    "UIKit.UILabel.get_PreferredMaxLayoutWidth",
 +    "UIKit.UILabel.set_PreferredMaxLayoutWidth"
++  ],
++  "c:objc(cs)UILabel(py)preferredVibrancy": [
++    "UIKit.UILabel.get_PreferredVibrancy",
++    "UIKit.UILabel.set_PreferredVibrancy"
 +  ],
 +  "c:objc(cs)UILabel(py)shadowColor": [
 +    "UIKit.UILabel.get_ShadowColor",
@@ -86240,6 +86631,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIMenuElement(py)image": [
 +    "UIKit.UIMenuElement.get_Image"
 +  ],
++  "c:objc(cs)UIMenuElement(py)preferredImageVisibility": [
++    "UIKit.UIMenuElement.get_PreferredImageVisibility",
++    "UIKit.UIMenuElement.set_PreferredImageVisibility"
++  ],
 +  "c:objc(cs)UIMenuElement(py)subtitle": [
 +    "UIKit.UIMenuElement.get_Subtitle",
 +    "UIKit.UIMenuElement.set_Subtitle"
@@ -86317,6 +86712,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UINavigationController.get_HidesBarsWhenVerticallyCompact",
 +    "UIKit.UINavigationController.set_HidesBarsWhenVerticallyCompact"
 +  ],
++  "c:objc(cs)UINavigationController(py)interactiveContentPopGestureRecognizer": [
++    "UIKit.UINavigationController.get_InteractiveContentPopGestureRecognizer"
++  ],
 +  "c:objc(cs)UINavigationController(py)interactivePopGestureRecognizer": [
 +    "UIKit.UINavigationController.get_InteractivePopGestureRecognizer"
 +  ],
@@ -86359,6 +86757,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UINavigationItem.get_BackBarButtonItem",
 +    "UIKit.UINavigationItem.set_BackBarButtonItem"
 +  ],
++  "c:objc(cs)UINavigationItem(py)backButtonDisplayMode": [
++    "UIKit.UINavigationItem.get_BackButtonDisplayMode",
++    "UIKit.UINavigationItem.set_BackButtonDisplayMode"
++  ],
 +  "c:objc(cs)UINavigationItem(py)backButtonTitle": [
 +    "UIKit.UINavigationItem.get_BackButtonTitle",
 +    "UIKit.UINavigationItem.set_BackButtonTitle"
@@ -86375,6 +86777,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UINavigationItem.get_HidesSearchBarWhenScrolling",
 +    "UIKit.UINavigationItem.set_HidesSearchBarWhenScrolling"
 +  ],
++  "c:objc(cs)UINavigationItem(py)largeTitleDisplayMode": [
++    "UIKit.UINavigationItem.get_LargeTitleDisplayMode",
++    "UIKit.UINavigationItem.set_LargeTitleDisplayMode"
++  ],
 +  "c:objc(cs)UINavigationItem(py)leftBarButtonItem": [
 +    "UIKit.UINavigationItem.get_LeftBarButtonItem",
 +    "UIKit.UINavigationItem.set_LeftBarButtonItem"
@@ -86386,6 +86792,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UINavigationItem(py)leftItemsSupplementBackButton": [
 +    "UIKit.UINavigationItem.get_LeftItemsSupplementBackButton",
 +    "UIKit.UINavigationItem.set_LeftItemsSupplementBackButton"
++  ],
++  "c:objc(cs)UINavigationItem(py)preferredSearchBarPlacement": [
++    "UIKit.UINavigationItem.get_PreferredSearchBarPlacement",
++    "UIKit.UINavigationItem.set_PreferredSearchBarPlacement"
 +  ],
 +  "c:objc(cs)UINavigationItem(py)prompt": [
 +    "UIKit.UINavigationItem.get_Prompt",
@@ -86403,6 +86813,13 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UINavigationItem.get_RightBarButtonItems",
 +    "UIKit.UINavigationItem.set_RightBarButtonItems"
 +  ],
++  "c:objc(cs)UINavigationItem(py)searchBarPlacement": [
++    "UIKit.UINavigationItem.get_SearchBarPlacement"
++  ],
++  "c:objc(cs)UINavigationItem(py)style": [
++    "UIKit.UINavigationItem.get_Style",
++    "UIKit.UINavigationItem.set_Style"
++  ],
 +  "c:objc(cs)UINavigationItem(py)title": [
 +    "UIKit.UINavigationItem.get_Title",
 +    "UIKit.UINavigationItem.set_Title"
@@ -86410,6 +86827,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UINavigationItem(py)titleView": [
 +    "UIKit.UINavigationItem.get_TitleView",
 +    "UIKit.UINavigationItem.set_TitleView"
++  ],
++  "c:objc(cs)UINavigationItem(py)verticalBarCompressionBehavior": [
++    "UIKit.UINavigationItem.get_VerticalBarCompressionBehavior",
++    "UIKit.UINavigationItem.set_VerticalBarCompressionBehavior"
 +  ],
 +  "c:objc(cs)UIOpenURLContext": [
 +    "UIKit.UIOpenUrlContext"
@@ -86446,6 +86867,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)UIPasteboard(im)setData:forPasteboardType:": [
 +    "UIKit.UIPasteboard.SetData"
++  ],
++  "c:objc(cs)UIPasteboard(im)setItemProviders:localOnly:expirationDate:": [
++    "UIKit.UIPasteboard.SetItemProviders"
 +  ],
 +  "c:objc(cs)UIPasteboard(im)setValue:forPasteboardType:": [
 +    "UIKit.UIPasteboard.SetValue"
@@ -86509,6 +86933,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIPasteboard(py)pasteboardTypes": [
 +    "UIKit.UIPasteboard.get_Types"
 +  ],
++  "c:objc(cs)UIPasteboard(py)persistent": [
++    "UIKit.UIPasteboard.get_Persistent"
++  ],
 +  "c:objc(cs)UIPasteboard(py)string": [
 +    "UIKit.UIPasteboard.get_String",
 +    "UIKit.UIPasteboard.set_String"
@@ -86526,6 +86953,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIPopoverPresentationController": [
 +    "UIKit.UIPopoverPresentationController"
 +  ],
++  "c:objc(cs)UIPopoverPresentationController(py)arrowDirection": [
++    "UIKit.UIPopoverPresentationController.get_ArrowDirection"
++  ],
 +  "c:objc(cs)UIPopoverPresentationController(py)canOverlapSourceViewRect": [
 +    "UIKit.UIPopoverPresentationController.get_CanOverlapSourceViewRect",
 +    "UIKit.UIPopoverPresentationController.set_CanOverlapSourceViewRect"
@@ -86533,6 +86963,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIPopoverPresentationController(py)passthroughViews": [
 +    "UIKit.UIPopoverPresentationController.get_PassthroughViews",
 +    "UIKit.UIPopoverPresentationController.set_PassthroughViews"
++  ],
++  "c:objc(cs)UIPopoverPresentationController(py)permittedArrowDirections": [
++    "UIKit.UIPopoverPresentationController.get_PermittedArrowDirections",
++    "UIKit.UIPopoverPresentationController.set_PermittedArrowDirections"
 +  ],
 +  "c:objc(cs)UIPopoverPresentationController(py)sourceRect": [
 +    "UIKit.UIPopoverPresentationController.get_SourceRect",
@@ -86545,8 +86979,29 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIPresentationController": [
 +    "UIKit.UIPresentationController"
 +  ],
++  "c:objc(cs)UIPresentationController(im)adaptivePresentationStyleForTraitCollection:": [
++    "UIKit.UIPresentationController.AdaptivePresentationStyle"
++  ],
++  "c:objc(cs)UIPresentationController(im)containerViewDidLayoutSubviews": [
++    "UIKit.UIPresentationController.ContainerViewDidLayoutSubviews"
++  ],
++  "c:objc(cs)UIPresentationController(im)containerViewWillLayoutSubviews": [
++    "UIKit.UIPresentationController.ContainerViewWillLayoutSubviews"
++  ],
++  "c:objc(cs)UIPresentationController(im)dismissalTransitionDidEnd:": [
++    "UIKit.UIPresentationController.DismissalTransitionDidEnd"
++  ],
++  "c:objc(cs)UIPresentationController(im)dismissalTransitionWillBegin": [
++    "UIKit.UIPresentationController.DismissalTransitionWillBegin"
++  ],
 +  "c:objc(cs)UIPresentationController(im)initWithPresentedViewController:presentingViewController:": [
 +    "UIKit.UIPresentationController..ctor"
++  ],
++  "c:objc(cs)UIPresentationController(im)presentationTransitionDidEnd:": [
++    "UIKit.UIPresentationController.PresentationTransitionDidEnd"
++  ],
++  "c:objc(cs)UIPresentationController(im)presentationTransitionWillBegin": [
++    "UIKit.UIPresentationController.PresentationTransitionWillBegin"
 +  ],
 +  "c:objc(cs)UIPresentationController(py)containerView": [
 +    "UIKit.UIPresentationController.get_ContainerView"
@@ -87023,6 +87478,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIScrollView(im)setZoomScale:animated:": [
 +    "UIKit.UIScrollView.SetZoomScale"
 +  ],
++  "c:objc(cs)UIScrollView(im)stopScrollingAndZooming": [
++    "UIKit.UIScrollView.StopScrollingAndZooming"
++  ],
 +  "c:objc(cs)UIScrollView(im)touchesShouldBegin:withEvent:inContentView:": [
 +    "UIKit.UIScrollView.TouchesShouldBegin"
 +  ],
@@ -87055,6 +87513,14 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UIScrollView.get_Bounces",
 +    "UIKit.UIScrollView.set_Bounces"
 +  ],
++  "c:objc(cs)UIScrollView(py)bouncesHorizontally": [
++    "UIKit.UIScrollView.get_BouncesHorizontally",
++    "UIKit.UIScrollView.set_BouncesHorizontally"
++  ],
++  "c:objc(cs)UIScrollView(py)bouncesVertically": [
++    "UIKit.UIScrollView.get_BouncesVertically",
++    "UIKit.UIScrollView.set_BouncesVertically"
++  ],
 +  "c:objc(cs)UIScrollView(py)bouncesZoom": [
 +    "UIKit.UIScrollView.get_BouncesZoom",
 +    "UIKit.UIScrollView.set_BouncesZoom"
@@ -87063,9 +87529,17 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UIScrollView.get_CanCancelContentTouches",
 +    "UIKit.UIScrollView.set_CanCancelContentTouches"
 +  ],
++  "c:objc(cs)UIScrollView(py)contentAlignmentPoint": [
++    "UIKit.UIScrollView.get_ContentAlignmentPoint",
++    "UIKit.UIScrollView.set_ContentAlignmentPoint"
++  ],
 +  "c:objc(cs)UIScrollView(py)contentInset": [
 +    "UIKit.UIScrollView.get_ContentInset",
 +    "UIKit.UIScrollView.set_ContentInset"
++  ],
++  "c:objc(cs)UIScrollView(py)contentInsetAdjustmentBehavior": [
++    "UIKit.UIScrollView.get_ContentInsetAdjustmentBehavior",
++    "UIKit.UIScrollView.set_ContentInsetAdjustmentBehavior"
 +  ],
 +  "c:objc(cs)UIScrollView(py)contentLayoutGuide": [
 +    "UIKit.UIScrollView.get_ContentLayoutGuide"
@@ -87107,6 +87581,14 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UIScrollView.get_HorizontalScrollIndicatorInsets",
 +    "UIKit.UIScrollView.set_HorizontalScrollIndicatorInsets"
 +  ],
++  "c:objc(cs)UIScrollView(py)indexDisplayMode": [
++    "UIKit.UIScrollView.get_IndexDisplayMode",
++    "UIKit.UIScrollView.set_IndexDisplayMode"
++  ],
++  "c:objc(cs)UIScrollView(py)indicatorStyle": [
++    "UIKit.UIScrollView.get_IndicatorStyle",
++    "UIKit.UIScrollView.set_IndicatorStyle"
++  ],
 +  "c:objc(cs)UIScrollView(py)maximumZoomScale": [
 +    "UIKit.UIScrollView.get_MaximumZoomScale",
 +    "UIKit.UIScrollView.set_MaximumZoomScale"
@@ -87118,6 +87600,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIScrollView(py)pagingEnabled": [
 +    "UIKit.UIScrollView.get_PagingEnabled",
 +    "UIKit.UIScrollView.set_PagingEnabled"
++  ],
++  "c:objc(cs)UIScrollView(py)scrollAnimating": [
++    "UIKit.UIScrollView.get_ScrollAnimating"
 +  ],
 +  "c:objc(cs)UIScrollView(py)scrollEnabled": [
 +    "UIKit.UIScrollView.get_ScrollEnabled",
@@ -87142,9 +87627,20 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UIScrollView(py)tracking": [
 +    "UIKit.UIScrollView.get_Tracking"
 +  ],
++  "c:objc(cs)UIScrollView(py)transfersHorizontalScrollingToParent": [
++    "UIKit.UIScrollView.get_TransfersHorizontalScrollingToParent",
++    "UIKit.UIScrollView.set_TransfersHorizontalScrollingToParent"
++  ],
++  "c:objc(cs)UIScrollView(py)transfersVerticalScrollingToParent": [
++    "UIKit.UIScrollView.get_TransfersVerticalScrollingToParent",
++    "UIKit.UIScrollView.set_TransfersVerticalScrollingToParent"
++  ],
 +  "c:objc(cs)UIScrollView(py)verticalScrollIndicatorInsets": [
 +    "UIKit.UIScrollView.get_VerticalScrollIndicatorInsets",
 +    "UIKit.UIScrollView.set_VerticalScrollIndicatorInsets"
++  ],
++  "c:objc(cs)UIScrollView(py)zoomAnimating": [
++    "UIKit.UIScrollView.get_ZoomAnimating"
 +  ],
 +  "c:objc(cs)UIScrollView(py)zoomBouncing": [
 +    "UIKit.UIScrollView.get_ZoomBouncing"
@@ -87158,6 +87654,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)UISheetPresentationController": [
 +    "UIKit.UISheetPresentationController"
++  ],
++  "c:objc(cs)UISheetPresentationController(py)preferredPlacement": [
++    "UIKit.UISheetPresentationController.get_PreferredPlacement",
++    "UIKit.UISheetPresentationController.set_PreferredPlacement"
 +  ],
 +  "c:objc(cs)UISheetPresentationController(py)prefersEdgeAttachedInCompactHeight": [
 +    "UIKit.UISheetPresentationController.get_PrefersEdgeAttachedInCompactHeight",
@@ -87178,8 +87678,20 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UISplitViewController": [
 +    "UIKit.UISplitViewController"
 +  ],
++  "c:objc(cs)UISplitViewController(im)hideColumn:": [
++    "UIKit.UISplitViewController.HideColumn"
++  ],
 +  "c:objc(cs)UISplitViewController(im)initWithStyle:": [
 +    "UIKit.UISplitViewController..ctor"
++  ],
++  "c:objc(cs)UISplitViewController(im)isShowingColumn:": [
++    "UIKit.UISplitViewController.IsShowingColumn"
++  ],
++  "c:objc(cs)UISplitViewController(im)setViewController:forColumn:": [
++    "UIKit.UISplitViewController.SetViewController"
++  ],
++  "c:objc(cs)UISplitViewController(im)showColumn:": [
++    "UIKit.UISplitViewController.ShowColumn"
 +  ],
 +  "c:objc(cs)UISplitViewController(im)showDetailViewController:sender:": [
 +    "UIKit.UISplitViewController.ShowDetailViewController"
@@ -87187,8 +87699,14 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UISplitViewController(im)showViewController:sender:": [
 +    "UIKit.UISplitViewController.ShowViewController"
 +  ],
++  "c:objc(cs)UISplitViewController(im)viewControllerForColumn:": [
++    "UIKit.UISplitViewController.GetViewController"
++  ],
 +  "c:objc(cs)UISplitViewController(py)collapsed": [
 +    "UIKit.UISplitViewController.get_Collapsed"
++  ],
++  "c:objc(cs)UISplitViewController(py)displayMode": [
++    "UIKit.UISplitViewController.get_DisplayMode"
 +  ],
 +  "c:objc(cs)UISplitViewController(py)maximumPrimaryColumnWidth": [
 +    "UIKit.UISplitViewController.get_MaximumPrimaryColumnWidth",
@@ -87202,9 +87720,17 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UISplitViewController.get_MinimumPrimaryColumnWidth",
 +    "UIKit.UISplitViewController.set_MinimumPrimaryColumnWidth"
 +  ],
++  "c:objc(cs)UISplitViewController(py)minimumSecondaryColumnWidth": [
++    "UIKit.UISplitViewController.get_MinimumSecondaryColumnWidth",
++    "UIKit.UISplitViewController.set_MinimumSecondaryColumnWidth"
++  ],
 +  "c:objc(cs)UISplitViewController(py)minimumSupplementaryColumnWidth": [
 +    "UIKit.UISplitViewController.get_MinimumSupplementaryColumnWidth",
 +    "UIKit.UISplitViewController.set_MinimumSupplementaryColumnWidth"
++  ],
++  "c:objc(cs)UISplitViewController(py)preferredDisplayMode": [
++    "UIKit.UISplitViewController.get_PreferredDisplayMode",
++    "UIKit.UISplitViewController.set_PreferredDisplayMode"
 +  ],
 +  "c:objc(cs)UISplitViewController(py)preferredPrimaryColumnWidth": [
 +    "UIKit.UISplitViewController.get_PreferredPrimaryColumnWidth",
@@ -87214,6 +87740,18 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UISplitViewController.get_PreferredPrimaryColumnWidthFraction",
 +    "UIKit.UISplitViewController.set_PreferredPrimaryColumnWidthFraction"
 +  ],
++  "c:objc(cs)UISplitViewController(py)preferredSecondaryColumnWidth": [
++    "UIKit.UISplitViewController.get_PreferredSecondaryColumnWidth",
++    "UIKit.UISplitViewController.set_PreferredSecondaryColumnWidth"
++  ],
++  "c:objc(cs)UISplitViewController(py)preferredSecondaryColumnWidthFraction": [
++    "UIKit.UISplitViewController.get_PreferredSecondaryColumnWidthFraction",
++    "UIKit.UISplitViewController.set_PreferredSecondaryColumnWidthFraction"
++  ],
++  "c:objc(cs)UISplitViewController(py)preferredSplitBehavior": [
++    "UIKit.UISplitViewController.get_PreferredSplitBehavior",
++    "UIKit.UISplitViewController.set_PreferredSplitBehavior"
++  ],
 +  "c:objc(cs)UISplitViewController(py)preferredSupplementaryColumnWidth": [
 +    "UIKit.UISplitViewController.get_PreferredSupplementaryColumnWidth",
 +    "UIKit.UISplitViewController.set_PreferredSupplementaryColumnWidth"
@@ -87222,8 +87760,19 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UISplitViewController.get_PreferredSupplementaryColumnWidthFraction",
 +    "UIKit.UISplitViewController.set_PreferredSupplementaryColumnWidthFraction"
 +  ],
++  "c:objc(cs)UISplitViewController(py)primaryBackgroundStyle": [
++    "UIKit.UISplitViewController.get_PrimaryBackgroundStyle",
++    "UIKit.UISplitViewController.set_PrimaryBackgroundStyle"
++  ],
 +  "c:objc(cs)UISplitViewController(py)primaryColumnWidth": [
 +    "UIKit.UISplitViewController.get_PrimaryColumnWidth"
++  ],
++  "c:objc(cs)UISplitViewController(py)primaryEdge": [
++    "UIKit.UISplitViewController.get_PrimaryEdge",
++    "UIKit.UISplitViewController.set_PrimaryEdge"
++  ],
++  "c:objc(cs)UISplitViewController(py)splitBehavior": [
++    "UIKit.UISplitViewController.get_SplitBehavior"
 +  ],
 +  "c:objc(cs)UISplitViewController(py)style": [
 +    "UIKit.UISplitViewController.get_Style"
@@ -87253,6 +87802,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UITab": [
 +    "UIKit.UITab"
 +  ],
++  "c:objc(cs)UITab(py)allowsHiding": [
++    "UIKit.UITab.get_AllowsHiding",
++    "UIKit.UITab.set_AllowsHiding"
++  ],
 +  "c:objc(cs)UITab(py)badgeValue": [
 +    "UIKit.UITab.get_BadgeValue",
 +    "UIKit.UITab.set_BadgeValue"
@@ -87261,9 +87814,16 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UITab.get_Enabled",
 +    "UIKit.UITab.set_Enabled"
 +  ],
++  "c:objc(cs)UITab(py)hasVisiblePlacement": [
++    "UIKit.UITab.get_HasVisiblePlacement"
++  ],
 +  "c:objc(cs)UITab(py)hidden": [
 +    "UIKit.UITab.get_Hidden",
 +    "UIKit.UITab.set_Hidden"
++  ],
++  "c:objc(cs)UITab(py)hiddenByDefault": [
++    "UIKit.UITab.get_HiddenByDefault",
++    "UIKit.UITab.set_HiddenByDefault"
 +  ],
 +  "c:objc(cs)UITab(py)identifier": [
 +    "UIKit.UITab.get_Identifier"
@@ -87271,6 +87831,14 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UITab(py)image": [
 +    "UIKit.UITab.get_Image",
 +    "UIKit.UITab.set_Image"
++  ],
++  "c:objc(cs)UITab(py)preferredPlacement": [
++    "UIKit.UITab.get_PreferredPlacement",
++    "UIKit.UITab.set_PreferredPlacement"
++  ],
++  "c:objc(cs)UITab(py)selectedImage": [
++    "UIKit.UITab.get_SelectedImage",
++    "UIKit.UITab.set_SelectedImage"
 +  ],
 +  "c:objc(cs)UITab(py)subtitle": [
 +    "UIKit.UITab.get_Subtitle",
@@ -87293,8 +87861,39 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UITabBarController": [
 +    "UIKit.UITabBarController"
 +  ],
++  "c:objc(cs)UITabBarController(im)setProminentTabIdentifier:animated:": [
++    "UIKit.UITabBarController.SetProminentTabIdentifier"
++  ],
++  "c:objc(cs)UITabBarController(im)setTabBarHidden:animated:": [
++    "UIKit.UITabBarController.SetTabBarHidden"
++  ],
++  "c:objc(cs)UITabBarController(im)setTabs:animated:": [
++    "UIKit.UITabBarController.SetTabs"
++  ],
 +  "c:objc(cs)UITabBarController(im)setViewControllers:animated:": [
 +    "UIKit.UITabBarController.SetViewControllers"
++  ],
++  "c:objc(cs)UITabBarController(im)tabForIdentifier:": [
++    "UIKit.UITabBarController.GetTab"
++  ],
++  "c:objc(cs)UITabBarController(py)compactTabIdentifiers": [
++    "UIKit.UITabBarController.get_CompactTabIdentifiers",
++    "UIKit.UITabBarController.set_CompactTabIdentifiers"
++  ],
++  "c:objc(cs)UITabBarController(py)contentLayoutGuide": [
++    "UIKit.UITabBarController.get_ContentLayoutGuide"
++  ],
++  "c:objc(cs)UITabBarController(py)customizationIdentifier": [
++    "UIKit.UITabBarController.get_CustomizationIdentifier",
++    "UIKit.UITabBarController.set_CustomizationIdentifier"
++  ],
++  "c:objc(cs)UITabBarController(py)mode": [
++    "UIKit.UITabBarController.get_Mode",
++    "UIKit.UITabBarController.set_Mode"
++  ],
++  "c:objc(cs)UITabBarController(py)prominentTabIdentifier": [
++    "UIKit.UITabBarController.get_ProminentTabIdentifier",
++    "UIKit.UITabBarController.set_ProminentTabIdentifier"
 +  ],
 +  "c:objc(cs)UITabBarController(py)selectedIndex": [
 +    "UIKit.UITabBarController.get_SelectedIndex",
@@ -87307,6 +87906,14 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UITabBarController(py)selectedViewController": [
 +    "UIKit.UITabBarController.get_SelectedViewController",
 +    "UIKit.UITabBarController.set_SelectedViewController"
++  ],
++  "c:objc(cs)UITabBarController(py)tabBarHidden": [
++    "UIKit.UITabBarController.get_TabBarHidden",
++    "UIKit.UITabBarController.set_TabBarHidden"
++  ],
++  "c:objc(cs)UITabBarController(py)tabBarMinimizeBehavior": [
++    "UIKit.UITabBarController.get_TabBarMinimizeBehavior",
++    "UIKit.UITabBarController.set_TabBarMinimizeBehavior"
 +  ],
 +  "c:objc(cs)UITabBarController(py)tabs": [
 +    "UIKit.UITabBarController.get_Tabs",
@@ -87385,8 +87992,15 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UITextView(cm)textViewUsingTextLayoutManager:": [
 +    "UIKit.UITextView.GetTextView"
 +  ],
++  "c:objc(cs)UITextView(im)registerTextAttachmentViewProviderReusePolicy:forTextAttachmentViewProviderType:": [
++    "UIKit.UITextView.RegisterTextAttachmentViewProviderReusePolicy"
++  ],
 +  "c:objc(cs)UITextView(im)scrollRangeToVisible:": [
 +    "UIKit.UITextView.ScrollRangeToVisible"
++  ],
++  "c:objc(cs)UITextView(py)allowedWritingToolsResultOptions": [
++    "UIKit.UITextView.get_AllowedWritingToolsResultOptions",
++    "UIKit.UITextView.set_AllowedWritingToolsResultOptions"
 +  ],
 +  "c:objc(cs)UITextView(py)allowsEditingTextAttributes": [
 +    "UIKit.UITextView.get_AllowsEditingTextAttributes",
@@ -87395,6 +88009,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UITextView(py)attributedText": [
 +    "UIKit.UITextView.get_AttributedText",
 +    "UIKit.UITextView.set_AttributedText"
++  ],
++  "c:objc(cs)UITextView(py)borderStyle": [
++    "UIKit.UITextView.get_BorderStyle",
++    "UIKit.UITextView.set_BorderStyle"
 +  ],
 +  "c:objc(cs)UITextView(py)clearsOnInsertion": [
 +    "UIKit.UITextView.get_ClearsOnInsertion",
@@ -87419,6 +88037,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "UIKit.UITextView.get_Font",
 +    "UIKit.UITextView.set_Font"
 +  ],
++  "c:objc(cs)UITextView(py)inputView": [
++    "UIKit.UITextView.get_InputView",
++    "UIKit.UITextView.set_InputView"
++  ],
 +  "c:objc(cs)UITextView(py)interactionState": [
 +    "UIKit.UITextView.get_InteractionState",
 +    "UIKit.UITextView.set_InteractionState"
@@ -87434,6 +88056,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UITextView(py)selectedRanges": [
 +    "UIKit.UITextView.get_SelectedRanges",
 +    "UIKit.UITextView.set_SelectedRanges"
++  ],
++  "c:objc(cs)UITextView(py)subclassForWritingToolsCoordinator": [
++    "UIKit.UITextView.get_SubclassForWritingToolsCoordinator"
 +  ],
 +  "c:objc(cs)UITextView(py)text": [
 +    "UIKit.UITextView.get_Text",
@@ -87573,17 +88198,59 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UITraitCollection": [
 +    "UIKit.UITraitCollection"
 +  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithAccessibilityContrast:": [
++    "UIKit.UITraitCollection.FromAccessibilityContrast"
++  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithActiveAppearance:": [
++    "UIKit.UITraitCollection.FromActiveAppearance"
++  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithDisplayGamut:": [
++    "UIKit.UITraitCollection.FromDisplayGamut"
++  ],
 +  "c:objc(cs)UITraitCollection(cm)traitCollectionWithDisplayScale:": [
 +    "UIKit.UITraitCollection.FromDisplayScale"
++  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithForceTouchCapability:": [
++    "UIKit.UITraitCollection.FromForceTouchCapability"
 +  ],
 +  "c:objc(cs)UITraitCollection(cm)traitCollectionWithHorizontalSizeClass:": [
 +    "UIKit.UITraitCollection.FromHorizontalSizeClass"
 +  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithImageDynamicRange:": [
++    "UIKit.UITraitCollection.GetTraitCollection"
++  ],
 +  "c:objc(cs)UITraitCollection(cm)traitCollectionWithLayoutDirection:": [
 +    "UIKit.UITraitCollection.FromLayoutDirection"
 +  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithLegibilityWeight:": [
++    "UIKit.UITraitCollection.FromLegibilityWeight"
++  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithListEnvironment:": [
++    "UIKit.UITraitCollection.GetTraitCollection"
++  ],
 +  "c:objc(cs)UITraitCollection(cm)traitCollectionWithPreferredContentSizeCategory:": [
 +    "UIKit.UITraitCollection.FromPreferredContentSizeCategory"
++  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithResolvesNaturalAlignmentWithBaseWritingDirection:": [
++    "UIKit.UITraitCollection.GetTraitCollection"
++  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithSceneCaptureState:": [
++    "UIKit.UITraitCollection.FromSceneCaptureState"
++  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithSystemPrefersReducedResourceUsage:": [
++    "UIKit.UITraitCollection.FromSystemPrefersReducedResourceUsage"
++  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithToolbarItemPresentationSize:": [
++    "UIKit.UITraitCollection.GetTraitCollection"
++  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithTypesettingLanguage:": [
++    "UIKit.UITraitCollection.GetTraitCollection"
++  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithUserInterfaceIdiom:": [
++    "UIKit.UITraitCollection.FromUserInterfaceIdiom"
++  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithUserInterfaceLevel:": [
++    "UIKit.UITraitCollection.FromUserInterfaceLevel"
 +  ],
 +  "c:objc(cs)UITraitCollection(cm)traitCollectionWithUserInterfaceStyle:": [
 +    "UIKit.UITraitCollection.FromUserInterfaceStyle"
@@ -87594,23 +88261,71 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)UITraitCollection(im)hasDifferentColorAppearanceComparedToTraitCollection:": [
 +    "UIKit.UITraitCollection.HasDifferentColorAppearanceComparedTo"
 +  ],
++  "c:objc(cs)UITraitCollection(py)accessibilityContrast": [
++    "UIKit.UITraitCollection.get_AccessibilityContrast"
++  ],
++  "c:objc(cs)UITraitCollection(py)activeAppearance": [
++    "UIKit.UITraitCollection.get_ActiveAppearance"
++  ],
++  "c:objc(cs)UITraitCollection(py)displayGamut": [
++    "UIKit.UITraitCollection.get_DisplayGamut"
++  ],
 +  "c:objc(cs)UITraitCollection(py)displayScale": [
 +    "UIKit.UITraitCollection.get_DisplayScale"
++  ],
++  "c:objc(cs)UITraitCollection(py)forceTouchCapability": [
++    "UIKit.UITraitCollection.get_ForceTouchCapability"
 +  ],
 +  "c:objc(cs)UITraitCollection(py)horizontalSizeClass": [
 +    "UIKit.UITraitCollection.get_HorizontalSizeClass"
 +  ],
++  "c:objc(cs)UITraitCollection(py)imageDynamicRange": [
++    "UIKit.UITraitCollection.get_ImageDynamicRange"
++  ],
 +  "c:objc(cs)UITraitCollection(py)layoutDirection": [
 +    "UIKit.UITraitCollection.get_LayoutDirection"
++  ],
++  "c:objc(cs)UITraitCollection(py)legibilityWeight": [
++    "UIKit.UITraitCollection.get_LegibilityWeight"
++  ],
++  "c:objc(cs)UITraitCollection(py)listEnvironment": [
++    "UIKit.UITraitCollection.get_ListEnvironment"
++  ],
++  "c:objc(cs)UITraitCollection(py)navigationTitleAlignment": [
++    "UIKit.UITraitCollection.get_NavigationTitleAlignment"
 +  ],
 +  "c:objc(cs)UITraitCollection(py)preferredContentSizeCategory": [
 +    "UIKit.UITraitCollection.get_PreferredContentSizeCategory"
 +  ],
++  "c:objc(cs)UITraitCollection(py)resolvesNaturalAlignmentWithBaseWritingDirection": [
++    "UIKit.UITraitCollection.get_ResolvesNaturalAlignmentWithBaseWritingDirection"
++  ],
++  "c:objc(cs)UITraitCollection(py)sceneCaptureState": [
++    "UIKit.UITraitCollection.get_SceneCaptureState"
++  ],
++  "c:objc(cs)UITraitCollection(py)splitViewControllerLayoutEnvironment": [
++    "UIKit.UITraitCollection.get_SplitViewControllerLayoutEnvironment"
++  ],
++  "c:objc(cs)UITraitCollection(py)systemPrefersReducedResourceUsage": [
++    "UIKit.UITraitCollection.get_SystemPrefersReducedResourceUsage"
++  ],
++  "c:objc(cs)UITraitCollection(py)toolbarItemPresentationSize": [
++    "UIKit.UITraitCollection.get_ToolbarItemPresentationSize"
++  ],
++  "c:objc(cs)UITraitCollection(py)typesettingLanguage": [
++    "UIKit.UITraitCollection.get_TypesettingLanguage"
++  ],
 +  "c:objc(cs)UITraitCollection(py)userInterfaceIdiom": [
 +    "UIKit.UITraitCollection.get_UserInterfaceIdiom"
 +  ],
++  "c:objc(cs)UITraitCollection(py)userInterfaceLevel": [
++    "UIKit.UITraitCollection.get_UserInterfaceLevel"
++  ],
 +  "c:objc(cs)UITraitCollection(py)userInterfaceStyle": [
 +    "UIKit.UITraitCollection.get_UserInterfaceStyle"
++  ],
++  "c:objc(cs)UITraitCollection(py)verticalBarEdge": [
++    "UIKit.UITraitCollection.get_VerticalBarEdge"
 +  ],
 +  "c:objc(cs)UITraitCollection(py)verticalSizeClass": [
 +    "UIKit.UITraitCollection.get_VerticalSizeClass"
@@ -89321,6 +90036,10 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "WebKit.WKPreferences.get_FraudulentWebsiteWarningEnabled",
 +    "WebKit.WKPreferences.set_FraudulentWebsiteWarningEnabled"
 +  ],
++  "c:objc(cs)WKPreferences(py)inactiveSchedulingPolicy": [
++    "WebKit.WKPreferences.get_InactiveSchedulingPolicy",
++    "WebKit.WKPreferences.set_InactiveSchedulingPolicy"
++  ],
 +  "c:objc(cs)WKPreferences(py)javaScriptCanOpenWindowsAutomatically": [
 +    "WebKit.WKPreferences.get_JavaScriptCanOpenWindowsAutomatically",
 +    "WebKit.WKPreferences.set_JavaScriptCanOpenWindowsAutomatically"
@@ -89367,6 +90086,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  "c:objc(cs)WKUserContentController": [
 +    "WebKit.WKUserContentController"
 +  ],
++  "c:objc(cs)WKUserContentController(im)addBuffer:name:contentWorld:": [
++    "WebKit.WKUserContentController.AddBuffer"
++  ],
 +  "c:objc(cs)WKUserContentController(im)removeAllContentRuleLists": [
 +    "WebKit.WKUserContentController.RemoveAllContentRuleLists"
 +  ],
@@ -89378,6 +90100,9 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +  ],
 +  "c:objc(cs)WKUserContentController(im)removeAllUserScripts": [
 +    "WebKit.WKUserContentController.RemoveAllUserScripts"
++  ],
++  "c:objc(cs)WKUserContentController(im)removeBufferWithName:contentWorld:": [
++    "WebKit.WKUserContentController.RemoveBuffer"
 +  ],
 +  "c:objc(cs)WKUserContentController(im)removeScriptMessageHandlerForName:": [
 +    "WebKit.WKUserContentController.RemoveScriptMessageHandler"
@@ -89707,13 +90432,33 @@ index 0000000000000000000000000000000000000000..cac2f448766e5041457c1c3254a2bf16
 +    "WebKit.WKWebpagePreferences.get_AllowsContentJavaScript",
 +    "WebKit.WKWebpagePreferences.set_AllowsContentJavaScript"
 +  ],
++  "c:objc(cs)WKWebpagePreferences(py)allowsJSHandleCreationInPageWorld": [
++    "WebKit.WKWebpagePreferences.get_AllowsJSHandleCreationInPageWorld",
++    "WebKit.WKWebpagePreferences.set_AllowsJSHandleCreationInPageWorld"
++  ],
++  "c:objc(cs)WKWebpagePreferences(py)alternateRequest": [
++    "WebKit.WKWebpagePreferences.get_AlternateRequest",
++    "WebKit.WKWebpagePreferences.set_AlternateRequest"
++  ],
++  "c:objc(cs)WKWebpagePreferences(py)globalPrivacyControlEnabled": [
++    "WebKit.WKWebpagePreferences.get_GlobalPrivacyControlEnabled",
++    "WebKit.WKWebpagePreferences.set_GlobalPrivacyControlEnabled"
++  ],
 +  "c:objc(cs)WKWebpagePreferences(py)lockdownModeEnabled": [
 +    "WebKit.WKWebpagePreferences.get_LockdownModeEnabled",
 +    "WebKit.WKWebpagePreferences.set_LockdownModeEnabled"
 +  ],
++  "c:objc(cs)WKWebpagePreferences(py)overrideReferrer": [
++    "WebKit.WKWebpagePreferences.get_OverrideReferrer",
++    "WebKit.WKWebpagePreferences.set_OverrideReferrer"
++  ],
 +  "c:objc(cs)WKWebpagePreferences(py)preferredContentMode": [
 +    "WebKit.WKWebpagePreferences.get_PreferredContentMode",
 +    "WebKit.WKWebpagePreferences.set_PreferredContentMode"
++  ],
++  "c:objc(cs)WKWebpagePreferences(py)securityRestrictionMode": [
++    "WebKit.WKWebpagePreferences.get_SecurityRestrictionMode",
++    "WebKit.WKWebpagePreferences.set_SecurityRestrictionMode"
 +  ],
 +  "c:objc(cs)WKWebsiteDataStore": [
 +    "WebKit.WKWebsiteDataStore"
@@ -96840,20 +97585,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..7ca78268639f5dbc4f67ce6fcb2a23510c5e77c8
+index 0000000000000000000000000000000000000000..0e825d0715957ec1c7bf13993e2f208fa0189456
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 109
++  "packRevision": 110
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935cdbca7af0
+index 0000000000000000000000000000000000000000..4a1aa101323b04e7050111e0eb4df0c66bf9cf17
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,2872 @@
+@@ -0,0 +1,3079 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -96870,7 +97615,9 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "dateWithTimeIntervalSinceNow:",
 +      "earlierDate:",
 +      "laterDate:",
-+      "isEqualToDate:"
++      "isEqualToDate:",
++      "descriptionWithLocale:",
++      "compare:"
 +    ],
 +    "NSValue": [
 +      "isEqualToValue:",
@@ -96909,7 +97656,8 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "numberWithDouble:",
 +      "numberWithBool:",
 +      "numberWithInteger:",
-+      "numberWithUnsignedInteger:"
++      "numberWithUnsignedInteger:",
++      "descriptionWithLocale:"
 +    ],
 +    "NSProcessInfo": [
 +      "arguments",
@@ -97065,7 +97813,10 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "assumesHTTP3Capable",
 +      "requiresDNSSECValidation",
 +      "HTTPBody",
-+      "HTTPBodyStream"
++      "HTTPBodyStream",
++      "attribution",
++      "allowsPersistentDNS",
++      "cookiePartitionIdentifier"
 +    ],
 +    "NSBundle": [
 +      "mainBundle",
@@ -97210,7 +97961,8 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "currentQueue",
 +      "mainQueue",
 +      "maxConcurrentOperationCount",
-+      "suspended"
++      "suspended",
++      "qualityOfService"
 +    ],
 +    "NSNotificationCenter": [
 +      "defaultCenter",
@@ -97255,7 +98007,13 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "stringByApplyingTransform:reverse:",
 +      "paragraphRangeForRange:",
 +      "componentsSeparatedByString:",
-+      "componentsSeparatedByCharactersInSet:"
++      "componentsSeparatedByCharactersInSet:",
++      "compare:",
++      "compare:options:",
++      "compare:options:range:",
++      "compare:options:range:locale:",
++      "commonPrefixWithString:options:",
++      "absolutePath"
 +    ],
 +    "NSSet": [
 +      "set",
@@ -97391,7 +98149,10 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "initWithContentsOfURL:",
 +      "suggestedName",
 +      "registeredTypeIdentifiers",
-+      "hasItemConformingToTypeIdentifier:"
++      "hasItemConformingToTypeIdentifier:",
++      "registeredTypeIdentifiersWithFileOptions:",
++      "hasRepresentationConformingToTypeIdentifier:fileOptions:",
++      "canLoadObjectOfClass:"
 +    ],
 +    "NSUndoManager": [
 +      "beginUndoGrouping",
@@ -97474,7 +98235,13 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "localeIdentifierFromComponents:",
 +      "canonicalLanguageIdentifierFromString:",
 +      "canonicalLocaleIdentifierFromString:",
-+      "localeWithLocaleIdentifier:"
++      "localeWithLocaleIdentifier:",
++      "characterDirectionForLanguage:",
++      "lineDirectionForLanguage:",
++      "calendarIdentifier",
++      "localizedStringForCalendarIdentifier:",
++      "languageIdentifier",
++      "regionCode"
 +    ],
 +    "NSTimeZone": [
 +      "initWithName:",
@@ -97497,7 +98264,8 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "resetSystemTimeZone",
 +      "systemTimeZone",
 +      "timeZoneWithAbbreviation:",
-+      "timeZoneDataVersion"
++      "timeZoneDataVersion",
++      "localizedName:locale:"
 +    ],
 +    "NSCalendar": [
 +      "initWithCalendarIdentifier:",
@@ -97534,7 +98302,19 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "isDateInTomorrow:",
 +      "isDateInWeekend:",
 +      "isDateInYesterday:",
-+      "startOfDayForDate:"
++      "startOfDayForDate:",
++      "compareDate:toDate:toUnitGranularity:",
++      "component:fromDate:",
++      "dateByAddingUnit:value:toDate:options:",
++      "dateBySettingHour:minute:second:ofDate:options:",
++      "dateBySettingUnit:value:ofDate:options:",
++      "isDate:equalToDate:toUnitGranularity:",
++      "nextDateAfterDate:matchingHour:minute:second:options:",
++      "nextDateAfterDate:matchingUnit:value:options:",
++      "minimumRangeOfUnit:",
++      "maximumRangeOfUnit:",
++      "rangeOfUnit:inUnit:forDate:",
++      "ordinalityOfUnit:inUnit:forDate:"
 +    ]
 +  },
 +  "UIKit": {
@@ -97996,7 +98776,10 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "endTrackingWithTouch:withEvent:",
 +      "allTargets",
 +      "actionsForTarget:forControlEvent:",
-+      "menuAttachmentPointForConfiguration:"
++      "menuAttachmentPointForConfiguration:",
++      "tracking",
++      "touchInside",
++      "toolTipInteraction"
 +    ],
 +    "UIButton": [
 +      "buttonWithType:",
@@ -98030,7 +98813,11 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "currentBackgroundImage",
 +      "currentAttributedTitle",
 +      "setAttributedTitle:forState:",
-+      "attributedTitleForState:"
++      "attributedTitleForState:",
++      "role",
++      "behavioralStyle",
++      "preferredBehavioralStyle",
++      "preferredMenuElementOrder"
 +    ],
 +    "UIFont": [
 +      "systemFontOfSize:",
@@ -98122,7 +98909,14 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "CGColor",
 +      "colorNamed:inBundle:compatibleWithTraitCollection:",
 +      "colorWithPatternImage:",
-+      "resolvedColorWithTraitCollection:"
++      "resolvedColorWithTraitCollection:",
++      "colorWithProminence:",
++      "prominence",
++      "colorWithRed:green:blue:alpha:exposure:",
++      "colorWithRed:green:blue:alpha:linearExposure:",
++      "colorByApplyingContentHeadroom:",
++      "linearExposure",
++      "standardDynamicRangeColor"
 +    ],
 +    "UILabel": [
 +      "text",
@@ -98142,7 +98936,10 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "showsExpansionTextWhenTruncated",
 +      "font",
 +      "textAlignment",
-+      "attributedText"
++      "attributedText",
++      "baselineAdjustment",
++      "lineBreakStrategy",
++      "preferredVibrancy"
 +    ],
 +    "UISceneSession": [
 +      "scene",
@@ -98179,7 +98976,10 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "batteryMonitoringEnabled",
 +      "batteryLevel",
 +      "proximityMonitoringEnabled",
-+      "proximityState"
++      "proximityState",
++      "batteryState",
++      "userInterfaceIdiom",
++      "multitaskingSupported"
 +    ],
 +    "UISceneSizeRestrictions": [
 +      "minimumSize",
@@ -98302,7 +99102,8 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "touchesEstimatedPropertiesUpdated:",
 +      "allowedTouchTypes",
 +      "allowedPressTypes",
-+      "requiresExclusiveTouchType"
++      "requiresExclusiveTouchType",
++      "ignorePress:forEvent:"
 +    ],
 +    "UITapGestureRecognizer": [
 +      "numberOfTapsRequired",
@@ -98423,7 +99224,37 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "traitCollectionWithUserInterfaceStyle:",
 +      "traitCollectionWithLayoutDirection:",
 +      "traitCollectionWithPreferredContentSizeCategory:",
-+      "hasDifferentColorAppearanceComparedToTraitCollection:"
++      "hasDifferentColorAppearanceComparedToTraitCollection:",
++      "traitCollectionWithUserInterfaceIdiom:",
++      "traitCollectionWithForceTouchCapability:",
++      "traitCollectionWithDisplayGamut:",
++      "traitCollectionWithSceneCaptureState:",
++      "forceTouchCapability",
++      "displayGamut",
++      "sceneCaptureState",
++      "traitCollectionWithAccessibilityContrast:",
++      "accessibilityContrast",
++      "traitCollectionWithUserInterfaceLevel:",
++      "userInterfaceLevel",
++      "traitCollectionWithLegibilityWeight:",
++      "legibilityWeight",
++      "traitCollectionWithActiveAppearance:",
++      "activeAppearance",
++      "traitCollectionWithToolbarItemPresentationSize:",
++      "toolbarItemPresentationSize",
++      "verticalBarEdge",
++      "navigationTitleAlignment",
++      "typesettingLanguage",
++      "traitCollectionWithTypesettingLanguage:",
++      "traitCollectionWithImageDynamicRange:",
++      "imageDynamicRange",
++      "traitCollectionWithListEnvironment:",
++      "listEnvironment",
++      "traitCollectionWithResolvesNaturalAlignmentWithBaseWritingDirection:",
++      "traitCollectionWithSystemPrefersReducedResourceUsage:",
++      "splitViewControllerLayoutEnvironment",
++      "resolvesNaturalAlignmentWithBaseWritingDirection",
++      "systemPrefersReducedResourceUsage"
 +    ],
 +    "UISceneSessionActivationRequest": [
 +      "request",
@@ -98509,7 +99340,14 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "checkmarkImage",
 +      "strokedCheckmarkImage",
 +      "isHighDynamicRange",
-+      "imageRestrictedToStandardDynamicRange"
++      "imageRestrictedToStandardDynamicRange",
++      "renderingMode",
++      "imageWithRenderingMode:",
++      "imageOrientation",
++      "resizableImageWithCapInsets:resizingMode:",
++      "animatedResizableImageNamed:capInsets:resizingMode:duration:",
++      "resizingMode",
++      "imageWithTintColor:renderingMode:"
 +    ],
 +    "UIPrintFormatter": [
 +      "drawInRect:forPageAtIndex:",
@@ -98600,7 +99438,8 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +    "UIMenuElement": [
 +      "title",
 +      "subtitle",
-+      "image"
++      "image",
++      "preferredImageVisibility"
 +    ],
 +    "UICommand": [
 +      "title",
@@ -98658,7 +99497,24 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "hidden",
 +      "menuRepresentation",
 +      "removeAllSymbolEffects",
-+      "symbolAnimationEnabled"
++      "symbolAnimationEnabled",
++      "style",
++      "setBackgroundImage:forState:barMetrics:",
++      "backgroundImageForState:barMetrics:",
++      "setBackgroundVerticalPositionAdjustment:forBarMetrics:",
++      "backgroundVerticalPositionAdjustmentForBarMetrics:",
++      "setBackButtonBackgroundImage:forState:barMetrics:",
++      "backButtonBackgroundImageForState:barMetrics:",
++      "setBackButtonBackgroundVerticalPositionAdjustment:forBarMetrics:",
++      "backButtonBackgroundVerticalPositionAdjustmentForBarMetrics:",
++      "setBackgroundImage:forState:style:barMetrics:",
++      "backgroundImageForState:style:barMetrics:",
++      "preferredMenuElementOrder",
++      "fixedSpaceItem",
++      "identifier",
++      "visibilityPriority",
++      "paddingRemoved",
++      "axisBehavior"
 +    ],
 +    "UITabBarItem": [
 +      "initWithTitle:image:tag:",
@@ -98685,7 +99541,13 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "additionalOverflowItems",
 +      "renameDelegate",
 +      "customizationIdentifier",
-+      "backAction"
++      "backAction",
++      "verticalBarCompressionBehavior",
++      "backButtonDisplayMode",
++      "largeTitleDisplayMode",
++      "style",
++      "preferredSearchBarPlacement",
++      "searchBarPlacement"
 +    ],
 +    "UINavigationController": [
 +      "initWithRootViewController:",
@@ -98707,7 +99569,8 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "showViewController:sender:",
 +      "hidesBarsWhenKeyboardAppears",
 +      "hidesBarsOnSwipe",
-+      "barHideOnTapGestureRecognizer"
++      "barHideOnTapGestureRecognizer",
++      "interactiveContentPopGestureRecognizer"
 +    ],
 +    "UITabBarController": [
 +      "selectedIndex",
@@ -98715,7 +99578,18 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "viewControllers",
 +      "setViewControllers:animated:",
 +      "selectedTab",
-+      "tabs"
++      "tabs",
++      "mode",
++      "customizationIdentifier",
++      "compactTabIdentifiers",
++      "setTabs:animated:",
++      "tabForIdentifier:",
++      "tabBarHidden",
++      "setTabBarHidden:animated:",
++      "contentLayoutGuide",
++      "tabBarMinimizeBehavior",
++      "prominentTabIdentifier",
++      "setProminentTabIdentifier:animated:"
 +    ],
 +    "UITab": [
 +      "title",
@@ -98727,7 +99601,12 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "hidden",
 +      "userInfo",
 +      "tabBarController",
-+      "viewController"
++      "viewController",
++      "preferredPlacement",
++      "hiddenByDefault",
++      "allowsHiding",
++      "hasVisiblePlacement",
++      "selectedImage"
 +    ],
 +    "UISplitViewController": [
 +      "initWithStyle:",
@@ -98745,7 +99624,21 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "maximumSupplementaryColumnWidth",
 +      "supplementaryColumnWidth",
 +      "showViewController:sender:",
-+      "showDetailViewController:sender:"
++      "showDetailViewController:sender:",
++      "preferredSplitBehavior",
++      "splitBehavior",
++      "setViewController:forColumn:",
++      "viewControllerForColumn:",
++      "hideColumn:",
++      "showColumn:",
++      "isShowingColumn:",
++      "preferredDisplayMode",
++      "displayMode",
++      "primaryEdge",
++      "primaryBackgroundStyle",
++      "minimumSecondaryColumnWidth",
++      "preferredSecondaryColumnWidth",
++      "preferredSecondaryColumnWidthFraction"
 +    ],
 +    "UIScrollView": [
 +      "contentSize",
@@ -98788,7 +99681,18 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "zooming",
 +      "zoomBouncing",
 +      "scrollsToTop",
-+      "allowsKeyboardScrolling"
++      "allowsKeyboardScrolling",
++      "contentAlignmentPoint",
++      "contentInsetAdjustmentBehavior",
++      "bouncesHorizontally",
++      "bouncesVertically",
++      "indicatorStyle",
++      "indexDisplayMode",
++      "transfersHorizontalScrollingToParent",
++      "transfersVerticalScrollingToParent",
++      "scrollAnimating",
++      "zoomAnimating",
++      "stopScrollingAndZooming"
 +    ],
 +    "UIPresentationController": [
 +      "initWithPresentedViewController:presentingViewController:",
@@ -98799,19 +99703,29 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "presentationStyle",
 +      "frameOfPresentedViewInContainerView",
 +      "shouldPresentInFullscreen",
-+      "shouldRemovePresentersView"
++      "shouldRemovePresentersView",
++      "adaptivePresentationStyleForTraitCollection:",
++      "containerViewWillLayoutSubviews",
++      "containerViewDidLayoutSubviews",
++      "presentationTransitionWillBegin",
++      "presentationTransitionDidEnd:",
++      "dismissalTransitionWillBegin",
++      "dismissalTransitionDidEnd:"
 +    ],
 +    "UISheetPresentationController": [
 +      "prefersPageSizing",
 +      "sourceView",
 +      "prefersEdgeAttachedInCompactHeight",
-+      "widthFollowsPreferredContentSizeWhenEdgeAttached"
++      "widthFollowsPreferredContentSizeWhenEdgeAttached",
++      "preferredPlacement"
 +    ],
 +    "UIPopoverPresentationController": [
 +      "sourceView",
 +      "sourceRect",
 +      "canOverlapSourceViewRect",
-+      "passthroughViews"
++      "passthroughViews",
++      "permittedArrowDirections",
++      "arrowDirection"
 +    ],
 +    "UIViewControllerTransition": [
 +      "coverVerticalTransition",
@@ -98820,7 +99734,11 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "partialCurlTransition"
 +    ],
 +    "UIArrangementViewController": [
-+      "init"
++      "init",
++      "viewControllerForPlacement:",
++      "placementForViewController:",
++      "setViewController:forPlacement:",
++      "setViewController:forPlacement:animated:"
 +    ],
 +    "UIContentUnavailableConfiguration": [
 +      "emptyConfiguration",
@@ -98835,7 +99753,8 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "imageToTextPadding",
 +      "textToSecondaryTextPadding",
 +      "textToButtonPadding",
-+      "buttonToSecondaryButtonPadding"
++      "buttonToSecondaryButtonPadding",
++      "alignment"
 +    ],
 +    "UIContentUnavailableConfigurationState": [
 +      "initWithTraitCollection:",
@@ -98901,7 +99820,8 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +    ],
 +    "UIContextMenuConfiguration": [
 +      "allowsTypeSelect",
-+      "badgeCount"
++      "badgeCount",
++      "preferredMenuElementOrder"
 +    ],
 +    "UITextPosition": [],
 +    "UITextRange": [
@@ -98930,7 +99850,12 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "writingToolsBehavior",
 +      "attributedText",
 +      "linkTextAttributes",
-+      "interactionState"
++      "interactionState",
++      "inputView",
++      "borderStyle",
++      "allowedWritingToolsResultOptions",
++      "subclassForWritingToolsCoordinator",
++      "registerTextAttachmentViewProviderReusePolicy:forTextAttachmentViewProviderType:"
 +    ],
 +    "UIPasteboard": [
 +      "URL",
@@ -98960,7 +99885,9 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "setValue:forPasteboardType:",
 +      "items",
 +      "addItems:",
-+      "itemProviders"
++      "itemProviders",
++      "persistent",
++      "setItemProviders:localOnly:expirationDate:"
 +    ],
 +    "UIAlertController": [
 +      "actions",
@@ -98969,7 +99896,8 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "message",
 +      "preferredAction",
 +      "preferredStyle",
-+      "title"
++      "title",
++      "severity"
 +    ],
 +    "UIAlertAction": [
 +      "actionWithTitle:style:handler:",
@@ -99142,7 +100070,10 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +    "CAAnimation": [
 +      "animation",
 +      "removedOnCompletion",
-+      "shouldArchiveValueForKey:"
++      "shouldArchiveValueForKey:",
++      "defaultValueForKey:",
++      "timingFunction",
++      "preferredFrameRateRange"
 +    ],
 +    "CAMediaTimingFunction": [
 +      "functionWithControlPoints::::",
@@ -99263,7 +100194,8 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "fraudulentWebsiteWarningEnabled",
 +      "shouldPrintBackgrounds",
 +      "siteSpecificQuirksModeEnabled",
-+      "elementFullscreenEnabled"
++      "elementFullscreenEnabled",
++      "inactiveSchedulingPolicy"
 +    ],
 +    "WKUserContentController": [
 +      "removeAllUserScripts",
@@ -99271,13 +100203,20 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "removeAllContentRuleLists",
 +      "removeAllScriptMessageHandlers",
 +      "removeScriptMessageHandlerForName:contentWorld:",
-+      "removeAllScriptMessageHandlersFromContentWorld:"
++      "removeAllScriptMessageHandlersFromContentWorld:",
++      "addBuffer:name:contentWorld:",
++      "removeBufferWithName:contentWorld:"
 +    ],
 +    "WKNavigation": [],
 +    "WKWebpagePreferences": [
 +      "preferredContentMode",
 +      "allowsContentJavaScript",
-+      "lockdownModeEnabled"
++      "lockdownModeEnabled",
++      "securityRestrictionMode",
++      "alternateRequest",
++      "overrideReferrer",
++      "allowsJSHandleCreationInPageWorld",
++      "globalPrivacyControlEnabled"
 +    ],
 +    "WKBackForwardList": [
 +      "currentItem",
@@ -99395,7 +100334,8 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +    "INIntent": [
 +      "identifier",
 +      "intentDescription",
-+      "suggestedInvocationPhrase"
++      "suggestedInvocationPhrase",
++      "shortcutAvailability"
 +    ],
 +    "INPauseWorkoutIntent": [
 +      "initWithWorkoutName:",
@@ -99407,7 +100347,10 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +  },
 +  "CloudKit": {
 +    "CKShareMetadata": [
-+      "containerIdentifier"
++      "containerIdentifier",
++      "participantRole",
++      "participantStatus",
++      "participantPermission"
 +    ]
 +  },
 +  "UserNotifications": {
@@ -99548,14 +100491,22 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "setSupportsMultichannelContent:error:",
 +      "supportsMultichannelContent",
 +      "prefersNoInterruptionsFromSystemAlerts",
-+      "prefersInterruptionOnRouteDisconnect"
++      "prefersInterruptionOnRouteDisconnect",
++      "routeSharingPolicy",
++      "promptStyle",
++      "preferredInputOrientation",
++      "inputOrientation",
++      "isEchoCancelledInputAvailable",
++      "preferredMicrophoneInjectionMode",
++      "isMicrophoneInjectionAvailable"
 +    ],
 +    "AVAudioApplication": [
 +      "inputMuted",
 +      "recordPermission",
 +      "requestRecordPermissionWithCompletionHandler:",
 +      "setInputMuted:error:",
-+      "sharedInstance"
++      "sharedInstance",
++      "microphoneInjectionPermission"
 +    ],
 +    "AVSpeechSynthesizer": [
 +      "continueSpeaking",
@@ -99566,7 +100517,8 @@ index 0000000000000000000000000000000000000000..7efb78ee9f24699a7a662f210e2e935c
 +      "speaking",
 +      "stopSpeakingAtBoundary:",
 +      "usesApplicationAudioSession",
-+      "mixToTelephonyUplink"
++      "mixToTelephonyUplink",
++      "personalVoiceAuthorizationStatus"
 +    ],
 +    "AVSpeechSynthesisVoice": [
 +      "currentLanguageCode",
@@ -100351,32 +101303,51 @@ index 0000000000000000000000000000000000000000..f7bb753a55aaf33ef5c3cb6b307e1200
 +}
 diff --git a/visionos/suggest.py b/visionos/suggest.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec1929ad49
+index 0000000000000000000000000000000000000000..ab41e7859ce5f800cf036040bc329138782e4cb0
 --- /dev/null
 +++ b/visionos/suggest.py
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,48 @@
 +"""Suggest existing macios definitions for review. This never updates the pinned surface."""
 +import json
 +from build import HERE, OBJ, TARGETS
++
++
++def proposals(candidates, selected, catalog):
++    # A macios definition may use the Objective-C getter name instead of
++    # the property's declared name. Compare the full shape, not a name alone.
++    by_target = []
++    for rid in TARGETS:
++        lookup = {}
++        for row in catalog[rid]['symbols']:
++            if row['status'] not in ('available', 'introduced-later') or 'selectors' not in row:
++                continue
++            owner, _, name = row['name'].partition('.')
++            base = (row['framework'], owner, row['kind'].startswith('type.'), row['kind'].endswith('property'))
++            for selector in {name, row['selectors'][0]}:
++                key = (*base, selector)
++                lookup[key] = row if key not in lookup else None
++        by_target.append(lookup)
++    seen = set()
++    for item in candidates:
++        module, owner = item['framework'], item['owner']
++        if owner not in selected.get(module, {}):
++            continue
++        key = module, owner, item['isStatic'], item['property'], item['selector']
++        row = by_target[0].get(key)
++        if not row or row['id'] in seen or any(t.get(key) != row for t in by_target[1:]):
++            continue
++        name = row['name'].partition('.')[2]
++        if name not in selected[module][owner]:
++            seen.add(row['id'])
++            yield module, owner, name
 +
 +
 +def suggest():
 +    catalog = json.loads((OBJ / 'headers-index.json').read_text())
 +    selected = json.loads((HERE / 'members.json').read_text())
 +    candidates = json.loads((OBJ / 'candidates.json').read_text())
-+    common = None
-+    for rid in TARGETS:
-+        supported = {(r['framework'], r['name'], r['kind'].startswith('type.'), r['id'])
-+                     for r in catalog[rid]['symbols'] if r['status'] == 'available' and 'selectors' in r}
-+        common = supported if common is None else common & supported
-+    names = {(module, name, static) for module, name, static, _ in common}
-+    for item in candidates:
-+        module, owner, selector = item['framework'], item['owner'], item['selector']
-+        if owner not in selected[module]:
-+            continue
-+        members = selected[module][owner]
-+        if selector not in members and (module, owner + '.' + selector, item['isStatic']) in names:
-+            members.append(selector)
++    for module, owner, name in proposals(candidates, selected, catalog):
++        selected[module][owner].append(name)
 +    path = OBJ / 'proposed.json'
 +    path.write_text(json.dumps(selected, indent=2) + '\n')
 +    print(f'Review proposed members before adding them to members.json: {path}')
@@ -100386,10 +101357,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..28b4f4f037f244956b1e442ef5340563be8caac0
+index 0000000000000000000000000000000000000000..f6dbd0653602fc13fffa5bc6183cc21fa481c87d
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,547 @@
+@@ -0,0 +1,551 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -100489,7 +101460,8 @@ index 0000000000000000000000000000000000000000..28b4f4f037f244956b1e442ef5340563
 +                raise ValueError(f"Wrong SupportedOSPlatform on {caller} -> {method}: expected {expected}, "
 +                                 f"found {body.get('supported')}")
 +            used.add(method)
-+        projected[key] = {k: row[k] for k in ('name', 'status', 'managed', 'managedSetter', 'imports', 'requires', 'binaryFloat', 'spatialInit') if k in row}
++        projected[key] = {k: row[k] for k in ('name', 'status', 'managed', 'managedSetter', 'imports', 'requires', 'binaryFloat',
++                                                 'spatialInit', 'animationValue', 'builderSpecialization') if k in row}
 +    return projected
 +
 +
@@ -100812,6 +101784,9 @@ index 0000000000000000000000000000000000000000..28b4f4f037f244956b1e442ef5340563
 +        material = (key.startswith('RealityKit:') and record['name'] in reality_materials.CONSTRUCTORS
 +                    and record['status'] == 'swift-wrapper')
 +        entity = key.startswith('RealityKit:') and record['name'] in reality_entities.CONSTRUCTORS
++        if (declaration.get('specialization') and not record.get('animationValue')
++                and not record.get('builderSpecialization')):
++            raise ValueError('Missing generic specialization for ' + key)
 +        if record.get('builderSpecialization'):
 +            if (not swiftui or not record['name'].startswith('Picker.init(')
 +                    or record['builderSpecialization'] != {'SelectionValue': 'String'}
@@ -100821,7 +101796,7 @@ index 0000000000000000000000000000000000000000..28b4f4f037f244956b1e442ef5340563
 +        animation = bool(record.get('animationValue'))
 +        if animation:
 +            owner = record['name'].partition('.')[0]
-+            if (record['animationValue'] != 'Float' or
++            if (record['animationValue'] != 'Float' or declaration.get('specialization') != {'Value': 'Float'} or
 +                    not record['managed'].startswith('SwiftBindings.RealityKit.Float' + owner + '.')):
 +                raise ValueError('Mismatched animation value specialization for ' + key)
 +        if not (spatial or swiftui or material or entity or (animation and '.init(' in record['name'])) and 'binaryFloat' not in record:
@@ -101673,10 +102648,10 @@ index 0000000000000000000000000000000000000000..4ead369224ca863b997a571ecf19cf0d
 +            self.assertEqual(info['access']['kind'], 'localized-action-keys')
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d6e7ca83b73801ce592c06666c83c90c23595d5f
+index 0000000000000000000000000000000000000000..a475c57a08c925fbe79312f0e00a5d860a2b0092
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,795 @@
+@@ -0,0 +1,814 @@
 +import json
 +import subprocess
 +import unittest
@@ -102000,6 +102975,25 @@ index 0000000000000000000000000000000000000000..d6e7ca83b73801ce592c06666c83c90c
 +    def resolve(self):
 +        from swift_audit import match_swift
 +        return match_swift([self.row], self.metadata, self.native)
++
++    def test_generic_arguments_survive_binary_audit(self):
++        for field, value in [('animationValue', 'Float'), ('builderSpecialization', {'SelectionValue': 'String'})]:
++            self.row[field] = value
++            self.assertEqual(self.resolve()['Example:s:example'][field], value)
++            del self.row[field]
++
++    def test_animation_requires_a_matching_specialization(self):
++        from swift_audit import verify_constructors
++        key = 'RealityKit:s:example'
++        row = dict(name='FromToByAnimation.duration', managed='SwiftBindings.RealityKit.FloatFromToByAnimation.Duration',
++                   status='swift-wrapper', animationValue='Float')
++        declaration = dict(specialization={'Value': 'Float'})
++        verify_constructors({key: row}, {key: declaration}, {}, set())
++        with self.assertRaisesRegex(ValueError, 'Mismatched animation'):
++            verify_constructors({key: row}, {key: dict(specialization={'Value': 'Double'})}, {}, set())
++        del row['animationValue']
++        with self.assertRaisesRegex(ValueError, 'Missing generic specialization'):
++            verify_constructors({key: row}, {key: declaration}, {}, set())
 +
 +    def test_mesh_indexers_require_every_typed_getter_and_setter(self):
 +        from swift_audit import match_swift
@@ -102856,6 +103850,43 @@ index 0000000000000000000000000000000000000000..f0f5a23da5d9a9a575b663281583f549
 +            (folder / 'NewProbe.cs').touch()
 +            files = {p.name for p in hosted_probes(folder)}
 +            self.assertTrue({'NewProbe.cs', 'Custom.cs'} <= files)
+diff --git a/visionos/test_suggest.py b/visionos/test_suggest.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..93f959d5a26a35573b5777993494023bf74ff5ab
+--- /dev/null
++++ b/visionos/test_suggest.py
+@@ -0,0 +1,31 @@
++import unittest
++
++from build import TARGETS
++from suggest import proposals
++
++
++class SuggestTests(unittest.TestCase):
++    def setUp(self):
++        self.row = dict(framework='Kit', name='Control.enabled', selectors=['isEnabled', 'setEnabled:'],
++                        status='introduced-later', minimum=[27, 0, 0], id='a', kind='property')
++        self.candidate = dict(framework='Kit', owner='Control', selector='isEnabled', property=True, isStatic=False)
++        self.selected = {'Kit': {'Control': []}}
++
++    def run_proposal(self, other, **changes):
++        first, second = TARGETS
++        return list(proposals([dict(self.candidate, **changes)], self.selected,
++                              {first: dict(symbols=[self.row]), second: dict(symbols=other)}))
++
++    def test_property_uses_declared_name_and_getter(self):
++        self.assertEqual(self.run_proposal([self.row]), [('Kit', 'Control', 'enabled')])
++        self.assertFalse(self.run_proposal([self.row], property=False))
++        self.assertFalse(self.run_proposal([self.row], isStatic=True))
++        self.selected['Kit']['Control'].append('enabled')
++        self.assertFalse(self.run_proposal([self.row]))
++
++    def test_reject_ambiguous_or_divergent_symbols(self):
++        self.assertFalse(self.run_proposal([]))
++        self.assertFalse(self.run_proposal([self.row, dict(self.row, id='b')]))
++        for change in [dict(status='deprecated'), dict(minimum=[27, 1, 0]),
++                       dict(id='b'), dict(selectors=['isEnabled'])]:
++            self.assertFalse(self.run_proposal([dict(self.row, **change)]))
 diff --git a/visionos/workload.py b/visionos/workload.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..4da03130ecd56f18a48bcdca230f5400fc01ee46

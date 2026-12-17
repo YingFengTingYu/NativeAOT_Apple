@@ -18,6 +18,15 @@ def targets(doc):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_generic_type_changes_are_not_hidden_by_export_names(self):
+        previous = report()
+        targets(previous)['device']['specialization'] = {'SelectionValue': 'String'}
+        for value in [None, {'SelectionValue': 'Int'}]:
+            current = deepcopy(previous)
+            targets(current)['device']['specialization'] = value
+            with self.assertRaisesRegex(ValueError, 'changed generic specialization'):
+                compare(previous, current)
+
     def test_same_sdk_access_changes_require_review_per_target(self):
         previous = report()
         previous['members']['Kit:s:frame'].update(module='RealityKit', name='Entity.accessibilityCustomActions')

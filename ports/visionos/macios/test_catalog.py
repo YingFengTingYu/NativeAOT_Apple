@@ -272,6 +272,41 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Metal getter evidence'):
                 catalog.swift_inventory({'device': doc})
 
+    def test_generic_arguments_survive_rendering(self):
+        key = 'SwiftUI:s:picker'
+        spec = {'SelectionValue': 'String'}
+        name = 'Picker.init(selection:content:label:)'
+        row = dict(declaration='init(selection: Binding<SelectionValue>)', name=name,
+                   introduced=None, specialization=spec)
+        doc = dict(sdk='one', minimum='1.0', frameworks={'SwiftUI': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=name, status='swift-wrapper', managed='ViewFactory.CreatePicker',
+                                    builderSpecialization=spec,
+                                    imports={'call': dict(method='wrapper', entryPoint='$sBridge')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        data = decode(catalog.render(catalog.swift_inventory({'device': doc})))
+        self.assertEqual(data['members'][key]['targets']['device']['specialization'], spec)
+        row['specialization'] = {'SelectionValue': 'Int'}
+        with self.assertRaisesRegex(ValueError, 'generic specialization'):
+            catalog.swift_inventory({'device': doc})
+
+    def test_metal_vtable_proof_is_exact(self):
+        key = 'RealityKit:s:17RealityFoundation15TextureResourceC8DrawableC7textureSo10MTLTexture_pvp'
+        name = 'TextureResource.Drawable.texture'
+        proof = dict(entryPoint='$sBridge', body='$sBridge', call='#' + name + '!getter',
+                     methodType='(TextureResource.Drawable) -> () -> any MTLTexture',
+                     signature='RealityKit.' + name + '.getter : __C.MTLTexture')
+        row = dict(declaration='var texture: any MTLTexture { get }', name=name,
+                   introduced=None, metalCalls=dict(get=proof))
+        doc = dict(sdk='one', minimum='1.0', frameworks={'RealityKit': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=name, status='swift-wrapper', managed='Drawable.Texture',
+                                    imports={'get': dict(method='wrapper', entryPoint='$sBridge')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        catalog.swift_inventory({'device': doc})
+        for field in (dict(methodType='other'), dict(call='#Other!getter'), dict(body='$sOther')):
+            row['metalCalls'] = dict(get=dict(proof, **field))
+            with self.assertRaisesRegex(ValueError, 'Metal getter evidence'):
+                catalog.swift_inventory({'device': doc})
+
     def test_inconsistent_swift_reports_are_rejected(self):
         key = 'Kit:s:precise'
         row = dict(declaration='func go()', name='Thing.go()', introduced=None)

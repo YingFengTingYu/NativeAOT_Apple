@@ -13,6 +13,13 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe/DeviceDelegates.cs.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'text input view detach and display gamut': [
+        'c:objc(cs)UITextView(py)inputView', 'c:objc(cs)UITextView(py)borderStyle',
+        'c:objc(cs)UITraitCollection(cm)traitCollectionWithDisplayGamut:', 'c:objc(cs)UITraitCollection(py)displayGamut'],
+    'audio route sharing policy and prompt style': [
+        'c:objc(cs)AVAudioSession(py)routeSharingPolicy', 'c:objc(cs)AVAudioSession(py)promptStyle'],
+    'audio input capability queries': [
+        'c:objc(cs)AVAudioSession(py)isEchoCancelledInputAvailable', 'c:objc(cs)AVAudioSession(py)isMicrophoneInjectionAvailable'],
     'text ranges and Unicode callback': [
         'c:objc(pl)UITextViewDelegate(im)textView:shouldChangeTextInRanges:replacementText:',
         'c:objc(cs)UITextView(py)selectedRanges', 'c:objc(cs)NSValue(cm)valueWithRange:',
