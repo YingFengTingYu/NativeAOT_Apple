@@ -1,0 +1,112 @@
+namespace SwiftBindings.SwiftUI
+{
+    public sealed partial class ImmersiveSpace
+    {
+        [DllImport("__Internal", EntryPoint = "@vsblayerspace@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsblayerspace([In] byte[] id, nint count, SwiftHandle layer);
+
+        public static ImmersiveSpace CreateLayerWithId(string id, CompositorServices.CompositorLayer layer)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentException.ThrowIfNullOrWhiteSpace(id);
+            ArgumentNullException.ThrowIfNull(layer);
+            var name = Encoding.UTF8.GetBytes(id);
+            return new(vsblayerspace(name, name.Length, layer.Handle), id, false);
+        }
+    }
+}
+
+namespace SwiftBindings.CompositorServices
+{
+    public sealed class DefaultCompositorLayerConfiguration : IDisposable
+    {
+        private readonly SwiftHandle handle;
+        private DefaultCompositorLayerConfiguration(nint raw) => handle = new(raw);
+        public void Dispose() => handle.Dispose();
+
+        [DllImport("__Internal", EntryPoint = "@vsbdefaultlayerconfig@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbdefaultlayerconfig();
+        /*available:vsbdefaultlayerconfig*/public static DefaultCompositorLayerConfiguration Default
+        {
+            get { /*guard:vsbdefaultlayerconfig*/ return new(vsbdefaultlayerconfig()); }
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsbdefaultlayermake@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void vsbdefaultlayermake(SwiftHandle provider, SwiftHandle caps, SwiftHandle configuration);
+        /*available:vsbdefaultlayermake*/public void MakeConfiguration(LayerRendererCapabilities capabilities,
+                                                                      LayerRendererConfiguration configuration)
+        {
+            /*guard:vsbdefaultlayermake*/ global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(capabilities);
+            ArgumentNullException.ThrowIfNull(configuration);
+            vsbdefaultlayermake(handle, capabilities.Handle, configuration.Handle);
+        }
+    }
+
+    /// <summary>SwiftUI owns copies of this layer after it is added to a scene.</summary>
+    public sealed class CompositorLayer : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        private CompositorLayer(nint raw) => Handle = new(raw);
+        public void Dispose() => Handle.Dispose();
+
+        private sealed record Callbacks(Action<LayerRenderer> Render,
+            Action<LayerRendererCapabilities, LayerRendererConfiguration>? Configure, Action<Exception>? Error);
+
+        [DllImport("__Internal", EntryPoint = "@vsbconfiguredlayer@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe nint vsbconfiguredlayer(nint context, byte custom,
+            delegate* unmanaged<nint, byte, nint, nint, byte> callback);
+
+        /// <summary>Arguments are lent to the callback. Copy the renderer for a background loop.
+        /// Failed configuration keeps the original settings and reports the error on the main thread.</summary>
+        /*available:vsbconfiguredlayer*/public static unsafe CompositorLayer Create(Action<LayerRenderer> renderer,
+            Action<LayerRendererCapabilities, LayerRendererConfiguration>? configure = null, Action<Exception>? onError = null)
+        {
+            /*guard:vsbconfiguredlayer*/ global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(renderer);
+            var token = GCHandle.Alloc(new Callbacks(renderer, configure, onError));
+            try { return new(vsbconfiguredlayer(GCHandle.ToIntPtr(token), configure == null ? (byte)0 : (byte)1, &Invoke)); }
+            catch { token.Free(); throw; }
+        }
+
+        [UnmanagedCallersOnly]
+        private static byte Invoke(nint context, byte request, nint first, nint second)
+        {
+            var token = GCHandle.FromIntPtr(context);
+            if (request == 2) { token.Free(); return 0; }
+            var handlers = (Callbacks)token.Target!;
+            try
+            {
+                if (request == 0)
+                {
+                    using var capabilities = new LayerRendererCapabilities(first);
+                    using var config = new LayerRendererConfiguration(second);
+                    global::UIKit.MainThread.VerifyAccess();
+                    handlers.Configure!(capabilities, config);
+                }
+                else if (request == 1)
+                {
+                    using var layer = new LayerRenderer(first);
+                    global::UIKit.MainThread.VerifyAccess();
+                    handlers.Render(layer);
+                }
+                else throw new InvalidOperationException("Invalid compositor layer configuration: " + SwiftHandle.Read(first));
+                return 1;
+            }
+            catch (Exception error)
+            {
+                try
+                {
+                    if (handlers.Error != null) handlers.Error(error);
+                    else Console.Error.WriteLine(error);
+                }
+                catch (Exception reporting) { Console.Error.WriteLine(reporting); }
+                return 0;
+            }
+        }
+    }
+}

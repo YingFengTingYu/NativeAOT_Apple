@@ -75,6 +75,14 @@ class LayerTests(unittest.TestCase):
         self.assertLess(quality.index('guard config.isFoveationEnabled'), quality.index('renderer.renderQuality ='))
         self.assertEqual(native_target('s:fixturecfc', 'call'), '$sfixturecfC')
 
+    def test_configuration_uses_own_copy_before_committing(self):
+        append_drawables(self.emitter, self.rows, DEPENDENCIES)
+        swift = next(s for s in self.emitter.swift if 'struct VSBConfiguredLayer:' in s)
+        self.assertLess(swift.index('let copy = VSBStorage(configuration)'), swift.index('guard callbacks.invoke'))
+        self.assertLess(swift.index('try LayerRenderer.Properties(configuration: copy.value)'),
+                        swift.index('configuration = copy.value'))
+        self.assertEqual(native_target('s:defaultvpZ', 'get'), '$sdefaultvgZ')
+
     def test_flipped_maps_require_opt_in(self):
         append_drawables(self.emitter, self.rows, DEPENDENCIES)
         source = next(code for code in self.emitter.swift if 'func vsblistflipped' in code)

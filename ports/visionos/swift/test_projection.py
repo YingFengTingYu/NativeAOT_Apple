@@ -1691,6 +1691,22 @@ class ViewActionTests(unittest.TestCase):
 
 
 class MetalEnumTests(unittest.TestCase):
+    def test_pixel_formats_are_copied_as_blittable_values(self):
+        emitter = Emitter('Bridge', set())
+        rows = [item(['Options'], 'struct', 'struct Options'),
+                item(['Options', 'formats'], 'property', 'var formats: [MTLPixelFormat] { get }', '[MTLPixelFormat]'),
+                item(['Options', 'supported(_:)'], 'method', 'func supported(_ flags: UInt32) -> [MTLPixelFormat]',
+                     '[MTLPixelFormat]', ['UInt32'])]
+        emitter.module('CompositorServices', rows, ['Options'])
+        cs, swift = '\n'.join(emitter.managed), '\n'.join(emitter.swift)
+        self.assertIn('global::Metal.MTLPixelFormat[] Formats', cs)
+        self.assertIn('global::Metal.MTLPixelFormat[] Supported(uint', cs)
+        self.assertEqual(cs.count('SwiftHandle.ReadValues<global::Metal.MTLPixelFormat>(data)'), 2)
+        self.assertEqual(swift.count('.map { UInt64($0.rawValue) }'), 2)
+        unrelated = Emitter('Bridge', set())
+        unrelated.module('App', rows)
+        self.assertFalse(any('global::Metal.MTLPixelFormat[]' in s for s in unrelated.managed))
+
     def test_texture_usage_is_a_mask_and_pixel_format_is_checked(self):
         emitter = Emitter('Bridge', set())
         rows = [item(['Options'], 'struct', 'struct Options')]

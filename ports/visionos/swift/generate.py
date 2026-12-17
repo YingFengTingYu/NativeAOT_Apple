@@ -89,7 +89,11 @@ def generate(target, output, module, sources, frameworks, bridge):
             emitter.module(module, target.inspect(module, work))
         # Collect Spatial value types before frameworks which reference them.
         for name, spec in sorted(frameworks.items(), key=lambda item: item[0] != 'Spatial'):
-            rows = target.inspect(spec.get('module', name))
+            if spec.get('layerDrawables'):
+                # CompositorLayer lives in the SwiftUI cross-import overlay.
+                rows = target.inspect(name, extensions=True)
+            else:
+                rows = target.inspect(spec.get('module', name))
             for extra in spec.get('index', []):
                 rows.extend(target.inspect(extra, extensions=True))
             if name == 'ARKit' and any(r.get('result', '').removesuffix('?') == 'CVReadOnlyPixelBuffer'

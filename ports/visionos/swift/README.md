@@ -980,6 +980,38 @@ return VisionApplication.Main(app);
 
 回调抛出异常时，桥接层丢弃未完成的编码，在获取到的每个 drawable 上呈现透明帧，结束提交后重新抛出原异常。测试分别在更新和编码阶段注入错误，并检查后续四次实际提交的 GPU 完成状态。当前 API 不自动设置设备锚点或投影矩阵。
 
+### 在创建图层时配置渲染器
+
+visionOS 2.0 起，可在创建图层时传入配置回调。下面的独立示例构造一个场景。需要显示窗口和提交绘制命令时，使用 SDK 里的 Ocean 示例，将 `StartRenderer` 传给 `CompositorLayer.Create`。
+
+<!-- visionos-guide LayerConfigurationGuide -->
+```csharp
+using SwiftBindings.CompositorServices;
+using SwiftBindings.SwiftUI;
+
+if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)) return;
+using var layer = CompositorLayer.Create(
+    renderer => Console.WriteLine(renderer.DeviceName),
+    (caps, config) => {
+        using var defaults = DefaultCompositorLayerConfiguration.Default;
+        defaults.MakeConfiguration(caps, config);
+        Console.WriteLine($"Foveation supported = {caps.SupportsFoveation}");
+        using var options = LayerRendererCapabilitiesSupportedLayoutsOptions.CreateRawValue(0);
+        var layouts = caps.SupportedLayouts(options);
+        try {
+            foreach (var layout in layouts) Console.WriteLine($"Layout {layout.RawValue}");
+        } finally {
+            foreach (var layout in layouts) layout.Dispose();
+        }
+        var range = config.DefaultDepthRange;
+        config.DefaultDepthRange = new(range.X, Math.Max(range.Y, 0.2f));
+    },
+    error => Console.Error.WriteLine(error.Message));
+using var space = ImmersiveSpace.CreateLayerWithId("ocean", layer);
+```
+
+配置和设备能力只在主线程回调内有效。更新配置会先修改独立副本。回调抛出异常或系统拒绝配置时，SDK 保留初始设置并调用 `onError`。场景复制了图层，构造完成后即可释放原图层。回调会一直保留到最后一个 SwiftUI 引用释放。只需要默认配置时可沿用 `CreateLayerWithId(id, StartRenderer)`。
+
 ### 读取渲染器配置与纹理布局
 
 `layer.Configuration` 仍返回轻量汇总。`ConfigurationSnapshot` 是独立配置副本，改动它不会改变正在工作的图层。用 `LayerRendererProperties.CreateConfiguration(config)` 计算给定配置对应的属性。图层的实际纹理布局由 `layer.Properties.TextureTopologies` 给出，数组中的元素各自保留所属属性。用完后逐个释放。

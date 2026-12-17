@@ -74,12 +74,24 @@ MEMBERS[RENDERER + 'renderQuality'] = (
     {'get': 'vsbrenderquality', 'set': 'vsbsetrenderquality'})
 
 
+MEMBERS['CompositorLayer.init(configuration:renderer:)'] = (
+    'nonisolated init(configuration: any CompositorLayerConfiguration = .default, renderer: @escaping @MainActor (LayerRenderer) -> Void)',
+    'CompositorLayer.Create', {'call': 'vsbconfiguredlayer'})
+MEMBERS['CompositorLayerConfiguration.default'] = (
+    'nonisolated static var `default`: DefaultCompositorLayerConfiguration { get }',
+    'DefaultCompositorLayerConfiguration.Default', {'get': 'vsbdefaultlayerconfig'})
+MEMBERS['DefaultCompositorLayerConfiguration.makeConfiguration(capabilities:configuration:)'] = (
+    '@MainActor @preconcurrency func makeConfiguration(capabilities: LayerRenderer.Capabilities, configuration: inout LayerRenderer.Configuration)',
+    'DefaultCompositorLayerConfiguration.MakeConfiguration', {'call': 'vsbdefaultlayermake'})
+
+
 def append_drawables(emitter, rows, types):
     if not DEPENDENCIES.issubset(types):
         raise ValueError('Missing compositor view or timing types')
     raw_values(emitter, rows, types)
-    swift = (HERE / 'LayerViews.swift').read_text() + (HERE / 'LayerRenderer.swift').read_text()
-    managed = (HERE / 'LayerViews.cs.in').read_text() + (HERE / 'LayerRenderer.cs.in').read_text()
+    templates = ['ConfiguredLayer', 'LayerViews', 'LayerRenderer']
+    swift = '\n'.join((HERE / (t + '.swift')).read_text() for t in templates)
+    managed = '\n'.join((HERE / (t + '.cs.in')).read_text() for t in templates)
     for field, result, constructor in (
             ('configuration', 'LayerRendererConfiguration', 'new'),
             ('properties', 'LayerRendererProperties', 'new'),
@@ -212,6 +224,8 @@ def native_target(key, role):
             return name.replace('_get_', '_set_')
     elif key.startswith('s:'):
         symbol = '$s' + key[2:]
+        if role == 'get' and symbol.endswith('vpZ'):
+            return symbol[:-2] + 'gZ'
         if role == 'get' and symbol.endswith('vp'):
             return symbol[:-1] + 'g'
         if role == 'set' and symbol.endswith('vp'):

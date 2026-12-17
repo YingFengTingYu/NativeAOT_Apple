@@ -1437,6 +1437,10 @@ def qualify_platform_types(row, module):
             return 'UniformTypeIdentifiers.' + t
         return t
 
+    if (module == 'CompositorServices' and row['result'] == '[MTLPixelFormat]'
+            and row['kind'] in ('property', 'method') and 'async' not in row['declaration'].split()
+            and not re.search(r'\bset\b', row['declaration'])):
+        row = dict(row, result='[UInt64]', pixel_formats=True)
     if module == 'SwiftUI' and row.get('name') == 'View.keyboardType(_:)' and row['parameters'] == ['UIKeyboardType']:
         row = dict(row, parameters=['UIKit.UIKeyboardType'], keyboard_type=True)
     if module == 'SwiftUI' and row.get('name') == 'View.textContentType(_:)' and row['parameters'] == ['UITextContentType?']:
@@ -2138,6 +2142,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if kind == 'init':
             result = owner + ('?' if 'init?' in row['declaration'] else '')
         managed_type = 'ARKitSession.AuthorizationType[]' if row.get('permissions') else cs_type(result)
+        if row.get('pixel_formats'):
+            managed_type = 'global::Metal.MTLPixelFormat[]'
         if row.get('entity_resource'):
             managed_type = 'global::SwiftBindings.SwiftUI.' + managed_type
         if row.get('component_type'):
@@ -2982,6 +2988,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif row.get('optional_labels'):
                     code = f'({code}).map {{ vsbRetain($0) }}'
                 elif element := value_array(ret):
+                    if row.get('pixel_formats'):
+                        code = '(' + code + ').map { UInt64($0.rawValue) }'
                     code = write_array(element, code)
                 elif map_value(ret):
                     code = f'({code}).map {{ vsbPackMap($0) }}' if ret.endswith('?') else f'vsbPackMap({code})'
@@ -3138,6 +3146,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = f'new AnchorUpdateSequence<{anchor}>(data, static item => new {anchor}(item))'
                 elif row.get('optional_labels'):
                     value = 'data == 0 ? null : StringLabels.Read(data)'
+                elif row.get('pixel_formats'):
+                    value = 'SwiftHandle.ReadValues<global::Metal.MTLPixelFormat>(data)'
                 elif element := value_array(ret):
                     value = ('SwiftHandle.ReadIdentifiers(data)' if element == 'UUID'
                              else f'SwiftHandle.ReadValues<{cs_type(element)}>(data)')
