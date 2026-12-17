@@ -127,8 +127,45 @@ def append_content(emitter, rows, protocol):
 }}''')
 
 
+def append_entity_path(emitter, rows):
+    name = 'Entity.subscript(_:)'
+    row = lookup(rows, name, 'subscript')
+    if (row['parameters'] != ['BindTarget.EntityPath'] or row['result'] != 'Entity?' or
+            row['declaration'].strip() != '@MainActor @preconcurrency subscript(entityPath: BindTarget.EntityPath) -> Entity? { get }'):
+        raise ValueError('Unexpected RealityKit entity path declaration')
+    entry, = [e for e in emitter.report if e['module'] == 'RealityKit' and e['id'] == row['id']]
+    if 'managed' in entry or 'imports' in entry:
+        raise ValueError('Duplicate RealityKit entity path binding')
+    token = 'vsbentitypath'
+    entry.update(status='swift-wrapper', managed='SwiftBindings.RealityKit.Entity.Item',
+                 imports={'get': dict(method=token, entryPoint='@' + token + '@')})
+    floor = row['introduced'] if row['status'] == 'introduced-later' else None
+    emitter.wrappers[len(emitter.swift)] = token, entry, floor
+    emitter.swift.append('''@MainActor public func vsbentitypath(_ raw: UnsafeMutableRawPointer,
+                                       _ path: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    let entity = vsbBorrow(raw, RealityKit.Entity.self).value
+    let key = vsbBorrow(path, RealityKit.BindTarget.EntityPath.self).value
+    return entity[key].map(vsbRetain)
+}''')
+    emitter.managed.append('''public sealed partial class Entity {
+    [DllImport("__Internal", EntryPoint = "@vsbentitypath@")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    private static extern nint vsbentitypath(SwiftHandle entity, SwiftHandle path);
+
+    public Entity? this[BindTargetEntityPath path] {
+        /*available:vsbentitypath*/get {
+            /*guard:vsbentitypath*/ global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(path);
+            nint result = vsbentitypath(Handle, path.Handle);
+            return result == 0 ? null : new Entity(result);
+        }
+    }
+}''')
+
+
 def append_collections(emitter, rows):
     emitter.managed.append('namespace SwiftBindings.RealityKit {')
+    append_entity_path(emitter, rows)
     for typ in (ROOTS, CHILDREN):
         append_subscript(emitter, rows, typ)
     emitter.swift.append('''private func vsbReadRoots<C: RealityViewContentProtocol>(_ content: C) -> C.Entities {

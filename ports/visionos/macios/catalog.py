@@ -165,14 +165,18 @@ def swift_inventory(inventories):
                     target['meshCalls'] = calls
                 if 'sceneCalls' in row:
                     calls = row['sceneCalls']
-                    proof = calls.get('call', {})
-                    entry = imports.get('call', {}).get('entryPoint')
+                    path = name == 'Entity.subscript(_:)'
+                    role = 'get' if path else 'call'
+                    proof = calls.get(role, {})
+                    entry = imports.get(role, {}).get('entryPoint')
                     method = 'RealityKit.' + name.partition('(')[0]
                     signature = proof.get('signature', '').removeprefix('static ')
-                    if (module != 'RealityKit' or set(calls) != {'call'} or not entry
+                    expected = ('RealityKit.Entity.subscript.getter : (RealityKit.BindTarget.EntityPath) -> RealityKit.Entity?'
+                                if path else None)
+                    if (module != 'RealityKit' or set(calls) != {role} or not entry
                             or proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry)
                             or not proof.get('call', '').startswith('$s')
-                            or not signature.startswith((method + '(', method + '<'))):
+                            or (signature != expected if path else not signature.startswith((method + '(', method + '<')))):
                         raise ValueError('Inconsistent RealityKit scene evidence for ' + key)
                     target['sceneCalls'] = calls
                 if 'metalCalls' in row:

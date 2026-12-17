@@ -22,7 +22,8 @@ QUERIES = {
 }
 
 
-SCENE_CALLS = set(QUERIES) | {'HasTransform.move(to:relativeTo:duration:timingFunction:)'}
+ENTITY_PATH = 'Entity.subscript(_:)'
+SCENE_CALLS = set(QUERIES) | {ENTITY_PATH, 'HasTransform.move(to:relativeTo:duration:timingFunction:)'}
 
 
 def append_queries(emitter, rows, types):

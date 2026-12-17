@@ -7,6 +7,19 @@ from reality_events import PATHS, emit_path, tokens
 
 
 class SceneTests(unittest.TestCase):
+    def test_entity_path_requires_the_getter_of_the_matching_subscript(self):
+        from mesh_audit import mesh_calls
+        from unittest.mock import patch
+        row = dict(module='RealityKit', name='Entity.subscript(_:)', id='s:17RealityFoundationPathip',
+                   status='swift-wrapper', imports={'get': dict(entryPoint='$sLookup')})
+        body = '%0 = function_ref @$s17RealityFoundationPathig : impl'
+        with patch('mesh_audit.signatures_for', lambda names: {n: n for n in names}):
+            proof = mesh_calls({'$sLookup': body}, {'$sLookup'}, [row])
+            call = proof['RealityKit:' + row['id']]['sceneCalls']['get']
+            self.assertEqual(call['call'], '$s17RealityFoundationPathig')
+            with self.assertRaisesRegex(ValueError, 'Unexpected scene dispatch'):
+                mesh_calls({'$sLookup': body.replace('Pathig', 'Pathis')}, {'$sLookup'}, [row])
+
     def test_motion_disambiguates_transform_and_matrix(self):
         from mesh_audit import mesh_calls
         from unittest.mock import patch

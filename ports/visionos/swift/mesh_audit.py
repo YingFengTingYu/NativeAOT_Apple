@@ -2,7 +2,7 @@
 import re
 import subprocess
 
-from reality_queries import SCENE_CALLS
+from reality_queries import ENTITY_PATH, SCENE_CALLS
 import mesh_inputs
 
 
@@ -39,7 +39,7 @@ def mesh_calls(functions, linked, rows):
             continue
         key = row['module'] + ':' + row['id']
         roles = {'get', 'set'} if name.endswith('.chamferProfile') else {'call'}
-        if metal:
+        if metal or name == ENTITY_PATH:
             roles = {'get'}
         if not row['id'].startswith('s:') or set(row.get('imports', {})) != roles:
             raise ValueError('Missing RealityKit or Metal entry for ' + key)
@@ -60,8 +60,8 @@ def mesh_calls(functions, linked, rows):
                         candidates.append((body, target))
             expected = '$s' + row['id'][2:]
             if role != 'call':
-                if not expected.endswith('vp'):
-                    raise ValueError('Unexpected mesh or Metal property ID ' + key)
+                if not expected.endswith('ip' if name == ENTITY_PATH else 'vp'):
+                    raise ValueError('Unexpected RealityKit or Metal property ID ' + key)
                 expected = expected[:-1] + ('g' if role == 'get' else 's')
             field = 'metalCalls' if metal else 'sceneCalls' if scene else 'meshCalls'
             checks.append((key, role, entry, expected, candidates, field))

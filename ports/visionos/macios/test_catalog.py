@@ -157,6 +157,21 @@ class CatalogTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'RealityKit mesh evidence'):
                 catalog.swift_inventory({'device': doc})
 
+    def test_entity_indexer_must_use_the_path_getter(self):
+        key = 'RealityKit:s:Entityip'
+        proof = dict(entryPoint='$sBridge', body='$sBridge', call='$sPath',
+                     signature='RealityKit.Entity.subscript.getter : (RealityKit.BindTarget.EntityPath) -> RealityKit.Entity?')
+        row = dict(name='Entity.subscript(_:)', declaration='subscript(entityPath: BindTarget.EntityPath) -> Entity?',
+                   introduced=None, sceneCalls=dict(get=proof))
+        doc = dict(sdk='one', minimum='1.0', frameworks={'RealityKit': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=row['name'], status='swift-wrapper', managed='Entity.Item',
+                                    imports={'get': dict(method='wrapper', entryPoint='$sBridge')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        catalog.swift_inventory({'device': doc})
+        proof['signature'] = proof['signature'].replace('RealityKit.BindTarget.EntityPath', 'Swift.Int')
+        with self.assertRaisesRegex(ValueError, 'RealityKit scene evidence'):
+            catalog.swift_inventory({'device': doc})
+
     def test_scene_proof_is_scoped_to_the_same_method_and_entry(self):
         key = 'RealityKit:s:iterator'
         proof = dict(entryPoint='$sBridge', body='$sBridge', call='$sNext',
