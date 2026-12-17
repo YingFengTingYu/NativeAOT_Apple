@@ -192,6 +192,28 @@ using var keyed = aligned.OnKeyPress(enter, phases, key => {
 
 回调收到的尺寸、坐标轴和按键对象只在调用期间有效。请复制需要保存的数值和字符串。键盘事件要求视图获得焦点，返回 `KeyPressResult.Ignored` 可继续交给其他处理程序。传给修饰符的呈现高度和按键集合使用 C# 数组表示，Swift 根据元素的原生相等性去重。
 
+字符集重载使用 macios 的 `Foundation.NSCharacterSet`。例如，`FocusGuide` 只观察数字键，返回 `Ignored` 让系统继续处理。这里的字符集用于匹配按键事件。粘贴、输入法和自动化测试的文本写入都可能绕过按键事件，输入校验应检查绑定中的最终文本。模拟器上，XCUITest 的 `typeText` 让 C# 与原生 Swift 对照应用的文本都变成了 `123`，两边的按键回调均未触发。实体键盘的按键投递仍待验证。
+
+## 小组件容器背景
+
+从 visionOS 26 起，WidgetKit 向 SwiftUI 的 `ContainerBackgroundPlacement` 提供 `Widget`。可为内容选择样式或独立构建背景视图。下面的两个结果各自使用一个重载。
+
+```csharp
+if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+{
+    using var placement = ContainerBackgroundPlacement.Widget;
+    using var title = Text.CreateVerbatim("Today");
+    using var content = title.AsAnyView();
+    using var blue = Color.Blue;
+    using var style = AnyShapeStyle.Create(blue);
+    using var styled = content.ContainerBackground(style, placement);
+    using var center = Alignment.Center;
+    using var built = content.ContainerBackground(placement, center, () => Color.Indigo);
+}
+```
+
+`Widget` 由 WidgetKit 的公开扩展声明生成，使用单独的可用性检查。缺少该声明或存在同名候选时生成器会报错。应用窗口里的 `UIHostingController` 已验证布局、回调异常和释放。小组件背景的可见效果需要 WidgetKit 扩展宿主，当前应用模板不会创建这种扩展。
+
 ## SwiftUI 内容构建器
 
 当 SwiftUI 修饰符的 `@ContentBuilder` 同步返回符合 View 的内容且闭包不逃逸时，C# 接受 `Func<View>`。Swift 在需要内容时调用工厂，每次调用都应返回新创建的视图。SDK 复制其值后立即释放工厂返回的 C# 包装对象。要复用已有视图，请在工厂中返回 `existing.AsAnyView()`。工厂返回 null 会引发 InvalidOperationException，工厂抛出的异常会在调用返回到 C# 后重新抛出。工厂内创建的 onAppear 等回调仍由结果视图持有。
@@ -929,7 +951,14 @@ using var reader = FocusReader.CreateSelection(binding =>
     using var field = TextField.Create("Email", text);
     using var keyboard = field.KeyboardType(UIKit.UIKeyboardType.EmailAddress);
     using var email = keyboard.TextContentType(TextContentType.EmailAddress);
-    using var focused = email.Focused(binding, "email");
+    using var digits = Foundation.NSCharacterSet.DecimalDigits;
+    using var down = KeyPressPhases.Down;
+    using var observing = email.OnKeyPress(digits, down, key =>
+    {
+        Console.WriteLine("Digit key received");
+        return KeyPressResult.Ignored;
+    });
+    using var focused = observing.Focused(binding, "email");
     using var priority = DefaultFocusEvaluationPriority.Automatic;
     return focused.DefaultFocus(binding, "email", priority);
 });
