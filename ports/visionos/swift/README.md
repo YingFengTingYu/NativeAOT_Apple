@@ -154,6 +154,25 @@ await foreach (var update in updates.WithCancellation(token))
 
 `Text.Create("WindowTitle")` 使用 Swift 的 StringProtocol 重载，按普通字符串显示。若要读取应用资源表，用 `new LocalizedStringResource("WindowTitle", "SceneTitles", "en")`，并把结果传给 `Text.Create`、`NavigationTitle` 或其他接受资源的重载。省略表名或区域标识时由 Foundation 选择默认值。用 `Key` 读取键名，`Resolve()` 获取当前译文。视图持有独立的 Swift 值，用完资源包装器即可释放。`AccessibilityInputLabels(string[])` 保留顺序和重复项，拒绝空引用元素。
 
+## SwiftUI 阶段动画和关键帧
+
+`MotionSequence` 复制至少两帧。每帧指定进入该帧的秒数、透明度、缩放、以点为单位的水平和垂直位移，以及以度为单位的旋转。所有值都必须有限，时间为正数，透明度在 0 到 1 之间。以下示例在主线程给现有的 `UIHostingController host` 安装动画。
+
+```csharp
+using var title = Text.CreateVerbatim("Ocean");
+using var view = title.AsAnyView();
+using var motion = new MotionSequence(
+    new MotionFrame(0.2),
+    new MotionFrame(0.4, Opacity: 0.7, Scale: 1.25, Y: -16, Degrees: 10),
+    new MotionFrame(0.3));
+using var animated = view.KeyframeAnimator(motion);
+host.RootView = animated;
+```
+
+`KeyframeAnimator(motion, repeating: true)` 以首帧为初值，对后续帧使用五条线性轨道。`PhaseAnimator(motion)` 循环切换阶段，使用目标帧的时长。两者都有接受 `BoolBinding` 的重载，挂载后改变绑定值触发。SwiftUI 在原生侧生成内容。`motion.Latest` 只记录内容构造器最近一次求值，首次求值前为空。阶段动画报告目标值，关键帧动画报告插值。同一序列挂载多次时，记录由各个视图共享。
+
+visionOS 2.0 起，`view.MatchedTransitionSource(id, scope, background, shadow, cornerRadius, shadowRadius, shadowX, shadowY)` 在现有命名空间中配置转场源，使用 SwiftUI 的背景色、圆角矩形裁剪和阴影。使用相同的标识和命名空间关联目标。
+
 ## SF Symbols 动画和转场
 
 引入 `SwiftBindings.Symbols` 和 `SwiftBindings.SwiftUI`。持续效果接受 `bool isActive`，离散效果接受 `nint value`。SwiftUI 比较同一位置上前后两次提供的值，值变化时触发离散效果。
