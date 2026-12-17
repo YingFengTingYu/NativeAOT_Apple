@@ -18,6 +18,31 @@ def targets(doc):
 
 
 class CoverageTests(unittest.TestCase):
+    def test_same_sdk_access_changes_require_review_per_target(self):
+        previous = report()
+        previous['members']['Kit:s:frame'].update(module='RealityKit', name='Entity.accessibilityCustomActions')
+        current = deepcopy(previous)
+        targets(current)['device']['access'] = dict(kind='localized-action-keys', message='ASCII keys only')
+        for left, right in [(previous, current), (current, previous)]:
+            with self.assertRaisesRegex(ValueError, 'device .* changed access restriction'):
+                compare(left, right)
+        self.assertFalse(compare(current, deepcopy(current)))
+        improved = deepcopy(previous)
+        improved['pending'] = 0
+        targets(improved)['simulator'] = targets(current)['device']
+        self.assertEqual(compare(previous, improved), {'RealityKit': 1})
+
+    def test_invalid_initializer_cannot_become_an_ordinary_gap_unnoticed(self):
+        key = 'Foundation:c:objc(cs)NSNotification(im)init'
+        row = dict(module='Foundation', name='NSNotification.init', targets=dict(device=dict(
+            status='pending', detail='invalid-initializer (NSNotification.h)', access=dict(
+                kind='invalid-initializer', header='Foundation/NSNotification.h', message='Invalid initializer'))))
+        old = dict(sdk='sdk', minimum='1.0', members={key: row}, total=1, pending=1)
+        current = deepcopy(old)
+        current['members'][key]['targets']['device'] = dict(status='pending', detail='unbound')
+        with self.assertRaisesRegex(ValueError, 'changed access restriction'):
+            compare(old, current)
+
     def test_same_managed_export_cannot_hide_retargeted_native_overload(self):
         for field, proof, wrong in (
                 ('modifierCall', dict(swiftModifier='$sItem'), dict(swiftModifier='$sBool')),

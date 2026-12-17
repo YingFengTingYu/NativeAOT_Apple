@@ -70,10 +70,16 @@ def compare(previous, current, *, allow_new_header_frameworks=False, allow_new_s
         if catalog.pending(old) and not catalog.pending(new):
             gained[new['module']] += 1
         for rid, target in old['targets'].items():
-            if target['status'] == 'pending':
-                continue
             updated = new['targets'][rid]
             label = f'{rid} {key}'
+            # The SDK and deployment floor are identical. A change in
+            # public access needs review even if the import still exists.
+            before_kind = target.get('access', {}).get('kind')
+            after_kind = updated.get('access', {}).get('kind')
+            if before_kind != after_kind and (before_kind or target['status'] != 'pending'):
+                losses.append(f'{label} changed access restriction from {before_kind} to {after_kind}')
+            if target['status'] == 'pending':
+                continue
             if updated['status'] == 'pending':
                 losses.append(f'{label} became pending')
                 continue
