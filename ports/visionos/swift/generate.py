@@ -11,6 +11,8 @@ import tempfile
 from emit import Emitter, HERE, discover_types
 from symbols import identifier, Target, MINIMUM, TARGETS
 
+SWIFT_OPTIMIZATIONS = ('-O', '-whole-module-optimization')
+
 
 def exported(obj):
     # Local coding proxies produce public metadata symbols containing the
@@ -48,7 +50,7 @@ def bridge_exports(module, symbols, methods):
 def compile_swift(target, module, sources, work, emit_module=False):
     obj = work / (module + '.o')
     subprocess.run(['xcrun', 'swiftc', '-module-name', identifier(module), *target.flags, '-parse-as-library',
-                    '-O', '-whole-module-optimization', '-I', work, '-emit-object', '-o', obj,
+                    *SWIFT_OPTIMIZATIONS, '-I', work, '-emit-object', '-o', obj,
                     *(['-emit-module', '-emit-module-path', work / (module + '.swiftmodule')] if emit_module else []),
                     *sources], check=True)
     return obj

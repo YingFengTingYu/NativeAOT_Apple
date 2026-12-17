@@ -1411,7 +1411,7 @@ using var snapshot = body.GetBody();
 
 `RealityView.Body` 保留原生内容，可独立托管或导出。无附件时，第二层调用 `RealityViewContent.Body.body`。有附件时由附件构建器的实际类型提供内容。`WithAnimation` 设置显示事务，读取的仍是源视图的内容。每个结果都需要单独释放，视图副本可能继续持有创建时传入的回调。
 
-运行 `python3 ports/visionos/swift/check_view_bodies.py --device "$VISION_SIM"` 可以验证两种目标的 Swift 编译，以及模拟器上四种构造方式、动画、导出和回调释放。省略 `--device` 只检查编译。macios 的 `EventProbe` 还会从 C# 检查已释放对象、附件和弱引用回收。
+运行 `python3 ports/visionos/swift/check_view_bodies.py --device "$VISION_SIM"` 可以验证两种目标的 Swift 编译，以及模拟器上四种构造方式、动画、导出和回调释放。省略 `--device` 只检查编译。加入 `--optimized` 可用与工作负载相同的 Swift 优化参数复查引用计数和释放时机。macios 的 `EventProbe` 还会从 C# 检查已释放对象、附件和弱引用回收。
 
 ## RealityKit 事件和视图附件
 

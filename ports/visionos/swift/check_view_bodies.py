@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from generate import SWIFT_OPTIMIZATIONS
 from symbols import MINIMUM, TARGETS, Target
 
 HERE = Path(__file__).resolve().parent
@@ -70,7 +71,8 @@ private struct Composite: SwiftUI.View {
 """
 
 
-def verify(device):
+def verify(device, optimized=False):
+    flags = SWIFT_OPTIMIZATIONS if optimized else ('-Onone',)
     with tempfile.TemporaryDirectory(prefix='View body ') as tmp:
         source = Path(tmp) / 'Probe.swift'
         adapters = HERE / 'adapters'
@@ -85,8 +87,8 @@ def verify(device):
             target = Target(rid, MINIMUM)
             binary = Path(tmp) / rid
             subprocess.run(['xcrun', '--sdk', target.sdk, 'swiftc', '-parse-as-library',
-                            *target.flags, source, '-o', binary], check=True)
-            print(rid, 'view bodies compiled', flush=True)
+                            *target.flags, *flags, source, '-o', binary], check=True)
+            print(rid, 'view bodies compiled', *flags, flush=True)
             if device and 'simulator' in target.triple:
                 subprocess.run(['codesign', '--sign', '-', binary], check=True)
                 subprocess.run(['xcrun', 'simctl', 'spawn', device, binary], check=True, timeout=30)
@@ -95,4 +97,6 @@ def verify(device):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--device', help='Run on this booted visionOS simulator')
-    verify(parser.parse_args().device)
+    parser.add_argument('--optimized', action='store_true', help='Match the workload Swift optimization and ARC settings')
+    args = parser.parse_args()
+    verify(args.device, args.optimized)
