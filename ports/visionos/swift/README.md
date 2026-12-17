@@ -1027,6 +1027,22 @@ using var label = Text.CreateVerbatim("Station 7");
 using var view = label.AsAnyView();
 using var previewLabel = Text.CreateVerbatim("7 号站");
 using var preview = previewLabel.AsAnyView();
+using var type = SwiftBindings.UniformTypeIdentifiers.UTType.PlainText;
+using var highlight = new BoolBinding(false, value => Console.WriteLine($"Targeted {value}"));
+using var providers = view.ItemProvider(() => null);
+using var receiving = providers.OnDrop([type], highlight, (items, point) =>
+{
+    Console.WriteLine($"Received {items.Length} providers at {point.X}, {point.Y}");
+    return items.Any(item => item.HasItemConformingTo("public.plain-text"));
+});
+using var sending = receiving.OnDrag(() =>
+{
+    string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".txt");
+    System.IO.File.WriteAllText(path, "Station Seven");
+    using var url = new Foundation.NSUrl(path, false);
+    return new Foundation.NSItemProvider(url) { SuggestedName = "Station.txt" };
+}, () => Text.CreateVerbatim("Station.txt"));
+
 using var basic = view.DraggableText("Station 7");
 using var withPreview = view.DraggableText("Station 7", preview);
 using var target = view.DropTextDestination(
@@ -1094,6 +1110,10 @@ visionOS 27.0 起，拖动项和容器支持可选的 `NamespaceID`。默认用 
 `DragContainerSelection` 在 SwiftUI 请求时读取当前标识符数组。单集合将 `ForEach.CreateReorderable` 与 `ReorderTextContainer` 配对，跨集合将 `ForEach.CreateReorderableGroup` 与 `ReorderTextCollections` 配对。前者的集合标识符由 SwiftUI 提供，后者使用传入的字符串。两种容器都有按文本匹配的 `ByText` 形式。回调中的 `TextReorderChange.Sources` 保留顺序，`BeforeId` 为 `null` 表示追加到末尾，单集合的 `CollectionId` 为 `null`。空字符串仍是有效标识符。应用负责在回调中更新数据源。通过 `DropSession.ReorderTextDestination` 或 `ReorderTextDestinationByText` 查询目标，跨集合时传 `grouped: true`。没有目标时返回 `null`，与追加到末尾的有效目标不同。
 
 `ContextMenuForSelection` 接收的是选中标识符集合，数组顺序没有保证。可传 `null` 省略主操作。菜单工厂每次返回新视图。`DropConfiguration` 回调只在调用期间借用 `DropSession`，返回的配置由桥接层接管并释放。若回调抛出异常，桥接层记录错误并取消放置。
+
+`ItemProvider` 工厂可以返回 `null`。传入 `null` 工厂会移除提供者。`OnDrag` 工厂返回一个 `Foundation.NSItemProvider`，需要在系统读取完文件后再清理源文件。`OnDrop` 按 `UTType` 过滤，接受可选的 `BoolBinding` 来跟踪目标高亮。回调可选择是否接收落点。收到的提供者可能已由应用持有，数组中的相同原生对象对应同一个已注册的 C# 对象。
+
+需要按阶段处理放置时，可派生 `DropDelegate` 并实现 `PerformDrop`。系统回调期间可读取 `DropInfo.Location`、`HasItemsConforming` 和 `ItemProviders`。回调返回后 `DropInfo` 失效，异步工作应先取出所需的提供者。`DropUpdated` 返回的 `DropProposal` 由桥接层接管。
 
 `DropTextDestination` 的落点回调接收字符串数组和 `CGPoint`，返回是否接受。第二个回调报告目标高亮状态。主线程上的 `await source.TryDropAsync(point, receive)` 可通过系统的 `NSItemProvider` 和 `Transferable` 导入文本并调用同一个落点回调，缺少项目时返回 `false`。visionOS 26.0 起，还可以传入启用开关和会话回调。仅在回调内使用 `DropSession`，如需稍后读取位置，请在回调中保存 `session.Location`。会话和高亮事件由系统拖放手势触发。
 

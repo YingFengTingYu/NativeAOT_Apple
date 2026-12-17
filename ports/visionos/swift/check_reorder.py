@@ -25,11 +25,19 @@ PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
 # Exercise the same bridge using actual destinations. The test only observes weak references,
 # so the driver cannot keep a callback alive after a view has been disposed.
 SWIFT = r"""
+private nonisolated(unsafe) var currentTarget: SwiftUI.Binding<Bool>?
+private nonisolated(unsafe) var currentProvider: NSItemProvider?
 private nonisolated(unsafe) weak var lastTrigger: VSBTrigger?
 
 @available(visionOS @minimum@, *)
 @MainActor @_cdecl("test_vision_reorder")
 public func testVisionReorder(_ operation: Int32) -> Int32 {
+    if operation == 10 {
+        guard let target = currentTarget else { return -1 }
+        target.wrappedValue = true
+        currentTarget = nil
+        return target.wrappedValue ? -1 : 1
+    }
     guard let trigger = lastTrigger else { return 0 }
     typealias Single = SwiftUI.ReorderDifference<String, SwiftUI.ReorderableSingleCollectionIdentifier>.Destination
     typealias Group = SwiftUI.ReorderDifference<String, String>.Destination
@@ -47,6 +55,23 @@ public func testVisionReorder(_ operation: Int32) -> Int32 {
         _ = trigger.selectionMenu(Set(ids))
     case 5:
         trigger.selectionPrimary(Set(ids))
+    case 6:
+        guard trigger.provideItem() == nil else { return -1 }
+    case 7:
+        guard let provider = trigger.provideItem(), provider.suggestedName == "station 🚄.txt" else { return -1 }
+        guard provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) else { return -1 }
+        currentProvider = provider
+    case 8:
+        guard let provider = currentProvider, trigger.receiveItems([provider, provider]) else { return -1 }
+    case 9:
+        guard let provider = currentProvider,
+              trigger.receiveItems([provider], at: CGPoint(x: -1.5, y: 5.25)),
+              !trigger.receiveItems([], at: .zero) else { return -1 }
+        currentProvider = nil
+        guard let target = currentTarget, !target.wrappedValue else { return -1 }
+        target.wrappedValue = true
+        guard target.wrappedValue else { return -1 }
+        target.wrappedValue = false
     default: return -1
     }
     return 1
@@ -91,6 +116,32 @@ using (var menu = view.ContextMenuForSelection(Menu, keys => {
 })) Run(5);
 if (Invoke(0) != 0) throw new Exception ("Disposed selection still owns its callback");
 if (menus != 1 || actions != 1) throw new Exception("Selection set changed");
+string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".txt");
+System.IO.File.WriteAllText(path, "Station 七");
+try
+{
+    using var file = new Foundation.NSUrl(path, false);
+    using var provider = new Foundation.NSItemProvider(file) { SuggestedName = "station 🚄.txt" };
+    using var type = SwiftBindings.UniformTypeIdentifiers.UTType.PlainText;
+    using (var absent = view.ItemProvider(() => null)) Run(6);
+    using (var drag = view.OnDrag(() => provider)) Run(7);
+    using (var drop = view.OnDrop([type], null, items => items.Length == 2 &&
+           ReferenceEquals(items[0], provider) && ReferenceEquals(items[1], provider))) Run(8);
+    var states = new List<bool>();
+    using var target = new BoolBinding(false, states.Add);
+    int calls = 0;
+    using (var located = view.OnDrop([type], target, (items, point) => {
+        calls++;
+        return items.Length == 1 && ReferenceEquals(items[0], provider) && point.X == -1.5 && point.Y == 5.25;
+    })) Run(9);
+    target.Dispose();
+    Run(10);
+    if (!states.SequenceEqual([true, false])) throw new Exception("Incorrect drop highlight writeback");
+    if (calls != 2 || provider.SuggestedName != "station 🚄.txt")
+        throw new Exception("Provider peer was lost or consumed");
+    Console.WriteLine("SwiftUI provider identity, arrays and drop location PASS");
+}
+finally { System.IO.File.Delete(path); }
 Console.WriteLine("SwiftUI native destination and callback round trips PASS");
 """
 
@@ -107,6 +158,10 @@ def check(device, bridge):
         if source.count(create) != 1:
             raise ValueError('Expected a single VSBTrigger creation function')
         source = source.replace(create, 'let value = VSBTrigger(context, invoke); lastTrigger = value; return vsbRetain(value)')
+        observe = 'let target = observed.map(vsbDropTarget)'
+        if source.count(observe) != 2:
+            raise ValueError('Expected two drop target bindings')
+        source = source.replace(observe, observe + '; currentTarget = target')
         path = project / 'Driver.swift'
         path.write_text(source + SWIFT.replace('@minimum@', minimum))
         target = bridge_target(Target(rid, MINIMUM), project, symbols)

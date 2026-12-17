@@ -31,7 +31,7 @@ def append(emitter, name, rows, mapping, selection, scene_settings=None):
             raise ValueError('Only SwiftUI has supported scene factories')
         import focus
         focus.append(emitter)
-        for adapter in ('Scenes', 'LayerFrames', 'TextState', 'Button', 'SearchTokens', 'Rotors', 'Geometry', 'ViewQuery', 'Effects', 'Triggers', 'Preferences', 'ViewTasks', 'Drag', 'FocusedText', 'EnvironmentText'):
+        for adapter in ('Scenes', 'LayerFrames', 'TextState', 'Button', 'SearchTokens', 'Rotors', 'Geometry', 'ViewQuery', 'Effects', 'Triggers', 'Preferences', 'ViewTasks', 'Drag', 'Providers', 'FocusedText', 'EnvironmentText'):
             source += '\n' + (HERE / (adapter + '.swift')).read_text()
             managed += '\n' + (HERE / (adapter + '.cs.in')).read_text()
     # A single wrapper may use several declarations at different SDK floors.
