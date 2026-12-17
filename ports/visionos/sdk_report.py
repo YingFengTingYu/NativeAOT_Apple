@@ -393,6 +393,10 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'spatial world gesture and listener release': [
+        's:7Spatial17CoordinateSpace3DPA2A014WorldReferenceB5SpaceVRszrlE05worldE0AEvpZ',
+        's:7SwiftUI19SpatialEventGestureV17coordinateSpace3DACx_tc0C0010CoordinateG1DRzlufc',
+    ],
     'SwiftUI tab content label and role factories': [
         's:7SwiftUI3TabVAASHRzAA4ViewR_AaDR0_rlE5value4role7content5labelACyqd__Sgq_q0_Gqd___AA0C4RoleVSgq_yXEq0_yXEtcAIRszSHRd__lufc',
         's:7SwiftUI3TabVAASHRzAA4ViewR_AaDR0_rlE5value4role7content5labelACyxq_q0_Gx_AA0C4RoleVSgq_yXEq0_yXEtcfc',

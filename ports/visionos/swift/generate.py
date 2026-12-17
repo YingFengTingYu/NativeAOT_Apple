@@ -87,6 +87,13 @@ def generate(target, output, module, sources, frameworks, bridge):
         emitter = Emitter(bridge, exported(objects[0]) if sources else set())
         if sources:
             emitter.module(module, target.inspect(module, work))
+        spatial_modules = {}
+        if frameworks.get('SwiftUI', {}).get('spatialInput'):
+            import spatial_input
+            if (not frameworks.get('CompositorServices', {}).get('layerDrawables') or 'Spatial' not in frameworks
+                    or 'RealityKit' not in frameworks):
+                raise ValueError('Spatial input requires Spatial, RealityKit and compositor drawables')
+            spatial_modules = dict.fromkeys(spatial_input.SOURCE)
         # Collect Spatial value types before frameworks which reference them.
         for name, spec in sorted(frameworks.items(), key=lambda item: item[0] != 'Spatial'):
             if spec.get('layerDrawables'):
@@ -112,6 +119,9 @@ def generate(target, output, module, sources, frameworks, bridge):
             common_rows = rows if common is None else [r for r in rows if r['id'] in common]
             types = discover_types(common_rows, spec)
             reserved = set(spec.get('adapters', {}))
+            if name in spatial_modules:
+                spatial_modules[name] = rows
+                reserved.update(decl[0] for decl in spatial_input.SOURCE[name])
             if spec.get('layerDrawables'):
                 from compositor_layers import MEMBERS as layer_members
                 reserved.update(layer_members)
@@ -323,6 +333,8 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('viewAttachments'):
                 from reality_views import append_views
                 append_views(emitter, rows)
+        if spatial_modules:
+            spatial_input.append(emitter, spatial_modules)
         if 'SwiftUI' in frameworks:
             import environment
             emitter.swift.append(environment.SUPPORT)

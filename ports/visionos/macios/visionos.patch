@@ -1589,10 +1589,10 @@ index 0000000000000000000000000000000000000000..7745ae5d0b337cd77b9fe343fc9436f1
 +}
 diff --git a/visionos/CompositorProbe/Draw.cs b/visionos/CompositorProbe/Draw.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f5f254ddacb53770d89c60ff39b60804adc60574
+index 0000000000000000000000000000000000000000..2d47addf383e506e37086d342497c0009a2439fa
 --- /dev/null
 +++ b/visionos/CompositorProbe/Draw.cs
-@@ -0,0 +1,340 @@
+@@ -0,0 +1,388 @@
 +using System.Numerics;
 +using SwiftBindings.CompositorServices;
 +
@@ -1666,8 +1666,56 @@ index 0000000000000000000000000000000000000000..f5f254ddacb53770d89c60ff39b60804
 +        catch (ArgumentOutOfRangeException) { }
 +    }
 +
++    [System.Runtime.CompilerServices.MethodImpl (System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
++    static WeakReference Attach (LayerRenderer renderer) {
++        var target = new object ();
++        using var input = new SpatialEventHandler (events => {
++            using var copy = events.Copy ();
++            using var start = copy.StartIndex;
++            using var end = copy.EndIndex;
++            if (!SwiftBindings.SwiftUI.SpatialEventCollectionIndex.AreEqual (start, end)) {
++                using var first = copy[start];
++                using var id = first.Id;
++                using var match = copy[id] ?? throw new Exception ("Spatial event identity lost");
++                using var entity = match.TargetedEntity;
++                match.TargetedEntity = entity;
++                if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++                    using var area = match.TrackingAreaIdentifier;
++                }
++            }
++            GC.KeepAlive (target);
++        });
++        renderer.OnSpatialEvent = input;
++        return new (target);
++    }
++
++    static void Collect () {
++        GC.Collect ();
++        GC.WaitForPendingFinalizers ();
++        GC.Collect ();
++    }
++
++    static void CheckSpatialInput (LayerRenderer renderer) {
++        using var previous = renderer.OnSpatialEvent;
++        WeakReference target;
++        using (var copy = renderer.Copy ()) {
++            target = Attach (copy);
++            Collect ();
++            if (!target.IsAlive) throw new Exception ("Disposed setter value removed the callback");
++        }
++        using (var snapshot = renderer.OnSpatialEvent) {
++            renderer.OnSpatialEvent = previous;
++            Collect ();
++            if (!target.IsAlive) throw new Exception ("Getter lost the previous callback");
++        }
++        Collect ();
++        if (target.IsAlive) throw new Exception ("Replaced spatial callback leaked");
++        Console.WriteLine ("macios installed spatial event replacement and release PASS");
++    }
++
 +    public static void CheckRenderer (LayerRenderer renderer) {
 +        renderer.WaitUntilRunning ();
++        UIKit.MainThread.InvokeAsync (() => CheckSpatialInput (renderer)).GetAwaiter ().GetResult ();
 +        using var state = renderer.StateValue;
 +        using var active = LayerRendererStateValue.Running;
 +        if (state.RawValue != active.RawValue) throw new Exception ("Renderer not active");
@@ -11243,10 +11291,10 @@ index 0000000000000000000000000000000000000000..6425a68ef5dda81755682ce49316c770
 +}
 diff --git a/visionos/WindowProbe/Compositor.cs b/visionos/WindowProbe/Compositor.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..35a31b9619424bf01457089848cf4cf4df57c47d
+index 0000000000000000000000000000000000000000..8444cc09329100285f5cc858a6a1a3a242a77cff
 --- /dev/null
 +++ b/visionos/WindowProbe/Compositor.cs
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,140 @@
 +using SwiftBindings;
 +using SwiftBindings.CompositorServices;
 +
@@ -11284,7 +11332,30 @@ index 0000000000000000000000000000000000000000..35a31b9619424bf01457089848cf4cf4
 +        Console.WriteLine ("macios compositor sync wait and async sleep PASS");
 +    }
 +
++    [System.Runtime.CompilerServices.MethodImpl (System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
++    static WeakReference InputLifetime () {
++        var target = new object ();
++        using var listener = new SpatialEventHandler (_ => GC.KeepAlive (target));
++        try { listener.Invoke (null!); throw new Exception ("Accepted a null event collection"); }
++        catch (ArgumentNullException) { }
++        return new (target);
++    }
++
 +    public static void Check () {
++        var target = InputLifetime ();
++        GC.Collect ();
++        GC.WaitForPendingFinalizers ();
++        GC.Collect ();
++        if (target.IsAlive) throw new Exception ("Spatial listener kept a managed GC handle");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++            using var world = SwiftBindings.Spatial.WorldReferenceCoordinateSpace.WorldReference;
++            using var gesture = SwiftBindings.SwiftUI.SpatialEventGesture.CreateCoordinateSpace3D (world);
++            try {
++                using var invalid = SwiftBindings.SwiftUI.SpatialEventGesture.CreateCoordinateSpace3D (null!);
++                throw new Exception ("Accepted a missing 3D coordinate space");
++            } catch (ArgumentNullException) { }
++            Console.WriteLine ("macios spatial world gesture and listener release PASS");
++        }
 +        using var clock = LayerRendererClock.Create ();
 +        using var epoch = LayerRendererClockInstant.Epoch;
 +        using var instant = clock.Now;
@@ -20542,10 +20613,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..2a96cc9babd53fb3b96e3e7a0c433e1dd14c2659
+index 0000000000000000000000000000000000000000..681604f99a6845a7a6305976e10b9500d312b37f
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,725 @@
+@@ -0,0 +1,726 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -20937,6 +21008,7 @@ index 0000000000000000000000000000000000000000..2a96cc9babd53fb3b96e3e7a0c433e1d
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
 +               'SwiftUI graphics context color matrix', 'RealityKit asynchronous audio resource ownership',
 +               'RealityKit asynchronous texture slices and ownership',
++               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
 +               'NativeAOT enum names and raw values', 'cross-framework enum metadata and values',
 +               'RealityKit Metal descriptors and resource ownership',
@@ -21273,10 +21345,10 @@ index 0000000000000000000000000000000000000000..2a96cc9babd53fb3b96e3e7a0c433e1d
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..9e515e9239ae91af9aebe67f6d14b360ce3608cd
+index 0000000000000000000000000000000000000000..8ab4202bdbe9276811ce622974d0a6f51acbaf87
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,404 @@
+@@ -0,0 +1,405 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -21621,6 +21693,7 @@ index 0000000000000000000000000000000000000000..9e515e9239ae91af9aebe67f6d14b360
 +                run(app, identifier, device, ['installed RealityKit orbit'], 'workload-orbit', screenshot_delay=3)
 +            elif simulator and name == 'Ocean':
 +                run(app, identifier, device, ['installed compositor configuration callback', 'installed renderer configuration and topology',
++                                              'installed spatial event replacement and release',
 +                                              'installed update frame culling', 'installed drawable tracking and hover', 'installed compositor projection, timing and texture maps',
 +                                              'installed compositor GPU completion'], 'workload-ocean')
 +                run(app, identifier, device, ['installed layer configuration rejection', 'installed renderer configuration and topology',
@@ -169503,7 +169576,7 @@ index 0000000000000000000000000000000000000000..766293f8a68ec782fa1660288a4de792
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..548850e9be3e7826ba6d8b56a21b38c233193954
+index 0000000000000000000000000000000000000000..64dba0ac87f84b6d2f96ba23a4aca4fe8ce190e8
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4894 @@
@@ -170590,6 +170663,7 @@ index 0000000000000000000000000000000000000000..548850e9be3e7826ba6d8b56a21b38c2
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8duration2tos8DurationVAG_tF",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV9hashValueSivp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockVAEycfc",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC27_CompositorServices_SwiftUIE14onSpatialEventyy0hI00kL10CollectionVcvp",
 +        "CompositorServices:s:So27cp_tracking_area_identifiera18CompositorServicesE7invalidABvpZ",
 +        "CompositorServices:s:So27cp_tracking_area_identifiera8rawValueABs6UInt64V_tcfc",
 +        "CompositorServices:s:So27cp_tracking_area_identifierayABs6UInt64Vcfc",
@@ -170620,7 +170694,6 @@ index 0000000000000000000000000000000000000000..548850e9be3e7826ba6d8b56a21b38c2
 +        "CompositorServices:s:So18cp_tracking_area_tVABycfc",
 +        "CompositorServices:s:So21cp_view_texture_map_tVABycfc",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE14queryNextFrameSo0C8_frame_tVSgyF",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC27_CompositorServices_SwiftUIE14onSpatialEventyy0hI00kL10CollectionVcvp",
 +        "CompositorServices:s:So28cp_drawable_render_context_tVABycfc",
 +        "CompositorServices:s:So9cp_view_tVABycfc"
 +      ]
@@ -170653,7 +170726,7 @@ index 0000000000000000000000000000000000000000..548850e9be3e7826ba6d8b56a21b38c2
 +  },
 +  "CompositorServices.SpatialEventCollection": {
 +    "visionos-arm64,visionossimulator-arm64": {
-+      "pending": [
++      "bound": [
 +        "CompositorServices:s:7SwiftUI22SpatialEventCollectionV0D0V020_CompositorServices_aB0E22trackingAreaIdentifierSo03cp_H16_area_identifieravp"
 +      ]
 +    }
@@ -174707,13 +174780,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..44d0e204a92ab3059301ffca9cf3880e99182125
+index 0000000000000000000000000000000000000000..2cdca3f77b89acc0b0fc4174cd860976cd751d04
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 129
++  "packRevision": 130
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -199608,10 +199681,10 @@ index 0000000000000000000000000000000000000000..b1f1f75ac4c8e870f0a93784a6e5a2c5
 +    suggest(parser.parse_args().classes)
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..028de121882de3b7719eec19e2d0774562b9e1e9
+index 0000000000000000000000000000000000000000..d0657575670946e870a83b4747aeea033cad40e4
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,586 @@
+@@ -0,0 +1,588 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import hashlib
@@ -200160,6 +200233,8 @@ index 0000000000000000000000000000000000000000..028de121882de3b7719eec19e2d07745
 +            coverage = json.loads((folder / 'coverage.json').read_text())
 +            if coverage['bound'] != current or coverage['minimum'] != MINIMUM:
 +                raise ValueError('Inconsistent Swift symbol graph and macios projection')
++            import spatial_input
++            spatial_input.verify(records, coverage['boundDeclarations'])
 +            import compositor_layers
 +            for key, row in records.items():
 +                if key.startswith('CompositorServices:') and row['name'] in compositor_layers.MEMBERS:
