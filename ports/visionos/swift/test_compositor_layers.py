@@ -1,7 +1,7 @@
 import unittest
 from copy import deepcopy
 
-from compositor_layers import DEPENDENCIES, DRAW, MEMBERS, append_drawables, audit, native_target
+from compositor_layers import ADD_CONTEXT, CONTEXT, DEPENDENCIES, DRAW, MEMBERS, append_drawables, audit, native_target
 from emit import Emitter
 
 
@@ -9,7 +9,22 @@ class LayerTests(unittest.TestCase):
     def setUp(self):
         self.rows = [dict(id='s:fixture' + str(i), name=name, declaration=info[0], status='available')
                      for i, (name, info) in enumerate(MEMBERS.items())]
+        for row in self.rows:
+            if row['name'] == ADD_CONTEXT or row['name'].startswith(CONTEXT):
+                row.update(status='introduced-later', introduced='26.0.0')
         self.emitter = Emitter('Test', set())
+
+    def test_device_only_metal4_overload_is_distinct(self):
+        mask = next(row for row in self.rows if row['name'] == CONTEXT + 'drawMaskOnStencilAttachment(commandEncoder:value:)')
+        metal4 = dict(mask, id='c:@F@cp_drawable_render_context_mtl4_draw_mask_on_stencil_attachment',
+                      declaration=mask['declaration'].replace('MTLRenderCommandEncoder', 'MTL4RenderCommandEncoder'))
+        append_drawables(self.emitter, self.rows + [metal4], DEPENDENCIES)
+        actual, = [entry for entry in self.emitter.report if entry['name'] == mask['name']]
+        self.assertEqual(actual['id'], mask['id'])
+        self.assertIn('@available(visionOS 26.0.0, *)', '\n'.join(self.emitter.swift))
+        self.assertNotIn('@contextFloor@', '\n'.join(self.emitter.swift))
+        with self.assertRaisesRegex(ValueError, 'Expected one public compositor'):
+            append_drawables(Emitter('Test', set()), [r for r in self.rows if r != mask] + [metal4], DEPENDENCIES)
 
     def test_signature_and_roles(self):
         append_drawables(self.emitter, self.rows, DEPENDENCIES)

@@ -114,13 +114,29 @@ MEMBERS['DefaultCompositorLayerConfiguration.makeConfiguration(capabilities:conf
     'DefaultCompositorLayerConfiguration.MakeConfiguration', {'call': 'vsbdefaultlayermake'})
 
 
+CONTEXT = DRAW + 'RenderContext.'
+ADD_CONTEXT = DRAW + 'addRenderContext(commandBuffer:)'
+MEMBERS[ADD_CONTEXT] = (
+    'func addRenderContext(commandBuffer cmd_buffer: any MTLCommandBuffer) -> LayerRenderer.Drawable.RenderContext',
+    'LayerDrawable.AddRenderContext', {'call': 'vsbaddcontext'})
+MEMBERS[CONTEXT + 'drawMaskOnStencilAttachment(commandEncoder:value:)'] = (
+    'func drawMaskOnStencilAttachment(commandEncoder command_encoder: any MTLRenderCommandEncoder, value: UInt8)',
+    'LayerRenderContext.DrawMaskOnStencilAttachment', {'call': 'vsbcontextmask'})
+MEMBERS[CONTEXT + 'endEncoding(commandEncoder:)'] = (
+    'func endEncoding(commandEncoder command_encoder: any MTLRenderCommandEncoder)',
+    'LayerRenderContext.EndEncoding', {'call': 'vsbendcontext'})
+
+
 def append_drawables(emitter, rows, types):
     if not DEPENDENCIES.issubset(types):
         raise ValueError('Missing compositor view or timing types')
     raw_values(emitter, rows, types)
-    templates = ['ConfiguredLayer', 'LayerViews', 'LayerRenderer', 'LayerTracking', 'LayerFrameUpdate']
+    templates = ['LayerContext', 'ConfiguredLayer', 'LayerViews', 'LayerRenderer', 'LayerTracking', 'LayerFrameUpdate']
     swift = '\n'.join((HERE / (t + '.swift')).read_text() for t in templates)
     managed = '\n'.join((HERE / (t + '.cs.in')).read_text() for t in templates)
+    floor, = [r['introduced'] for r in rows if r['name'] == ADD_CONTEXT and
+              r['declaration'].strip() == MEMBERS[ADD_CONTEXT][0] and r['status'] == 'introduced-later']
+    swift = swift.replace('@contextFloor@', floor)
     for field, result, constructor in (
             ('configuration', 'LayerRendererConfiguration', 'new'),
             ('properties', 'LayerRendererProperties', 'new'),
@@ -247,7 +263,9 @@ def native_target(key, role):
         if role == 'get':
             return name
         if role == 'call' and name in ('cp_layer_renderer_wait_until_running', 'cp_drawable_add_tracking_area',
-                                       'cp_frame_get_drawable_target_view_count'):
+                                       'cp_frame_get_drawable_target_view_count', 'cp_drawable_add_render_context',
+                                       'cp_drawable_render_context_draw_mask_on_stencil_attachment',
+                                       'cp_drawable_render_context_end_encoding'):
             return name
         if role == 'set' and name in ('cp_drawable_get_depth_range', 'cp_layer_renderer_get_render_quality',
                                        'cp_layer_renderer_get_minimum_frame_repeat_count'):

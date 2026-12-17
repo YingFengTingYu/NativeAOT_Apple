@@ -35,6 +35,9 @@ private final class VSBLayerDrawable {
     var resources: [Int: [AnyObject]] = [:]
     let trackingLimit: Int
     var trackingAreas: [UInt64: AnyObject] = [:]
+    var context: AnyObject?
+    var stencilFormat: MTLPixelFormat = .invalid
+    var sampleCount = 0
     init(_ drawable: LayerRenderer.Drawable, _ buffer: any MTLCommandBuffer,
          flippedMapsEnabled: Bool = false, trackingLimit: Int = 0) {
         self.trackingLimit = trackingLimit
@@ -84,6 +87,10 @@ public func vsblayerframe(_ raw: UnsafeMutableRawPointer, _ wait: UInt8, _ conte
             let target = VSBLayerDrawable(drawable, buffer,
                 flippedMapsEnabled: renderer.configuration.generateFlippedRasterizationRateMaps,
                 trackingLimit: session.trackingLimit)
+            if #available(visionOS 26.0, *) {
+                target.stencilFormat = renderer.configuration.drawableRenderContextStencilFormat
+                target.sampleCount = renderer.configuration.drawableRenderContextRasterSampleCount
+            }
             let encoded = withExtendedLifetime(target) {
                 invoke(context, index, seconds, nil, Unmanaged.passUnretained(target).toOpaque())
             }

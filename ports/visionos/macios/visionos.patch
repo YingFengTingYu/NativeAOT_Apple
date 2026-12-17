@@ -1621,15 +1621,37 @@ index 0000000000000000000000000000000000000000..7745ae5d0b337cd77b9fe343fc9436f1
 +}
 diff --git a/visionos/CompositorProbe/Draw.cs b/visionos/CompositorProbe/Draw.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2d47addf383e506e37086d342497c0009a2439fa
+index 0000000000000000000000000000000000000000..8e5caa4457dbf031afdb7f3a6e1f2419d54cd101
 --- /dev/null
 +++ b/visionos/CompositorProbe/Draw.cs
-@@ -0,0 +1,388 @@
+@@ -0,0 +1,419 @@
 +using System.Numerics;
 +using SwiftBindings.CompositorServices;
 +
 +static class CompositorDraw {
 +    static int checkedFrame;
++    static int completedContext;
++
++    public static void DrawContext (scoped LayerDrawable target) {
++        if (reject || !OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) return;
++        if (Interlocked.Exchange (ref completedContext, 1) != 0) return;
++        using var buffer = ObjCRuntime.Runtime.GetINativeObject<Metal.IMTLCommandBuffer> (target.NativeCommandBuffer, false)
++            ?? throw new Exception ("No drawable command buffer");
++        var context = target.AddRenderContext (buffer);
++        using var encoder = context.CreateRenderCommandEncoder ();
++        context.DrawMaskOnStencilAttachment (encoder, 1);
++        context.EndEncoding (encoder);
++        try {
++            context.EndEncoding (encoder);
++            throw new Exception ("Ended an encoder twice");
++        } catch (InvalidOperationException) { }
++        try {
++            _ = target.AddRenderContext ();
++            throw new Exception ("Accepted a duplicate render context");
++        } catch (InvalidOperationException) { }
++        Console.WriteLine ("macios installed render context stencil and encoder lifetime PASS");
++    }
++
 +    static ulong updatedFrame;
 +    static nint builtInViews;
 +    static ushort trackingLimit;
@@ -1669,6 +1691,15 @@ index 0000000000000000000000000000000000000000..2d47addf383e506e37086d342497c000
 +            var supported = capabilities.SupportedColorFormats (color);
 +            if (!supported.Contains (config.ColorFormat)) throw new Exception ("No matching color attachment");
 +            var stencil = capabilities.DrawableRenderContextSupportedStencilFormats;
++            var combined = Metal.MTLPixelFormat.Depth32Float_Stencil8;
++            Console.WriteLine ($"Stencil formats={string.Join (",", stencil)}, depth={string.Join (",", capabilities.SupportedDepthFormats)}");
++            if (stencil.Contains (combined) && capabilities.SupportedDepthFormats.Contains (combined))
++                config.DepthFormat = config.DrawableRenderContextStencilFormat = combined;
++            else if (stencil.Contains (Metal.MTLPixelFormat.Stencil8))
++                config.DrawableRenderContextStencilFormat = Metal.MTLPixelFormat.Stencil8;
++            else
++                throw new Exception ("No compatible depth/stencil pair for the render context");
++            config.DrawableRenderContextRasterSampleCount = 1;
 +            var tracking = capabilities.SupportedTrackingAreasFormats;
 +            if (tracking.Contains (Metal.MTLPixelFormat.R8Uint))
 +                config.TrackingAreasFormat = Metal.MTLPixelFormat.R8Uint;
@@ -9840,10 +9871,10 @@ index 0000000000000000000000000000000000000000..22edfc9a9b0c174daf45cdb9ff1ea4d1
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..50eb09ebd21a16356c495dd62b596ee629884cad
+index 0000000000000000000000000000000000000000..9d7bbec449c5b629e8da6e827d883e36aae4a71e
 --- /dev/null
 +++ b/visionos/SwiftBridge.cs
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,145 @@
 +// Adapter between the Swift-only projections and bgen objects. Swift value types
 +// and their ownership stay in the Swift library supplied by NativeAOT_Apple.
 +#nullable enable
@@ -9860,6 +9891,10 @@ index 0000000000000000000000000000000000000000..50eb09ebd21a16356c495dd62b596ee6
 +        internal static ObjCHandle BorrowTexture (global::Metal.IMTLTexture value) => BorrowMetal (value, "MTLTexture");
 +        internal static ObjCHandle BorrowBuffer (global::Metal.IMTLBuffer value) => BorrowMetal (value, "MTLBuffer");
 +        internal static ObjCHandle BorrowCommandBuffer (global::Metal.IMTLCommandBuffer value) => BorrowMetal (value, "MTLCommandBuffer");
++        internal static ObjCHandle BorrowRenderEncoder (global::Metal.IMTLRenderCommandEncoder value) =>
++            BorrowMetal (value, "MTLRenderCommandEncoder");
++        internal static global::Metal.IMTLRenderCommandEncoder AdoptRenderEncoder (nint retained) =>
++            Runtime.GetINativeObject<global::Metal.IMTLRenderCommandEncoder> (retained, owns: true)!;
 +        static ObjCHandle BorrowMetal (INativeObject value, string protocol) {
 +            var result = new ObjCHandle (value);
 +            if (!Runtime.Conforms (result.DangerousGetHandle (), protocol))
@@ -21774,10 +21809,10 @@ index 0000000000000000000000000000000000000000..062cdc9cfa2d3f66c733ad924171c41f
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8ab4202bdbe9276811ce622974d0a6f51acbaf87
+index 0000000000000000000000000000000000000000..e71223d5c2d5716ca0e0db7daac275642eff60e7
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,405 @@
+@@ -0,0 +1,408 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -21851,6 +21886,8 @@ index 0000000000000000000000000000000000000000..8ab4202bdbe9276811ce622974d0a6f5
 +using var space = ImmersiveSpace.CreateLayerWithId("ocean", prepared);
 +prepared.Dispose();
 +''')
++    instrumented = instrumented.replace('alpha: 0.32, depth: 0.5);',
++                                        'alpha: 0.32, depth: 0.5);\n    CompositorDraw.DrawContext(target);')
 +    instrumented = instrumented.replace('    double wave =', '    CompositorDraw.Check(target);\n    double wave =')
 +    instrumented = instrumented.replace('                bool first = true;',
 +                                        '                CompositorDraw.CheckRenderer(layer);\n                bool first = true;')
@@ -22124,6 +22161,7 @@ index 0000000000000000000000000000000000000000..8ab4202bdbe9276811ce622974d0a6f5
 +                run(app, identifier, device, ['installed compositor configuration callback', 'installed renderer configuration and topology',
 +                                              'installed spatial event replacement and release',
 +                                              'installed update frame culling', 'installed drawable tracking and hover', 'installed compositor projection, timing and texture maps',
++                                              'installed render context stencil and encoder lifetime',
 +                                              'installed compositor GPU completion'], 'workload-ocean')
 +                run(app, identifier, device, ['installed layer configuration rejection', 'installed renderer configuration and topology',
 +                                              'installed update frame culling', 'installed tracking disabled',
@@ -22185,10 +22223,10 @@ index 0000000000000000000000000000000000000000..8ab4202bdbe9276811ce622974d0a6f5
 +        check(options.archive, Path(tmp), options.device)
 diff --git a/visionos/compositor-usage-baseline.json b/visionos/compositor-usage-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ecfb818c16
+index 0000000000000000000000000000000000000000..60f72c91415cda4676a38573e0527a78ac906fb2
 --- /dev/null
 +++ b/visionos/compositor-usage-baseline.json
-@@ -0,0 +1,472 @@
+@@ -0,0 +1,826 @@
 +{
 +  "visionos-arm64": {
 +    "c:@E@cp_axis_direction_convention@cp_axis_direction_convention_right_down_back": [],
@@ -22207,20 +22245,40 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "c:@E@cp_layer_renderer_state@cp_layer_renderer_state_paused": [],
 +    "c:@E@cp_layer_renderer_state@cp_layer_renderer_state_running": [],
 +    "c:@F@cp_drawable_add_mtl4_render_context": [],
-+    "c:@F@cp_drawable_add_render_context": [],
-+    "c:@F@cp_drawable_add_tracking_area": [],
++    "c:@F@cp_drawable_add_render_context": [
++      "C"
++    ],
++    "c:@F@cp_drawable_add_tracking_area": [
++      "C"
++    ],
 +    "c:@F@cp_drawable_encode_present": [
 +      "C"
 +    ],
-+    "c:@F@cp_drawable_get_depth_range": [],
-+    "c:@F@cp_drawable_get_frame_timing": [],
-+    "c:@F@cp_drawable_get_presentation_frame_index": [],
-+    "c:@F@cp_drawable_get_state": [],
-+    "c:@F@cp_drawable_get_target": [],
-+    "c:@F@cp_drawable_is_content_capture_protected": [],
++    "c:@F@cp_drawable_get_depth_range": [
++      "C"
++    ],
++    "c:@F@cp_drawable_get_frame_timing": [
++      "C"
++    ],
++    "c:@F@cp_drawable_get_presentation_frame_index": [
++      "C"
++    ],
++    "c:@F@cp_drawable_get_state": [
++      "C"
++    ],
++    "c:@F@cp_drawable_get_target": [
++      "C"
++    ],
++    "c:@F@cp_drawable_is_content_capture_protected": [
++      "C"
++    ],
 +    "c:@F@cp_drawable_mtl4_encode_present": [],
-+    "c:@F@cp_drawable_render_context_draw_mask_on_stencil_attachment": [],
-+    "c:@F@cp_drawable_render_context_end_encoding": [],
++    "c:@F@cp_drawable_render_context_draw_mask_on_stencil_attachment": [
++      "C"
++    ],
++    "c:@F@cp_drawable_render_context_end_encoding": [
++      "C"
++    ],
 +    "c:@F@cp_drawable_render_context_mtl4_draw_mask_on_stencil_attachment": [],
 +    "c:@F@cp_drawable_render_context_mtl4_end_encoding": [],
 +    "c:@F@cp_frame_end_submission": [
@@ -22229,7 +22287,9 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "c:@F@cp_frame_end_update": [
 +      "C"
 +    ],
-+    "c:@F@cp_frame_get_drawable_target_view_count": [],
++    "c:@F@cp_frame_get_drawable_target_view_count": [
++      "C"
++    ],
 +    "c:@F@cp_frame_get_frame_index": [
 +      "C"
 +    ],
@@ -22242,25 +22302,51 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "c:@F@cp_layer_renderer_get_device": [
 +      "C"
 +    ],
-+    "c:@F@cp_layer_renderer_get_minimum_frame_repeat_count": [],
++    "c:@F@cp_layer_renderer_get_minimum_frame_repeat_count": [
++      "C"
++    ],
 +    "c:@F@cp_layer_renderer_get_mtl4_command_queue": [],
-+    "c:@F@cp_layer_renderer_get_render_quality": [],
++    "c:@F@cp_layer_renderer_get_render_quality": [
++      "C"
++    ],
 +    "c:@F@cp_layer_renderer_get_state": [
 +      "C"
 +    ],
-+    "c:@F@cp_layer_renderer_wait_until_running": [],
-+    "c:@F@cp_texture_topology_get_array_length": [],
-+    "c:@F@cp_texture_topology_get_texture_type": [],
-+    "c:@F@cp_tracking_area_get_identifier": [],
-+    "c:@F@cp_tracking_area_get_render_value": [],
-+    "c:@F@cp_view_get_transform": [],
-+    "c:@F@cp_view_get_view_texture_map": [],
-+    "c:@F@cp_view_texture_map_get_slice_index": [],
-+    "c:@F@cp_view_texture_map_get_texture_index": [],
-+    "c:@F@cp_view_texture_map_get_viewport": [],
++    "c:@F@cp_layer_renderer_wait_until_running": [
++      "C"
++    ],
++    "c:@F@cp_texture_topology_get_array_length": [
++      "C"
++    ],
++    "c:@F@cp_texture_topology_get_texture_type": [
++      "C"
++    ],
++    "c:@F@cp_tracking_area_get_identifier": [
++      "C"
++    ],
++    "c:@F@cp_tracking_area_get_render_value": [
++      "C"
++    ],
++    "c:@F@cp_view_get_transform": [
++      "C"
++    ],
++    "c:@F@cp_view_get_view_texture_map": [
++      "C"
++    ],
++    "c:@F@cp_view_texture_map_get_slice_index": [
++      "C"
++    ],
++    "c:@F@cp_view_texture_map_get_texture_index": [
++      "C"
++    ],
++    "c:@F@cp_view_texture_map_get_viewport": [
++      "C"
++    ],
 +    "c:@macro@CP_ARKIT_AVAILABLE": [],
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO07missingE0yA2CmF": [],
-+    "s:18CompositorServices31LayerRendererConfigurationErrorO11descriptionSSvp": [],
++    "s:18CompositorServices31LayerRendererConfigurationErrorO11descriptionSSvp": [
++      "get"
++    ],
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO18layoutNotSupportedyA2CmF": [],
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO21unsupportedColorUsageyA2CmF": [],
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO21unsupportedDepthUsageyA2CmF": [],
@@ -22276,9 +22362,15 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO32temporalAntiAliasingNotSupportedyA2CmF": [],
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO39variableRasterizationRateIsNotSupportedyA2CmF": [],
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO45unsupportedDrawableRenderContextStencilFormatyA2CmF": [],
-+    "s:18CompositorServices31LayerRendererConfigurationErrorO8rawValueACSgSi_tcfc": [],
-+    "s:18CompositorServices31LayerRendererConfigurationErrorO8rawValueSivp": [],
-+    "s:27_CompositorServices_SwiftUI07DefaultA18LayerConfigurationV04makeG012capabilities13configurationySo27CP_OBJECT_cp_layer_rendererC0aB0E12CapabilitiesV_AhIE0G0VztF": [],
++    "s:18CompositorServices31LayerRendererConfigurationErrorO8rawValueACSgSi_tcfc": [
++      "init"
++    ],
++    "s:18CompositorServices31LayerRendererConfigurationErrorO8rawValueSivp": [
++      "get"
++    ],
++    "s:27_CompositorServices_SwiftUI07DefaultA18LayerConfigurationV04makeG012capabilities13configurationySo27CP_OBJECT_cp_layer_rendererC0aB0E12CapabilitiesV_AhIE0G0VztF": [
++      "call"
++    ],
 +    "s:27_CompositorServices_SwiftUI0A18LayerConfigurationP04makeF012capabilities13configurationySo27CP_OBJECT_cp_layer_rendererC0aB0E12CapabilitiesV_AhIE0F0VztF": [],
 +    "s:27_CompositorServices_SwiftUI0A18LayerConfigurationPA2A07DefaultaeF0VRszrlE7defaultAEvpZ": [
 +      "get"
@@ -22287,27 +22379,44 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +      "init"
 +    ],
 +    "s:27_CompositorServices_SwiftUI0A5LayerV4bodys5NeverOvp": [],
-+    "s:7SwiftUI22SpatialEventCollectionV0D0V020_CompositorServices_aB0E22trackingAreaIdentifierSo03cp_H16_area_identifieravp": [],
++    "s:7SwiftUI22SpatialEventCollectionV0D0V020_CompositorServices_aB0E22trackingAreaIdentifierSo03cp_H16_area_identifieravp": [
++      "get"
++    ],
 +    "s:So10cp_frame_tV18CompositorServicesE13predictTimingSo0a1_B9_timing_tVSgyF": [
 +      "call"
 +    ],
 +    "s:So10cp_frame_tV18CompositorServicesE14queryDrawablesSaySo0A11_drawable_tVGyF": [
 +      "call"
 +    ],
-+    "s:So10cp_frame_tV18CompositorServicesE39binocularFrustumMatrixForDrawableTarget08drawableJ010convention16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0Vs5SIMD4VySfGs5SIMD2VySfGtF": [],
-+    "s:So10cp_frame_tV18CompositorServicesE39monocularFrustumMatrixForDrawableTarget08drawableJ010convention9viewIndex16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0VSis5SIMD4VySfGs5SIMD2VySfGtF": [],
++    "s:So10cp_frame_tV18CompositorServicesE39binocularFrustumMatrixForDrawableTarget08drawableJ010convention16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0Vs5SIMD4VySfGs5SIMD2VySfGtF": [
++      "call"
++    ],
++    "s:So10cp_frame_tV18CompositorServicesE39monocularFrustumMatrixForDrawableTarget08drawableJ010convention9viewIndex16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0VSis5SIMD4VySfGs5SIMD2VySfGtF": [
++      "call"
++    ],
 +    "s:So10cp_frame_tVABycfc": [],
-+    "s:So13cp_drawable_tV18CompositorServicesE12deviceAnchor5ARKit06DeviceF0VSgvp": [],
++    "s:So13cp_drawable_tV18CompositorServicesE12deviceAnchor5ARKit06DeviceF0VSgvp": [
++      "get",
++      "set"
++    ],
 +    "s:So13cp_drawable_tV18CompositorServicesE13colorTexturesSaySo10MTLTexture_pGvp": [
 +      "get"
 +    ],
 +    "s:So13cp_drawable_tV18CompositorServicesE13depthTexturesSaySo10MTLTexture_pGvp": [
 +      "get"
 +    ],
-+    "s:So13cp_drawable_tV18CompositorServicesE17computeProjection10convention9viewIndexSo13simd_float4x4aSo0a16_axis_direction_G0V_SitF": [],
-+    "s:So13cp_drawable_tV18CompositorServicesE21rasterizationRateMapsSaySo016MTLRasterizationF3Map_pGvp": [],
-+    "s:So13cp_drawable_tV18CompositorServicesE21trackingAreasTexturesSaySo10MTLTexture_pGvp": [],
-+    "s:So13cp_drawable_tV18CompositorServicesE28flippedRasterizationRateMapsSaySo016MTLRasterizationG3Map_pGvp": [],
++    "s:So13cp_drawable_tV18CompositorServicesE17computeProjection10convention9viewIndexSo13simd_float4x4aSo0a16_axis_direction_G0V_SitF": [
++      "call"
++    ],
++    "s:So13cp_drawable_tV18CompositorServicesE21rasterizationRateMapsSaySo016MTLRasterizationF3Map_pGvp": [
++      "get"
++    ],
++    "s:So13cp_drawable_tV18CompositorServicesE21trackingAreasTexturesSaySo10MTLTexture_pGvp": [
++      "get"
++    ],
++    "s:So13cp_drawable_tV18CompositorServicesE28flippedRasterizationRateMapsSaySo016MTLRasterizationG3Map_pGvp": [
++      "get"
++    ],
 +    "s:So13cp_drawable_tV18CompositorServicesE5viewsSaySo0A7_view_tVGvp": [
 +      "get"
 +    ],
@@ -22319,12 +22428,20 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "s:So17cp_frame_timing_tV18CompositorServicesE16presentationTimeSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp": [
 +      "get"
 +    ],
-+    "s:So17cp_frame_timing_tV18CompositorServicesE17renderingDeadlineSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp": [],
-+    "s:So17cp_frame_timing_tV18CompositorServicesE19trackableAnchorTimeSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp": [],
++    "s:So17cp_frame_timing_tV18CompositorServicesE17renderingDeadlineSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp": [
++      "get"
++    ],
++    "s:So17cp_frame_timing_tV18CompositorServicesE19trackableAnchorTimeSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp": [
++      "get"
++    ],
 +    "s:So17cp_frame_timing_tVABycfc": [],
 +    "s:So18cp_drawable_targetV8rawValueABSgs6UInt32V_tcfc": [],
-+    "s:So18cp_tracking_area_tV18CompositorServicesE11HoverEffectV9automaticAEvpZ": [],
-+    "s:So18cp_tracking_area_tV18CompositorServicesE14addHoverEffectyyAbCE0gH0VF": [],
++    "s:So18cp_tracking_area_tV18CompositorServicesE11HoverEffectV9automaticAEvpZ": [
++      "get"
++    ],
++    "s:So18cp_tracking_area_tV18CompositorServicesE14addHoverEffectyyAbCE0gH0VF": [
++      "call"
++    ],
 +    "s:So18cp_tracking_area_tVABycfc": [],
 +    "s:So19cp_render_quality_ta8rawValueABSf_tcfc": [],
 +    "s:So19cp_render_quality_tayABSfcfc": [],
@@ -22332,53 +22449,118 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "s:So21cp_view_texture_map_tVABycfc": [],
 +    "s:So23cp_layer_renderer_stateV8rawValueABSgs6UInt32V_tcfc": [],
 +    "s:So24cp_layer_renderer_layoutV8rawValueABSgs6UInt32V_tcfc": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV13configurationAebCE13ConfigurationV_tKcfc": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV13configurationAebCE13ConfigurationV_tKcfc": [
++      "init"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV17textureTopologiesSaySo0c1_I11_topology_tVGvp": [
 +      "get"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV21trackingAreasMaxValueSo0c1_I18_area_render_valueavp": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV21trackingAreasMaxValueSo0c1_I18_area_render_valueavp": [
++      "get"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV9viewCountSivp": [
 +      "get"
 +    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10propertiesAbCE10PropertiesVvp": [
 +      "get"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV16supportedLayouts7optionsSaySo0c1_d1_E7_layoutVGAE09SupportedJ7OptionsV_tF": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV17supportsFoveationSbvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV20defaultRenderQualitySo0C17_render_quality_tavp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedColorFormats7optionsSaySo14MTLPixelFormatVGAE09SupportedjK7OptionsV_tF": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedDepthFormatsSaySo14MTLPixelFormatVGvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV16foveationEnabledAGvpZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV27progressiveImmersionEnabledAGvpZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV8rawValueAGs6UInt32V_tcfc": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV8rawValues6UInt32Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV27progressiveImmersionEnabledAGvpZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValueAGs6UInt32V_tcfc": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValues6UInt32Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV29supportedTrackingAreasFormatsSaySo14MTLPixelFormatVGvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV33supportedMinimumNearPlaneDistanceSfvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV44drawableRenderContextSupportedStencilFormatsSaySo14MTLPixelFormatVGvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10colorUsageSo010MTLTextureJ0Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10depthUsageSo010MTLTextureJ0Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11colorFormatSo08MTLPixelJ0Vvp": [
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV16supportedLayouts7optionsSaySo0c1_d1_E7_layoutVGAE09SupportedJ7OptionsV_tF": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV17supportsFoveationSbvp": [
 +      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV20defaultRenderQualitySo0C17_render_quality_tavp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedColorFormats7optionsSaySo14MTLPixelFormatVGAE09SupportedjK7OptionsV_tF": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedDepthFormatsSaySo14MTLPixelFormatVGvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV16foveationEnabledAGvpZ": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV27progressiveImmersionEnabledAGvpZ": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV8rawValueAGs6UInt32V_tcfc": [
++      "init"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV8rawValues6UInt32Vvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV27progressiveImmersionEnabledAGvpZ": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValueAGs6UInt32V_tcfc": [
++      "init"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValues6UInt32Vvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV29supportedTrackingAreasFormatsSaySo14MTLPixelFormatVGvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV33supportedMinimumNearPlaneDistanceSfvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV44drawableRenderContextSupportedStencilFormatsSaySo14MTLPixelFormatVGvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10colorUsageSo010MTLTextureJ0Vvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10depthUsageSo010MTLTextureJ0Vvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11colorFormatSo08MTLPixelJ0Vvp": [
++      "get",
++      "set"
 +    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11depthFormatSo08MTLPixelJ0Vvp": [
-+      "get"
++      "get",
++      "set"
 +    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV12supportsMTL4Sbvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV16maxRenderQualitySo0C17_render_quality_tavp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV17defaultDepthRanges5SIMD2VySfGvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18isFoveationEnabledSbvp": [
-+      "get"
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV16maxRenderQualitySo0C17_render_quality_tavp": [
++      "get",
++      "set"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18trackingAreasUsageSo010MTLTextureK0Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV19trackingAreasFormatSo08MTLPixelK0Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV34drawableRenderContextStencilFormatSo08MTLPixelM0Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV36generateFlippedRasterizationRateMapsSbvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV38drawableRenderContextRasterSampleCountSivp": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV17defaultDepthRanges5SIMD2VySfGvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18isFoveationEnabledSbvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18trackingAreasUsageSo010MTLTextureK0Vvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV19trackingAreasFormatSo08MTLPixelK0Vvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV34drawableRenderContextStencilFormatSo08MTLPixelM0Vvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV36generateFlippedRasterizationRateMapsSbvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV38drawableRenderContextRasterSampleCountSivp": [
++      "get",
++      "set"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV6layoutSo0c1_d1_e1_I0Vvp": [
-+      "get"
++      "get",
++      "set"
 +    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13configurationAbCE13ConfigurationVvp": [
 +      "get"
@@ -22386,38 +22568,71 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE14queryNextFrameSo0C8_frame_tVSgyF": [
 +      "call"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV17minimumResolutions8DurationVvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV3nowAE7InstantVvp": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV17minimumResolutions8DurationVvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV3nowAE7InstantVvp": [
++      "get"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV4wait5until9toleranceyAE7InstantV_s8DurationVSgtF": [
 +      "call"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV5sleep5until9toleranceyAE7InstantV_s8DurationVSgtYaKF": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1goiySbAG_AGtFZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1loiySbAG_AGtFZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2eeoiySbAG_AGtFZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2geoiySbAG_AGtFZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2leoiySbAG_AGtFZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV4fromAGs7Decoder_p_tKcfc": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV4hash4intoys6HasherVz_tF": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV5sleep5until9toleranceyAE7InstantV_s8DurationVSgtYaKF": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1goiySbAG_AGtFZ": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1loiySbAG_AGtFZ": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2eeoiySbAG_AGtFZ": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2geoiySbAG_AGtFZ": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2leoiySbAG_AGtFZ": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV4fromAGs7Decoder_p_tKcfc": [
++      "init"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV4hash4intoys6HasherVz_tF": [
++      "call"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV5epochAGvpZ": [
 +      "get"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV6encode2toys7Encoder_p_tKF": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8advanced2byAGs8DurationV_tF": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV6encode2toys7Encoder_p_tKF": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8advanced2byAGs8DurationV_tF": [
++      "call"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8duration2tos8DurationVAG_tF": [
 +      "call"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV9hashValueSivp": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV9hashValueSivp": [
++      "get"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockVAEycfc": [
 +      "init"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC27_CompositorServices_SwiftUIE14onSpatialEventyy0hI00kL10CollectionVcvp": [],
-+    "s:So27cp_tracking_area_identifiera18CompositorServicesE7invalidABvpZ": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC27_CompositorServices_SwiftUIE14onSpatialEventyy0hI00kL10CollectionVcvp": [
++      "get",
++      "set"
++    ],
++    "s:So27cp_tracking_area_identifiera18CompositorServicesE7invalidABvpZ": [
++      "get"
++    ],
 +    "s:So27cp_tracking_area_identifiera8rawValueABs6UInt64V_tcfc": [],
 +    "s:So27cp_tracking_area_identifierayABs6UInt64Vcfc": [],
 +    "s:So28cp_axis_direction_conventionV8rawValueABSgs5UInt8V_tcfc": [],
 +    "s:So28cp_drawable_render_context_tVABycfc": [],
-+    "s:So29cp_tracking_area_render_valuea18CompositorServicesE7invalidABvpZ": [],
++    "s:So29cp_tracking_area_render_valuea18CompositorServicesE7invalidABvpZ": [
++      "get"
++    ],
 +    "s:So29cp_tracking_area_render_valuea8rawValueABs6UInt16V_tcfc": [],
 +    "s:So29cp_tracking_area_render_valueayABs6UInt16Vcfc": [],
 +    "s:So9cp_view_tVABycfc": [],
@@ -22444,26 +22659,48 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "c:@E@cp_layer_renderer_state@cp_layer_renderer_state_invalidated": [],
 +    "c:@E@cp_layer_renderer_state@cp_layer_renderer_state_paused": [],
 +    "c:@E@cp_layer_renderer_state@cp_layer_renderer_state_running": [],
-+    "c:@F@cp_drawable_add_render_context": [],
-+    "c:@F@cp_drawable_add_tracking_area": [],
++    "c:@F@cp_drawable_add_render_context": [
++      "C"
++    ],
++    "c:@F@cp_drawable_add_tracking_area": [
++      "C"
++    ],
 +    "c:@F@cp_drawable_encode_present": [
 +      "C"
 +    ],
-+    "c:@F@cp_drawable_get_depth_range": [],
-+    "c:@F@cp_drawable_get_frame_timing": [],
-+    "c:@F@cp_drawable_get_presentation_frame_index": [],
-+    "c:@F@cp_drawable_get_state": [],
-+    "c:@F@cp_drawable_get_target": [],
-+    "c:@F@cp_drawable_is_content_capture_protected": [],
-+    "c:@F@cp_drawable_render_context_draw_mask_on_stencil_attachment": [],
-+    "c:@F@cp_drawable_render_context_end_encoding": [],
++    "c:@F@cp_drawable_get_depth_range": [
++      "C"
++    ],
++    "c:@F@cp_drawable_get_frame_timing": [
++      "C"
++    ],
++    "c:@F@cp_drawable_get_presentation_frame_index": [
++      "C"
++    ],
++    "c:@F@cp_drawable_get_state": [
++      "C"
++    ],
++    "c:@F@cp_drawable_get_target": [
++      "C"
++    ],
++    "c:@F@cp_drawable_is_content_capture_protected": [
++      "C"
++    ],
++    "c:@F@cp_drawable_render_context_draw_mask_on_stencil_attachment": [
++      "C"
++    ],
++    "c:@F@cp_drawable_render_context_end_encoding": [
++      "C"
++    ],
 +    "c:@F@cp_frame_end_submission": [
 +      "C"
 +    ],
 +    "c:@F@cp_frame_end_update": [
 +      "C"
 +    ],
-+    "c:@F@cp_frame_get_drawable_target_view_count": [],
++    "c:@F@cp_frame_get_drawable_target_view_count": [
++      "C"
++    ],
 +    "c:@F@cp_frame_get_frame_index": [
 +      "C"
 +    ],
@@ -22476,24 +22713,50 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "c:@F@cp_layer_renderer_get_device": [
 +      "C"
 +    ],
-+    "c:@F@cp_layer_renderer_get_minimum_frame_repeat_count": [],
-+    "c:@F@cp_layer_renderer_get_render_quality": [],
++    "c:@F@cp_layer_renderer_get_minimum_frame_repeat_count": [
++      "C"
++    ],
++    "c:@F@cp_layer_renderer_get_render_quality": [
++      "C"
++    ],
 +    "c:@F@cp_layer_renderer_get_state": [
 +      "C"
 +    ],
-+    "c:@F@cp_layer_renderer_wait_until_running": [],
-+    "c:@F@cp_texture_topology_get_array_length": [],
-+    "c:@F@cp_texture_topology_get_texture_type": [],
-+    "c:@F@cp_tracking_area_get_identifier": [],
-+    "c:@F@cp_tracking_area_get_render_value": [],
-+    "c:@F@cp_view_get_transform": [],
-+    "c:@F@cp_view_get_view_texture_map": [],
-+    "c:@F@cp_view_texture_map_get_slice_index": [],
-+    "c:@F@cp_view_texture_map_get_texture_index": [],
-+    "c:@F@cp_view_texture_map_get_viewport": [],
++    "c:@F@cp_layer_renderer_wait_until_running": [
++      "C"
++    ],
++    "c:@F@cp_texture_topology_get_array_length": [
++      "C"
++    ],
++    "c:@F@cp_texture_topology_get_texture_type": [
++      "C"
++    ],
++    "c:@F@cp_tracking_area_get_identifier": [
++      "C"
++    ],
++    "c:@F@cp_tracking_area_get_render_value": [
++      "C"
++    ],
++    "c:@F@cp_view_get_transform": [
++      "C"
++    ],
++    "c:@F@cp_view_get_view_texture_map": [
++      "C"
++    ],
++    "c:@F@cp_view_texture_map_get_slice_index": [
++      "C"
++    ],
++    "c:@F@cp_view_texture_map_get_texture_index": [
++      "C"
++    ],
++    "c:@F@cp_view_texture_map_get_viewport": [
++      "C"
++    ],
 +    "c:@macro@CP_ARKIT_AVAILABLE": [],
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO07missingE0yA2CmF": [],
-+    "s:18CompositorServices31LayerRendererConfigurationErrorO11descriptionSSvp": [],
++    "s:18CompositorServices31LayerRendererConfigurationErrorO11descriptionSSvp": [
++      "get"
++    ],
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO18layoutNotSupportedyA2CmF": [],
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO21unsupportedColorUsageyA2CmF": [],
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO21unsupportedDepthUsageyA2CmF": [],
@@ -22509,9 +22772,15 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO32temporalAntiAliasingNotSupportedyA2CmF": [],
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO39variableRasterizationRateIsNotSupportedyA2CmF": [],
 +    "s:18CompositorServices31LayerRendererConfigurationErrorO45unsupportedDrawableRenderContextStencilFormatyA2CmF": [],
-+    "s:18CompositorServices31LayerRendererConfigurationErrorO8rawValueACSgSi_tcfc": [],
-+    "s:18CompositorServices31LayerRendererConfigurationErrorO8rawValueSivp": [],
-+    "s:27_CompositorServices_SwiftUI07DefaultA18LayerConfigurationV04makeG012capabilities13configurationySo27CP_OBJECT_cp_layer_rendererC0aB0E12CapabilitiesV_AhIE0G0VztF": [],
++    "s:18CompositorServices31LayerRendererConfigurationErrorO8rawValueACSgSi_tcfc": [
++      "init"
++    ],
++    "s:18CompositorServices31LayerRendererConfigurationErrorO8rawValueSivp": [
++      "get"
++    ],
++    "s:27_CompositorServices_SwiftUI07DefaultA18LayerConfigurationV04makeG012capabilities13configurationySo27CP_OBJECT_cp_layer_rendererC0aB0E12CapabilitiesV_AhIE0G0VztF": [
++      "call"
++    ],
 +    "s:27_CompositorServices_SwiftUI0A18LayerConfigurationP04makeF012capabilities13configurationySo27CP_OBJECT_cp_layer_rendererC0aB0E12CapabilitiesV_AhIE0F0VztF": [],
 +    "s:27_CompositorServices_SwiftUI0A18LayerConfigurationPA2A07DefaultaeF0VRszrlE7defaultAEvpZ": [
 +      "get"
@@ -22520,27 +22789,44 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +      "init"
 +    ],
 +    "s:27_CompositorServices_SwiftUI0A5LayerV4bodys5NeverOvp": [],
-+    "s:7SwiftUI22SpatialEventCollectionV0D0V020_CompositorServices_aB0E22trackingAreaIdentifierSo03cp_H16_area_identifieravp": [],
++    "s:7SwiftUI22SpatialEventCollectionV0D0V020_CompositorServices_aB0E22trackingAreaIdentifierSo03cp_H16_area_identifieravp": [
++      "get"
++    ],
 +    "s:So10cp_frame_tV18CompositorServicesE13predictTimingSo0a1_B9_timing_tVSgyF": [
 +      "call"
 +    ],
 +    "s:So10cp_frame_tV18CompositorServicesE14queryDrawablesSaySo0A11_drawable_tVGyF": [
 +      "call"
 +    ],
-+    "s:So10cp_frame_tV18CompositorServicesE39binocularFrustumMatrixForDrawableTarget08drawableJ010convention16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0Vs5SIMD4VySfGs5SIMD2VySfGtF": [],
-+    "s:So10cp_frame_tV18CompositorServicesE39monocularFrustumMatrixForDrawableTarget08drawableJ010convention9viewIndex16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0VSis5SIMD4VySfGs5SIMD2VySfGtF": [],
++    "s:So10cp_frame_tV18CompositorServicesE39binocularFrustumMatrixForDrawableTarget08drawableJ010convention16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0Vs5SIMD4VySfGs5SIMD2VySfGtF": [
++      "call"
++    ],
++    "s:So10cp_frame_tV18CompositorServicesE39monocularFrustumMatrixForDrawableTarget08drawableJ010convention9viewIndex16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0VSis5SIMD4VySfGs5SIMD2VySfGtF": [
++      "call"
++    ],
 +    "s:So10cp_frame_tVABycfc": [],
-+    "s:So13cp_drawable_tV18CompositorServicesE12deviceAnchor5ARKit06DeviceF0VSgvp": [],
++    "s:So13cp_drawable_tV18CompositorServicesE12deviceAnchor5ARKit06DeviceF0VSgvp": [
++      "get",
++      "set"
++    ],
 +    "s:So13cp_drawable_tV18CompositorServicesE13colorTexturesSaySo10MTLTexture_pGvp": [
 +      "get"
 +    ],
 +    "s:So13cp_drawable_tV18CompositorServicesE13depthTexturesSaySo10MTLTexture_pGvp": [
 +      "get"
 +    ],
-+    "s:So13cp_drawable_tV18CompositorServicesE17computeProjection10convention9viewIndexSo13simd_float4x4aSo0a16_axis_direction_G0V_SitF": [],
-+    "s:So13cp_drawable_tV18CompositorServicesE21rasterizationRateMapsSaySo016MTLRasterizationF3Map_pGvp": [],
-+    "s:So13cp_drawable_tV18CompositorServicesE21trackingAreasTexturesSaySo10MTLTexture_pGvp": [],
-+    "s:So13cp_drawable_tV18CompositorServicesE28flippedRasterizationRateMapsSaySo016MTLRasterizationG3Map_pGvp": [],
++    "s:So13cp_drawable_tV18CompositorServicesE17computeProjection10convention9viewIndexSo13simd_float4x4aSo0a16_axis_direction_G0V_SitF": [
++      "call"
++    ],
++    "s:So13cp_drawable_tV18CompositorServicesE21rasterizationRateMapsSaySo016MTLRasterizationF3Map_pGvp": [
++      "get"
++    ],
++    "s:So13cp_drawable_tV18CompositorServicesE21trackingAreasTexturesSaySo10MTLTexture_pGvp": [
++      "get"
++    ],
++    "s:So13cp_drawable_tV18CompositorServicesE28flippedRasterizationRateMapsSaySo016MTLRasterizationG3Map_pGvp": [
++      "get"
++    ],
 +    "s:So13cp_drawable_tV18CompositorServicesE5viewsSaySo0A7_view_tVGvp": [
 +      "get"
 +    ],
@@ -22552,12 +22838,20 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "s:So17cp_frame_timing_tV18CompositorServicesE16presentationTimeSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp": [
 +      "get"
 +    ],
-+    "s:So17cp_frame_timing_tV18CompositorServicesE17renderingDeadlineSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp": [],
-+    "s:So17cp_frame_timing_tV18CompositorServicesE19trackableAnchorTimeSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp": [],
++    "s:So17cp_frame_timing_tV18CompositorServicesE17renderingDeadlineSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp": [
++      "get"
++    ],
++    "s:So17cp_frame_timing_tV18CompositorServicesE19trackableAnchorTimeSo010CP_OBJECT_A15_layer_rendererCACE5ClockV7InstantVvp": [
++      "get"
++    ],
 +    "s:So17cp_frame_timing_tVABycfc": [],
 +    "s:So18cp_drawable_targetV8rawValueABSgs6UInt32V_tcfc": [],
-+    "s:So18cp_tracking_area_tV18CompositorServicesE11HoverEffectV9automaticAEvpZ": [],
-+    "s:So18cp_tracking_area_tV18CompositorServicesE14addHoverEffectyyAbCE0gH0VF": [],
++    "s:So18cp_tracking_area_tV18CompositorServicesE11HoverEffectV9automaticAEvpZ": [
++      "get"
++    ],
++    "s:So18cp_tracking_area_tV18CompositorServicesE14addHoverEffectyyAbCE0gH0VF": [
++      "call"
++    ],
 +    "s:So18cp_tracking_area_tVABycfc": [],
 +    "s:So19cp_render_quality_ta8rawValueABSf_tcfc": [],
 +    "s:So19cp_render_quality_tayABSfcfc": [],
@@ -22565,52 +22859,117 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "s:So21cp_view_texture_map_tVABycfc": [],
 +    "s:So23cp_layer_renderer_stateV8rawValueABSgs6UInt32V_tcfc": [],
 +    "s:So24cp_layer_renderer_layoutV8rawValueABSgs6UInt32V_tcfc": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV13configurationAebCE13ConfigurationV_tKcfc": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV13configurationAebCE13ConfigurationV_tKcfc": [
++      "init"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV17textureTopologiesSaySo0c1_I11_topology_tVGvp": [
 +      "get"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV21trackingAreasMaxValueSo0c1_I18_area_render_valueavp": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV21trackingAreasMaxValueSo0c1_I18_area_render_valueavp": [
++      "get"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV9viewCountSivp": [
 +      "get"
 +    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10propertiesAbCE10PropertiesVvp": [
 +      "get"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV16supportedLayouts7optionsSaySo0c1_d1_E7_layoutVGAE09SupportedJ7OptionsV_tF": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV17supportsFoveationSbvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV20defaultRenderQualitySo0C17_render_quality_tavp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedColorFormats7optionsSaySo14MTLPixelFormatVGAE09SupportedjK7OptionsV_tF": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedDepthFormatsSaySo14MTLPixelFormatVGvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV16foveationEnabledAGvpZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV27progressiveImmersionEnabledAGvpZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV8rawValueAGs6UInt32V_tcfc": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV8rawValues6UInt32Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV27progressiveImmersionEnabledAGvpZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValueAGs6UInt32V_tcfc": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValues6UInt32Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV29supportedTrackingAreasFormatsSaySo14MTLPixelFormatVGvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV33supportedMinimumNearPlaneDistanceSfvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV44drawableRenderContextSupportedStencilFormatsSaySo14MTLPixelFormatVGvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10colorUsageSo010MTLTextureJ0Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10depthUsageSo010MTLTextureJ0Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11colorFormatSo08MTLPixelJ0Vvp": [
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV16supportedLayouts7optionsSaySo0c1_d1_E7_layoutVGAE09SupportedJ7OptionsV_tF": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV17supportsFoveationSbvp": [
 +      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV20defaultRenderQualitySo0C17_render_quality_tavp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedColorFormats7optionsSaySo14MTLPixelFormatVGAE09SupportedjK7OptionsV_tF": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedDepthFormatsSaySo14MTLPixelFormatVGvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV16foveationEnabledAGvpZ": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV27progressiveImmersionEnabledAGvpZ": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV8rawValueAGs6UInt32V_tcfc": [
++      "init"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV8rawValues6UInt32Vvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV27progressiveImmersionEnabledAGvpZ": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValueAGs6UInt32V_tcfc": [
++      "init"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValues6UInt32Vvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV29supportedTrackingAreasFormatsSaySo14MTLPixelFormatVGvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV33supportedMinimumNearPlaneDistanceSfvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV44drawableRenderContextSupportedStencilFormatsSaySo14MTLPixelFormatVGvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10colorUsageSo010MTLTextureJ0Vvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10depthUsageSo010MTLTextureJ0Vvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11colorFormatSo08MTLPixelJ0Vvp": [
++      "get",
++      "set"
 +    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11depthFormatSo08MTLPixelJ0Vvp": [
-+      "get"
++      "get",
++      "set"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV16maxRenderQualitySo0C17_render_quality_tavp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV17defaultDepthRanges5SIMD2VySfGvp": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV16maxRenderQualitySo0C17_render_quality_tavp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV17defaultDepthRanges5SIMD2VySfGvp": [
++      "get",
++      "set"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18isFoveationEnabledSbvp": [
-+      "get"
++      "get",
++      "set"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18trackingAreasUsageSo010MTLTextureK0Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV19trackingAreasFormatSo08MTLPixelK0Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV34drawableRenderContextStencilFormatSo08MTLPixelM0Vvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV36generateFlippedRasterizationRateMapsSbvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV38drawableRenderContextRasterSampleCountSivp": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV18trackingAreasUsageSo010MTLTextureK0Vvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV19trackingAreasFormatSo08MTLPixelK0Vvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV34drawableRenderContextStencilFormatSo08MTLPixelM0Vvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV36generateFlippedRasterizationRateMapsSbvp": [
++      "get",
++      "set"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV38drawableRenderContextRasterSampleCountSivp": [
++      "get",
++      "set"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV6layoutSo0c1_d1_e1_I0Vvp": [
-+      "get"
++      "get",
++      "set"
 +    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13configurationAbCE13ConfigurationVvp": [
 +      "get"
@@ -22618,38 +22977,71 @@ index 0000000000000000000000000000000000000000..0136ae9a92a3330ead0f0eeab1f507ec
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE14queryNextFrameSo0C8_frame_tVSgyF": [
 +      "call"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV17minimumResolutions8DurationVvp": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV3nowAE7InstantVvp": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV17minimumResolutions8DurationVvp": [
++      "get"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV3nowAE7InstantVvp": [
++      "get"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV4wait5until9toleranceyAE7InstantV_s8DurationVSgtF": [
 +      "call"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV5sleep5until9toleranceyAE7InstantV_s8DurationVSgtYaKF": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1goiySbAG_AGtFZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1loiySbAG_AGtFZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2eeoiySbAG_AGtFZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2geoiySbAG_AGtFZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2leoiySbAG_AGtFZ": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV4fromAGs7Decoder_p_tKcfc": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV4hash4intoys6HasherVz_tF": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV5sleep5until9toleranceyAE7InstantV_s8DurationVSgtYaKF": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1goiySbAG_AGtFZ": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1loiySbAG_AGtFZ": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2eeoiySbAG_AGtFZ": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2geoiySbAG_AGtFZ": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2leoiySbAG_AGtFZ": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV4fromAGs7Decoder_p_tKcfc": [
++      "init"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV4hash4intoys6HasherVz_tF": [
++      "call"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV5epochAGvpZ": [
 +      "get"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV6encode2toys7Encoder_p_tKF": [],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8advanced2byAGs8DurationV_tF": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV6encode2toys7Encoder_p_tKF": [
++      "call"
++    ],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8advanced2byAGs8DurationV_tF": [
++      "call"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8duration2tos8DurationVAG_tF": [
 +      "call"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV9hashValueSivp": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV9hashValueSivp": [
++      "get"
++    ],
 +    "s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockVAEycfc": [
 +      "init"
 +    ],
-+    "s:So27CP_OBJECT_cp_layer_rendererC27_CompositorServices_SwiftUIE14onSpatialEventyy0hI00kL10CollectionVcvp": [],
-+    "s:So27cp_tracking_area_identifiera18CompositorServicesE7invalidABvpZ": [],
++    "s:So27CP_OBJECT_cp_layer_rendererC27_CompositorServices_SwiftUIE14onSpatialEventyy0hI00kL10CollectionVcvp": [
++      "get",
++      "set"
++    ],
++    "s:So27cp_tracking_area_identifiera18CompositorServicesE7invalidABvpZ": [
++      "get"
++    ],
 +    "s:So27cp_tracking_area_identifiera8rawValueABs6UInt64V_tcfc": [],
 +    "s:So27cp_tracking_area_identifierayABs6UInt64Vcfc": [],
 +    "s:So28cp_axis_direction_conventionV8rawValueABSgs5UInt8V_tcfc": [],
 +    "s:So28cp_drawable_render_context_tVABycfc": [],
-+    "s:So29cp_tracking_area_render_valuea18CompositorServicesE7invalidABvpZ": [],
++    "s:So29cp_tracking_area_render_valuea18CompositorServicesE7invalidABvpZ": [
++      "get"
++    ],
 +    "s:So29cp_tracking_area_render_valuea8rawValueABs6UInt16V_tcfc": [],
 +    "s:So29cp_tracking_area_render_valueayABs6UInt16Vcfc": [],
 +    "s:So9cp_view_tVABycfc": [],
@@ -174977,7 +175369,7 @@ index 0000000000000000000000000000000000000000..1cbeb310368ca90659aabbad12abc45f
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..64dba0ac87f84b6d2f96ba23a4aca4fe8ce190e8
+index 0000000000000000000000000000000000000000..8465e33638e95e9561f76b07bb336a0c85e742e1
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4894 @@
@@ -175970,6 +176362,7 @@ index 0000000000000000000000000000000000000000..64dba0ac87f84b6d2f96ba23a4aca4fe
 +        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_invalidated",
 +        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_paused",
 +        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_running",
++        "CompositorServices:c:@F@cp_drawable_add_render_context",
 +        "CompositorServices:c:@F@cp_drawable_add_tracking_area",
 +        "CompositorServices:c:@F@cp_drawable_get_depth_range",
 +        "CompositorServices:c:@F@cp_drawable_get_frame_timing",
@@ -175977,6 +176370,8 @@ index 0000000000000000000000000000000000000000..64dba0ac87f84b6d2f96ba23a4aca4fe
 +        "CompositorServices:c:@F@cp_drawable_get_state",
 +        "CompositorServices:c:@F@cp_drawable_get_target",
 +        "CompositorServices:c:@F@cp_drawable_is_content_capture_protected",
++        "CompositorServices:c:@F@cp_drawable_render_context_draw_mask_on_stencil_attachment",
++        "CompositorServices:c:@F@cp_drawable_render_context_end_encoding",
 +        "CompositorServices:c:@F@cp_frame_get_drawable_target_view_count",
 +        "CompositorServices:c:@F@cp_frame_get_frame_index",
 +        "CompositorServices:c:@F@cp_layer_renderer_get_device",
@@ -176079,10 +176474,7 @@ index 0000000000000000000000000000000000000000..64dba0ac87f84b6d2f96ba23a4aca4fe
 +        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@cp_tracking_area_render_value"
 +      ],
 +      "pending": [
-+        "CompositorServices:c:@F@cp_drawable_add_render_context",
 +        "CompositorServices:c:@F@cp_drawable_encode_present",
-+        "CompositorServices:c:@F@cp_drawable_render_context_draw_mask_on_stencil_attachment",
-+        "CompositorServices:c:@F@cp_drawable_render_context_end_encoding",
 +        "CompositorServices:c:@F@cp_frame_end_submission",
 +        "CompositorServices:c:@F@cp_frame_end_update",
 +        "CompositorServices:c:@F@cp_frame_start_submission",
@@ -180181,13 +180573,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ebff2102b10a991e5e9bf81906f4374a5d6e34b
+index 0000000000000000000000000000000000000000..78678d44fb795a066195487b54382a044705989b
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 134
++  "packRevision": 135
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
