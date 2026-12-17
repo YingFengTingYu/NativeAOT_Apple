@@ -105,6 +105,12 @@ def generate(target, output, module, sources, frameworks, bridge):
             helpers = extension_members.extensions(emitter, target, rows, spec.get('extensionMembers', {}))
             types = discover_types(rows, spec)
             reserved = set(spec.get('adapters', {}))
+            if spec.get('layerDrawables'):
+                from compositor_layers import MEMBERS as layer_members
+                reserved.update(layer_members)
+                # Only physical devices expose this setter. Keep it pending
+                # until a target-guarded projection can share the same DLL.
+                reserved.add('LayerRenderer.Configuration.supportsMTL4')
             protocols = spec.get('protocols')
             if name == 'Symbols':
                 import symbol_effects

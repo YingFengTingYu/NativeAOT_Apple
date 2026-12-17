@@ -980,6 +980,29 @@ return VisionApplication.Main(app);
 
 回调抛出异常时，桥接层丢弃未完成的编码，在获取到的每个 drawable 上呈现透明帧，结束提交后重新抛出原异常。测试分别在更新和编码阶段注入错误，并检查后续四次实际提交的 GPU 完成状态。当前 API 不自动设置设备锚点或投影矩阵。
 
+### 读取渲染器配置与纹理布局
+
+`layer.Configuration` 仍返回轻量汇总。`ConfigurationSnapshot` 是独立配置副本，改动它不会改变正在工作的图层。用 `LayerRendererProperties.CreateConfiguration(config)` 计算给定配置对应的属性。图层的实际纹理布局由 `layer.Properties.TextureTopologies` 给出，数组中的元素各自保留所属属性。用完后逐个释放。
+
+```csharp
+static void Inspect(LayerRenderer layer)
+{
+    using var device = layer.Device;
+    using var config = layer.ConfigurationSnapshot;
+    using var properties = layer.Properties;
+    Console.WriteLine($"{device.Name} {properties.ViewCount} views {config.ColorFormat}");
+    var textures = properties.TextureTopologies;
+    try {
+        foreach (var texture in textures)
+            Console.WriteLine($"{texture.TextureType} × {texture.ArrayLength}");
+    } finally {
+        foreach (var texture in textures) texture.Dispose();
+    }
+}
+```
+
+在渲染线程上调用 `WaitUntilRunning()` 可等待暂停状态结束，返回后仍要检查渲染器是否失效。设置 `MinimumFrameRepeatCount` 时，零表示无需重复。启用注视点渲染后才可调整 `RenderQuality`，范围从零到配置指定的 `MaxRenderQuality`。未启用时模拟器可能返回 `NaN`，设置画质会抛出 `InvalidOperationException`。只有在配置了有效的 `TrackingAreasFormat` 后才能读取 `TrackingAreasMaxValue`，否则也会收到 `InvalidOperationException`。可通过 `StateValue` 获取带原始数值的状态，或继续使用 `State` 枚举。
+
 ### 读取逐视图的渲染参数
 
 在 `TryRenderFrame` 的编码回调里，`Views[i].Transform` 给出从视图到设备的变换。`TextureMap` 给出当前视图的纹理、切片和视口。一次回调可能包含多个视图，视图索引和纹理索引不一定相同。不要把视图数写死为双眼。

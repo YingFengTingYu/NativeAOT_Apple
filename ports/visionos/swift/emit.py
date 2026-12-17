@@ -1348,6 +1348,7 @@ def concrete_aliases(rows, types):
 # spelling. Only SDK declarations pass through this qualification step.
 # Swift protocol existentials have no stable pointer ABI. Only project
 # read-only results, retaining the underlying Objective-C object once.
+METAL_ENUMS = {'Metal.MTLVertexFormat', 'Metal.MTLPixelFormat', 'Metal.MTLTextureUsage', 'Metal.MTLTextureType'}
 METAL_RESULTS = {
     'any MTLBuffer': 'Metal.MTLBuffer',
     '(any MTLTexture)?': 'Metal.MTLTexture?',
@@ -1415,6 +1416,8 @@ def tracking_inputs(row):
 def qualify_platform_types(row, module):
     def qualify(t):
         name = t.removesuffix('?')
+        if module == 'CompositorServices' and 'Metal.' + t in METAL_ENUMS:
+            return 'Metal.' + t
         if module in ('CompositorServices', 'RealityKit', 'SwiftUI') and name == 'Duration':
             return 'Swift.' + t
         if (module == 'SwiftUI' and t == 'AttributedString.LineHeight?' and
@@ -1447,7 +1450,7 @@ def qualify_platform_types(row, module):
 
 def external_value(t):
     return (t.removesuffix('?') == DURATION or t.removesuffix('?') in OBJC_OBJECTS
-            or t in TRACKING_INPUTS or t in (FILE_TYPE, 'Metal.MTLVertexFormat', ORIENTATION)
+            or t in TRACKING_INPUTS or t in METAL_ENUMS or t in (FILE_TYPE, ORIENTATION)
             or t.removesuffix('?') in EXTERNAL_BOXES)
 
 
@@ -1481,7 +1484,7 @@ def cs_type(typ):
         return '(float, float)?'
     if typ in ROTOR_TYPES:
         return ROTOR_TYPES[typ]
-    if typ in LINE_ENUMS or typ in ('Metal.MTLVertexFormat', 'UIKit.UIKeyboardType'):
+    if typ in LINE_ENUMS or typ in METAL_ENUMS or typ == 'UIKit.UIKeyboardType':
         return 'global::' + typ
     if element := value_array(typ):
         return cs_type(element) + '[]'
@@ -1523,7 +1526,7 @@ def cs_type(typ):
 
 
 def abi_type(typ):
-    if typ == 'Metal.MTLVertexFormat':
+    if typ in METAL_ENUMS:
         return 'UInt64', 'ulong'
     if typ in LINE_ENUMS:
         return 'Int32', 'int'
@@ -2259,6 +2262,14 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             copies = []
             if not can_import:
                 steps.append('/*guard:' + symbol + '*/')
+            if module == 'CompositorServices' and owner == 'LayerRenderer.Configuration' and setter:
+                if row['name'].endswith('.defaultDepthRange'):
+                    steps.append('if (!(value.X > value.Y && value.Y > 0 && float.IsFinite(value.Y))) throw new ArgumentOutOfRangeException(nameof(value));')
+                if row['name'].endswith('.maxRenderQuality'):
+                    steps.append('ArgumentNullException.ThrowIfNull(value);')
+                    steps.append('if (!(value.RawValue is >= 0 and <= 1)) throw new ArgumentOutOfRangeException(nameof(value));')
+                if row['name'].endswith('.drawableRenderContextRasterSampleCount'):
+                    steps.append('if (value < 0 || value > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(value));')
             if module == 'CompositorServices' and owner == 'LayerRenderer.Clock':
                 if row['name'] == 'LayerRenderer.Clock.wait(until:tolerance:)':
                     steps.append('if (global::UIKit.MainThread.IsMainThread) throw new InvalidOperationException("Use SleepAsync on the main thread.");')
@@ -2818,6 +2829,15 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     sw = numerics.read(payload, sw)
                     if typ in numerics.OPTIONAL:
                         sw = f'(has{i} != 0 ? {sw} : nil)'
+                elif typ in METAL_ENUMS:
+                    # OptionSet values can be combined. Closed enums require a named SDK value.
+                    flags = typ == 'Metal.MTLTextureUsage'
+                    if not flags:
+                        steps.append(f'if (!global::System.Enum.IsDefined({variable})) throw new ArgumentOutOfRangeException(nameof({variable}));')
+                    swift_params.append(f'_ {sw}: UInt64')
+                    pinvoke_params.append(f'ulong {sw}')
+                    call.append(f'(ulong){variable}')
+                    sw = f'{typ}(rawValue: UInt({sw}))' + ('' if flags else '!')
                 elif typ in LINE_ENUMS or row.get('keyboard_type'):
                     steps.append(f'if (!global::System.Enum.IsDefined({variable})) throw new ArgumentOutOfRangeException(nameof({variable}));')
                     st, ct = ('Int', 'nint') if row.get('keyboard_type') else ('Int32', 'int')
@@ -2967,7 +2987,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'({code}).map {{ vsbPackMap($0) }}' if ret.endswith('?') else f'vsbPackMap({code})'
                 elif array_element(ret):
                     code = f'({code}).map {{ vsbPackArray($0) }}' if ret.endswith('?') else f'vsbPackArray({code})'
-                elif ret == 'Metal.MTLVertexFormat':
+                elif ret in METAL_ENUMS:
                     code = f'UInt64(({code}).rawValue)'
                 elif ret in LINE_ENUMS:
                     code = f'({code}).rawValue'
@@ -3127,7 +3147,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = f'SwiftHandle.Unpack(data, static item => new {managed_name(array_element(ret))}(item))'
                     if ret.endswith('?'):
                         value = 'data == 0 ? null : ' + value
-                elif ret in LINE_ENUMS or ret == 'Metal.MTLVertexFormat':
+                elif ret in LINE_ENUMS or ret in METAL_ENUMS:
                     value = f'({cs_type(ret)})data'
                 elif ret in OPTIONAL_SCALARS:
                     value = 'data == 0 ? null : ' + ('scalar != 0' if ret == 'Bool?' else 'scalar')

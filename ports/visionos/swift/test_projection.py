@@ -1690,6 +1690,22 @@ class ViewActionTests(unittest.TestCase):
                                            {'AnyView': {'View': ['refreshable(action:)']}})
 
 
+class MetalEnumTests(unittest.TestCase):
+    def test_texture_usage_is_a_mask_and_pixel_format_is_checked(self):
+        emitter = Emitter('Bridge', set())
+        rows = [item(['Options'], 'struct', 'struct Options')]
+        for name, typ in [('usage', 'MTLTextureUsage'), ('format', 'MTLPixelFormat')]:
+            rows.append(item(['Options', name], 'property', f'var {name}: {typ} {{ get set }}', typ))
+        emitter.module('CompositorServices', rows, ['Options'])
+        cs, native = '\n'.join(emitter.managed), '\n'.join(emitter.swift)
+        self.assertIn('global::Metal.MTLTextureUsage Usage', cs)
+        self.assertIn('global::Metal.MTLPixelFormat Format', cs)
+        self.assertEqual(cs.count('global::System.Enum.IsDefined(value)'), 1)
+        self.assertIn('Metal.MTLPixelFormat(rawValue: UInt(a0))!', native)
+        self.assertIn('Metal.MTLTextureUsage(rawValue: UInt(a0))', native)
+        self.assertNotIn('Metal.MTLTextureUsage(rawValue: UInt(a0))!', native)
+
+
 class DurationTests(unittest.TestCase):
     def test_split_input_and_optional_output_use_no_box(self):
         emitter = Emitter('Bridge', set())

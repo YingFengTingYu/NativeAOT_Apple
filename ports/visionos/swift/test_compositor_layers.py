@@ -14,12 +14,13 @@ class LayerTests(unittest.TestCase):
     def test_signature_and_roles(self):
         append_drawables(self.emitter, self.rows, DEPENDENCIES)
         self.assertEqual(len(self.emitter.report), len(MEMBERS))
-        self.assertEqual(len(self.emitter.wrappers), len(MEMBERS) + 2)
+        self.assertEqual(len(self.emitter.wrappers), len(MEMBERS) + 4)
         for record in self.emitter.report:
             roles = set(record['imports'])
             name = record['name']
-            self.assertEqual(roles, {'get', 'set'} if name in (DRAW + 'depthRange', DRAW + 'deviceAnchor') else
-                             {'call'} if '.computeProjection(' in name else {'get'})
+            self.assertEqual(roles, {'get', 'set'} if name in (
+                DRAW + 'depthRange', DRAW + 'deviceAnchor', 'LayerRenderer.minimumFrameRepeatCount',
+                'LayerRenderer.renderQuality') else {'call'} if name.endswith(')') else {'get'})
 
     def test_reject_missing_and_overloaded_members(self):
         with self.assertRaisesRegex(ValueError, 'Missing compositor'):
@@ -52,6 +53,27 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(native_target('s:drawvp', 'get'), '$sdrawvg')
         self.assertEqual(native_target('s:drawF', 'call'), '$sdrawF')
         self.assertEqual(native_target('s:drawvp', 'set'), '$sdrawvs')
+
+    def test_clang_selector_is_not_the_linker_name(self):
+        append_drawables(self.emitter, self.rows, DEPENDENCIES)
+        row, = [r for r in self.emitter.report if r['name'] == 'LayerRenderer.waitUntilRunning()']
+        row['id'] = 'c:@F@cp_layer_renderer_wait_until_running'
+        row['imports']['call']['entryPoint'] = '$swait'
+        functions = {'$swait': '%18 = function_ref @$sWaitTo : $@convention(c) (LayerRenderer) -> ()'}
+        sil = ('sil [available 1.0] [asmname "cp_layer_renderer_wait_until_running"] '
+               '[clang LayerRenderer.waitUntilRunning] @$sWaitTo : $@convention(c) (LayerRenderer) -> ()')
+        self.assertTrue(audit(sil, functions, set(functions), [row]))
+        with self.assertRaisesRegex(ValueError, 'Unexpected compositor dispatch'):
+            audit(sil.replace('wait_until_running', 'get_state'), functions, set(functions), [row])
+
+    def test_tracking_and_live_quality_guard_native_preconditions(self):
+        append_drawables(self.emitter, self.rows, DEPENDENCIES)
+        tracking = next(s for s in self.emitter.swift if 'func vsbpropertytracking(' in s)
+        quality = next(s for s in self.emitter.swift if 'func vsbsetrenderquality(' in s)
+        self.assertLess(tracking.index('guard owner.config.trackingAreasFormat != .invalid'),
+                        tracking.index('owner.value.trackingAreasMaxValue'))
+        self.assertLess(quality.index('guard config.isFoveationEnabled'), quality.index('renderer.renderQuality ='))
+        self.assertEqual(native_target('s:fixturecfc', 'call'), '$sfixturecfC')
 
     def test_flipped_maps_require_opt_in(self):
         append_drawables(self.emitter, self.rows, DEPENDENCIES)

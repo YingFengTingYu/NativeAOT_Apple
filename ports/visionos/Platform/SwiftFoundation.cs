@@ -23,6 +23,7 @@ internal static class SwiftFoundation
     internal static NSBundle AdoptBundle(nint retained) => new(retained);
     internal static NSError AdoptError(nint retained) => new(retained);
     internal static global::UIKit.UIColor AdoptColor(nint retained) => new(retained);
+    internal static global::Metal.IMTLDevice AdoptMetalDevice(nint retained) => new global::Metal.MetalDevice(retained);
     internal static global::Metal.IMTLBuffer AdoptMetalBuffer(nint retained) => new global::Metal.MetalBuffer(retained);
     internal static global::Metal.IMTLTexture AdoptMetalTexture(nint retained) => new global::Metal.MetalTexture(retained);
     internal static global::Metal.IMTLCommandQueue AdoptMetalCommandQueue(nint retained) => new global::Metal.MetalCommandQueue(retained);

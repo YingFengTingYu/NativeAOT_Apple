@@ -8,7 +8,9 @@ VIEW = DRAW + 'View.'
 MAP = VIEW + 'TextureMap.'
 TIMING = 'LayerRenderer.Frame.Timing.'
 DEPENDENCIES = {'LayerRenderer.Clock.Instant', 'AxisDirectionConvention',
-                'LayerRenderer.Drawable.State', 'LayerRenderer.Drawable.Target'}
+                'LayerRenderer.Drawable.State', 'LayerRenderer.Drawable.Target',
+                'LayerRenderer.State', 'LayerRenderer.Configuration',
+                'LayerRenderer.RenderQuality'}
 # owner in the symbol graph, C# owner, native property, Swift result, wrapper
 GETTERS = [
     (DRAW, 'LayerDrawable', 'views', '[LayerRenderer.Drawable.View]', 'vsblayerviews'),
@@ -41,12 +43,60 @@ MEMBERS[DRAW + 'computeProjection(convention:viewIndex:)'] = (
     'LayerDrawable.ComputeProjection', {'call': 'vsbdrawprojection'})
 
 
+RENDERER = 'LayerRenderer.'
+TOPOLOGY = 'TextureTopology.'
+for owner, field, ty, managed, token in [
+        (RENDERER, 'configuration', 'LayerRenderer.Configuration', 'LayerRenderer.ConfigurationSnapshot', 'vsbrenderconfig'),
+        (RENDERER, 'properties', 'LayerRenderer.Properties', 'LayerRenderer.Properties', 'vsbrenderproperties'),
+        (RENDERER, 'state', 'LayerRenderer.State', 'LayerRenderer.StateValue', 'vsbrenderstate'),
+        (RENDERER, 'device', 'any MTLDevice', 'LayerRenderer.Device', 'vsbrenderdevice'),
+        (RENDERER + 'Properties.', 'textureTopologies', '[TextureTopology]',
+         'LayerRendererProperties.TextureTopologies', 'vsbrendertopologies'),
+        (TOPOLOGY, 'arrayLength', 'UInt64', 'TextureTopology.ArrayLength', 'vsbtopologylength'),
+        (TOPOLOGY, 'textureType', 'MTLTextureType', 'TextureTopology.TextureType', 'vsbtopologytype')]:
+    MEMBERS[owner + field] = (f'var {field}: {ty} {{ get }}', managed, {'get': token})
+PROPERTIES = RENDERER + 'Properties.'
+MEMBERS[PROPERTIES + 'init(configuration:)'] = (
+    'init(configuration: LayerRenderer.Configuration) throws', 'LayerRendererProperties.CreateConfiguration',
+    {'call': 'vsbmakeproperties'})
+MEMBERS[PROPERTIES + 'viewCount'] = (
+    'var viewCount: Int { get }', 'LayerRendererProperties.ViewCount', {'get': 'vsbpropertyviews'})
+MEMBERS[PROPERTIES + 'trackingAreasMaxValue'] = (
+    'var trackingAreasMaxValue: LayerRenderer.Drawable.TrackingArea.RenderValue { get }',
+    'LayerRendererProperties.TrackingAreasMaxValue', {'get': 'vsbpropertytracking'})
+MEMBERS[RENDERER + 'waitUntilRunning()'] = (
+    'func waitUntilRunning()', 'LayerRenderer.WaitUntilRunning', {'call': 'vsbrenderwait'})
+MEMBERS[RENDERER + 'minimumFrameRepeatCount'] = (
+    'var minimumFrameRepeatCount: Int32 { get set }', 'LayerRenderer.MinimumFrameRepeatCount',
+    {'get': 'vsbrenderrepeat', 'set': 'vsbsetrenderrepeat'})
+MEMBERS[RENDERER + 'renderQuality'] = (
+    'var renderQuality: LayerRenderer.RenderQuality { get set }', 'LayerRenderer.RenderQuality',
+    {'get': 'vsbrenderquality', 'set': 'vsbsetrenderquality'})
+
+
 def append_drawables(emitter, rows, types):
     if not DEPENDENCIES.issubset(types):
         raise ValueError('Missing compositor view or timing types')
     raw_values(emitter, rows, types)
-    swift = (HERE / 'LayerViews.swift').read_text()
-    managed = (HERE / 'LayerViews.cs.in').read_text()
+    swift = (HERE / 'LayerViews.swift').read_text() + (HERE / 'LayerRenderer.swift').read_text()
+    managed = (HERE / 'LayerViews.cs.in').read_text() + (HERE / 'LayerRenderer.cs.in').read_text()
+    for field, result, constructor in (
+            ('configuration', 'LayerRendererConfiguration', 'new'),
+            ('properties', 'LayerRendererProperties', 'new'),
+            ('state', 'LayerRendererStateValue', 'new'),
+            ('device', 'global::Metal.IMTLDevice', 'global::Foundation.SwiftFoundation.AdoptMetalDevice')):
+        _, member, imports = MEMBERS[RENDERER + field]
+        token = imports['get']
+        managed = managed.replace('/*snapshots*/', f"""
+        [DllImport("__Internal", EntryPoint = "@{token}@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint {token}(SwiftHandle layer);
+        /*available:{token}*/public {result} {member.split('.')[1]}
+        {{
+            get {{ /*guard:{token}*/ return {constructor}({token}(handle)); }}
+        }}
+        /*snapshots*/""")
+    managed = managed.replace('/*snapshots*/', '')
     for name in TIMES:
         token = 'vsbtime' + name.lower()
         swift += f"""
@@ -155,21 +205,28 @@ def native_target(key, role):
         name = key[5:]
         if role == 'get':
             return name
-        if role == 'set' and name == 'cp_drawable_get_depth_range':
-            return 'cp_drawable_set_depth_range'
+        if role == 'call' and name == 'cp_layer_renderer_wait_until_running':
+            return name
+        if role == 'set' and name in ('cp_drawable_get_depth_range', 'cp_layer_renderer_get_render_quality',
+                                       'cp_layer_renderer_get_minimum_frame_repeat_count'):
+            return name.replace('_get_', '_set_')
     elif key.startswith('s:'):
         symbol = '$s' + key[2:]
         if role == 'get' and symbol.endswith('vp'):
             return symbol[:-1] + 'g'
         if role == 'set' and symbol.endswith('vp'):
             return symbol[:-1] + 's'
+        if role == 'call' and symbol.endswith('cfc'):
+            return symbol[:-1] + 'C'
         if role == 'call' and symbol.endswith('F'):
             return symbol
     raise ValueError('Unsupported compositor projection ' + key + ' ' + role)
 
 
 def audit(sil, functions, linked, rows):
-    clang = {m[2]: m[1] for m in re.finditer(r'^sil [^\n]*?\[asmname "(cp_\w+)"\] @(\$s\S+) : ', sil, re.M)}
+    # Some Clang imports carry an additional selector after their linker name.
+    clang = {m[2]: m[1] for m in re.finditer(
+        r'^sil [^\n]*?\[asmname "(cp_\w+)"\](?: \[clang [\w.]+\])? @(\$s\S+) : ', sil, re.M)}
     verified = {}
     for row in rows:
         if row['module'] != 'CompositorServices' or row['name'] not in MEMBERS or row['status'] != 'swift-wrapper':

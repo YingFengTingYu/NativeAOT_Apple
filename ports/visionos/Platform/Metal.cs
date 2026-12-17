@@ -4,6 +4,12 @@ using System.Runtime.InteropServices;
 namespace Metal;
 
 // The reference platform exposes the same retained protocol results as bgen.
+public interface IMTLDevice : IDisposable
+{
+    string Name { get; }
+    ulong RegistryId { get; }
+}
+
 public interface IMTLBuffer : IDisposable
 {
     nuint Length { get; }
@@ -20,6 +26,14 @@ public interface IMTLTexture : IDisposable
 public interface IMTLCommandQueue : IDisposable
 {
     string? Label { get; }
+}
+
+internal sealed class MetalDevice(nint retained) : NSObject(retained), IMTLDevice
+{
+    [DllImport("__Internal")] private static extern ulong NAMetalDeviceRegistryId(ObjCHandle device);
+    [DllImport("__Internal")] private static extern nint NAMetalDeviceName(ObjCHandle device);
+    public ulong RegistryId => NAMetalDeviceRegistryId(NativeHandle);
+    public string Name => ReadString(NAMetalDeviceName(NativeHandle))!;
 }
 
 internal sealed class MetalBuffer(nint retained) : NSObject(retained), IMTLBuffer

@@ -63,12 +63,18 @@ def emit(inventories, classes, known, imports, managed, *, swift_enums=()):
     for name, (module, base) in sorted(enums.items()):
         if not members[name]:
             continue
-        managed.append(f'namespace {module} {{ public enum {name} : {base} {{')
+        attributes = '[global::System.Flags] ' if name == 'MTLTextureUsage' else ''
+        managed.append(f'namespace {module} {{ {attributes}public enum {name} : {base} {{')
         for field in sorted(members[name]):
             suffix = field.removeprefix('k' + name if name == 'CGImagePropertyOrientation' else name)
             member = suffix if suffix and suffix[0].isupper() and suffix != name and suffix not in members[name] else field
             if name == 'UIKeyboardType':
                 member = {'URL': 'Url', 'ASCIICapableNumberPad': 'AsciiCapableNumberPad'}.get(member, member)
+            if name == 'MTLTextureType':
+                member = 'k' + suffix
+            if name == 'MTLPixelFormat':
+                member = {'BC6H_RGBUfloat': 'BC6H_RGBUFloat', 'BC1_RGBA': 'BC1RGBA',
+                          'BC2_RGBA': 'BC2RGBA', 'BC3_RGBA': 'BC3RGBA'}.get(member, member)
             if name == 'MTLVertexFormat':
                 member = {'UChar4Normalized_BGRA': 'UChar4NormalizedBgra',
                           'FloatRGB9E5': 'FloatRgb9E5'}.get(member, member)
