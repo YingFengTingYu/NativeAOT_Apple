@@ -66,6 +66,13 @@ def exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'SwiftUI nested content builders and release': [
+        's:7SwiftUI5GroupV7contentACyxGxyXE_tcfc',
+        's:7SwiftUI6ButtonV6action5labelACyxGyyc_xyXEtcfc',
+        's:7SwiftUI8GroupBoxVA2A4TextVRszrlE_7contentACyAEq_Gqd___q_yXEtcSyRd__lufc',
+        's:7SwiftUI4MenuV_7contentACyAA4TextVq_Gqd___q_yXEtcAFRszSyRd__lufc',
+        's:7SwiftUI14NavigationLinkVA2A4TextVRszrlE_11destinationACyAEq_Gqd___q_yXEtcSyRd__lufc',
+        's:7SwiftUI7SectionV7content6header6footerACyxq_q0_Gq_yXE_xyXEq0_yXEtcfc'],
     'ImageIO URL data decode and lifetime': [
         'c:@F@CGImageSourceCreateWithData', 'c:@F@CGImageSourceCreateWithURL',
         'c:@F@CGImageSourceCreateImageAtIndex', 'c:@F@CGImageSourceGetCount', 'c:@F@CGImageSourceGetTypeID'],

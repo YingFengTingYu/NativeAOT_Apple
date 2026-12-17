@@ -38,6 +38,9 @@ def constructor_targets(name, symbol):
         raise ValueError('Not an initializer ID: ' + symbol)
     target = '$s' + symbol[2:-1] + 'C'
     aliases = {target}
+    if name == 'Group.init(content:)':
+        # As with ForEach, Swift's SIL retains the same-module extension.
+        aliases.add(target.replace('7SwiftUI5GroupV7content', '7SwiftUI5GroupVAAE7content', 1))
     if name == 'ForEach.init(_:id:content:)':
         # The graph omits the unconstrained SwiftUI extension context.
         # A View-constrained or table / attachment builder has a different ABI.

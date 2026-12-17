@@ -142,7 +142,7 @@ def check_calls(sil, linked, rows):
             target, body = matches[0]
             verified[key] = dict(entryPoint=entry, body=body, swiftModifier=target)
             continue
-        if not (spatial or material or entity) and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
+        if not (spatial or material or entity or row.get('contentBuilder')) and not row['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(',
                                        'ForEach.init(', 'VStack.init(', 'ScrollView.init(',
                                        'ScrollPosition.init(', 'TabViewCustomization.init()',
                                        'Button.init(', 'TextField.init(', 'NavigationStack.init(', 'GeometryReader.init(', 'GeometryReader3D.init(')):

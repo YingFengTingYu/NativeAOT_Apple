@@ -241,6 +241,11 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('adapters'):
                 from adapters import append
                 append(emitter, name, rows, spec['adapters'], types, spec.get('scenes'))
+            if spec.get('contentBuilders'):
+                if name != 'SwiftUI' or not spec.get('scenes'):
+                    raise ValueError('Content builders require the SwiftUI callback adapters')
+                import content_builders
+                content_builders.append(emitter, rows, spec['contentBuilders'])
             if spec.get('documentModifiers'):
                 document_modifiers.append(emitter, rows)
             if spec.get('motionModifiers'):
