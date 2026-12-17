@@ -32,6 +32,15 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'compiler evidence'):
             catalog.validate(doc)
 
+    def test_access_counts_must_agree_with_target_evidence(self):
+        doc = inventory('pending')
+        summary = decode(catalog.render(doc))['accessSummary']
+        self.assertEqual(summary['unmapped'], 1)
+        self.assertEqual(summary['invalidInitializers'], 0)
+        doc['accessSummary'] = dict(summary, invalidInitializers=1, unmapped=0)
+        with self.assertRaisesRegex(ValueError, 'Access summary'):
+            catalog.validate(doc)
+
     def test_custom_action_limit_only_applies_to_its_own_property(self):
         doc = inventory('swift-wrapper')
         row = doc['members']['test']
@@ -40,6 +49,9 @@ class CatalogTests(unittest.TestCase):
         target['access'] = dict(kind='localized-action-keys', message='ASCII keys only')
         exported = decode(catalog.render(doc))['members']['test']['targets']['device']
         self.assertEqual(exported['access'], target['access'])
+        counts = decode(catalog.render(doc))['accessSummary']
+        self.assertEqual(counts['mappedWithoutPublicReceiver'], 0)
+        self.assertEqual(counts['mappedWithInputRestriction'], 1)
         row['name'] = 'Entity.accessibilityValue'
         with self.assertRaisesRegex(ValueError, 'custom action input'):
             catalog.validate(doc)

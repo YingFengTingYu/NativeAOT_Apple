@@ -6,6 +6,8 @@ from collections import Counter
 from itertools import chain
 from pathlib import Path
 
+from access_summary import breakdown
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -70,6 +72,8 @@ def validate(doc):
                 raise ValueError('Inconsistent Spatial initializer pair for ' + key)
     if doc['total'] != len(members) or doc['pending'] != sum(map(pending, members.values())):
         raise ValueError('Inventory summary disagrees with its individual symbols')
+    if 'accessSummary' in doc and doc['accessSummary'] != breakdown(doc):
+        raise ValueError('Access summary disagrees with per-target restrictions')
 
 
 def valid_imports(module, name, value, imports):
@@ -370,6 +374,8 @@ def render(current, previous=None, *, allow_new_header_frameworks=False, allow_n
                 baseline=previous.get('workload') if previous else None,
                 sdk=current['sdk'], minimum=current['minimum'], members=current['members'],
                 added=added if previous is not None else None)
+    if data['scope'] == 'host':
+        data['accessSummary'] = breakdown(current)
     # Never let a native declaration terminate the containing script element.
     safe = json.dumps(data, ensure_ascii=False, separators=(',', ':')).replace('<', r'\u003c')
     return (HERE / 'catalog.html').read_text(encoding='utf-8').replace('@@DATA@@', safe)
