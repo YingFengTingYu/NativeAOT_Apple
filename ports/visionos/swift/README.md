@@ -306,6 +306,26 @@ state.Value = update;
 using var configured = view.TabViewCustomization(state);
 ```
 
+## 编辑模式和工具栏标签
+
+在主线程使用 `EnvironmentValues.EditMode`。读取非空值会得到一个能继续写回 SwiftUI 的绑定。每个 C# 包装对象可以独立释放。将环境属性设为 `null` 会清除这一项，先前取出的绑定仍然有效。若只需要当前编辑状态，用 `Value` 读取独立副本。
+
+```csharp
+using var environment = EnvironmentValues.Create();
+using var inactive = EditMode.Inactive;
+using var active = EditMode.Active;
+using var source = new EditModeBinding(inactive, () => Console.WriteLine("Edit mode changed"));
+environment.EditMode = source;
+using var binding = environment.EditMode ?? throw new InvalidOperationException();
+binding.Value = active;
+using var current = source.Value;
+Console.WriteLine(current.IsEditing);
+using var setting = environment.CaptureEditMode();
+using var configured = view.Environment(setting);
+```
+
+`SceneConfiguration.WindowToolbarLabelStyle` 支持固定值和 `ToolbarLabelStyleBinding` 两种重载。visionOS 当前公开的样式是 `ToolbarLabelStyle.Automatic`。在本机 SDK 中，`titleAndIcon`、`iconOnly` 和 `titleOnly` 均不可用。
+
 ## 工具栏和尺寸范围
 
 `Toolbar`、`ToolbarBackground`、`ToolbarColorScheme` 等修饰符接受 `params ToolbarPlacement[]`。可以省略位置，或将多个位置同时传给 SwiftUI。参数个数上限取自该目标 SDK 的公开位置数量，当前为五个。超过上限会抛出 `ArgumentOutOfRangeException`。生成器为每种参数个数生成一次对应的 Swift 调用，并用编译器生成的 SIL 核对重载。

@@ -7,6 +7,24 @@ HERE = Path(__file__).resolve().parent / 'adapters'
 # Keep the original native entry points for PresentationDetentBinding.
 VALUES = {'PresentationDetent': 'detent', 'ScrollPosition': 'scrollposition',
           'TabViewCustomization': 'tabviewcustomization'}
+# These are actual SwiftUI.Binding<T> handles. An environment getter may
+# return a binding owned by SwiftUI, with native read/write closures.
+LIVE = {'EditMode': 'editmode', 'ToolbarLabelStyle': 'toolbarlabelstyle'}
+LIVE_TYPES = {f'Binding<{typ}>{suffix}': (typ + 'Binding' + suffix, f'SwiftUI.Binding<SwiftUI.{typ}>')
+              for typ in LIVE for suffix in ('', '?')}
+
+
+def live(row):
+    if (row['name'] == 'EnvironmentValues.editMode' and row['kind'] == 'property'
+            and row['result'] == 'Binding<EditMode>?'
+            and row['declaration'].strip() == 'var editMode: Binding<EditMode>? { get set }'):
+        return dict(row, live_binding=row['result'])
+    if (row['name'] == 'Scene.windowToolbarLabelStyle(_:)' and row['kind'] == 'method'
+            and row['result'] == 'some Scene' and row['parameters'] == ['Binding<ToolbarLabelStyle>']
+            and row['declaration'].strip() == 'nonisolated func windowToolbarLabelStyle(_ toolbarLabelStyle: '
+                                             'Binding<ToolbarLabelStyle>) -> some Scene'):
+        return dict(row, live_binding=row['parameters'][0])
+    return row
 
 
 def observed():
@@ -15,9 +33,12 @@ def observed():
 
 
 def append(emitter, by_name, selection):
-    swift = (HERE / 'ValueBinding.swift').read_text()
+    observed_template = (HERE / 'ValueBinding.swift').read_text()
+    live_template = (HERE / 'LiveBinding.swift').read_text()
     managed = (HERE / 'ValueBinding.cs.in').read_text()
-    for typ, key in VALUES.items():
+    emitter.swift.append((HERE / 'LiveState.swift').read_text())
+    for typ, key in (VALUES | LIVE).items():
+        swift = live_template if typ in LIVE else observed_template
         row, = by_name.get(typ, ())
         if typ not in selection or row['kind'] not in ('enum', 'struct'):
             raise ValueError(f'Missing SwiftUI value type {typ}')
@@ -29,7 +50,8 @@ def append(emitter, by_name, selection):
             annotation = f'    [global::System.Runtime.Versioning.SupportedOSPlatform("visionos{number}")]\n'
             guard = 'global::VisionOS.Platform.Require(' + ', '.join(map(str, floor)) + ');\n            '
         emitter.swift.append(swift.replace('@VALUE@', typ).replace('@KEY@', key).replace('@AVAILABILITY@', attr))
-        emitter.managed.append(managed.replace('@VALUE@', typ).replace('@KEY@', key)
+        adopt = f'        internal {typ}Binding(nint retained) => Handle = new SwiftHandle(retained);\n' if typ in LIVE else ''
+        emitter.managed.append(managed.replace('@VALUE@', typ).replace('@KEY@', key).replace('@ADOPT@', adopt)
                                .replace('@AVAILABILITY@', annotation).replace('@GUARD@', guard))
 
 

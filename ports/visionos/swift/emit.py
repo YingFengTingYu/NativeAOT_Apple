@@ -1190,6 +1190,7 @@ def reason(row, owner, types):
            and not (row.get('keyboard_type') and p == 'UIKit.UIKeyboardType')
            and not (row.get('custom_content') and p == 'AXCustomContent.Importance')
            and not (row.get('swiftui_text') and p in ('LocalizedStringResource', 'LocalizedStringResource?', '[String]'))
+           and p != row.get('live_binding')
            and not ('observed_binding' in row and p in OBSERVED)
            and not (row.get('token_completion') and p == 'SearchToken')
            and not ((row.get('scene_modifier') or row.get('shared_settings')) and p in SCENE_TYPES)
@@ -1200,7 +1201,7 @@ def reason(row, owner, types):
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if row.get('optional_labels'):
+    if row.get('optional_labels') or result == row.get('live_binding'):
         return None
     if row.get('pixel_buffer') or row.get('custom_mirror') or row.get('tuple_fields') or row.get('optional_provider'):
         return None
@@ -1492,6 +1493,8 @@ def cs_type(typ):
         return 'nint?[]?'
     if typ == '[String]':
         return 'string[]'
+    if typ in value_bindings.LIVE_TYPES:
+        return value_bindings.LIVE_TYPES[typ][0]
     if typ in OBSERVED:
         return OBSERVED[typ][0]
     if typ in RANGES:
@@ -1688,6 +1691,8 @@ class Emitter:
                 row = preferences.lower(environment.lower(row))
             if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'SceneConfiguration'):
                 row = visual_effects.lower(placeholder.lower(menu_builders.lower(row, types)))
+            if name == 'SwiftUI' and selection is not None and owner in ('EnvironmentValues', 'SceneConfiguration'):
+                row = value_bindings.live(row)
             if name == 'SwiftUI' and owner == 'SceneConfiguration' and row['name'] in projection:
                 if (row['kind'] != 'method' or row['path'][0] != 'Scene' or row['result'] != 'some Scene'
                         or 'async' in row['declaration'].split() or 'throws' in row['declaration'].split()):
@@ -2789,6 +2794,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_type = target if target in EXTERNAL_BOXES else f'{namespace}.{target}'
                     if typ in focus.OBJECTS:
                         swift_type = focus.OBJECTS[typ][1]
+                    if typ == row.get('live_binding'):
+                        swift_type = value_bindings.LIVE_TYPES[typ][1]
+                        if not nullable:
+                            steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     if (target in EXTERNAL_BOXES or target in focus.BINDINGS or typ in focus.OBJECTS) and not nullable:
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     if nullable:
@@ -3066,7 +3075,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif ret == 'Bool':
                     value = 'data != 0'
                 elif ret not in SCALARS:
-                    qualified = (row.get('entity_resource') or row.get('pixel_buffer') or row.get('spatial_result') or row.get('component_type') or row.get('custom_mirror')
+                    qualified = (row.get('live_binding') or row.get('entity_resource') or row.get('pixel_buffer') or row.get('spatial_result') or row.get('component_type') or row.get('custom_mirror')
                                  or ret.removesuffix('?') in EXTERNAL_BOXES)
                     wrapper = managed_type.rstrip('?') if qualified else managed_name(ret.rstrip("?"))
                     value = f'new {wrapper}(data)'

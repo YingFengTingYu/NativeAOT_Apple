@@ -1303,17 +1303,37 @@ class SelectionTests(unittest.TestCase):
             for change in (dict(declaration=decl + ' where V : Sendable'), dict(parameters=args + ['Bool'])):
                 self.assertNotIn('observed_binding', lower_selection(dict(row, **change)))
 
+    def test_live_binding_requires_an_exact_settable_or_scene_signature(self):
+        import value_bindings
+        mode = 'Binding<EditMode>?'
+        style = 'Binding<ToolbarLabelStyle>'
+        edit = item(['EnvironmentValues', 'editMode'], 'property', 'var editMode: ' + mode + ' { get set }', mode)
+        scene = item(['Scene', 'windowToolbarLabelStyle(_:)'], 'method',
+                     'nonisolated func windowToolbarLabelStyle(_ toolbarLabelStyle: ' + style + ') -> some Scene',
+                     'some Scene', [style])
+        self.assertEqual(mode, value_bindings.live(edit)['live_binding'])
+        self.assertEqual(style, value_bindings.live(scene)['live_binding'])
+        self.assertEqual(('EditModeBinding?', 'SwiftUI.Binding<SwiftUI.EditMode>'), value_bindings.LIVE_TYPES[mode])
+        for other in (dict(edit, declaration=edit['declaration'].replace('get set', 'get')),
+                      dict(edit, result='Binding<EditMode?>'), dict(scene, result='some View'),
+                      dict(scene, parameters=['ToolbarLabelStyle']), dict(scene, declaration='')):
+            self.assertIs(value_bindings.live(other), other)
+
     def test_binding_template_preserves_detent_abi_and_guards_later_values(self):
         import value_bindings
         emitter = Emitter('Bridge', set())
         types = {name: [item([name], 'struct', 'struct ' + name, minimum=None if key == 'detent' else '3.2.1')]
-                 for name, key in value_bindings.VALUES.items()}
+                 for name, key in (value_bindings.VALUES | value_bindings.LIVE).items()}
         value_bindings.append(emitter, types, set(types))
         source, managed = '\n'.join(emitter.swift), '\n'.join(emitter.managed)
         self.assertIn('func vsbnewdetentbinding', source)
+        self.assertIn('internal EditModeBinding(nint retained)', managed)
+        self.assertIn('SwiftUI.Binding<SwiftUI.EditMode>.self).value.wrappedValue', source)
+        self.assertNotIn('internal ScrollPositionBinding(nint retained)', managed)
+        self.assertNotIn('@ADOPT@', managed)
         self.assertIn('EntryPoint = "@vsbreaddetentbinding@"', managed)
-        self.assertEqual(6, source.count('@available(visionOS 3.2.1, *)'))
-        self.assertEqual(2, managed.count('global::VisionOS.Platform.Require(3, 2, 1);'))
+        self.assertEqual(12, source.count('@available(visionOS 3.2.1, *)'))
+        self.assertEqual(4, managed.count('global::VisionOS.Platform.Require(3, 2, 1);'))
         with self.assertRaises(ValueError):
             value_bindings.append(emitter, types, set(types) - {'ScrollPosition'})
 
