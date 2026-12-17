@@ -1519,10 +1519,10 @@ index 0000000000000000000000000000000000000000..24f9cf416b0f2122c6e789b7cc8ef3fb
 +</Project>
 diff --git a/visionos/EventProbe/Program.cs b/visionos/EventProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..776ece10f29a4d388cc148e914ebf1f0f2b99d25
+index 0000000000000000000000000000000000000000..3ba7a1c1b43252efe335ef344a373f9f1a78de1c
 --- /dev/null
 +++ b/visionos/EventProbe/Program.cs
-@@ -0,0 +1,548 @@
+@@ -0,0 +1,601 @@
 +using System.Numerics;
 +using System.Runtime.CompilerServices;
 +using SwiftBindings.RealityKit;
@@ -1948,6 +1948,58 @@ index 0000000000000000000000000000000000000000..776ece10f29a4d388cc148e914ebf1f0
 +        return found;
 +    }
 +
++    async Task CheckSceneClock () {
++        AnimationClock clock = null!;
++        double first = 0;
++        int startFrame = 0;
++        await MainThread.InvokeAsync (() => {
++            clock = scene!.Timebase;
++            first = clock.Seconds;
++            startFrame = frames;
++            using var original = root.DefaultAnimationClock;
++            using var supplied = new AnimationTimebase (1.25);
++            try {
++                root.DefaultAnimationClock = supplied;
++                using var read = root.DefaultAnimationClock;
++                Console.WriteLine ($"macios attached RealityKit animation clock time={read.Seconds} rate={read.RateRelativeToHost}");
++                if (!double.IsFinite (read.Seconds) || !double.IsFinite (read.RateRelativeToHost))
++                    throw new Exception ("Invalid attached entity animation clock");
++            } finally {
++                root.DefaultAnimationClock = original;
++            }
++        });
++        using (clock) {
++            // A frame-driven timebase can report a zero instantaneous rate
++            // while RealityKit advances it explicitly on each scene update.
++            await Until (() => frames >= startFrame + 5 && clock.Seconds > first, "The live scene timebase did not advance");
++            // Each timebase can have its own epoch. Compare the elapsed times
++            // of two retained bases across the same update interval.
++            AnimationClock other = null!;
++            double a = 0, b = 0;
++            await MainThread.InvokeAsync (() => {
++                other = scene!.Timebase;
++                a = clock.Seconds;
++                b = other.Seconds;
++                startFrame = frames;
++            });
++            using (other) {
++                await Until (() => frames >= startFrame + 8 && clock.Seconds > a && other.Seconds > b,
++                             "Two retained scene timebases did not advance independently");
++                await MainThread.InvokeAsync (() => {
++                    double firstDelta = clock.Seconds - a;
++                    double secondDelta = other.Seconds - b;
++                    double rate = clock.RateRelativeToHost;
++                    Console.WriteLine ($"Scene clocks at {a}, {b}, elapsed={firstDelta}, {secondDelta}, rate={rate}, frames={frames-startFrame}");
++                    if (!double.IsFinite (first) || !double.IsFinite (firstDelta) || !double.IsFinite (secondDelta) ||
++                        !double.IsFinite (rate) || rate < 0 || firstDelta <= 0 || secondDelta <= 0 ||
++                        Math.Abs (firstDelta - secondDelta) > 0.02)
++                        throw new Exception ("Invalid live scene timebase");
++                    Console.WriteLine ("macios RealityKit scene timebase PASS");
++                });
++            }
++        }
++    }
++
 +    async Task CheckQueryAndMotion () {
 +        await MainThread.InvokeAsync (() => {
 +            var transforms = ReadScene (transform);
@@ -2022,6 +2074,7 @@ index 0000000000000000000000000000000000000000..776ece10f29a4d388cc148e914ebf1f0
 +                Subscribe (scene);
 +                dropped = DropCycle (scene);
 +            });
++            await CheckSceneClock ();
 +            await CheckQueryAndMotion ();
 +            await Until (() => animationBodies == completions, "Animations did not finish");
 +            await Until (() => direct >= 3 && published >= 3, "Direct or Combine delivery failed");
@@ -8044,6 +8097,54 @@ index 0000000000000000000000000000000000000000..819af3e8b82c105f02ae0febe8fc154b
 +        Console.WriteLine ("macios ARKit native cases and provider arrays PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/AnimationClocks.cs b/visionos/WindowProbe/AnimationClocks.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0f9fea5a97913dbfb5105eb57bf3b682e684407f
+--- /dev/null
++++ b/visionos/WindowProbe/AnimationClocks.cs
+@@ -0,0 +1,42 @@
++using System.Numerics;
++using SwiftBindings.RealityKit;
++using UIKit;
++
++static class AnimationClocks {
++    public static void Check () {
++        MainThread.VerifyAccess ();
++        using var host = AnimationClock.HostTimeClock;
++        if (!double.IsFinite (host.Seconds) || host.RateRelativeToHost != 1) throw new Exception ("Invalid host clock");
++        using var timebase = new AnimationTimebase (1.25);
++        if (timebase.Seconds != 1.25 || timebase.RateRelativeToHost != 0) throw new Exception ("Unexpected initial timebase");
++        timebase.SetTime (2.75);
++        if (timebase.Seconds != 2.75) throw new Exception ("Paused timebase did not seek");
++        timebase.SetRate (0.5);
++        if (Math.Abs (timebase.RateRelativeToHost - 0.5) > 1e-8) throw new Exception ("Unexpected playback rate");
++        timebase.SetRate (0);
++        try {
++            timebase.SetTime (double.NaN);
++            throw new Exception ("Non-finite time accepted");
++        } catch (ArgumentOutOfRangeException) { }
++        using var entity = Entity.Create ();
++        entity.DefaultAnimationClock = timebase;
++        using var actual = entity.DefaultAnimationClock;
++        if (!double.IsFinite (actual.Seconds) || !double.IsFinite (actual.RateRelativeToHost))
++            throw new Exception ("Detached entity returned an invalid clock");
++        Console.WriteLine ($"macios detached RealityKit animation clock time={actual.Seconds} rate={actual.RateRelativeToHost}");
++        using var start = Transform.Identity;
++        using var end = Transform.CreateMatrix (Matrix4x4.CreateTranslation (0.02f, 0, 0));
++        using var animation = AnimationResource.CreateTransform (start, end, 2);
++        using var handoff = AnimationHandoffType.Default;
++        foreach (bool explicitHandoff in new [] { false, true }) {
++            using var playback = explicitHandoff
++                ? entity.PlayAnimation (animation, handoff, startsPaused: true)
++                : entity.PlayAnimation (animation, clock: timebase, startsPaused: true);
++            using var target = playback.Entity;
++            if (!playback.IsValid || !playback.IsPaused || target?.Id != entity.Id || Math.Abs (playback.Duration - 2) > 0.001)
++                throw new Exception ($"Invalid paused controller {explicitHandoff}, duration={playback.Duration}");
++            playback.Stop ();
++        }
++        Console.WriteLine ("macios RealityKit animation clock, custom timebase and handoff PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/Builders.cs b/visionos/WindowProbe/Builders.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..31da23663a4772c8b252acc389e4227965b7b32c
@@ -11450,10 +11551,10 @@ index 0000000000000000000000000000000000000000..2ec8d2ba13470c236e7011034ab169f7
 +}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e68d6db610b47e425e91ca0eb5fa6b010ba93a65
+index 0000000000000000000000000000000000000000..6efd9172531fd4e8fd9ac42a147b40be16e1d86e
 --- /dev/null
 +++ b/visionos/WindowProbe/Hosting.cs
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,209 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -11642,6 +11743,7 @@ index 0000000000000000000000000000000000000000..e68d6db610b47e425e91ca0eb5fa6b01
 +                await SubviewValues.Check (host);
 +                await Manipulation.Check (host);
 +                await SceneTasks.Check (host);
++                await MainThread.InvokeAsync (AnimationClocks.Check);
 +            } finally {
 +                await MainThread.InvokeAsync (() => {
 +                    host.WillMoveToParentViewController (null);
@@ -16473,7 +16575,7 @@ index 0000000000000000000000000000000000000000..db307d11dd3f364d1182c2a08f255df4
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a6ceb2c5455d4deb320a98f689c1c636a98ca8ba
+index 0000000000000000000000000000000000000000..8e647bfb1db446760024195367be078e21db19b8
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,644 @@
@@ -16857,7 +16959,7 @@ index 0000000000000000000000000000000000000000..a6ceb2c5455d4deb320a98f689c1c636
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -16892,7 +16994,7 @@ index 0000000000000000000000000000000000000000..a6ceb2c5455d4deb320a98f689c1c636
 +                                          'RealityKit root and child collection mutation',
 +                                          'RealityKit coordinate conversions',
 +                                          'RealityKit component queries and iterator ownership',
-+                                          'RealityKit timed transform and matrix motion',
++                                          'RealityKit scene timebase', 'RealityKit timed transform and matrix motion',
 +                                          'RealityKit attachments, placeholder and animation',
 +                                          'RealityKit event delivery, filters, publisher and release'], 'events')
 +
@@ -17123,7 +17225,7 @@ index 0000000000000000000000000000000000000000..a6ceb2c5455d4deb320a98f689c1c636
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7f2622382eabb2ee988d8b587949d57682c38ab1
+index 0000000000000000000000000000000000000000..733c29eb406f9d54247cc0cccab9222503978dc0
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,368 @@
@@ -17274,7 +17376,7 @@ index 0000000000000000000000000000000000000000..7f2622382eabb2ee988d8b587949d576
 +        throw new Exception ("Template did not attach, load its resource or invoke C#");
 +    Console.WriteLine ("macios installed UIKit template PASS");"""))
 +            elif simulator and name == 'Hosted':
-+                probes = [HERE / 'WindowProbe/Hosting.cs', HERE / 'WindowProbe/ChangeProbe.cs', HERE / 'WindowProbe/GeometryReaders.cs', HERE / 'WindowProbe/FocusProbe.cs', HERE / 'WindowProbe/FocusedTextProbe.cs', HERE / 'WindowProbe/EnvironmentTextProbe.cs', HERE / 'WindowProbe/EnvironmentKeys.cs', HERE / 'WindowProbe/TextRendering.cs', HERE / 'WindowProbe/DocumentModifiers.cs', HERE / 'WindowProbe/Motion.cs', HERE / 'WindowProbe/SubviewValues.cs', HERE / 'WindowProbe/Manipulation.cs', HERE / 'WindowProbe/SceneTasks.cs', HERE / 'WindowProbe/Builders.cs',
++                probes = [HERE / 'WindowProbe/Hosting.cs', HERE / 'WindowProbe/ChangeProbe.cs', HERE / 'WindowProbe/GeometryReaders.cs', HERE / 'WindowProbe/FocusProbe.cs', HERE / 'WindowProbe/FocusedTextProbe.cs', HERE / 'WindowProbe/EnvironmentTextProbe.cs', HERE / 'WindowProbe/EnvironmentKeys.cs', HERE / 'WindowProbe/TextRendering.cs', HERE / 'WindowProbe/DocumentModifiers.cs', HERE / 'WindowProbe/Motion.cs', HERE / 'WindowProbe/SubviewValues.cs', HERE / 'WindowProbe/Manipulation.cs', HERE / 'WindowProbe/SceneTasks.cs', HERE / 'WindowProbe/AnimationClocks.cs', HERE / 'WindowProbe/Builders.cs',
 +                          HERE / 'WindowProbe/Presentations.cs', HERE / 'WindowProbe/EffectProbe.cs',
 +                          HERE / 'WindowProbe/ValueBindingProbe.cs',
 +                          HERE / 'WindowProbe/MeshBufferProbe.cs', HERE / 'WindowProbe/TextMeshProbe.cs',
@@ -17449,7 +17551,7 @@ index 0000000000000000000000000000000000000000..7f2622382eabb2ee988d8b587949d576
 +                run(app, identifier, device, ['installed SwiftUI ' + name.lower()], 'workload-' + name.lower())
 +            elif simulator and name == 'Hosted':
 +                markers = ['installed SwiftUI hosting', 'SwiftUI appearance callbacks and release', 'Unicode key filter', 'SwiftUI input callback retention and release',
-+                           'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation',
++                           'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation',
 +                           'SwiftUI secure decoder and factory release', 'SwiftUI synchronous content and factory release',
 +                           'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release',
 +                           'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
@@ -26428,7 +26530,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..4d22f12571825ddb796ebc05fc50818fe8919b46
+index 0000000000000000000000000000000000000000..2d81b296d4351fcd9db9035ed075d2dfc24c0823
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4656 @@
@@ -27957,6 +28059,8 @@ index 0000000000000000000000000000000000000000..4d22f12571825ddb796ebc05fc50818f
 +        "RealityKit:s:17RealityFoundation6EntityC12stopAllAudioyyF",
 +        "RealityKit:s:17RealityFoundation6EntityC13ancestorSpaceAA5SceneCSgvp",
 +        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration12startsPausedAA0E18PlaybackControllerCAA0E8ResourceC_SdSbtF",
++        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clock11handoffTypeAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgAA0e7HandoffR0VtF",
++        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clockAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgtF",
 +        "RealityKit:s:17RealityFoundation6EntityC14bindableValuesAA08BindableE9ReferenceVvp",
 +        "RealityKit:s:17RealityFoundation6EntityC15ChildCollectionV10replaceAll_25preservingWorldTransformsySayACG_SbtF",
 +        "RealityKit:s:17RealityFoundation6EntityC15ChildCollectionV10replaceAll_25preservingWorldTransformsyx_SbtSTRzAC7ElementRczlF",
@@ -28012,6 +28116,7 @@ index 0000000000000000000000000000000000000000..4d22f12571825ddb796ebc05fc50818f
 +        "RealityKit:s:17RealityFoundation6EntityC20ConfigurationCatalogV5write2toy0B03URLV_tYaKF",
 +        "RealityKit:s:17RealityFoundation6EntityC20applyTapForBehaviorsSbyF",
 +        "RealityKit:s:17RealityFoundation6EntityC20isEnabledInHierarchySbvp",
++        "RealityKit:s:17RealityFoundation6EntityC21defaultAnimationClockyXlvp",
 +        "RealityKit:s:17RealityFoundation6EntityC22isAccessibilityElementSbvp",
 +        "RealityKit:s:17RealityFoundation6EntityC23generateCollisionShapes9recursive6staticySb_SbtF",
 +        "RealityKit:s:17RealityFoundation6EntityC23generateCollisionShapes9recursiveySb_tF",
@@ -28059,9 +28164,6 @@ index 0000000000000000000000000000000000000000..4d22f12571825ddb796ebc05fc50818f
 +        "RealityKit:s:17RealityFoundation6EntityC12WriteOptionsV12arrayLiteralA2Ed_tcfc",
 +        "RealityKit:s:17RealityFoundation6EntityC12prepareAudio13configuration_AA0E19GeneratorControllerCAA0eG13ConfigurationV_s5Int32VSpy10ObjectiveC8ObjCBoolVG_SPySo0E9TimeStampVGs6UInt32VSpySo0E10BufferListVGtctKF",
 +        "RealityKit:s:17RealityFoundation6EntityC13moveCharacter2by9deltaTime10relativeTo16collisionHandlerAA0E19ControllerComponentV14CollisionFlagsVs5SIMD3VySfG_SfACSgyAJ0O0VcSgtF",
-+        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clock11handoffTypeAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgAA0e7HandoffR0VtF",
-+        "RealityKit:s:17RealityFoundation6EntityC13playAnimation_18transitionDuration16blendLayerOffset21separateAnimatedValue12startsPaused5clockAA0E18PlaybackControllerCAA0E8ResourceC_SdSiS2byXlSgtF",
-+        "RealityKit:s:17RealityFoundation6EntityC21defaultAnimationClockyXlvp",
 +        "RealityKit:s:17RealityFoundation6EntityC9playAudio13configuration_AA0E19GeneratorControllerCAA0eG13ConfigurationV_s5Int32VSpy10ObjectiveC8ObjCBoolVG_SPySo0E9TimeStampVGs6UInt32VSpySo0E10BufferListVGtctKF",
 +        "RealityKit:s:17RealityFoundation6EntityC9playAudio_2atAA0E18PlaybackControllerCAA0E8ResourceC_So11AVAudioTimeCtKF"
 +      ]
@@ -28278,6 +28380,7 @@ index 0000000000000000000000000000000000000000..4d22f12571825ddb796ebc05fc50818f
 +        "RealityKit:s:17RealityFoundation5SceneC4nameSSvp",
 +        "RealityKit:s:17RealityFoundation5SceneC7raycast4from2to5query4mask10relativeToSayAA16CollisionCastHitVGs5SIMD3VySfG_AoA0kL9QueryTypeOAA0K5GroupVAA6EntityCSgtF",
 +        "RealityKit:s:17RealityFoundation5SceneC7raycast6origin9direction6length5query4mask10relativeToSayAA16CollisionCastHitVGs5SIMD3VySfG_APSfAA0lM9QueryTypeOAA0L5GroupVAA6EntityCSgtF",
++        "RealityKit:s:17RealityFoundation5SceneC8timebaseSo13CMTimebaseRefavp",
 +        "RealityKit:s:17RealityFoundation5SceneC9PublisherV7receive10subscriberyqd___t5InputQyd__Rsz7Combine10SubscriberRd__s5NeverO7FailureRtd__lF",
 +        "RealityKit:s:17RealityFoundation5SceneC9hashValueSivp",
 +        "RealityKit:s:17RealityFoundation5SceneC9publisher3for2on13componentTypeAC9PublisherVy_xGxm_AA11EventSource_pSgAA9Component_pXpSgtAA0J0RzlF",
@@ -28296,8 +28399,7 @@ index 0000000000000000000000000000000000000000..4d22f12571825ddb796ebc05fc50818f
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV6appendyyAA12HasAnchoring_pF",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionV6removeyyAA12HasAnchoring_pF",
 +        "RealityKit:s:17RealityFoundation5SceneC16AnchorCollectionVyAA12HasAnchoring_pSicip",
-+        "RealityKit:s:17RealityFoundation5SceneC22synchronizationServiceAA015SynchronizationE0_pSgvp",
-+        "RealityKit:s:17RealityFoundation5SceneC8timebaseSo13CMTimebaseRefavp"
++        "RealityKit:s:17RealityFoundation5SceneC22synchronizationServiceAA015SynchronizationE0_pSgvp"
 +      ]
 +    }
 +  },
@@ -34306,10 +34408,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a30e133ec864c93237fcfc1bdedfabab42a376e8
+index 0000000000000000000000000000000000000000..a59575f42230095c079c7673b3c677bb444c6b23
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,481 @@
+@@ -0,0 +1,484 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -34525,24 +34627,27 @@ index 0000000000000000000000000000000000000000..a30e133ec864c93237fcfc1bdedfabab
 +
 +
 +def verify_reality_calls(records, declarations, names, field, kind):
-+    from reality_queries import ENTITY_PATH
++    from reality_queries import ENTITY_PATH, SCENE_PROPERTIES
 +    checks = []
 +    for key, record in records.items():
 +        if not key.startswith('RealityKit:') or record['name'] not in names:
 +            continue
 +        path = record['name'] == ENTITY_PATH
-+        role = 'get' if path else 'call'
-+        proof = declarations.get(key, {}).get(field, {}).get(role, {})
-+        entry = record.get('imports', {}).get(role, {}).get('entryPoint')
-+        symbol = key.partition(':')[2]
-+        if path:
-+            if not symbol.endswith('ip') or set(record['imports']) != {'get'}:
-+                raise ValueError('Unexpected entity path subscript for ' + key)
-+            symbol = symbol[:-1] + 'g'
-+        if (not symbol.startswith('s:') or not entry or proof.get('entryPoint') != entry or
-+                not proof.get('body', '').startswith(entry) or not proof.get('call', '').startswith('$s')):
-+            raise ValueError(f'Missing {kind} evidence for ' + key)
-+        checks.append((key, '$s' + symbol[2:], proof))
++        roles = SCENE_PROPERTIES.get(record['name'], {'get'} if path else {'call'})
++        if set(record.get('imports', {})) != roles:
++            raise ValueError(f'Unexpected {kind} accessors for {key}')
++        for role in roles:
++            proof = declarations.get(key, {}).get(field, {}).get(role, {})
++            entry = record['imports'][role].get('entryPoint')
++            symbol = key.partition(':')[2]
++            if role != 'call':
++                if not symbol.endswith('ip' if path else 'vp'):
++                    raise ValueError('Unexpected RealityKit accessor for ' + key)
++                symbol = symbol[:-1] + role[0]
++            if (not symbol.startswith('s:') or not entry or proof.get('entryPoint') != entry or
++                    not proof.get('body', '').startswith(entry) or not proof.get('call', '').startswith('$s')):
++                raise ValueError(f'Missing {kind} evidence for ' + key)
++            checks.append((key, '$s' + symbol[2:], proof))
 +    verify_dispatch(checks, kind)
 +
 +
