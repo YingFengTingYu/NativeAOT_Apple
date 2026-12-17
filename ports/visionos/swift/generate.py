@@ -174,6 +174,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                                                'AnimationResource', 'AnimationPlaybackController'}.issubset(types or ()):
                     raise ValueError('Animation clocks require RealityKit scenes and animation types')
                 reserved.update(reality_clocks.MEMBERS)
+            if spec.get('sceneServices'):
+                import reality_services
+                if name != 'RealityKit' or not {'Entity', 'Scene', 'Entity.WriteOptions'}.issubset(types or ()):
+                    raise ValueError('Scene services require RealityKit entity and scene types')
+                reserved.update(reality_services.MEMBERS)
             emitter.module(name, rows, types, protocols, adapters=reserved,
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()))
@@ -229,6 +234,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 append_queries(emitter, rows, types)
             if spec.get('animationClocks'):
                 reality_clocks.append(emitter, rows)
+            if spec.get('sceneServices'):
+                reality_services.append(emitter, rows)
             if spec.get('coordinateSpaces'):
                 from reality_coordinates import append_coordinates
                 if ('CoordinateSpaceProtocol' not in frameworks.get('SwiftUI', {}).get('viewProtocols', ())

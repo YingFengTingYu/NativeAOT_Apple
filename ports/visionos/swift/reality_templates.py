@@ -11,6 +11,7 @@ def append_members(emitter, rows, stem, members):
     if len(bodies) * 2 != len(chunks):
         raise ValueError('Duplicate RealityKit wrapper in ' + stem)
     managed = (HERE / (stem + '.cs.in')).read_text()
+    swift_index, managed_index = len(emitter.swift), len(emitter.managed)
     emitter.swift.append(swift)
     emitter.managed.append(managed)
     for name, (kind, signature, member, links) in members.items():
@@ -32,7 +33,13 @@ def append_members(emitter, rows, stem, members):
             if (body.count('public func ' + token + '(') != 1 or managed.count('@' + token + '@') != 1
                     or managed.count('/*guard:' + token + '*/') != 1):
                 raise ValueError('Missing RealityKit wrapper or guard ' + token)
+            swift = swift.replace('@available(visionOS @' + token + '@, *)', f'@available(visionOS {floor}, *)' if floor else '')
+            managed = managed.replace(f'/*also-available:{token}*/', f'/*available:{token}*/')
             emitter.wrappers[len(emitter.swift)] = token, entry, floor
             emitter.swift.append(body)
+    if '@available(visionOS @' in swift or '/*also-available:' in managed:
+        raise ValueError('Unknown availability token in ' + stem)
+    emitter.swift[swift_index] = swift
+    emitter.managed[managed_index] = managed
     if bodies:
         raise ValueError('Unexpected RealityKit wrappers in ' + stem)

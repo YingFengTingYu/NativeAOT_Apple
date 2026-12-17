@@ -1555,6 +1555,23 @@ using var snapshot = body.GetBody();
 
 运行 `python3 ports/visionos/swift/check_view_bodies.py --device "$VISION_SIM"` 可以验证两种目标的 Swift 编译，以及模拟器上四种构造方式、动画、导出和回调释放。省略 `--device` 只检查编译。加入 `--optimized` 可用与工作负载相同的 Swift 优化参数复查引用计数和释放时机。macios 的 `EventProbe` 还会从 C# 检查已释放对象、附件和弱引用回收。
 
+## RealityKit 场景服务和写出选项
+
+在主线程读取 `Scene.SynchronizationService`，可以将已有的服务赋回场景或用 `null` 清除。服务可按标识查找实体、查询所有者并向已知对等端转交所有权。模拟器可能没有同步服务。visionOS SDK 不提供可用的 `MultipeerConnectivityService` 构造路径。读写空服务的测试不能证明已完成跨设备同步。
+
+从 visionOS 26 起，`Scene.AncestorSpace` 返回可空的上级坐标空间。通过 `AncestorSpace` 继续向上查找，或调用 `AncestorFromSpaceTransformFloat()` 和 `AncestorFromSpaceTransform()` 取得单精度和双精度变换。原生变换失败时抛出 `InvalidOperationException`。分别释放取得的服务、对等端、坐标空间和变换。
+
+`EntityWriteOptions.Combine` 从 visionOS 26 起接受任意数量的写出选项，保留传参顺序。以下两个具体选项从 visionOS 27 起可用。结果拥有独立的 Swift 值，可以在输入释放后继续使用。
+
+```csharp
+if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27)) {
+    using var fast = EntityWriteOptions.PreferFastExport;
+    using var quality = EntityWriteOptionsTextureQuality.Medium;
+    using var compact = EntityWriteOptions.PreferSmallTextureFiles(quality);
+    using var options = EntityWriteOptions.Combine(fast, compact);
+}
+```
+
 ## RealityKit 动画时钟
 
 `AnimationClock.HostTimeClock`、`Scene.Timebase` 和 `Entity.DefaultAnimationClock` 都返回独立持有的 Core Media 时间源。用 `Seconds` 读取秒数，用 `RateRelativeToHost` 读取相对主机时钟的速率。释放读取结果不会停止原生场景。在模拟器中，两次读取场景时间基准的起算点可能不同。保留同一个对象来测量经过的时间。场景可按帧更新时间，即使瞬时速率为零也可能在下一帧读到更大的时间值。需要控制时间时，创建 `AnimationTimebase(seconds: 0, rate: 0)`，再用 `SetTime` 和 `SetRate` 调整它。

@@ -154,7 +154,7 @@ def swift_inventory(inventories):
                     target['environmentCalls'] = calls
                 if 'componentCalls' in row:
                     calls = row['componentCalls']
-                    if (module != 'RealityKit' or not name.startswith('Entity.ComponentSet.')
+                    if (module != 'RealityKit' or not name.startswith(('Entity.ComponentSet.', 'Entity.Observable.Components.'))
                             or not symbol.startswith('s:') or not calls or calls.keys() != imports.keys()):
                         raise ValueError('Incomplete RealityKit component evidence for ' + key)
                     for role, proof in calls.items():
@@ -186,18 +186,33 @@ def swift_inventory(inventories):
                 if 'sceneCalls' in row:
                     calls = row['sceneCalls']
                     path = name == 'Entity.subscript(_:)'
-                    role = 'get' if path else 'call'
-                    proof = calls.get(role, {})
-                    entry = imports.get(role, {}).get('entryPoint')
                     method = 'RealityKit.' + name.partition('(')[0]
-                    signature = proof.get('signature', '').removeprefix('static ')
-                    expected = ('RealityKit.Entity.subscript.getter : (RealityKit.BindTarget.EntityPath) -> RealityKit.Entity?'
-                                if path else None)
-                    if (module != 'RealityKit' or set(calls) != {role} or not entry
-                            or proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry)
-                            or not proof.get('call', '').startswith('$s')
-                            or (signature != expected if path else not signature.startswith((method + '(', method + '<')))):
-                        raise ValueError('Inconsistent RealityKit scene evidence for ' + key)
+                    roles = {'call'}
+                    if path or symbol.endswith(('vp', 'ip')):
+                        roles = {'get', 'set'} if '{ get set }' in row['declaration'] else {'get'}
+                    if module != 'RealityKit' or set(calls) != roles or set(imports) != roles:
+                        raise ValueError('Incomplete RealityKit scene evidence for ' + key)
+                    for role, proof in calls.items():
+                        entry = imports[role]['entryPoint']
+                        signature = proof.get('signature', '').removeprefix('static ')
+                        if path:
+                            matches = signature == ('RealityKit.Entity.subscript.getter : '
+                                                    '(RealityKit.BindTarget.EntityPath) -> RealityKit.Entity?')
+                        elif role == 'call':
+                            matches = signature.startswith((method + '(', method + '<'))
+                        else:
+                            matches = signature.startswith(method + '.' + role + 'ter : ')
+                        direct = proof.get('call', '').startswith('$s')
+                        if not direct and name == 'Scene.synchronizationService':
+                            sys.path.insert(0, str(HERE.parent / 'swift'))
+                            try:
+                                from mesh_audit import synchronization_slot
+                            finally:
+                                sys.path.pop(0)
+                            direct = all(proof.get(k) == v for k, v in synchronization_slot(role).items())
+                        if (not entry or proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry)
+                                or not direct or not matches):
+                            raise ValueError('Inconsistent RealityKit scene evidence for ' + key)
                     target['sceneCalls'] = calls
                 if 'metalCalls' in row:
                     calls = row['metalCalls']

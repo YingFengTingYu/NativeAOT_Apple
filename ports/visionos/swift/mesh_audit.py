@@ -23,6 +23,25 @@ def signatures_for(symbols):
     return dict(zip(symbols, map(canonical, demangled)))
 
 
+def synchronization_slot(role):
+    if role not in ('get', 'set'):
+        raise ValueError('Unexpected synchronization service accessor')
+    value = '(any SynchronizationService)?'
+    method = f'() -> {value}' if role == 'get' else f'({value}) -> ()'
+    return dict(call=f'#Scene.synchronizationService!{role}ter', methodType='(Scene) -> ' + method,
+                signature=f'RealityKit.Scene.synchronizationService.{role}ter : RealityKit.SynchronizationService?')
+
+
+def synchronization_calls(body, role):
+    # Non-final Scene properties dispatch through a vtable. Require the typed
+    # slot and an application of the very same SIL value.
+    slot = synchronization_slot(role)
+    prefix = re.escape(slot['call'] + ' : ' + slot['methodType'] + ', $@convention(method) ')
+    for register in re.findall(r'(%\d+) = class_method %\d+, ' + prefix, body):
+        for _ in re.finditer(r' = apply ' + register + r'\(', body):
+            yield slot
+
+
 def mesh_calls(functions, linked, rows):
     checks, symbols = [], set()
     for row in rows:
@@ -60,6 +79,9 @@ def mesh_calls(functions, linked, rows):
                         pending.append(target)
                     elif target.startswith(('$s17RealityFoundation', '$s10RealityKit', '$s5ARKit')):
                         candidates.append((body, target))
+            if name == 'Scene.synchronizationService':
+                candidates.extend((body, slot) for body in visited
+                                  for slot in synchronization_calls(functions[body], role))
             expected = '$s' + row['id'][2:]
             if role != 'call':
                 if not expected.endswith('ip' if name == ENTITY_PATH else 'vp'):
@@ -68,17 +90,19 @@ def mesh_calls(functions, linked, rows):
             field = 'metalCalls' if metal else 'sceneCalls' if scene else 'meshCalls'
             checks.append((key, role, entry, expected, candidates, field))
             symbols.add(expected)
-            symbols.update(target for _, target in candidates)
+            symbols.update(target for _, target in candidates if isinstance(target, str))
     if not checks:
         return {}
     signatures = signatures_for(symbols)
     verified = {}
     for key, role, entry, expected, candidates, field in checks:
-        matches = [(body, call) for body, call in candidates if signatures[expected] == signatures[call]]
+        matches = [(body, call) for body, call in candidates if signatures[expected] ==
+                   (call['signature'] if isinstance(call, dict) else signatures[call])]
         if len(matches) != 1:
             kind = 'Metal' if field == 'metalCalls' else field.removesuffix('Calls')
             raise ValueError(f'Unexpected {kind} dispatch for {key} {role} in {entry}: {matches}')
         body, call = matches[0]
         verified.setdefault(key, {field: {}})[field][role] = dict(
-            entryPoint=entry, body=body, call=call, signature=signatures[call])
+            entryPoint=entry, body=body, **(call if isinstance(call, dict) else
+                                            dict(call=call, signature=signatures[call])))
     return verified

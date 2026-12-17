@@ -150,6 +150,9 @@ class CatalogTests(unittest.TestCase):
                                     imports={'get': dict(method='wrapper', entryPoint='$sBridge')})},
                    boundDeclarations={key: row}, notGenerated={}, requires={})
         catalog.swift_inventory({'device': doc})
+        row['name'] = doc['bound'][key]['name'] = 'Entity.Observable.Components.subscript(_:)'
+        proof['signature'] = proof['signature'].replace('.ComponentSet.', '.Observable.Components.')
+        catalog.swift_inventory({'device': doc})
         for change in (dict(entryPoint='$sOther'), dict(target='$sTypedis'), dict(callee=''),
                        dict(signature=proof['signature'].replace('getter', 'setter'))):
             row['componentCalls'] = dict(get=dict(proof, **change))
@@ -187,6 +190,28 @@ class CatalogTests(unittest.TestCase):
         proof['signature'] = proof['signature'].replace('RealityKit.BindTarget.EntityPath', 'Swift.Int')
         with self.assertRaisesRegex(ValueError, 'RealityKit scene evidence'):
             catalog.swift_inventory({'device': doc})
+
+    def test_scene_accessors_require_separate_calls_and_typed_slots(self):
+        key = 'RealityKit:s:Servicevp'
+        name = 'Scene.synchronizationService'
+        imports = {role: dict(method=role, entryPoint='$s' + role) for role in ('get', 'set')}
+        value = '(any SynchronizationService)?'
+        calls = {role: dict(entryPoint='$s' + role, body='$s' + role,
+                            signature='RealityKit.' + name + '.' + role + 'ter : RealityKit.SynchronizationService?',
+                            call='#' + name + '!' + role + 'ter', methodType='(Scene) -> ' + method)
+                 for role, method in [('get', '() -> ' + value), ('set', '(' + value + ') -> ()')]}
+        row = dict(name=name, declaration='var synchronizationService: ' + value + ' { get set }',
+                   introduced=None, sceneCalls=calls)
+        doc = dict(sdk='one', minimum='1.0', frameworks={'RealityKit': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=name, status='swift-wrapper', managed='Scene.SynchronizationService',
+                                    imports=imports)}, boundDeclarations={key: row}, notGenerated={}, requires={})
+        catalog.swift_inventory({'device': doc})
+        for bad in (dict(get=calls['get']), dict(calls, set=calls['get']),
+                    dict(calls, set=dict(calls['set'], methodType='(Scene) -> () -> ()')),
+                    dict(calls, get=dict(calls['get'], call='#Scene.timebase!getter'))):
+            row['sceneCalls'] = bad
+            with self.assertRaisesRegex(ValueError, 'RealityKit scene evidence'):
+                catalog.swift_inventory({'device': doc})
 
     def test_scene_proof_is_scoped_to_the_same_method_and_entry(self):
         key = 'RealityKit:s:iterator'
