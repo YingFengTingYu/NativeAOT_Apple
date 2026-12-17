@@ -17892,10 +17892,10 @@ index 0000000000000000000000000000000000000000..98ad2a6b0a4871fcf7b276a1a634a968
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..6422b1119953aaeceac8a844450035a98f86bdcb
+index 0000000000000000000000000000000000000000..8211c403c17da1abfa2b5cb6c954e7794a195135
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,385 @@
+@@ -0,0 +1,389 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -17961,6 +17961,8 @@ index 0000000000000000000000000000000000000000..6422b1119953aaeceac8a844450035a9
 +
 +
 +def ocean_probe(original):
++    if 'CompositorDraw.Check(' in original or 'bool launched =' in original:
++        raise ValueError('Ocean was already instrumented for another target')
 +    instrumented = original.replace('    double wave =', '    CompositorDraw.Check(target);\n    double wave =')
 +    return instrumented.replace('return VisionApplication.Main(home, space,', """
 +bool launched = false;
@@ -18248,9 +18250,11 @@ index 0000000000000000000000000000000000000000..6422b1119953aaeceac8a844450035a9
 +                           'presentation layer copy and release', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays',
 +                           'ARKit provider streams and release', 'ARKit anchor streams and cancellation']
 +                run(app, identifier, device, markers, 'workload-template')
-+            if simulator:
++            # Ocean also compiles the probes for the physical device. Restore
++            # the same clean source before each RID and before exporting examples.
++            if simulator or probes:
 +                code.write_text(original)
-+                if name == 'Preview':
++                if simulator and name == 'Preview':
 +                    project.write_text(settings)
 +                for source in probes:
 +                    (path / source.name).unlink()
@@ -18266,7 +18270,7 @@ index 0000000000000000000000000000000000000000..6422b1119953aaeceac8a844450035a9
 +                project = folder / name
 +                if ((project / 'Program.cs').read_text() != program or
 +                        'PickerTest' in (project / (name + '.csproj')).read_text() or
-+                        (project / 'Picker.swift').exists()):
++                        (project / 'Picker.swift').exists() or (project / 'Draw.cs').exists()):
 +                    raise ValueError('Sample still includes test instrumentation: ' + name)
 +                for file in ('Program.cs', name + '.csproj', 'Welcome.txt'):
 +                    package.write(project / file, name + '/' + file)
@@ -37572,18 +37576,27 @@ index 0000000000000000000000000000000000000000..e50476f4560d43bcae54df348ca6c73a
 +            self.assertEqual(load(selectors)['pending'], 1)
 diff --git a/visionos/test_hosted_probes.py b/visionos/test_hosted_probes.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..1f7c5873006ff595ba487b9532014f03c5d32025
+index 0000000000000000000000000000000000000000..eb9582878102e2614c4c6484d2f72e7859f4daf9
 --- /dev/null
 +++ b/visionos/test_hosted_probes.py
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,35 @@
 +from pathlib import Path
 +import tempfile
 +import unittest
 +
-+from check_workload import HERE, hosted_probes
++from check_workload import HERE, guide_projects, hosted_probes, ocean_probe
 +
 +
 +class HostedProbes(unittest.TestCase):
++    def test_ocean_instrumentation_is_single_use(self):
++        original, _ = guide_projects((HERE / 'template/README.md').read_text())['Ocean']
++        simulated = ocean_probe(original)
++        for hook in ('CompositorDraw.Check(target)', 'bool launched =', 'installed compositor GPU completion PASS'):
++            self.assertNotIn(hook, original)
++            self.assertEqual(simulated.count(hook), 1)
++        with self.assertRaisesRegex(ValueError, 'another target'):
++            ocean_probe(simulated)
++
 +    def test_all_hosted_checks_have_sources(self):
 +        names = [p.name for p in hosted_probes(HERE / 'WindowProbe')]
 +        self.assertIn('EntityMotion.cs', names)
