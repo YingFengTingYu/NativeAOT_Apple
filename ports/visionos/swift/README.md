@@ -1012,6 +1012,43 @@ using var space = ImmersiveSpace.CreateLayerWithId("ocean", layer);
 
 配置和设备能力只在主线程回调内有效。更新配置会先修改独立副本。回调抛出异常或系统拒绝配置时，SDK 保留初始设置并调用 `onError`。场景复制了图层，构造完成后即可释放原图层。回调会一直保留到最后一个 SwiftUI 引用释放。只需要默认配置时可沿用 `CreateLayerWithId(id, StartRenderer)`。
 
+### 为每个 drawable 注册跟踪区域
+
+visionOS 26 起，可在配置回调里选择支持的跟踪纹理格式。给同一个物体分配跨帧稳定的非零标识。每帧在编码回调中重新注册，获取当帧的渲染值。下面两个方法供图层配置和渲染回调使用。
+
+<!-- visionos-guide LayerTrackingGuide -->
+```csharp
+using Metal;
+using SwiftBindings.CompositorServices;
+
+static class Tracking
+{
+    public static void Configure(LayerRendererCapabilities caps, LayerRendererConfiguration config)
+    {
+        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26)) return;
+        var supported = caps.SupportedTrackingAreasFormats;
+        if (supported.Contains(MTLPixelFormat.R8Uint))
+            config.TrackingAreasFormat = MTLPixelFormat.R8Uint;
+    }
+
+    public static ushort Register(scoped LayerDrawable target, ulong objectId)
+    {
+        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26) ||
+            target.TrackingAreasTextures.Count == 0) return 0;
+        using var key = LayerRendererDrawableTrackingAreaIdentifier.CreateRawValue(objectId);
+        var area = target.AddTrackingArea(key);
+        using var effect = LayerRendererDrawableTrackingAreaHoverEffect.Automatic;
+        area.AddHoverEffect(effect);
+        using var value = area.RenderValue;
+        return value.RawValue;
+    }
+
+    public static void Main() { }
+}
+```
+
+绘制物体时，把返回值写入对应的 `target.TrackingAreasTextures` 像素，背景写零。区域只能在当前回调中使用，每个区域只允许一个悬停效果。相同 drawable 上重复的标识会抛出 `ArgumentException`。关闭跟踪或达到 `TrackingAreasMaxValue` 指定的上限时，注册会抛出 `InvalidOperationException`。
+
 ### 读取渲染器配置与纹理布局
 
 `layer.Configuration` 仍返回轻量汇总。`ConfigurationSnapshot` 是独立配置副本，改动它不会改变正在工作的图层。用 `LayerRendererProperties.CreateConfiguration(config)` 计算给定配置对应的属性。图层的实际纹理布局由 `layer.Properties.TextureTopologies` 给出，数组中的元素各自保留所属属性。用完后逐个释放。

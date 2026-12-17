@@ -10,7 +10,8 @@ TIMING = 'LayerRenderer.Frame.Timing.'
 DEPENDENCIES = {'LayerRenderer.Clock.Instant', 'AxisDirectionConvention',
                 'LayerRenderer.Drawable.State', 'LayerRenderer.Drawable.Target',
                 'LayerRenderer.State', 'LayerRenderer.Configuration',
-                'LayerRenderer.RenderQuality'}
+                'LayerRenderer.RenderQuality', DRAW + 'TrackingArea.Identifier',
+                DRAW + 'TrackingArea.RenderValue', DRAW + 'TrackingArea.HoverEffect'}
 # owner in the symbol graph, C# owner, native property, Swift result, wrapper
 GETTERS = [
     (DRAW, 'LayerDrawable', 'views', '[LayerRenderer.Drawable.View]', 'vsblayerviews'),
@@ -41,6 +42,18 @@ MEMBERS[DRAW + 'deviceAnchor'] = ('var deviceAnchor: DeviceAnchor? { get nonmuta
 MEMBERS[DRAW + 'computeProjection(convention:viewIndex:)'] = (
     'func computeProjection(convention: AxisDirectionConvention = .rightUpBack, viewIndex: Int) -> matrix_float4x4',
     'LayerDrawable.ComputeProjection', {'call': 'vsbdrawprojection'})
+
+
+AREA = DRAW + 'TrackingArea.'
+MEMBERS[DRAW + 'addTrackingArea(identifier:)'] = (
+    f'func addTrackingArea(identifier: {AREA}Identifier) -> {DRAW}TrackingArea',
+    'LayerDrawable.AddTrackingArea', {'call': 'vsbaddarea'})
+MEMBERS[AREA + 'identifier'] = (f'var identifier: {AREA}Identifier {{ get }}',
+                                'LayerTrackingArea.Identifier', {'get': 'vsbareaid'})
+MEMBERS[AREA + 'renderValue'] = (f'var renderValue: {AREA}RenderValue {{ get }}',
+                                 'LayerTrackingArea.RenderValue', {'get': 'vsbareavalue'})
+MEMBERS[AREA + 'addHoverEffect(_:)'] = (
+    f'func addHoverEffect(_ effect: {AREA}HoverEffect)', 'LayerTrackingArea.AddHoverEffect', {'call': 'vsbareahover'})
 
 
 RENDERER = 'LayerRenderer.'
@@ -89,7 +102,7 @@ def append_drawables(emitter, rows, types):
     if not DEPENDENCIES.issubset(types):
         raise ValueError('Missing compositor view or timing types')
     raw_values(emitter, rows, types)
-    templates = ['ConfiguredLayer', 'LayerViews', 'LayerRenderer']
+    templates = ['ConfiguredLayer', 'LayerViews', 'LayerRenderer', 'LayerTracking']
     swift = '\n'.join((HERE / (t + '.swift')).read_text() for t in templates)
     managed = '\n'.join((HERE / (t + '.cs.in')).read_text() for t in templates)
     for field, result, constructor in (
@@ -217,7 +230,7 @@ def native_target(key, role):
         name = key[5:]
         if role == 'get':
             return name
-        if role == 'call' and name == 'cp_layer_renderer_wait_until_running':
+        if role == 'call' and name in ('cp_layer_renderer_wait_until_running', 'cp_drawable_add_tracking_area'):
             return name
         if role == 'set' and name in ('cp_drawable_get_depth_range', 'cp_layer_renderer_get_render_quality',
                                        'cp_layer_renderer_get_minimum_frame_repeat_count'):

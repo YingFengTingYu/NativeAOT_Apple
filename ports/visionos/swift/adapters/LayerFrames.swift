@@ -6,7 +6,21 @@ private final class VSBLayerSession {
     let renderer: CompositorServices.LayerRenderer
     let lock = NSLock()
     lazy var queue = renderer.device.makeCommandQueue()
+    lazy var trackingLimit: Int = {
+        guard #available(visionOS 26.0, *), renderer.configuration.trackingAreasFormat != .invalid else { return 0 }
+        return Int(renderer.properties.trackingAreasMaxValue.rawValue)
+    }()
     init(_ renderer: CompositorServices.LayerRenderer) { self.renderer = renderer }
+}
+
+@available(visionOS 26.0, *)
+private final class VSBLayerTrackingArea {
+    let area: LayerRenderer.Drawable.TrackingArea
+    var hasEffect = false
+    init(_ area: LayerRenderer.Drawable.TrackingArea) { self.area = area }
+    static func read(_ raw: UnsafeMutableRawPointer) -> VSBLayerTrackingArea {
+        Unmanaged<VSBLayerTrackingArea>.fromOpaque(raw).takeUnretainedValue()
+    }
 }
 
 private final class VSBLayerDrawable {
@@ -19,7 +33,11 @@ private final class VSBLayerDrawable {
     var maps: [Int: LayerRenderer.Drawable.View.TextureMap] = [:]
     var timing: LayerRenderer.Frame.Timing?
     var resources: [Int: [AnyObject]] = [:]
-    init(_ drawable: LayerRenderer.Drawable, _ buffer: any MTLCommandBuffer, flippedMapsEnabled: Bool = false) {
+    let trackingLimit: Int
+    var trackingAreas: [UInt64: AnyObject] = [:]
+    init(_ drawable: LayerRenderer.Drawable, _ buffer: any MTLCommandBuffer,
+         flippedMapsEnabled: Bool = false, trackingLimit: Int = 0) {
+        self.trackingLimit = trackingLimit
         self.drawable = drawable
         self.buffer = buffer
         self.flippedMapsEnabled = flippedMapsEnabled
@@ -61,7 +79,8 @@ public func vsblayerframe(_ raw: UnsafeMutableRawPointer, _ wait: UInt8, _ conte
         var success = ready != 0
         for drawable in drawables where success {
             let target = VSBLayerDrawable(drawable, buffer,
-                flippedMapsEnabled: renderer.configuration.generateFlippedRasterizationRateMaps)
+                flippedMapsEnabled: renderer.configuration.generateFlippedRasterizationRateMaps,
+                trackingLimit: session.trackingLimit)
             let encoded = withExtendedLifetime(target) {
                 invoke(context, index, seconds, Unmanaged.passUnretained(target).toOpaque())
             }

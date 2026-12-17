@@ -83,6 +83,18 @@ class LayerTests(unittest.TestCase):
                         swift.index('configuration = copy.value'))
         self.assertEqual(native_target('s:defaultvpZ', 'get'), '$sdefaultvgZ')
 
+    def test_tracking_requires_unique_ids_capacity_and_one_effect(self):
+        append_drawables(self.emitter, self.rows, DEPENDENCIES)
+        create = next(s for s in self.emitter.swift if 'func vsbaddarea(' in s)
+        hover = next(s for s in self.emitter.swift if 'func vsbareahover(' in s)
+        for guard in ('identifier != .invalid', 'trackingAreas[identifier.rawValue] == nil',
+                      'trackingAreas.count < owner.trackingLimit', '!owner.drawable.trackingAreasTextures.isEmpty'):
+            self.assertLess(create.index(guard), create.index('owner.drawable.addTrackingArea'))
+        self.assertLess(hover.index('guard !entry.hasEffect'), hover.index('entry.area.addHoverEffect'))
+        self.assertEqual(native_target('c:@F@cp_drawable_add_tracking_area', 'call'), 'cp_drawable_add_tracking_area')
+        with self.assertRaises(ValueError):
+            native_target('c:@F@cp_drawable_add_tracking_area', 'set')
+
     def test_flipped_maps_require_opt_in(self):
         append_drawables(self.emitter, self.rows, DEPENDENCIES)
         source = next(code for code in self.emitter.swift if 'func vsblistflipped' in code)
