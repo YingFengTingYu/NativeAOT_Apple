@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from reality_collections import report
+from reality_clocks import MEMBERS as CLOCK_MEMBERS
 
 QUERIES = {
     'QueryPredicate.has(_:)': (
@@ -23,7 +24,8 @@ QUERIES = {
 
 
 ENTITY_PATH = 'Entity.subscript(_:)'
-SCENE_CALLS = set(QUERIES) | {ENTITY_PATH, 'HasTransform.move(to:relativeTo:duration:timingFunction:)'}
+SCENE_PROPERTIES = {'Scene.timebase': {'get'}, 'Entity.defaultAnimationClock': {'get', 'set'}}
+SCENE_CALLS = set(QUERIES) | set(CLOCK_MEMBERS) | {ENTITY_PATH, 'HasTransform.move(to:relativeTo:duration:timingFunction:)'}
 
 
 def append_queries(emitter, rows, types):

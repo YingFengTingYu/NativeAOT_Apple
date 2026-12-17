@@ -1,0 +1,156 @@
+namespace SwiftBindings.RealityKit
+{
+    /// <summary>A Core Media clock or timebase retained independently of its source.</summary>
+    public class AnimationClock : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        internal AnimationClock(nint raw) => Handle = new SwiftHandle(raw);
+
+        [DllImport("__Internal", EntryPoint = "@vsbhostclock@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Host();
+        [DllImport("__Internal", EntryPoint = "@vsbclockvalue@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern double Read(SwiftHandle clock, byte rate);
+
+        public static AnimationClock HostTimeClock => new(Host());
+        public double Seconds => Read(Handle, 0);
+        public double RateRelativeToHost => Read(Handle, 1);
+        public void Dispose() => Handle.Dispose();
+    }
+
+    public sealed class AnimationTimebase : AnimationClock
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbnewtimebase@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New(double seconds, double rate);
+        [DllImport("__Internal", EntryPoint = "@vsbsetclockvalue@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Set(SwiftHandle clock, byte rate, double value);
+
+        private static void Validate(double seconds, double rate)
+        {
+            if (!double.IsFinite(seconds) || Math.Abs(seconds) >= long.MaxValue / 1_000_000_000L)
+                throw new ArgumentOutOfRangeException(nameof(seconds));
+            if (!double.IsFinite(rate)) throw new ArgumentOutOfRangeException(nameof(rate));
+        }
+
+        private static nint Create(double seconds, double rate)
+        {
+            Validate(seconds, rate);
+            nint raw = New(seconds, rate);
+            return raw != 0 ? raw : throw new InvalidOperationException("Core Media could not create the timebase.");
+        }
+
+        public AnimationTimebase(double seconds = 0, double rate = 0) : base(Create(seconds, rate)) { }
+
+        public void SetTime(double seconds)
+        {
+            Validate(seconds, 0);
+            if (Set(Handle, 0, seconds) == 0) throw new InvalidOperationException("Core Media rejected the time.");
+        }
+
+        public void SetRate(double rate)
+        {
+            Validate(0, rate);
+            if (Set(Handle, 1, rate) == 0) throw new InvalidOperationException("Core Media rejected the rate.");
+        }
+    }
+
+    public sealed partial class AnimationResource
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbtransformanimation@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Generate(SwiftHandle from, SwiftHandle to, double duration);
+
+        public static AnimationResource CreateTransform(Transform from, Transform to, double duration)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(from);
+            ArgumentNullException.ThrowIfNull(to);
+            if (!double.IsFinite(duration) || duration <= 0) throw new ArgumentOutOfRangeException(nameof(duration));
+            nint raw = Generate(from.Handle, to.Handle, duration);
+            return raw != 0 ? new AnimationResource(raw) : throw new InvalidOperationException("RealityKit could not generate the animation.");
+        }
+    }
+
+    public sealed partial class Scene
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbscenetimebase@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbscenetimebase(SwiftHandle scene);
+        /*available:vsbscenetimebase*/public AnimationClock Timebase
+        {
+            get
+            {
+                /*guard:vsbscenetimebase*/ global::UIKit.MainThread.VerifyAccess();
+                return new AnimationClock(vsbscenetimebase(Handle));
+            }
+        }
+    }
+
+    public sealed partial class Entity
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbgetanimationclock@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbgetanimationclock(SwiftHandle entity);
+        [DllImport("__Internal", EntryPoint = "@vsbsetanimationclock@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void vsbsetanimationclock(SwiftHandle entity, SwiftHandle clock);
+
+        /*available:vsbgetanimationclock*/public AnimationClock DefaultAnimationClock
+        {
+            /*access:vsbgetanimationclock*/get
+            {
+                /*guard:vsbgetanimationclock*/ global::UIKit.MainThread.VerifyAccess();
+                return new AnimationClock(vsbgetanimationclock(Handle));
+            }
+            /*access:vsbsetanimationclock*/set
+            {
+                /*guard:vsbsetanimationclock*/ global::UIKit.MainThread.VerifyAccess();
+                ArgumentNullException.ThrowIfNull(value);
+                vsbsetanimationclock(Handle, value.Handle);
+            }
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsbplayanimation@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbplayanimation(SwiftHandle entity, SwiftHandle animation, double transition,
+            nint offset, byte separate, byte paused, SwiftHandle clock);
+
+        /*available:vsbplayanimation*/public AnimationPlaybackController PlayAnimation(AnimationResource animation,
+            double transitionDuration = 0, nint blendLayerOffset = 0, bool separateAnimatedValue = false,
+            bool startsPaused = false, AnimationClock? clock = null)
+        {
+            /*guard:vsbplayanimation*/ global::UIKit.MainThread.VerifyAccess();
+            ValidatePlayback(animation, transitionDuration);
+            return new AnimationPlaybackController(vsbplayanimation(Handle, animation.Handle, transitionDuration,
+                blendLayerOffset, separateAnimatedValue ? (byte)1 : (byte)0, startsPaused ? (byte)1 : (byte)0,
+                clock?.Handle ?? SwiftHandle.Nil));
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsbplayhandoff@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbplayhandoff(SwiftHandle entity, SwiftHandle animation, double transition,
+            nint offset, byte separate, byte paused, SwiftHandle clock, SwiftHandle handoffType);
+
+        /*available:vsbplayhandoff*/public AnimationPlaybackController PlayAnimation(AnimationResource animation,
+            AnimationHandoffType handoffType, double transitionDuration = 0, nint blendLayerOffset = 0,
+            bool separateAnimatedValue = false, bool startsPaused = false, AnimationClock? clock = null)
+        {
+            /*guard:vsbplayhandoff*/ global::UIKit.MainThread.VerifyAccess();
+            ValidatePlayback(animation, transitionDuration);
+            ArgumentNullException.ThrowIfNull(handoffType);
+            return new AnimationPlaybackController(vsbplayhandoff(Handle, animation.Handle, transitionDuration,
+                blendLayerOffset, separateAnimatedValue ? (byte)1 : (byte)0, startsPaused ? (byte)1 : (byte)0,
+                clock?.Handle ?? SwiftHandle.Nil, handoffType.Handle));
+        }
+
+        private static void ValidatePlayback(AnimationResource animation, double transitionDuration)
+        {
+            ArgumentNullException.ThrowIfNull(animation);
+            if (!double.IsFinite(transitionDuration) || transitionDuration < 0)
+                throw new ArgumentOutOfRangeException(nameof(transitionDuration));
+        }
+    }
+}

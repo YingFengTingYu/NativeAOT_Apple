@@ -1544,6 +1544,25 @@ using var snapshot = body.GetBody();
 
 运行 `python3 ports/visionos/swift/check_view_bodies.py --device "$VISION_SIM"` 可以验证两种目标的 Swift 编译，以及模拟器上四种构造方式、动画、导出和回调释放。省略 `--device` 只检查编译。加入 `--optimized` 可用与工作负载相同的 Swift 优化参数复查引用计数和释放时机。macios 的 `EventProbe` 还会从 C# 检查已释放对象、附件和弱引用回收。
 
+## RealityKit 动画时钟
+
+`AnimationClock.HostTimeClock`、`Scene.Timebase` 和 `Entity.DefaultAnimationClock` 都返回独立持有的 Core Media 时间源。用 `Seconds` 读取秒数，用 `RateRelativeToHost` 读取相对主机时钟的速率。释放读取结果不会停止原生场景。在模拟器中，两次读取场景时间基准的起算点可能不同。保留同一个对象来测量经过的时间。场景可按帧更新时间，即使瞬时速率为零也可能在下一帧读到更大的时间值。需要控制时间时，创建 `AnimationTimebase(seconds: 0, rate: 0)`，再用 `SetTime` 和 `SetRate` 调整它。
+
+`Entity.PlayAnimation` 可以传入时钟，也可省略。带交接策略的重载将 `AnimationHandoffType` 放在动画资源之后。以下代码在主线程运行，`entity` 为已有实体。
+
+```csharp
+using var start = Transform.Identity;
+using var end = Transform.CreateMatrix(System.Numerics.Matrix4x4.CreateTranslation(0.1f, 0, 0));
+using var resource = AnimationResource.CreateTransform(start, end, 2);
+using var timebase = new AnimationTimebase();
+using var handoff = AnimationHandoffType.Default;
+using var playback = entity.PlayAnimation(resource, handoff, startsPaused: true, clock: timebase);
+timebase.SetRate(1);
+playback.Resume();
+```
+
+`CreateTransform` 通过 RealityKit 生成线性变换动画。时间参数以秒计。模拟器里尚未加入场景的实体可能返回暂停的时钟。读回的时间不一定等于刚设置的时间源，也不能假设时间从零开始。默认时钟的读取直接反映 RealityKit 的返回值。需要明确指定某次播放的时钟时，可传入 `clock`。
+
 ## RealityKit 事件和视图附件
 
 可用 `RealityView.CreateWithPlaceholderAndAttachments` 同时提供占位视图和多个 `Attachment.Create(id, view)`。视图创建时会复制附件值，ID 以 Swift 字符串的相等规则去重。只在同步的 make 和 update 中使用传入的 `RealityViewContent`、`RealityViewAttachments`。按 ID 调用 `attachments.Entity(id)`，未找到时返回 null。可用 `AsEntity()` 取得独立句柄，并通过 `content.Add(entity)` 挂到场景。读取 `ViewAttachmentEntity.Attachment` 不需要新版系统，写入时检查生成的可用性标注。
