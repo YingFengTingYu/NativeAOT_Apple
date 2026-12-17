@@ -1493,15 +1493,66 @@ index 0000000000000000000000000000000000000000..7745ae5d0b337cd77b9fe343fc9436f1
 +}
 diff --git a/visionos/CompositorProbe/Draw.cs b/visionos/CompositorProbe/Draw.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c09e9dd4fbaaab770584ffaba3de9ea07d29c610
+index 0000000000000000000000000000000000000000..a756593dc11b4ea08b50cf42a06483f0afd89664
 --- /dev/null
 +++ b/visionos/CompositorProbe/Draw.cs
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,240 @@
 +using System.Numerics;
 +using SwiftBindings.CompositorServices;
 +
 +static class CompositorDraw {
 +    static int checkedFrame;
++    static LayerRendererCapabilities? lastCapabilities;
++    static LayerRendererConfiguration? lastConfig;
++    static Vector2 expectedDepth;
++    static readonly bool reject = Environment.GetCommandLineArgs ().Contains ("--reject-layer");
++    static readonly Exception rejection = new InvalidOperationException ("Test layer configuration rollback");
++    static bool handled;
++
++    public static void ReportError (Exception error) {
++        if (!reject || !ReferenceEquals (error, rejection)) {
++            Console.Error.WriteLine (error);
++            return;
++        }
++        handled = true;
++        Console.WriteLine ("macios installed layer configuration rejection PASS");
++    }
++
++    public static void Configure (LayerRendererCapabilities capabilities, LayerRendererConfiguration config) {
++        var initial = config.DefaultDepthRange;
++        using var defaults = DefaultCompositorLayerConfiguration.Default;
++        defaults.MakeConfiguration (capabilities, config);
++        using var options = LayerRendererCapabilitiesSupportedLayoutsOptions.CreateRawValue (0);
++        using var layout = config.Layout;
++        var layouts = capabilities.SupportedLayouts (options);
++        try {
++            if (layouts.Length == 0 || !layouts.Any (value => value.RawValue == layout.RawValue))
++                throw new Exception ("No matching layer layout");
++        } finally { foreach (var item in layouts) item.Dispose (); }
++        if (!capabilities.SupportedDepthFormats.Contains (config.DepthFormat) ||
++            !(capabilities.SupportedMinimumNearPlaneDistance >= 0))
++            throw new Exception ("Invalid depth configuration");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++            using var color = LayerRendererCapabilitiesSupportedColorFormatsOptions.CreateRawValue (0);
++            using var quality = capabilities.DefaultRenderQuality;
++            var supported = capabilities.SupportedColorFormats (color);
++            if (!supported.Contains (config.ColorFormat)) throw new Exception ("No matching color attachment");
++            var stencil = capabilities.DrawableRenderContextSupportedStencilFormats;
++            var tracking = capabilities.SupportedTrackingAreasFormats;
++            Console.WriteLine ($"Color formats={supported.Length}, stencil={stencil.Length}, tracking={string.Join (",", tracking)}, quality={quality.RawValue}");
++        }
++        expectedDepth = new Vector2 (config.DefaultDepthRange.X, Math.Max (0.2f, config.DefaultDepthRange.Y * 2));
++        config.DefaultDepthRange = expectedDepth;
++        lastCapabilities = capabilities;
++        lastConfig = config;
++        if (reject) {
++            expectedDepth = initial;
++            throw rejection;
++        }
++        Console.WriteLine ($"Layer layouts={layouts.Length} foveation={capabilities.SupportsFoveation} near={expectedDepth.Y}");
++        Console.WriteLine ("macios installed compositor configuration callback PASS");
++    }
++
 +
 +    static void CheckResources (scoped LayerResources items) {
 +        for (nint i = 0; i < items.Count; i++)
@@ -1531,6 +1582,14 @@ index 0000000000000000000000000000000000000000..c09e9dd4fbaaab770584ffaba3de9ea0
 +        try { renderer.MinimumFrameRepeatCount = -1; throw new Exception ("Negative frame count accepted"); }
 +        catch (ArgumentOutOfRangeException) { }
 +        var depth = config.DefaultDepthRange;
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            if (lastCapabilities == null || lastConfig == null || depth != expectedDepth || handled != reject)
++                throw new Exception ("Layer configuration did not reach the renderer");
++            try { _ = lastCapabilities.SupportsFoveation; throw new Exception ("Retained borrowed capabilities"); }
++            catch (ObjectDisposedException) { }
++            try { _ = lastConfig.ColorUsage; throw new Exception ("Retained borrowed configuration"); }
++            catch (ObjectDisposedException) { }
++        }
 +        try { config.DefaultDepthRange = new Vector2 (1, 2); throw new Exception ("Invalid reverse depth accepted"); }
 +        catch (ArgumentOutOfRangeException) { }
 +        try { config.ColorFormat = (Metal.MTLPixelFormat)ulong.MaxValue; throw new Exception ("Invalid format accepted"); }
@@ -9221,14 +9280,29 @@ index 0000000000000000000000000000000000000000..6425a68ef5dda81755682ce49316c770
 +}
 diff --git a/visionos/WindowProbe/Compositor.cs b/visionos/WindowProbe/Compositor.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ebb9ffc3f83c7910a0ef9ad2b462653d86e4a935
+index 0000000000000000000000000000000000000000..35a31b9619424bf01457089848cf4cf4df57c47d
 --- /dev/null
 +++ b/visionos/WindowProbe/Compositor.cs
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,117 @@
 +using SwiftBindings;
 +using SwiftBindings.CompositorServices;
 +
 +static class Compositor {
++    [System.Runtime.CompilerServices.MethodImpl (System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
++    public static WeakReference LayerLifetime () {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) throw new PlatformNotSupportedException ();
++        var target = new object ();
++        var weak = new WeakReference (target);
++        using var layer = CompositorLayer.Create (_ => GC.KeepAlive (target), (_, _) => GC.KeepAlive (target));
++        using var scene = SwiftBindings.SwiftUI.ImmersiveSpace.CreateLayerWithId ("layer-lifetime", layer);
++        layer.Dispose ();
++        try {
++            using var invalid = SwiftBindings.SwiftUI.ImmersiveSpace.CreateLayerWithId ("disposed", layer);
++            throw new Exception ("Disposed compositor layer accepted");
++        } catch (ObjectDisposedException) { }
++        return weak;
++    }
++
 +    public static async Task WaitAsync () {
 +        using var clock = LayerRendererClock.Create ();
 +        using var epoch = LayerRendererClockInstant.Epoch;
@@ -12229,10 +12303,10 @@ index 0000000000000000000000000000000000000000..2ec8d2ba13470c236e7011034ab169f7
 +}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7642ee9944db2df7a14e81a093373968eda0aec3
+index 0000000000000000000000000000000000000000..e28f3eb8332639f05f0e9aea1541cd2be2f01d58
 --- /dev/null
 +++ b/visionos/WindowProbe/Hosting.cs
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,223 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -12430,6 +12504,12 @@ index 0000000000000000000000000000000000000000..7642ee9944db2df7a14e81a093373968
 +                await MainThread.InvokeAsync (SceneAnchors.Check);
 +                await MainThread.InvokeAsync (Compositor.Check);
 +                await Compositor.WaitAsync ();
++                if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++                    WeakReference? retainedCallbacks = null;
++                    await MainThread.InvokeAsync (() => { retainedCallbacks = Compositor.LayerLifetime (); });
++                    await Collected (() => retainedCallbacks!.IsAlive, "Unopened layer retained callbacks");
++                    Console.WriteLine ("macios compositor configuration callbacks released PASS");
++                }
 +            } finally {
 +                await MainThread.InvokeAsync (() => {
 +                    host.WillMoveToParentViewController (null);
@@ -17373,7 +17453,7 @@ index 0000000000000000000000000000000000000000..717188e5034d902249ac254632fb64d2
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..01606a549df8b06ff244cdf9e7bd38a022b129f9
+index 0000000000000000000000000000000000000000..d3a0d5a6fd3ab5dce66c35579b3e4febc8d2fc27
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,663 @@
@@ -17755,11 +17835,11 @@ index 0000000000000000000000000000000000000000..01606a549df8b06ff244cdf9e7bd38a0
 +            print(f'Standalone project {tfm} {rid} PASS', flush=True)
 +
 +
-+def run(app, identifier, device, markers=None, log_name='simulator', *, screenshot_delay=1.5):
++def run(app, identifier, device, markers=None, log_name='simulator', *, screenshot_delay=1.5, options=()):
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -17767,7 +17847,7 @@ index 0000000000000000000000000000000000000000..01606a549df8b06ff244cdf9e7bd38a0
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
 +    try:
 +        run_console(device, identifier, log, ['macios ' + marker + ' PASS' for marker in markers],
-+                    screenshot=OBJ / (log_name + '.png'), screenshot_delay=screenshot_delay)
++                    screenshot=OBJ / (log_name + '.png'), screenshot_delay=screenshot_delay, options=options)
 +    finally:
 +        subprocess.run([*simctl, 'uninstall', device, identifier], check=True, timeout=60)
 +
@@ -18042,10 +18122,10 @@ index 0000000000000000000000000000000000000000..01606a549df8b06ff244cdf9e7bd38a0
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8770ff6bcf32e3eb797f568b880a27bc67058b73
+index 0000000000000000000000000000000000000000..f7b726e5ff1e7e958b32e1e97b0eb9be3e443b12
 --- /dev/null
 +++ b/visionos/check_workload.py
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,400 @@
 +"""Test the extracted NuGet feed with a new CLI home outside both repositories."""
 +import argparse
 +import json
@@ -18113,7 +18193,13 @@ index 0000000000000000000000000000000000000000..8770ff6bcf32e3eb797f568b880a27bc
 +def ocean_probe(original):
 +    if 'CompositorDraw.Check(' in original or 'bool launched =' in original:
 +        raise ValueError('Ocean was already instrumented for another target')
-+    instrumented = original.replace('    double wave =', '    CompositorDraw.Check(target);\n    double wave =')
++    instrumented = original.replace('using var space = ImmersiveSpace.CreateLayerWithId("ocean", StartRenderer);', '''
++if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 2)) throw new PlatformNotSupportedException();
++using var prepared = CompositorLayer.Create(StartRenderer, CompositorDraw.Configure, CompositorDraw.ReportError);
++using var space = ImmersiveSpace.CreateLayerWithId("ocean", prepared);
++prepared.Dispose();
++''')
++    instrumented = instrumented.replace('    double wave =', '    CompositorDraw.Check(target);\n    double wave =')
 +    instrumented = instrumented.replace('                bool first = true;',
 +                                        '                CompositorDraw.CheckRenderer(layer);\n                bool first = true;')
 +    return instrumented.replace('return VisionApplication.Main(home, space,', """
@@ -18381,15 +18467,18 @@ index 0000000000000000000000000000000000000000..8770ff6bcf32e3eb797f568b880a27bc
 +            elif simulator and name == 'Orbit':
 +                run(app, identifier, device, ['installed RealityKit orbit'], 'workload-orbit', screenshot_delay=3)
 +            elif simulator and name == 'Ocean':
-+                run(app, identifier, device, ['installed renderer configuration and topology', 'installed compositor projection, timing and texture maps',
++                run(app, identifier, device, ['installed compositor configuration callback', 'installed renderer configuration and topology', 'installed compositor projection, timing and texture maps',
 +                                              'installed compositor GPU completion'], 'workload-ocean')
++                run(app, identifier, device, ['installed layer configuration rejection', 'installed renderer configuration and topology',
++                                              'installed compositor GPU completion'], 'workload-ocean-rollback',
++                    options=('--reject-layer',))
 +            elif simulator and name == 'Documents':
 +                run(app, identifier, device, ['installed SwiftUI documents'], 'workload-documents', screenshot_delay=3)
 +            elif simulator and name in ('Details', 'Review'):
 +                run(app, identifier, device, ['installed SwiftUI ' + name.lower()], 'workload-' + name.lower())
 +            elif simulator and name == 'Hosted':
 +                markers = ['installed SwiftUI hosting', 'SwiftUI appearance callbacks and release', 'Unicode key filter', 'SwiftUI input callback retention and release',
-+                           'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation',
++                           'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation',
 +                           'SwiftUI secure decoder and factory release', 'SwiftUI synchronous content and factory release',
 +                           'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release',
 +                           'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
@@ -27382,10 +27471,10 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e660c9a288b2b945590badbd07d3b12d9be81a2d
+index 0000000000000000000000000000000000000000..a49b4d2cfe5c46db5d6ab2cf67d162c391cb4447
 --- /dev/null
 +++ b/visionos/host-baseline.json
-@@ -0,0 +1,4890 @@
+@@ -0,0 +1,4894 @@
 +{
 +  "ARKit.ARKitSession": {
 +    "visionos-arm64,visionossimulator-arm64": {
@@ -28326,23 +28415,27 @@ index 0000000000000000000000000000000000000000..e660c9a288b2b945590badbd07d3b12d
 +  },
 +  "CompositorServices.CompositorLayer": {
 +    "visionos-arm64,visionossimulator-arm64": {
++      "bound": [
++        "CompositorServices:s:27_CompositorServices_SwiftUI0A5LayerV13configuration8rendererAcA0aE13Configuration_p_ySo019CP_OBJECT_cp_layer_G0CScMYcctcfc"
++      ],
 +      "pending": [
-+        "CompositorServices:s:27_CompositorServices_SwiftUI0A5LayerV13configuration8rendererAcA0aE13Configuration_p_ySo019CP_OBJECT_cp_layer_G0CScMYcctcfc",
 +        "CompositorServices:s:27_CompositorServices_SwiftUI0A5LayerV4bodys5NeverOvp"
 +      ]
 +    }
 +  },
 +  "CompositorServices.CompositorLayerConfiguration": {
 +    "visionos-arm64,visionossimulator-arm64": {
-+      "pending": [
-+        "CompositorServices:s:27_CompositorServices_SwiftUI0A18LayerConfigurationP04makeF012capabilities13configurationySo27CP_OBJECT_cp_layer_rendererC0aB0E12CapabilitiesV_AhIE0F0VztF",
++      "bound": [
 +        "CompositorServices:s:27_CompositorServices_SwiftUI0A18LayerConfigurationPA2A07DefaultaeF0VRszrlE7defaultAEvpZ"
++      ],
++      "pending": [
++        "CompositorServices:s:27_CompositorServices_SwiftUI0A18LayerConfigurationP04makeF012capabilities13configurationySo27CP_OBJECT_cp_layer_rendererC0aB0E12CapabilitiesV_AhIE0F0VztF"
 +      ]
 +    }
 +  },
 +  "CompositorServices.DefaultCompositorLayerConfiguration": {
 +    "visionos-arm64,visionossimulator-arm64": {
-+      "pending": [
++      "bound": [
 +        "CompositorServices:s:27_CompositorServices_SwiftUI07DefaultA18LayerConfigurationV04makeG012capabilities13configurationySo27CP_OBJECT_cp_layer_rendererC0aB0E12CapabilitiesV_AhIE0G0VztF"
 +      ]
 +    }
@@ -28411,6 +28504,11 @@ index 0000000000000000000000000000000000000000..e660c9a288b2b945590badbd07d3b12d
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV21trackingAreasMaxValueSo0c1_I18_area_render_valueavp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV9viewCountSivp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10propertiesAbCE10PropertiesVvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV16supportedLayouts7optionsSaySo0c1_d1_E7_layoutVGAE09SupportedJ7OptionsV_tF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV17supportsFoveationSbvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV20defaultRenderQualitySo0C17_render_quality_tavp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedColorFormats7optionsSaySo14MTLPixelFormatVGAE09SupportedjK7OptionsV_tF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedDepthFormatsSaySo14MTLPixelFormatVGvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV16foveationEnabledAGvpZ",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV27progressiveImmersionEnabledAGvpZ",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV8rawValueAGs6UInt32V_tcfc",
@@ -28418,6 +28516,9 @@ index 0000000000000000000000000000000000000000..e660c9a288b2b945590badbd07d3b12d
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV27progressiveImmersionEnabledAGvpZ",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValueAGs6UInt32V_tcfc",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValues6UInt32Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV29supportedTrackingAreasFormatsSaySo14MTLPixelFormatVGvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV33supportedMinimumNearPlaneDistanceSfvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV44drawableRenderContextSupportedStencilFormatsSaySo14MTLPixelFormatVGvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10colorUsageSo010MTLTextureJ0Vvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV10depthUsageSo010MTLTextureJ0Vvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV11colorFormatSo08MTLPixelJ0Vvp",
@@ -28486,14 +28587,6 @@ index 0000000000000000000000000000000000000000..e660c9a288b2b945590badbd07d3b12d
 +        "CompositorServices:s:So18cp_tracking_area_tV18CompositorServicesE14addHoverEffectyyAbCE0gH0VF",
 +        "CompositorServices:s:So18cp_tracking_area_tVABycfc",
 +        "CompositorServices:s:So21cp_view_texture_map_tVABycfc",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV16supportedLayouts7optionsSaySo0c1_d1_E7_layoutVGAE09SupportedJ7OptionsV_tF",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV17supportsFoveationSbvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV20defaultRenderQualitySo0C17_render_quality_tavp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedColorFormats7optionsSaySo14MTLPixelFormatVGAE09SupportedjK7OptionsV_tF",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV21supportedDepthFormatsSaySo14MTLPixelFormatVGvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV29supportedTrackingAreasFormatsSaySo14MTLPixelFormatVGvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV33supportedMinimumNearPlaneDistanceSfvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV44drawableRenderContextSupportedStencilFormatsSaySo14MTLPixelFormatVGvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE14queryNextFrameSo0C8_frame_tVSgyF",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC27_CompositorServices_SwiftUIE14onSpatialEventyy0hI00kL10CollectionVcvp",
 +        "CompositorServices:s:So28cp_drawable_render_context_tVABycfc",
@@ -32582,13 +32675,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..98de70954333742c6eb1b3fbde5e8df324881940
+index 0000000000000000000000000000000000000000..ec636b79818b89582879b9e98c7bbb80430d6805
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 93
++  "packRevision": 94
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -37742,7 +37835,7 @@ index 0000000000000000000000000000000000000000..e50476f4560d43bcae54df348ca6c73a
 +            self.assertEqual(load(selectors)['pending'], 1)
 diff --git a/visionos/test_hosted_probes.py b/visionos/test_hosted_probes.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..511cdd2f087b24e41262a0ebb8e38d330a1de157
+index 0000000000000000000000000000000000000000..f0f5a23da5d9a9a575b663281583f549809d85c9
 --- /dev/null
 +++ b/visionos/test_hosted_probes.py
 @@ -0,0 +1,35 @@
@@ -37757,7 +37850,7 @@ index 0000000000000000000000000000000000000000..511cdd2f087b24e41262a0ebb8e38d33
 +    def test_ocean_instrumentation_is_single_use(self):
 +        original, _ = guide_projects((HERE / 'template/README.md').read_text())['Ocean']
 +        simulated = ocean_probe(original)
-+        for hook in ('CompositorDraw.Check(target)', 'CompositorDraw.CheckRenderer(layer)', 'bool launched =', 'installed compositor GPU completion PASS'):
++        for hook in ('CompositorDraw.Configure', 'CompositorDraw.Check(target)', 'CompositorDraw.CheckRenderer(layer)', 'bool launched =', 'installed compositor GPU completion PASS'):
 +            self.assertNotIn(hook, original)
 +            self.assertEqual(simulated.count(hook), 1)
 +        with self.assertRaisesRegex(ValueError, 'another target'):
