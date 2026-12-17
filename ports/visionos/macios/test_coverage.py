@@ -84,6 +84,34 @@ class CoverageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'initializer pair'):
                 compare(old, broken)
 
+    def test_swift_framework_expansion_does_not_allow_other_ids_or_later_availability(self):
+        from catalog import render
+        old = dict(report(), scope='swift')
+        new = deepcopy(old)
+        new['members']['Symbols:s:pulse'] = dict(module='Symbols', name='PulseSymbolEffect.pulse',
+                                                  targets={'device': dict(status='swift-wrapper', detail='Pulse')})
+        new['total'] += 1
+        allow = dict(allow_new_swift_frameworks=['Symbols'])
+        self.assertEqual(compare(old, new, **allow), {'Symbols': 1})
+        self.assertIn('"added":["Symbols:s:pulse"]', render(new, old, **allow))
+        for options in ({}, dict(allow_new_swift_frameworks=['Other']), dict(allow_new_header_frameworks=True)):
+            with self.assertRaisesRegex(ValueError, 'same SDK'):
+                compare(old, new, **options)
+        for scope in ('headers', 'host'):
+            with self.assertRaisesRegex(ValueError, 'same SDK'):
+                compare(dict(old, scope=scope), dict(new, scope=scope), **allow)
+        changed = deepcopy(new)
+        targets(changed)['device']['accessors']['get'] = '26.0'
+        with self.assertRaisesRegex(ValueError, 'later OS'):
+            compare(old, changed, **allow)
+        changed = deepcopy(new)
+        changed['members']['Symbols:s:other'] = changed['members']['Symbols:s:pulse']
+        changed['total'] += 1
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(new, changed, **allow)
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(new, old, **allow)
+
     def test_allow_only_whole_new_header_frameworks(self):
         from catalog import render
         old = dict(report(), scope='headers')

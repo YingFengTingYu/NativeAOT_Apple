@@ -45,10 +45,11 @@ def corrected_ray_constructor(before, after, key, rid):
     return updated
 
 
-def compare(previous, current, *, allow_new_header_frameworks=False):
+def compare(previous, current, *, allow_new_header_frameworks=False, allow_new_swift_frameworks=()):
     catalog.validate(previous)
     catalog.validate(current)
-    catalog.same_surface(previous, current, allow_new_header_frameworks=allow_new_header_frameworks)
+    catalog.same_surface(previous, current, allow_new_header_frameworks=allow_new_header_frameworks,
+                         allow_new_swift_frameworks=allow_new_swift_frameworks)
     before, after = previous['members'], current['members']
     gained = Counter(after[key]['module'] for key in after.keys() - before.keys() if not catalog.pending(after[key]))
     losses = []
@@ -111,7 +112,7 @@ def compare(previous, current, *, allow_new_header_frameworks=False):
     return gained
 
 
-def check(previous, current, *, allow_new_header_frameworks=False):
+def check(previous, current, *, allow_new_header_frameworks=False, allow_new_swift_frameworks=()):
     settings = set()
     for scope, load in [('host', lambda p: catalog.load(p / 'host/coverage.json')),
                         ('swift', catalog.load_swift), ('headers', catalog.load_headers)]:
@@ -119,10 +120,11 @@ def check(previous, current, *, allow_new_header_frameworks=False):
         settings.add((new['sdk'], new['minimum']))
         if len(settings) != 1:
             raise ValueError('Inconsistent SDK or deployment target across audit reports')
-        counts = compare(old, new, allow_new_header_frameworks=allow_new_header_frameworks)
+        counts = compare(old, new, allow_new_header_frameworks=allow_new_header_frameworks,
+                         allow_new_swift_frameworks=allow_new_swift_frameworks)
         if new['total'] > old['total']:
             added = new['members'].keys() - old['members'].keys()
-            print('Additional public header symbols', dict(sorted(Counter(new['members'][k]['module'] for k in added).items())))
+            print(f'Additional public {scope} symbols', dict(sorted(Counter(new['members'][k]['module'] for k in added).items())))
         print(f"{scope} {new['total'] - new['pending']}/{new['total']}, "
               f"{sum(counts.values())} new mappings {dict(sorted(counts.items()))}")
 
@@ -133,8 +135,11 @@ if __name__ == '__main__':
     parser.add_argument('current', type=Path)
     parser.add_argument('--allow-new-header-frameworks', action='store_true',
                         help='Allow new header frameworks while checking all earlier symbols')
+    parser.add_argument('--allow-new-swift-framework', dest='swift_frameworks', action='append', default=[],
+                        help='Include this new Swift framework when comparing inventories (repeatable)')
     args = parser.parse_args()
     try:
-        check(args.previous, args.current, allow_new_header_frameworks=args.allow_new_header_frameworks)
+        check(args.previous, args.current, allow_new_header_frameworks=args.allow_new_header_frameworks,
+              allow_new_swift_frameworks=args.swift_frameworks)
     except (ValueError, OSError, KeyError) as error:
         parser.exit(1, str(error) + '\n')
