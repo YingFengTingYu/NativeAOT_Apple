@@ -91,17 +91,23 @@ public func vsbappendlabel(_ raw: UnsafeMutableRawPointer, _ bytes: UnsafeRawPoi
 
 // Bindings must be observable by the SwiftUI view tree. An unobserved
 // Binding(get:set:) alone would not redraw after a write made from C#.
-@MainActor private final class VSBObservedState<Value: Equatable>: ObservableObject {
+@MainActor private final class VSBObservedState<Value>: ObservableObject {
     let changed: (Value) -> Void
     let equal: (Value, Value) -> Bool
     @Published var value: Value {
         didSet { if !equal(oldValue, value) { changed(value) } }
     }
 
-    init(_ value: Value, equal: @escaping (Value, Value) -> Bool = (==), _ changed: @escaping (Value) -> Void) {
+    init(_ value: Value, equal: @escaping (Value, Value) -> Bool, _ changed: @escaping (Value) -> Void) {
         self.equal = equal
         self.value = value
         self.changed = changed
+    }
+}
+
+private extension VSBObservedState where Value: Equatable {
+    convenience init(_ value: Value, _ changed: @escaping (Value) -> Void) {
+        self.init(value, equal: (==), changed)
     }
 }
 
@@ -117,7 +123,7 @@ private struct VSBPresentationItem: Identifiable {
             set: { value, transaction in source.transaction(transaction).wrappedValue = value?.id })
 }
 
-@MainActor private struct VSBBoundContent<Value: Equatable>: SwiftUI.View {
+@MainActor private struct VSBBoundContent<Value>: SwiftUI.View {
     @ObservedObject var state: VSBObservedState<Value>
     let content: @MainActor (Binding<Value>) -> AnyView
 

@@ -154,6 +154,26 @@ await foreach (var update in updates.WithCancellation(token))
 
 `Text.Create("WindowTitle")` 使用 Swift 的 StringProtocol 重载，按普通字符串显示。若要读取应用资源表，用 `new LocalizedStringResource("WindowTitle", "SceneTitles", "en")`，并把结果传给 `Text.Create`、`NavigationTitle` 或其他接受资源的重载。省略表名或区域标识时由 Foundation 选择默认值。用 `Key` 读取键名，`Resolve()` 获取当前译文。视图持有独立的 Swift 值，用完资源包装器即可释放。`AccessibilityInputLabels(string[])` 保留顺序和重复项，拒绝空引用元素。
 
+## 空间操作手势
+
+visionOS 26 起，`AnyView.Manipulable` 可以由 SwiftUI 维护变换，也可以接入 `AffineTransform3DBinding`。需要单独观察手势状态时，在 `AnyView.ManipulationGesture` 传入 `ManipulableGestureStateBinding`。两种绑定的 `Value` 都返回独立快照，读取后请释放。手势状态以是否活跃和当前变换判断变化。下面的代码在主线程安装操作视图。
+
+```csharp
+using var space = LocalCoordinateSpace.Create();
+using var operations = ManipulableOperationSet.All;
+using var inertia = ManipulableInertia.Low;
+using var identity = SwiftBindings.Spatial.AffineTransform3D.Identity;
+using var transform = new AffineTransform3DBinding(identity);
+using var interactive = view.Manipulable(transform, space, operations, inertia, onChanged: input =>
+{
+    using var value = input.Value;
+    Console.WriteLine($"{input.Stage} at {value?.Timestamp}");
+});
+host.RootView = interactive;
+```
+
+事件对象只在回调期间有效。`Stage` 可区分活跃、结束、失败和未知状态。`Value` 可以为空，非空时可读取交互点、边界、可选变换和输入设备。取出的数据对象和设备数组中的每个设备均需单独释放。模拟器测试检查三种修饰器的挂载、绑定读写、去重和卸载后的回调回收。真实手指捏合和设备姿态需要另行验证。
+
 ## SwiftUI 阶段动画和关键帧
 
 `MotionSequence` 复制至少两帧。每帧指定进入该帧的秒数、透明度、缩放、以点为单位的水平和垂直位移，以及以度为单位的旋转。所有值都必须有限，时间为正数，透明度在 0 到 1 之间。以下示例在主线程给现有的 `UIHostingController host` 安装动画。

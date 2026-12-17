@@ -129,6 +129,12 @@ def generate(target, output, module, sources, frameworks, bridge):
                 if name != 'SwiftUI' or not spec.get('textInput') or 'AnyView' not in (types or ()):
                     raise ValueError('Subview modifiers require SwiftUI views and text bindings')
                 reserved.update(subview_modifiers.METHODS)
+            if spec.get('manipulationModifiers'):
+                import manipulation_modifiers
+                if (name != 'SwiftUI' or 'CoordinateSpaceProtocol' not in spec.get('viewProtocols', ()) or
+                        'AffineTransform3D' not in emitter.spatial or not manipulation_modifiers.TYPES.issubset(types or ())):
+                    raise ValueError('Manipulation modifiers require SwiftUI input types, coordinate spaces and Spatial')
+                reserved.update(manipulation_modifiers.METHODS)
             if spec.get('textRendering'):
                 import text_rendering
                 if name != 'SwiftUI' or 'AnyView' not in (types or ()):
@@ -174,6 +180,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 motion_modifiers.append(emitter, rows)
             if spec.get('subviewModifiers'):
                 subview_modifiers.append(emitter, rows)
+            if spec.get('manipulationModifiers'):
+                manipulation_modifiers.append(emitter, rows)
             if spec.get('textRendering'):
                 text_rendering.append(emitter, rows)
             if spec.get('environmentKeys'):

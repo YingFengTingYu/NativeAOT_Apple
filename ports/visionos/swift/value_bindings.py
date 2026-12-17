@@ -32,27 +32,39 @@ def observed():
             for typ in VALUES for suffix in ('', '?')}
 
 
-def append(emitter, by_name, selection):
-    observed_template = (HERE / 'ValueBinding.swift').read_text()
-    live_template = (HERE / 'LiveBinding.swift').read_text()
+def annotations(minimum):
+    if not minimum:
+        return '', '', ''
+    floor = version(minimum)
+    number = '.'.join(map(str, floor if floor[2] else floor[:2]))
+    return (f'@available(visionOS {number}, *)\n',
+            f'    [global::System.Runtime.Versioning.SupportedOSPlatform("visionos{number}")]\n',
+            'global::VisionOS.Platform.Require(' + ', '.join(map(str, floor)) + ');\n            ')
+
+
+def append_binding(emitter, key, binding, swift_type, managed_type, minimum, *, live=False, equal=None):
+    attr, annotation, guard = annotations(minimum)
+    template = 'LiveBinding.swift' if live else 'ValueBinding.swift'
+    swift = (HERE / template).read_text()
+    if not live:
+        swift = swift.replace('@EQUALITY@', ', equal: ' + equal if equal else '')
+    emitter.swift.append(swift.replace('SwiftUI.@VALUE@', swift_type).replace('@VALUE@', managed_type)
+                         .replace('@KEY@', key).replace('@AVAILABILITY@', attr))
     managed = (HERE / 'ValueBinding.cs.in').read_text()
+    adopt = f'        internal {binding}(nint retained) => Handle = new SwiftHandle(retained);\n' if live else ''
+    emitter.managed.append(managed.replace('@VALUE@Binding', binding).replace('@VALUE@', managed_type)
+                           .replace('@KEY@', key).replace('@ADOPT@', adopt)
+                           .replace('@AVAILABILITY@', annotation).replace('@GUARD@', guard))
+
+
+def append(emitter, by_name, selection):
     emitter.swift.append((HERE / 'LiveState.swift').read_text())
     for typ, key in (VALUES | LIVE).items():
-        swift = live_template if typ in LIVE else observed_template
         row, = by_name.get(typ, ())
         if typ not in selection or row['kind'] not in ('enum', 'struct'):
             raise ValueError(f'Missing SwiftUI value type {typ}')
-        attr = annotation = guard = ''
-        if row['status'] == 'introduced-later':
-            floor = version(row['introduced'])
-            number = '.'.join(map(str, floor if floor[2] else floor[:2]))
-            attr = f'@available(visionOS {number}, *)\n'
-            annotation = f'    [global::System.Runtime.Versioning.SupportedOSPlatform("visionos{number}")]\n'
-            guard = 'global::VisionOS.Platform.Require(' + ', '.join(map(str, floor)) + ');\n            '
-        emitter.swift.append(swift.replace('@VALUE@', typ).replace('@KEY@', key).replace('@AVAILABILITY@', attr))
-        adopt = f'        internal {typ}Binding(nint retained) => Handle = new SwiftHandle(retained);\n' if typ in LIVE else ''
-        emitter.managed.append(managed.replace('@VALUE@', typ).replace('@KEY@', key).replace('@ADOPT@', adopt)
-                               .replace('@AVAILABILITY@', annotation).replace('@GUARD@', guard))
+        minimum = row['introduced'] if row['status'] == 'introduced-later' else None
+        append_binding(emitter, key, typ + 'Binding', 'SwiftUI.' + typ, typ, minimum, live=typ in LIVE)
 
 
 def scroll_position(row):
