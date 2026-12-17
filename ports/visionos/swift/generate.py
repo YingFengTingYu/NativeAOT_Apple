@@ -73,6 +73,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 from reality_components import common_components
                 spec = dict(spec, commonComponents=common_components(target, rows, spec))
                 emitter.swift.extend('import ' + identifier(overlay) for overlay in spec.get('crossImports', []))
+            import extension_members
+            helpers = extension_members.extensions(emitter, target, rows, spec.get('extensionMembers', {}))
             types = discover_types(rows, spec)
             reserved = set(spec.get('adapters', {}))
             if spec.get('meshBuffers'):
@@ -90,6 +92,7 @@ def generate(target, output, module, sources, frameworks, bridge):
             emitter.module(name, rows, types, spec.get('protocols'), adapters=reserved,
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()))
+            extension_members.separate(emitter, name, helpers)
             if spec.get('adapters'):
                 from adapters import append
                 append(emitter, name, rows, spec['adapters'], types, spec.get('scenes'))
