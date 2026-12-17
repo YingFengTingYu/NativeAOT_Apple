@@ -1309,7 +1309,12 @@ def discover_types(rows, spec):
             name = name.rpartition('.')[0]
         if not name or name in selected:
             selected.update(path)
-    return sorted(selected)
+    # The SDK's adapters already own these managed type names. Exclude only
+    # the exact owners, so nested values remain discoverable independently.
+    adapters = set(spec.get('adapterTypes', ()))
+    if adapters.intersection(seeds):
+        raise ValueError('A seed type cannot also be an adapter type')
+    return sorted(selected - adapters)
 
 
 def scalar_aliases(rows, types):

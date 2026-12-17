@@ -65,6 +65,39 @@ def exercised(obj):
             if 'macios ' + marker + ' PASS' in contents for key in ids}
 
 
+SWIFT_EXERCISES = {
+    'SwiftUI graphics context color matrix': [
+        's:7SwiftUI11ColorMatrixV2eeoiySbAC_ACtFZ', 's:7SwiftUI11ColorMatrixVACycfc',
+        's:7SwiftUI11ColorMatrixV2r1Sfvp', 's:7SwiftUI15GraphicsContextV6FilterV11colorMatrixyAeA05ColorG0VFZ'],
+    'RealityKit asynchronous audio resource ownership': [
+        's:17RealityFoundation17AudioFileResourceC13ConfigurationV10shouldLoopSbvp',
+        's:17RealityFoundation17AudioFileResourceC13configurationAC13ConfigurationVvp',
+        's:17RealityFoundation17AudioFileResourceC8durations8DurationVvp',
+        's:17RealityFoundation17AudioFileResourceC4from13configurationAC0B04DataV_AC13ConfigurationVtYaKcfc'],
+}
+
+
+def window_exercised(obj):
+    receipt = obj / 'hosting.sha256'
+    if not receipt.is_file():
+        return {}
+    probe = obj.parent / 'WindowProbe'
+    log, dll = obj / 'simulator.log', obj / 'Microsoft.visionOS.dll'
+    paths = [log, dll, obj.parent / 'SwiftBridge.cs', probe / 'Program.cs',
+             probe / 'Hosting.cs', probe / 'HostingOverrides.cs']
+    for rid in TARGETS:
+        folder = probe / 'bin/Release' / (FRAMEWORK + '-visionos') / rid
+        if (folder / dll.name).read_bytes() != dll.read_bytes():
+            return {}
+        paths.extend([folder / 'WindowProbe.dll', obj / rid / 'WindowProbe.app/WindowProbe'])
+    digest = hashlib.sha256(b''.join(hashlib.sha256(path.read_bytes()).digest() for path in paths))
+    if digest.hexdigest() != receipt.read_text().strip():
+        return {}
+    contents = log.read_text(errors='replace')
+    return {key: marker for marker, ids in SWIFT_EXERCISES.items()
+            if 'macios ' + marker + ' PASS' in contents for key in ids}
+
+
 def reason(language, row, candidate, known):
     if row['status'] in ('deprecated', 'unavailable'):
         return row['status']
@@ -162,11 +195,13 @@ def report(index, obj, output, *, record=False):
     host = read(obj / 'host/coverage.json')
     candidates = {(r['framework'], r['owner'] + '.' + r['selector'], r['isStatic'])
                   for r in read(obj / 'candidates.json')}
-    tested = exercised(obj)
+    tested = {'clang': exercised(obj), 'swift': window_exercised(obj)}
     output.mkdir(exist_ok=True, parents=True)
     totals, snapshot = {}, {}
     for rid in TARGETS:
         exports, gaps, aliases = mappings(obj, rid, catalog[rid], spec)
+        peer, = (target for target in TARGETS if target != rid)
+        peer_jobs = {(j['language'], j['module']) for j in jobs if j['target'] == peer and not j.get('empty')}
         jobs_for_target = [j for j in jobs if j['target'] == rid]
         if not jobs_for_target or any(j.get('error') or (j['sdk'], j['minimum'], j['triple']) !=
                                       (catalog[rid]['sdk'], MINIMUM, TARGETS[rid][1]) for j in jobs_for_target):
@@ -190,15 +225,20 @@ def report(index, obj, output, *, record=False):
                 if dict(**graph['source'], counts=graph['counts']) != job:
                     raise ValueError('Mixed SDK inputs at ' + str(job))
                 modules[label] = fingerprint(graph['symbols'])
+                other = (read(index / peer / lang / (module + '.json'))['symbols']
+                         if (lang, module) in peer_jobs else {})
                 counts, eligible, reasons = Counter(), Counter(), Counter()
                 for precise, row in graph['symbols'].items():
                     key = match_key(lang, module, precise, aliases, reexports)
                     if key in exports:
                         matched.add(key)
                     access = host['members'].get(key[1] + ':' + precise, {}).get('targets', {}).get(rid, {}).get('access')
-                    proof = tested.get(precise) if lang == 'clang' and TARGETS[rid][0] == 'xrsimulator' else None
+                    proof = tested[lang].get(precise) if TARGETS[rid][0] == 'xrsimulator' else None
                     candidate = (module, row['name'], '.type.' in row['kind']) in candidates
                     result = classify(lang, row, exports.get(key), proof, access, candidate, gaps.get(key))
+                    peer_status = other.get(precise, {}).get('status', 'absent')
+                    if peer_status not in ('available', 'introduced-later'):
+                        result['otherTarget'] = peer_status
                     counts[result['state']] += 1
                     if row['status'] in ('available', 'introduced-later'):
                         eligible[result['state']] += 1

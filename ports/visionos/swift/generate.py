@@ -101,13 +101,16 @@ def generate(target, output, module, sources, frameworks, bridge):
                 pixel, = [r for r in target.inspect('CoreVideo') if r['name'] == 'CVReadOnlyPixelBuffer'
                           and r['kind'] == 'class' and r['status'] in ('available', 'introduced-later')]
                 emitter.pixel_minimum = pixel['introduced']
+            common = None
             if spec.get('componentSets'):
-                from reality_components import common_components
-                spec = dict(spec, commonComponents=common_components(target, rows, spec))
+                from reality_components import common_surface
+                components, common = common_surface(target, rows, spec)
+                spec = dict(spec, commonComponents=components)
                 emitter.swift.extend('import ' + identifier(overlay) for overlay in spec.get('crossImports', []))
             import extension_members
             helpers = extension_members.extensions(emitter, target, rows, spec.get('extensionMembers', {}))
-            types = discover_types(rows, spec)
+            common_rows = rows if common is None else [r for r in rows if r['id'] in common]
+            types = discover_types(common_rows, spec)
             reserved = set(spec.get('adapters', {}))
             if spec.get('layerDrawables'):
                 from compositor_layers import MEMBERS as layer_members
@@ -225,6 +228,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                     raise ValueError('Tracked anchors need RealityKit and ARKit')
                 reality_tracked.append(emitter, rows, target)
                 rows = [row for row in rows if row['id'] != reality_tracked.ID]
+            if common is not None:
+                rows = [r for r in rows if r['id'] in common]
             emitter.module(name, rows, types, protocols, adapters=reserved,
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()))

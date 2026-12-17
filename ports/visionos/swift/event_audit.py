@@ -12,6 +12,9 @@ CONTENT_WITNESS = ('#RealityViewContentProtocol.subscribe : <Self where Self : R
 def signature(value):
     # The public graph uses the declaring module. The SDK retains the original
     # RealityKit ABI for moved types and qualifies later additions as extensions.
+    # A moved nested type may occur twice in an initializer signature,
+    # once as the owner and again as the result.
+    value = value.replace('(extension in RealityFoundation):RealityKit.', 'RealityKit.')
     return re.sub(r'\bRealityFoundation\.', 'RealityKit.',
                   value.removeprefix('(extension in RealityFoundation):'))
 

@@ -11449,6 +11449,72 @@ index 0000000000000000000000000000000000000000..bfb6d647f9c6384ae29c6a722c99b67e
 +        Console.WriteLine ("macios discovered audio, rotation and layout types PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/Discovery.cs b/visionos/WindowProbe/Discovery.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..83f61c853f9c41a7684299491736f2d73b167cc1
+--- /dev/null
++++ b/visionos/WindowProbe/Discovery.cs
+@@ -0,0 +1,60 @@
++using Foundation;
++using SwiftBindings.SwiftUI;
++using RK = SwiftBindings.RealityKit;
++
++static class Discovery {
++    // A short mono PCM file built in memory. No audio session or output device is required.
++    static byte[] Wave () {
++        const int rate = 48000, bytes = rate / 10 * sizeof (short);
++        using var data = new MemoryStream ();
++        using (var writer = new BinaryWriter (data, System.Text.Encoding.ASCII, true)) {
++            writer.Write ("RIFF"u8);
++            writer.Write (36 + bytes);
++            writer.Write ("WAVEfmt "u8);
++            writer.Write (16);
++            writer.Write ((short) 1);
++            writer.Write ((short) 1);
++            writer.Write (rate);
++            writer.Write (rate * sizeof (short));
++            writer.Write ((short) sizeof (short));
++            writer.Write ((short) 16);
++            writer.Write ("data"u8);
++            writer.Write (bytes);
++            writer.Write (new byte [bytes]);
++        }
++        return data.ToArray ();
++    }
++
++    internal static async Task Check () {
++        try {
++            if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) return;
++            using var matrix = ColorMatrix.Create ();
++            using var copy = ColorMatrix.Create ();
++            if (!ColorMatrix.AreEqual (matrix, copy)) throw new Exception ("Inconsistent color defaults");
++            matrix.R1 = 0.125f;
++            if (ColorMatrix.AreEqual (matrix, copy) || matrix.R1 != 0.125f) throw new Exception ("Color matrix write lost");
++            using var filter = GraphicsContextFilter.ColorMatrix (matrix);
++            Console.WriteLine ("macios SwiftUI graphics context color matrix PASS");
++
++            Task<RK.AudioFileResource> task;
++            using (var wave = NSData.FromArray (Wave ()))
++            using (var strategy = RK.AudioFileResourceLoadingStrategy.Preload)
++            using (var settings = RK.AudioFileResourceConfiguration.CreateLoadingStrategyShouldLoopShouldRandomizeStartTimeNormalizationCalibrationMixGroupName (
++                strategy, true, false, null, null, null))
++                task = RK.AudioFileResource.CreateFromConfigurationAsync (wave, settings);
++            // The bridge must take a snapshot before returning to managed code.
++            GC.Collect ();
++            using var sound = await task.WaitAsync (TimeSpan.FromSeconds (10));
++            await UIKit.MainThread.InvokeAsync (() => {
++                using var saved = sound.Configuration;
++                var duration = sound.Duration.TotalSeconds;
++                if (!saved.ShouldLoop || !double.IsFinite (duration) || Math.Abs (duration - 0.1) > 0.001)
++                    throw new Exception ($"Invalid audio resource duration {duration}");
++            });
++            Console.WriteLine ("macios RealityKit asynchronous audio resource ownership PASS");
++        } catch (Exception error) {
++            Console.WriteLine ($"Discovery probe failed {error}");
++            throw;
++        }
++    }
++}
 diff --git a/visionos/WindowProbe/DocumentModifiers.cs b/visionos/WindowProbe/DocumentModifiers.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..043501a1c16dea38b1b94d47736a32c70ae7ff76
@@ -14490,10 +14556,10 @@ index 0000000000000000000000000000000000000000..1c8a70b9fbc734efb055dfef9c6415d0
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ba955b3e1a4f45c525fe610d6cafd7b602131463
+index 0000000000000000000000000000000000000000..34cac340681822c03506680477cd12496df7dfa5
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1629 @@
+@@ -0,0 +1,1630 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -14635,6 +14701,7 @@ index 0000000000000000000000000000000000000000..ba955b3e1a4f45c525fe610d6cafd7b6
 +    CheckInputAndUndo (label);
 +    CheckActivityItems (scene, window.RootViewController);
 +    CheckResponderAndSession (scene);
++    _ = Discovery.Check ();
 +    _ = Task.Run (() => CheckSceneAudio (scene));
 +    _ = CheckViewAnimation (root);
 +    CheckInsets ();
@@ -17809,10 +17876,10 @@ index 0000000000000000000000000000000000000000..717188e5034d902249ac254632fb64d2
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..fb3ec3be8a69ca88f2fdf248c0420cc04363b15e
+index 0000000000000000000000000000000000000000..15755d9fa12d1f236f923a9ea8b83eafe9a897b9
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,667 @@
+@@ -0,0 +1,668 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import json
@@ -18199,6 +18266,7 @@ index 0000000000000000000000000000000000000000..fb3ec3be8a69ca88f2fdf248c0420cc0
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
++               'SwiftUI graphics context color matrix', 'RealityKit asynchronous audio resource ownership',
 +               'native object release', 'native subclass', 'subscription release', 'UIButton callback', 'main thread dispatch']
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
 +    try:
@@ -35103,13 +35171,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..ee6fa15c6df2f4484c7b7f60573335d9ffd2c0a3
+index 0000000000000000000000000000000000000000..279f227cccca25f61293d9a8a686686b14d4ecb6
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 98
++  "packRevision": 99
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -38649,10 +38717,10 @@ index 0000000000000000000000000000000000000000..3dd43155fd213d8945c46b5bbb3541ec
 +    suggest()
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..76fadbb09e0ce262e46acf917ec96d5a8c6d22e0
+index 0000000000000000000000000000000000000000..6f652188800780395539f191592e1621144a1645
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,523 @@
+@@ -0,0 +1,531 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import json
@@ -38936,10 +39004,18 @@ index 0000000000000000000000000000000000000000..76fadbb09e0ce262e46acf917ec96d5a
 +        entry = record.get('imports', {}).get('get', {}).get('entryPoint')
 +        symbol = key.partition(':')[2]
 +        if (not symbol.startswith('s:') or not symbol.endswith('vp') or not entry or
-+                proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry) or
-+                not proof.get('call', '').startswith('$s')):
++                proof.get('entryPoint') != entry or not proof.get('body', '').startswith(entry)):
 +            raise ValueError('Missing Metal getter evidence for ' + key)
-+        checks.append((key, '$s' + symbol[2:-1] + 'g', proof))
++        expected = '$s' + symbol[2:-1] + 'g'
++        from mesh_audit import TEXTURE, TEXTURE_SLOT, signatures_for
++        if record.get('name') == TEXTURE and proof.get('call', '').startswith('#'):
++            if (any(proof.get(k) != v for k, v in TEXTURE_SLOT.items()) or
++                    signatures_for({expected})[expected] != TEXTURE_SLOT['signature']):
++                raise ValueError('Wrong drawable texture vtable slot for ' + key)
++            continue
++        if not proof.get('call', '').startswith('$s'):
++            raise ValueError('Missing Metal getter evidence for ' + key)
++        checks.append((key, expected, proof))
 +    verify_dispatch(checks, 'Metal getter')
 +
 +
@@ -39912,10 +39988,10 @@ index 0000000000000000000000000000000000000000..4ead369224ca863b997a571ecf19cf0d
 +            self.assertEqual(info['access']['kind'], 'localized-action-keys')
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..70f02caa8d3f9dd8efcdf4197de9db9ee001a353
+index 0000000000000000000000000000000000000000..a9d42a3188babe2b8f8fc3496e936b36b8e0fb10
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,767 @@
+@@ -0,0 +1,780 @@
 +import json
 +import subprocess
 +import unittest
@@ -40531,6 +40607,19 @@ index 0000000000000000000000000000000000000000..70f02caa8d3f9dd8efcdf4197de9db9e
 +            else:
 +                with self.assertRaisesRegex(ValueError, 'Wrong RealityKit'):
 +                    verify_mesh_inputs(records, declarations)
++
++    def test_virtual_metal_getter_requires_matching_texture_slot(self):
++        from mesh_audit import TEXTURE, TEXTURE_SLOT
++        from swift_audit import verify_metal
++        key = 'RealityKit:s:17RealityFoundation15TextureResourceC8DrawableC7textureSo10MTLTexture_pvp'
++        records = {key: dict(name=TEXTURE, imports={'get': dict(entryPoint='$sRead')})}
++        proof = dict(entryPoint='$sRead', body='$sRead', **TEXTURE_SLOT)
++        source = {key: dict(declaration='var texture: any MTLTexture { get }', metalCalls=dict(get=proof))}
++        with patch('mesh_audit.signatures_for', lambda names: {s: TEXTURE_SLOT['signature'] for s in names}):
++            verify_metal(records, source)
++            proof['call'] = '#TextureResource.Drawable.other!getter'
++            with self.assertRaisesRegex(ValueError, 'Wrong drawable texture'):
++                verify_metal(records, source)
 +
 +    def test_metal_getter_must_match_native_signature_and_managed_entry(self):
 +        from swift_audit import verify_metal

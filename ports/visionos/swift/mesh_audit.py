@@ -43,6 +43,21 @@ def synchronization_calls(body, role):
             yield slot
 
 
+TEXTURE = 'TextureResource.Drawable.texture'
+TEXTURE_SLOT = dict(call='#' + TEXTURE + '!getter',
+                    methodType='(TextureResource.Drawable) -> () -> any MTLTexture',
+                    signature='RealityKit.' + TEXTURE + '.getter : __C.MTLTexture')
+
+
+def texture_calls(body):
+    method = TEXTURE_SLOT['call'] + ' : ' + TEXTURE_SLOT['methodType']
+    abi = ' : $@convention(method) (@guaranteed TextureResource.Drawable) -> @owned any MTLTexture'
+    for register, receiver in re.findall(r'(%\d+) = class_method (%\d+), ' +
+                                         re.escape(method + ',' + abi[2:]), body):
+        for _ in re.finditer(re.escape(f' = apply {register}({receiver})' + abi), body):
+            yield TEXTURE_SLOT
+
+
 def mesh_calls(functions, linked, rows):
     checks, symbols = [], set()
     for row in rows:
@@ -80,6 +95,8 @@ def mesh_calls(functions, linked, rows):
                         pending.append(target)
                     elif target.startswith(('$s17RealityFoundation', '$s10RealityKit', '$s5ARKit')):
                         candidates.append((body, target))
+            if metal and name == TEXTURE:
+                candidates.extend((body, slot) for body in visited for slot in texture_calls(functions[body]))
             if name == 'Scene.synchronizationService':
                 candidates.extend((body, slot) for body in visited
                                   for slot in synchronization_calls(functions[body], role))

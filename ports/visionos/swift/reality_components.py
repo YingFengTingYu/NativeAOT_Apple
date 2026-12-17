@@ -17,10 +17,17 @@ def event_components(required, components):
     return required + sorted(components.difference(required))
 
 
-def common_components(target, rows, spec):
-    # RealityKit can export hardware-only components. Keep those in the
-    # per-target inventory, outside the common managed DLL.
-    names = component_types(rows)
+def shared_ids(graphs):
+    # Do not compare display names. A hardware-only overload may share a
+    # spelling with an overload that exists on the simulator.
+    return set.intersection(*({r['id'] for r in graph if r['status'] in ('available', 'introduced-later')}
+                              for graph in graphs))
+
+
+def common_surface(target, rows, spec):
+    # Keep hardware-only declarations in the per-target inventory. The
+    # caller dispatches explicit guarded adapters before common generation.
+    graphs = [rows]
     for rid in TARGETS:
         if rid == target.rid:
             continue
@@ -28,8 +35,8 @@ def common_components(target, rows, spec):
         other = peer.inspect(spec['module'])
         for extra in spec.get('index', []):
             other.extend(peer.inspect(extra, extensions=True))
-        names.intersection_update(component_types(other))
-    return names
+        graphs.append(other)
+    return set.intersection(*(component_types(graph) for graph in graphs)), shared_ids(graphs)
 
 
 # The graph may contain several generic subscripts and several variants of set.

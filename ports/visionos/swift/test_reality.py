@@ -2,8 +2,43 @@
 import unittest
 
 from emit import Emitter
-from reality_components import component_types, event_components
+from reality_components import component_types, event_components, shared_ids
 from reality_events import PATHS, emit_path, tokens
+
+
+class SharedSurfaceTests(unittest.TestCase):
+    def test_nested_extension_result_keeps_owner_and_initializer(self):
+        from event_audit import signature
+        owner = 'AnchoringComponent.AccessoryAnchoringSource.AccessoryType'
+        declaration = '{0}.' + owner + '.init(from: Swift.Decoder) throws -> {0}.' + owner
+        sdk = signature(declaration.format('RealityFoundation'))
+        self.assertEqual(sdk, signature(declaration.format('(extension in RealityFoundation):RealityKit')))
+        self.assertNotEqual(sdk, signature(declaration.format('Other')))
+        self.assertNotEqual(sdk, signature(declaration.replace('Decoder', 'Encoder').format('RealityKit')))
+
+    def test_texture_requires_applied_typed_vtable_slot(self):
+        from mesh_audit import texture_calls, TEXTURE_SLOT
+        abi = '$@convention(method) (@guaranteed TextureResource.Drawable) -> @owned any MTLTexture'
+        body = ('%2 = class_method %1, #TextureResource.Drawable.texture!getter : '
+                '(TextureResource.Drawable) -> () -> any MTLTexture, ' + abi + '\n%3 = apply %2(%1) : ' + abi)
+        self.assertEqual([TEXTURE_SLOT], list(texture_calls(body)))
+        for wrong in ['apply %4(%1)', 'apply %2(%0)', 'unused']:
+            self.assertFalse(list(texture_calls(body.replace('apply %2(%1)', wrong))))
+
+    def test_adapter_types_leave_nested_values_discoverable(self):
+        from emit import discover_types
+        rows = [dict(name=name, kind='struct', generic=False, view=False, status='available')
+                for name in ['Container', 'Container.Child']]
+        self.assertEqual(['Container.Child'], discover_types(rows, dict(
+            types=[], adapterTypes=['Container'], typeDiscovery='all')))
+
+    def test_discovery_keeps_only_shared_available_overloads(self):
+        def row(key, status='available'):
+            return dict(id=key, name='Session.run(_:)', status=status)
+        device = [row('present'), row('future', 'introduced-later'), row('device'), row('removed')]
+        simulator = [row('present'), row('future', 'introduced-later'), row('other'), row('removed', 'unavailable')]
+        self.assertEqual({'present', 'future'}, shared_ids([device, simulator]))
+        self.assertEqual(4, len(device))
 
 
 class ViewBodyTests(unittest.TestCase):

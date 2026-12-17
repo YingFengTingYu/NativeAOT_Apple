@@ -76,8 +76,10 @@ unavailable and deprecated entries. A module entry is counted once per graph.
 
 * `generated` requires a macios DLL export or verified Swift projection.
 * `simulator-tested` is a conservative subset with explicit checks in the
-  registrar probe and a matching receipt for the DLL, log and generated thunks.
-  It does not indicate testing on hardware or exercise of every overload.
+  registrar and window probes. Receipts tie the log to the tested DLL and
+  the generated thunks or published app binaries. A pass does not indicate
+  testing on hardware or exercise of every overload. The optional
+  `otherTarget` field records a missing or excluded peer declaration.
 * `restricted` preserves known limits from the host access audit.
 * `unmapped` includes generator gaps, missing projections and candidates.
   `review` flags projected symbols with availability exclusions.
