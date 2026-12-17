@@ -13,6 +13,29 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'CloudKit local record and zone': [
+        'c:objc(cs)CKRecordZoneID(im)initWithZoneName:ownerName:',
+        'c:objc(cs)CKRecordID(im)initWithRecordName:zoneID:',
+        'c:objc(cs)CKRecord(im)initWithRecordType:recordID:',
+        'c:objc(cs)CKRecord(py)recordType',
+        'c:objc(cs)CKRecord(py)recordID',
+        'c:objc(cs)CKRecordID(py)recordName',
+        'c:objc(cs)CKRecordID(py)zoneID',
+        'c:objc(cs)CKRecordZoneID(py)zoneName',
+        'c:objc(cs)CKRecordZoneID(py)ownerName',
+    ],
+    'Intents airport and message': [
+        'c:objc(cs)INAirport(im)initWithName:iataCode:icaoCode:',
+        'c:objc(cs)INAirport(py)name',
+        'c:objc(cs)INAirport(py)iataCode',
+        'c:objc(cs)INAirport(py)icaoCode',
+        'c:objc(cs)INSendMessageIntent(im)initWithRecipients:outgoingMessageType:content:speakableGroupName:conversationIdentifier:serviceName:sender:attachments:',
+        'c:objc(cs)INSendMessageIntent(py)content',
+        'c:objc(cs)INSendMessageIntent(py)conversationIdentifier',
+    ],
+    'notification attributed intent context': [
+        'c:objc(cs)UNNotificationAttributedMessageContext(cm)contextWithSendMessageIntent:attributedContent:',
+    ],
     'Metal compiler failure and function lookup': [
         'c:objc(pl)MTLDevice(im)newLibraryWithSource:options:error:',
         'c:objc(pl)MTLLibrary(py)functionNames',
@@ -205,6 +228,45 @@ def exercised(obj):
         return {}
     contents = log.read_text(errors='replace')
     return {key: marker for marker, ids in EXERCISES.items()
+            if 'macios ' + marker + ' PASS' in contents for key in ids}
+
+
+SCENE_EXERCISES = {
+    'WebKit user script injection and removal': [
+        'c:objc(cs)WKUserScript(im)initWithSource:injectionTime:forMainFrameOnly:',
+        'c:objc(cs)WKUserScript(py)source',
+        'c:objc(cs)WKUserScript(py)injectionTime',
+        'c:objc(cs)WKUserScript(py)forMainFrameOnly',
+        'c:objc(cs)WKUserContentController(im)addUserScript:',
+        'c:objc(cs)WKUserContentController(py)userScripts',
+        'c:objc(cs)WKUserContentController(im)removeAllUserScripts',
+        'c:objc(cs)WKWebViewConfiguration(py)userContentController',
+    ],
+}
+
+
+def scene_exercised(obj):
+    receipt = obj / 'scene.sha256'
+    if not receipt.is_file():
+        return {}
+    probe = obj.parent / 'SceneProbe'
+    log, dll = obj / 'scene.log', obj / 'Microsoft.visionOS.dll'
+    paths = [log, dll, *sorted(probe.glob('*.cs'))]
+    if not dll.is_file():
+        return {}
+    for rid in TARGETS:
+        folder = probe / 'bin/Release' / (FRAMEWORK + '-visionos') / rid
+        platform = folder / dll.name
+        if not platform.is_file() or platform.read_bytes() != dll.read_bytes():
+            return {}
+        paths.extend([folder / 'SceneProbe.dll', obj / 'SceneProbe' / rid / 'SceneProbe.app/SceneProbe'])
+    if not all(p.is_file() for p in paths):
+        return {}
+    digest = hashlib.sha256(b''.join(hashlib.sha256(p.read_bytes()).digest() for p in paths))
+    if digest.hexdigest() != receipt.read_text().strip():
+        return {}
+    contents = log.read_text(errors='replace')
+    return {key: marker for marker, ids in SCENE_EXERCISES.items()
             if 'macios ' + marker + ' PASS' in contents for key in ids}
 
 
@@ -543,7 +605,7 @@ def report(index, obj, output, *, record=False):
     host = read(obj / 'host/coverage.json')
     candidates = {(r['framework'], r['owner'] + '.' + r['selector'], r['isStatic'])
                   for r in read(obj / 'candidates.json')}
-    tested = {'clang': exercised(obj), 'swift': {}}
+    tested = {'clang': {**exercised(obj), **scene_exercised(obj)}, 'swift': {}}
     for key, marker in window_exercised(obj).items():
         tested['clang' if key.startswith('c:') else 'swift'][key] = marker
     output.mkdir(exist_ok=True, parents=True)

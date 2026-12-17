@@ -4495,11 +4495,14 @@ index 0000000000000000000000000000000000000000..dcb9c1c5263ca37d33d23e87b56f10b8
 +}
 diff --git a/visionos/RegistrarProbe/Frameworks.cs b/visionos/RegistrarProbe/Frameworks.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..eb8f2c64b93c2ef29a21c23b1d4b7ff9bf1741e1
+index 0000000000000000000000000000000000000000..1b86c5fe242c28bfc258bd68e448c4a21aa57092
 --- /dev/null
 +++ b/visionos/RegistrarProbe/Frameworks.cs
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,103 @@
 +using AVFoundation;
++using CloudKit;
++using Intents;
++using UserNotifications;
 +using CoreAnimation;
 +using CoreGraphics;
 +using Foundation;
@@ -4507,6 +4510,30 @@ index 0000000000000000000000000000000000000000..eb8f2c64b93c2ef29a21c23b1d4b7ff9
 +
 +static class Frameworks {
 +    internal static void Check () {
++        using var zone = new CKRecordZoneID ("work", "owner");
++        using var keyId = new CKRecordID ("记录-1", zone);
++        using var record = new CKRecord ("LocalNote", keyId);
++        if (record.RecordType != "LocalNote" || record.Id.RecordName != "记录-1" ||
++            record.Id.ZoneId.ZoneName != "work" || record.Id.ZoneId.OwnerName != "owner")
++            throw new Exception ("CloudKit local record identity failed");
++        Console.WriteLine ("macios CloudKit local record and zone PASS");
++
++        using var airport = new INAirport ("浦东", "PVG", "ZSPD");
++        if (airport.Name != "浦东" || airport.IataCode != "PVG" || airport.IcaoCode != "ZSPD")
++            throw new Exception ("Intents airport code mismatch");
++        using var message = new INSendMessageIntent (null, INOutgoingMessageType.OutgoingMessageText,
++            "消息 🌙", null, "conversation", null, null, null);
++        if (message.Content != "消息 🌙" || message.ConversationIdentifier != "conversation")
++            throw new Exception ("Intents message mismatch");
++        Console.WriteLine ("macios Intents airport and message PASS");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            using var text = new NSAttributedString ("消息 🌙");
++            using var context = UNNotificationAttributedMessageContext.Create (message, text);
++            if (context == null || context.Handle == ObjCRuntime.NativeHandle.Zero)
++                throw new Exception ("No attributed message context");
++            Console.WriteLine ("macios notification attributed intent context PASS");
++        }
++
 +        using var locale = new NSLocale ("en_US_POSIX");
 +        using var formatter = new NSNumberFormatter { Locale = locale, MinimumIntegerDigits = 4 };
 +        using var number = NSNumber.FromInt32 (42);
@@ -7323,10 +7350,10 @@ index 0000000000000000000000000000000000000000..3f327a54494a6680aa97c94b2f9f373f
 +}
 diff --git a/visionos/SceneProbe/WebScheme.cs b/visionos/SceneProbe/WebScheme.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..777e357ce411a61b3e018d531e9b83d322590898
+index 0000000000000000000000000000000000000000..ed68c9fcafe375bd39338235776c5564f6280261
 --- /dev/null
 +++ b/visionos/SceneProbe/WebScheme.cs
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,129 @@
 +using Foundation;
 +using ObjCRuntime;
 +using UIKit;
@@ -7396,6 +7423,13 @@ index 0000000000000000000000000000000000000000..777e357ce411a61b3e018d531e9b83d3
 +            handler = new WebScheme ();
 +            weak = new NativeWeakReference (handler);
 +            config.SetUrlSchemeHandler (handler, Scheme);
++            using var source = new NSString ("document.title += ' + 注入';");
++            using var script = new WKUserScript (source, WKUserScriptInjectionTime.AtDocumentEnd, true);
++            config.UserContentController.AddUserScript (script);
++            using var stored = config.UserContentController.UserScripts.Single ();
++            if (stored.Source.ToString () != source.ToString () || !stored.IsForMainFrameOnly ||
++                stored.InjectionTime != WKUserScriptInjectionTime.AtDocumentEnd)
++                throw new Exception ("User script source or settings lost");
 +            navigation = new SchemeNavigation ();
 +            view = new WKWebView (owner.Frame, config) { NavigationDelegate = navigation };
 +            if (view.Configuration.GetUrlSchemeHandler (Scheme) != handler)
@@ -7406,8 +7440,12 @@ index 0000000000000000000000000000000000000000..777e357ce411a61b3e018d531e9b83d3
 +        try {
 +            await navigation!.Loaded.Task.WaitAsync (timeout);
 +            await MainThread.InvokeAsync (() => {
-+                if (view!.Title != "In memory" || handler!.responses != 1)
-+                    throw new Exception ("Missing custom scheme content");
++                if (view!.Title != "In memory + 注入" || handler!.responses != 1)
++                    throw new Exception ("Missing custom scheme content or user script: " + view.Title);
++                view.Configuration.UserContentController.RemoveAllUserScripts ();
++                if (view.Configuration.UserContentController.UserScripts.Length != 0)
++                    throw new Exception ("User script removal failed");
++                Console.WriteLine ("macios WebKit user script injection and removal PASS");
 +                Navigate (view, "fail");
 +            });
 +            await navigation.Failed.Task.WaitAsync (timeout);
@@ -7721,10 +7759,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..70f95415ebca1858b05f93e4e26d671fe98ebe1a
+index 0000000000000000000000000000000000000000..33fbc6c3301a9dab04b0533a9cadf2461c74087e
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1477 @@
+@@ -0,0 +1,1479 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -8404,11 +8442,13 @@ index 0000000000000000000000000000000000000000..70f95415ebca1858b05f93e4e26d671f
 +                    trimmed = items.WithIdentifier (Identifier ("AllObjects")).WithReturnType (ParseTypeName ("NSObject[]"));
 +                    attributes = SelectAttributes (member, "Export");
 +                }
-+                // BindAs on NSString parameters is an optional macios smart-enum
-+                // façade. Keep the public NSString contract for extensible keys.
++                // Keep the native NSString and NSNumber parameter contracts,
++                // including null. BindAs requests optional convenience conversions
++                // in macios, and is not needed for the underlying selector.
 +                if (trimmed is MethodDeclarationSyntax withStrings) {
 +                    var parameters = withStrings.ParameterList.Parameters.Where (p =>
-+                        p.Type?.ToString () == "NSString" && p.AttributeLists.SelectMany (a => a.Attributes)
++                        (p.Type?.ToString () == "NSString" || (framework == "Intents" && p.Type?.ToString () == "NSNumber")) &&
++                        p.AttributeLists.SelectMany (a => a.Attributes)
 +                            .Any (a => a.Name.ToString () == "BindAs"));
 +                    trimmed = withStrings.ReplaceNodes (parameters, (p, _) => p.WithAttributeLists (
 +                        List (p.AttributeLists.Select (a => a.WithAttributes (
@@ -19712,12 +19752,13 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..81227cb10470e48343176efa17a537a61934f1c0
+index 0000000000000000000000000000000000000000..4fc76ad6377feae6a92a2e587d6b4cc619133094
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,702 @@
+@@ -0,0 +1,712 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
++import hashlib
 +import json
 +import re
 +from pathlib import Path
@@ -20215,9 +20256,15 @@ index 0000000000000000000000000000000000000000..81227cb10470e48343176efa17a537a6
 +
 +
 +def scene_probe(env, device):
++    receipt = OBJ / 'scene.sha256'
++    receipt.unlink(missing_ok=True)
++    probe = HERE / 'SceneProbe'
++    paths = [OBJ / 'scene.log', OBJ / 'Microsoft.visionOS.dll', *sorted(probe.glob('*.cs'))]
 +    identifier, info = url_probe_info('scene-url')
 +    for rid in TARGETS:
 +        app = publish(rid, env, identifier, 'SceneProbe', info_plist=info)
++        folder = probe / 'bin/Release' / (FRAMEWORK + '-visionos') / rid
++        paths.extend([folder / 'SceneProbe.dll', app / 'SceneProbe'])
 +        manifest = plistlib.loads((app / 'Info.plist').read_bytes())['UIApplicationSceneManifest']
 +        config, = manifest['UISceneConfigurations']['UIWindowSceneSessionRoleApplication']
 +        if config['UISceneDelegateClassName'] != 'VisionDefaultScene':
@@ -20228,9 +20275,11 @@ index 0000000000000000000000000000000000000000..81227cb10470e48343176efa17a537a6
 +            raise ValueError('Only overridden optional protocol members may be exposed')
 +        if rid == 'visionossimulator-arm64':
 +            run(app, identifier, device, ['C# WillFinishLaunching', 'C# FinishedLaunching', 'scene role and constructors', 'nullable storyboard', 'registered scene class lookup', 'C# GetConfiguration',
-+                                          'scene connection sets', 'local notification request and empty launch options', 'typed session dictionary', 'C# WillConnect', 'C# WillEnterForeground', 'C# DidBecomeActive', 'WebKit viewport insets', 'WebKit scroll view', 'WebKit local navigation', 'WebKit navigation decisions and lifecycle', 'WebKit weak delegate release', 'WebKit file response and cancellation', 'WebKit script worlds and JavaScript errors', 'WebKit JavaScript dialog callbacks', 'WebKit URL scheme response failure stop and release', 'WebKit find and export', 'WebKit session and configuration', 'WebKit history and media completions', 'WebKit response bytes and history array',
++                                          'scene connection sets', 'local notification request and empty launch options', 'typed session dictionary', 'C# WillConnect', 'C# WillEnterForeground', 'C# DidBecomeActive', 'WebKit viewport insets', 'WebKit scroll view', 'WebKit local navigation', 'WebKit navigation decisions and lifecycle', 'WebKit weak delegate release', 'WebKit file response and cancellation', 'WebKit script worlds and JavaScript errors', 'WebKit JavaScript dialog callbacks', 'WebKit user script injection and removal', 'WebKit URL scheme response failure stop and release', 'WebKit find and export', 'WebKit session and configuration', 'WebKit history and media completions', 'WebKit response bytes and history array',
 +                                          'guarded UIApplication', 'C# DidUpdateEffectiveGeometry', 'scene URL callback', 'UIScene URL delivery', 'UIScene URL completion', 'modal presentation and dismissal',
 +                                          'UIApplication open URL completion'], 'scene')
++    digest = hashlib.sha256(b''.join(hashlib.sha256(p.read_bytes()).digest() for p in paths))
++    receipt.write_text(digest.hexdigest() + '\n')
 +
 +
 +def registrar_probe(env, device):
@@ -20242,7 +20291,8 @@ index 0000000000000000000000000000000000000000..81227cb10470e48343176efa17a537a6
 +            raise ValueError(f'Missing explicit background notification mode in {app}')
 +        if rid != 'visionossimulator-arm64':
 +            continue
-+        run(app, identifier, device, ['Foundation formatter nil and bundle path', 'mutable collection projections', 'UIKit segmented control and text field',
++        run(app, identifier, device, ['CloudKit local record and zone', 'Intents airport and message',
++                                      'notification attributed intent context', 'Foundation formatter nil and bundle path', 'mutable collection projections', 'UIKit segmented control and text field',
 +                                      'UIKit table and configuration copy', 'Bezier path and Core Animation spring',
 +                                      'audio unit equalizer bands', 'TextKit attributed replacement and ranges', 'MetalKit synchronous and callback textures',
 +                                      'gamepad button native block and collection', 'gamepad snapshots and protocol lifetime',
@@ -22037,10 +22087,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda923a2125d8
+index 0000000000000000000000000000000000000000..202dbcafde5dae6917c0028e2c31d36e0039708a
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,97477 @@
+@@ -0,0 +1,100951 @@
 +{
 +  "c:@AVAssetChapterMetadataGroupsDidChangeNotification": [
 +    "AVFoundation.AVFoundationConstants.AVAssetChapterMetadataGroupsDidChangeNotification"
@@ -93525,11 +93575,474 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +  "c:objc(cs)CAValueFunction(py)name": [
 +    "CoreAnimation.CAValueFunction.get_Name"
 +  ],
++  "c:objc(cs)CKAllowedSharingOptions": [
++    "CloudKit.CKAllowedSharingOptions"
++  ],
++  "c:objc(cs)CKAllowedSharingOptions(cpy)standardOptions": [
++    "CloudKit.CKAllowedSharingOptions.get_StandardOptions"
++  ],
++  "c:objc(cs)CKAllowedSharingOptions(im)initWithAllowedParticipantPermissionOptions:allowedParticipantAccessOptions:": [
++    "CloudKit.CKAllowedSharingOptions..ctor"
++  ],
++  "c:objc(cs)CKAllowedSharingOptions(py)allowedParticipantAccessOptions": [
++    "CloudKit.CKAllowedSharingOptions.get_AllowedParticipantAccessOptions",
++    "CloudKit.CKAllowedSharingOptions.set_AllowedParticipantAccessOptions"
++  ],
++  "c:objc(cs)CKAllowedSharingOptions(py)allowedParticipantPermissionOptions": [
++    "CloudKit.CKAllowedSharingOptions.get_AllowedParticipantPermissionOptions",
++    "CloudKit.CKAllowedSharingOptions.set_AllowedParticipantPermissionOptions"
++  ],
++  "c:objc(cs)CKAllowedSharingOptions(py)allowsAccessRequests": [
++    "CloudKit.CKAllowedSharingOptions.get_AllowsAccessRequests",
++    "CloudKit.CKAllowedSharingOptions.set_AllowsAccessRequests"
++  ],
++  "c:objc(cs)CKAllowedSharingOptions(py)allowsParticipantsToInviteOthers": [
++    "CloudKit.CKAllowedSharingOptions.get_AllowsParticipantsToInviteOthers",
++    "CloudKit.CKAllowedSharingOptions.set_AllowsParticipantsToInviteOthers"
++  ],
++  "c:objc(cs)CKAsset": [
++    "CloudKit.CKAsset"
++  ],
++  "c:objc(cs)CKAsset(im)initWithFileURL:": [
++    "CloudKit.CKAsset..ctor"
++  ],
++  "c:objc(cs)CKAsset(py)fileURL": [
++    "CloudKit.CKAsset.get_FileUrl"
++  ],
++  "c:objc(cs)CKContainer": [
++    "CloudKit.CKContainer"
++  ],
++  "c:objc(cs)CKContainer(cm)containerWithIdentifier:": [
++    "CloudKit.CKContainer.FromIdentifier"
++  ],
++  "c:objc(cs)CKContainer(cm)defaultContainer": [
++    "CloudKit.CKContainer.get_DefaultContainer"
++  ],
++  "c:objc(cs)CKContainer(im)databaseWithDatabaseScope:": [
++    "CloudKit.CKContainer.GetDatabase"
++  ],
++  "c:objc(cs)CKContainer(py)containerIdentifier": [
++    "CloudKit.CKContainer.get_ContainerIdentifier"
++  ],
++  "c:objc(cs)CKContainer(py)privateCloudDatabase": [
++    "CloudKit.CKContainer.get_PrivateCloudDatabase"
++  ],
++  "c:objc(cs)CKContainer(py)publicCloudDatabase": [
++    "CloudKit.CKContainer.get_PublicCloudDatabase"
++  ],
++  "c:objc(cs)CKContainer(py)sharedCloudDatabase": [
++    "CloudKit.CKContainer.get_SharedCloudDatabase"
++  ],
++  "c:objc(cs)CKDatabase": [
++    "CloudKit.CKDatabase"
++  ],
++  "c:objc(cs)CKDatabase(py)databaseScope": [
++    "CloudKit.CKDatabase.get_DatabaseScope"
++  ],
++  "c:objc(cs)CKDatabaseSubscription": [
++    "CloudKit.CKDatabaseSubscription"
++  ],
++  "c:objc(cs)CKDatabaseSubscription(im)initWithSubscriptionID:": [
++    "CloudKit.CKDatabaseSubscription..ctor"
++  ],
++  "c:objc(cs)CKDatabaseSubscription(py)recordType": [
++    "CloudKit.CKDatabaseSubscription.get_RecordType",
++    "CloudKit.CKDatabaseSubscription.set_RecordType"
++  ],
++  "c:objc(cs)CKFetchRecordZoneChangesConfiguration": [
++    "CloudKit.CKFetchRecordZoneChangesConfiguration"
++  ],
++  "c:objc(cs)CKFetchRecordZoneChangesConfiguration(py)desiredKeys": [
++    "CloudKit.CKFetchRecordZoneChangesConfiguration.get_DesiredKeys",
++    "CloudKit.CKFetchRecordZoneChangesConfiguration.set_DesiredKeys"
++  ],
++  "c:objc(cs)CKFetchRecordZoneChangesConfiguration(py)resultsLimit": [
++    "CloudKit.CKFetchRecordZoneChangesConfiguration.get_ResultsLimit",
++    "CloudKit.CKFetchRecordZoneChangesConfiguration.set_ResultsLimit"
++  ],
++  "c:objc(cs)CKNotificationInfo": [
++    "CloudKit.CKNotificationInfo"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)alertActionLocalizationKey": [
++    "CloudKit.CKNotificationInfo.get_AlertActionLocalizationKey",
++    "CloudKit.CKNotificationInfo.set_AlertActionLocalizationKey"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)alertBody": [
++    "CloudKit.CKNotificationInfo.get_AlertBody",
++    "CloudKit.CKNotificationInfo.set_AlertBody"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)alertLaunchImage": [
++    "CloudKit.CKNotificationInfo.get_AlertLaunchImage",
++    "CloudKit.CKNotificationInfo.set_AlertLaunchImage"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)alertLocalizationArgs": [
++    "CloudKit.CKNotificationInfo.get_AlertLocalizationArgs",
++    "CloudKit.CKNotificationInfo.set_AlertLocalizationArgs"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)alertLocalizationKey": [
++    "CloudKit.CKNotificationInfo.get_AlertLocalizationKey",
++    "CloudKit.CKNotificationInfo.set_AlertLocalizationKey"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)category": [
++    "CloudKit.CKNotificationInfo.get_Category",
++    "CloudKit.CKNotificationInfo.set_Category"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)collapseIDKey": [
++    "CloudKit.CKNotificationInfo.get_CollapseIdKey",
++    "CloudKit.CKNotificationInfo.set_CollapseIdKey"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)desiredKeys": [
++    "CloudKit.CKNotificationInfo.get_DesiredKeys",
++    "CloudKit.CKNotificationInfo.set_DesiredKeys"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)shouldBadge": [
++    "CloudKit.CKNotificationInfo.get_ShouldBadge",
++    "CloudKit.CKNotificationInfo.set_ShouldBadge"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)shouldSendContentAvailable": [
++    "CloudKit.CKNotificationInfo.get_ShouldSendContentAvailable",
++    "CloudKit.CKNotificationInfo.set_ShouldSendContentAvailable"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)shouldSendMutableContent": [
++    "CloudKit.CKNotificationInfo.get_ShouldSendMutableContent",
++    "CloudKit.CKNotificationInfo.set_ShouldSendMutableContent"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)soundName": [
++    "CloudKit.CKNotificationInfo.get_SoundName",
++    "CloudKit.CKNotificationInfo.set_SoundName"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)subtitle": [
++    "CloudKit.CKNotificationInfo.get_Subtitle",
++    "CloudKit.CKNotificationInfo.set_Subtitle"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)subtitleLocalizationArgs": [
++    "CloudKit.CKNotificationInfo.get_SubtitleLocalizationArgs",
++    "CloudKit.CKNotificationInfo.set_SubtitleLocalizationArgs"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)subtitleLocalizationKey": [
++    "CloudKit.CKNotificationInfo.get_SubtitleLocalizationKey",
++    "CloudKit.CKNotificationInfo.set_SubtitleLocalizationKey"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)title": [
++    "CloudKit.CKNotificationInfo.get_Title",
++    "CloudKit.CKNotificationInfo.set_Title"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)titleLocalizationArgs": [
++    "CloudKit.CKNotificationInfo.get_TitleLocalizationArgs",
++    "CloudKit.CKNotificationInfo.set_TitleLocalizationArgs"
++  ],
++  "c:objc(cs)CKNotificationInfo(py)titleLocalizationKey": [
++    "CloudKit.CKNotificationInfo.get_TitleLocalizationKey",
++    "CloudKit.CKNotificationInfo.set_TitleLocalizationKey"
++  ],
++  "c:objc(cs)CKOperationConfiguration": [
++    "CloudKit.CKOperationConfiguration"
++  ],
++  "c:objc(cs)CKOperationConfiguration(py)allowsCellularAccess": [
++    "CloudKit.CKOperationConfiguration.get_AllowsCellularAccess",
++    "CloudKit.CKOperationConfiguration.set_AllowsCellularAccess"
++  ],
++  "c:objc(cs)CKOperationConfiguration(py)container": [
++    "CloudKit.CKOperationConfiguration.get_Container",
++    "CloudKit.CKOperationConfiguration.set_Container"
++  ],
++  "c:objc(cs)CKOperationConfiguration(py)longLived": [
++    "CloudKit.CKOperationConfiguration.get_LongLived",
++    "CloudKit.CKOperationConfiguration.set_LongLived"
++  ],
++  "c:objc(cs)CKOperationConfiguration(py)qualityOfService": [
++    "CloudKit.CKOperationConfiguration.get_QualityOfService",
++    "CloudKit.CKOperationConfiguration.set_QualityOfService"
++  ],
++  "c:objc(cs)CKOperationConfiguration(py)timeoutIntervalForRequest": [
++    "CloudKit.CKOperationConfiguration.get_TimeoutIntervalForRequest",
++    "CloudKit.CKOperationConfiguration.set_TimeoutIntervalForRequest"
++  ],
++  "c:objc(cs)CKOperationConfiguration(py)timeoutIntervalForResource": [
++    "CloudKit.CKOperationConfiguration.get_TimeoutIntervalForResource",
++    "CloudKit.CKOperationConfiguration.set_TimeoutIntervalForResource"
++  ],
++  "c:objc(cs)CKOperationGroup": [
++    "CloudKit.CKOperationGroup"
++  ],
++  "c:objc(cs)CKOperationGroup(py)defaultConfiguration": [
++    "CloudKit.CKOperationGroup.get_DefaultConfiguration",
++    "CloudKit.CKOperationGroup.set_DefaultConfiguration"
++  ],
++  "c:objc(cs)CKOperationGroup(py)expectedReceiveSize": [
++    "CloudKit.CKOperationGroup.get_ExpectedReceiveSize",
++    "CloudKit.CKOperationGroup.set_ExpectedReceiveSize"
++  ],
++  "c:objc(cs)CKOperationGroup(py)expectedSendSize": [
++    "CloudKit.CKOperationGroup.get_ExpectedSendSize",
++    "CloudKit.CKOperationGroup.set_ExpectedSendSize"
++  ],
++  "c:objc(cs)CKOperationGroup(py)name": [
++    "CloudKit.CKOperationGroup.get_Name",
++    "CloudKit.CKOperationGroup.set_Name"
++  ],
++  "c:objc(cs)CKOperationGroup(py)operationGroupID": [
++    "CloudKit.CKOperationGroup.get_OperationGroupId"
++  ],
++  "c:objc(cs)CKOperationGroup(py)quantity": [
++    "CloudKit.CKOperationGroup.get_Quantity",
++    "CloudKit.CKOperationGroup.set_Quantity"
++  ],
++  "c:objc(cs)CKQuery": [
++    "CloudKit.CKQuery"
++  ],
++  "c:objc(cs)CKQuery(im)initWithRecordType:predicate:": [
++    "CloudKit.CKQuery..ctor"
++  ],
++  "c:objc(cs)CKQuery(py)predicate": [
++    "CloudKit.CKQuery.get_Predicate"
++  ],
++  "c:objc(cs)CKQuery(py)recordType": [
++    "CloudKit.CKQuery.get_RecordType"
++  ],
++  "c:objc(cs)CKQuery(py)sortDescriptors": [
++    "CloudKit.CKQuery.get_SortDescriptors",
++    "CloudKit.CKQuery.set_SortDescriptors"
++  ],
++  "c:objc(cs)CKQuerySubscription": [
++    "CloudKit.CKQuerySubscription"
++  ],
++  "c:objc(cs)CKQuerySubscription(im)initWithRecordType:predicate:subscriptionID:options:": [
++    "CloudKit.CKQuerySubscription..ctor"
++  ],
++  "c:objc(cs)CKQuerySubscription(py)predicate": [
++    "CloudKit.CKQuerySubscription.get_Predicate"
++  ],
++  "c:objc(cs)CKQuerySubscription(py)querySubscriptionOptions": [
++    "CloudKit.CKQuerySubscription.get_SubscriptionOptions"
++  ],
++  "c:objc(cs)CKQuerySubscription(py)recordType": [
++    "CloudKit.CKQuerySubscription.get_RecordType"
++  ],
++  "c:objc(cs)CKQuerySubscription(py)zoneID": [
++    "CloudKit.CKQuerySubscription.get_ZoneID",
++    "CloudKit.CKQuerySubscription.set_ZoneID"
++  ],
++  "c:objc(cs)CKRecord": [
++    "CloudKit.CKRecord"
++  ],
++  "c:objc(cs)CKRecord(im)allKeys": [
++    "CloudKit.CKRecord.AllKeys"
++  ],
++  "c:objc(cs)CKRecord(im)allTokens": [
++    "CloudKit.CKRecord.AllTokens"
++  ],
++  "c:objc(cs)CKRecord(im)changedKeys": [
++    "CloudKit.CKRecord.ChangedKeys"
++  ],
++  "c:objc(cs)CKRecord(im)encodeSystemFieldsWithCoder:": [
++    "CloudKit.CKRecord.EncodeSystemFields"
++  ],
++  "c:objc(cs)CKRecord(im)initWithRecordType:": [
++    "CloudKit.CKRecord..ctor"
++  ],
++  "c:objc(cs)CKRecord(im)initWithRecordType:recordID:": [
++    "CloudKit.CKRecord..ctor"
++  ],
++  "c:objc(cs)CKRecord(im)initWithRecordType:zoneID:": [
++    "CloudKit.CKRecord..ctor"
++  ],
++  "c:objc(cs)CKRecord(im)setParentReferenceFromRecord:": [
++    "CloudKit.CKRecord.SetParent"
++  ],
++  "c:objc(cs)CKRecord(im)setParentReferenceFromRecordID:": [
++    "CloudKit.CKRecord.SetParent"
++  ],
++  "c:objc(cs)CKRecord(py)creationDate": [
++    "CloudKit.CKRecord.get_CreationDate"
++  ],
++  "c:objc(cs)CKRecord(py)creatorUserRecordID": [
++    "CloudKit.CKRecord.get_CreatorUserRecordId"
++  ],
++  "c:objc(cs)CKRecord(py)lastModifiedUserRecordID": [
++    "CloudKit.CKRecord.get_LastModifiedUserRecordId"
++  ],
++  "c:objc(cs)CKRecord(py)modificationDate": [
++    "CloudKit.CKRecord.get_ModificationDate"
++  ],
++  "c:objc(cs)CKRecord(py)parent": [
++    "CloudKit.CKRecord.get_Parent",
++    "CloudKit.CKRecord.set_Parent"
++  ],
++  "c:objc(cs)CKRecord(py)recordChangeTag": [
++    "CloudKit.CKRecord.get_RecordChangeTag"
++  ],
++  "c:objc(cs)CKRecord(py)recordID": [
++    "CloudKit.CKRecord.get_Id"
++  ],
++  "c:objc(cs)CKRecord(py)recordType": [
++    "CloudKit.CKRecord.get_RecordType"
++  ],
++  "c:objc(cs)CKRecord(py)share": [
++    "CloudKit.CKRecord.get_Share"
++  ],
++  "c:objc(cs)CKRecordID": [
++    "CloudKit.CKRecordID"
++  ],
++  "c:objc(cs)CKRecordID(im)initWithRecordName:": [
++    "CloudKit.CKRecordID..ctor"
++  ],
++  "c:objc(cs)CKRecordID(im)initWithRecordName:zoneID:": [
++    "CloudKit.CKRecordID..ctor"
++  ],
++  "c:objc(cs)CKRecordID(py)recordName": [
++    "CloudKit.CKRecordID.get_RecordName"
++  ],
++  "c:objc(cs)CKRecordID(py)zoneID": [
++    "CloudKit.CKRecordID.get_ZoneId"
++  ],
++  "c:objc(cs)CKRecordZone": [
++    "CloudKit.CKRecordZone"
++  ],
++  "c:objc(cs)CKRecordZone(cm)defaultRecordZone": [
++    "CloudKit.CKRecordZone.DefaultRecordZone"
++  ],
++  "c:objc(cs)CKRecordZone(im)initWithZoneID:": [
++    "CloudKit.CKRecordZone..ctor"
++  ],
++  "c:objc(cs)CKRecordZone(im)initWithZoneName:": [
++    "CloudKit.CKRecordZone..ctor"
++  ],
++  "c:objc(cs)CKRecordZone(py)capabilities": [
++    "CloudKit.CKRecordZone.get_Capabilities"
++  ],
++  "c:objc(cs)CKRecordZone(py)encryptionScope": [
++    "CloudKit.CKRecordZone.get_EncryptionScope",
++    "CloudKit.CKRecordZone.set_EncryptionScope"
++  ],
++  "c:objc(cs)CKRecordZone(py)share": [
++    "CloudKit.CKRecordZone.get_Share"
++  ],
++  "c:objc(cs)CKRecordZone(py)zoneID": [
++    "CloudKit.CKRecordZone.get_ZoneId"
++  ],
++  "c:objc(cs)CKRecordZoneID": [
++    "CloudKit.CKRecordZoneID"
++  ],
++  "c:objc(cs)CKRecordZoneID(im)initWithZoneName:ownerName:": [
++    "CloudKit.CKRecordZoneID..ctor"
++  ],
++  "c:objc(cs)CKRecordZoneID(py)ownerName": [
++    "CloudKit.CKRecordZoneID.get_OwnerName"
++  ],
++  "c:objc(cs)CKRecordZoneID(py)zoneName": [
++    "CloudKit.CKRecordZoneID.get_ZoneName"
++  ],
++  "c:objc(cs)CKRecordZoneSubscription": [
++    "CloudKit.CKRecordZoneSubscription"
++  ],
++  "c:objc(cs)CKRecordZoneSubscription(im)initWithZoneID:subscriptionID:": [
++    "CloudKit.CKRecordZoneSubscription..ctor"
++  ],
++  "c:objc(cs)CKRecordZoneSubscription(py)recordType": [
++    "CloudKit.CKRecordZoneSubscription.get_RecordType",
++    "CloudKit.CKRecordZoneSubscription.set_RecordType"
++  ],
++  "c:objc(cs)CKRecordZoneSubscription(py)zoneID": [
++    "CloudKit.CKRecordZoneSubscription.get_ZoneID"
++  ],
++  "c:objc(cs)CKReference": [
++    "CloudKit.CKReference"
++  ],
++  "c:objc(cs)CKReference(im)initWithRecord:action:": [
++    "CloudKit.CKReference..ctor"
++  ],
++  "c:objc(cs)CKReference(im)initWithRecordID:action:": [
++    "CloudKit.CKReference..ctor"
++  ],
++  "c:objc(cs)CKReference(py)recordID": [
++    "CloudKit.CKReference.get_RecordId"
++  ],
++  "c:objc(cs)CKReference(py)referenceAction": [
++    "CloudKit.CKReference.get_ReferenceAction"
++  ],
++  "c:objc(cs)CKShare": [
++    "CloudKit.CKShare"
++  ],
++  "c:objc(cs)CKShare(im)addParticipant:": [
++    "CloudKit.CKShare.Add"
++  ],
++  "c:objc(cs)CKShare(im)blockRequesters:": [
++    "CloudKit.CKShare.BlockRequesters"
++  ],
++  "c:objc(cs)CKShare(im)denyRequesters:": [
++    "CloudKit.CKShare.DenyRequesters"
++  ],
++  "c:objc(cs)CKShare(im)initWithRecordZoneID:": [
++    "CloudKit.CKShare..ctor"
++  ],
++  "c:objc(cs)CKShare(im)initWithRootRecord:": [
++    "CloudKit.CKShare..ctor"
++  ],
++  "c:objc(cs)CKShare(im)initWithRootRecord:shareID:": [
++    "CloudKit.CKShare..ctor"
++  ],
++  "c:objc(cs)CKShare(im)oneTimeURLForParticipantID:": [
++    "CloudKit.CKShare.GetOneTimeUrl"
++  ],
++  "c:objc(cs)CKShare(im)removeParticipant:": [
++    "CloudKit.CKShare.Remove"
++  ],
++  "c:objc(cs)CKShare(im)unblockIdentities:": [
++    "CloudKit.CKShare.UnblockIdentities"
++  ],
++  "c:objc(cs)CKShare(py)URL": [
++    "CloudKit.CKShare.get_Url"
++  ],
++  "c:objc(cs)CKShare(py)allowsAccessRequests": [
++    "CloudKit.CKShare.get_AllowsAccessRequests",
++    "CloudKit.CKShare.set_AllowsAccessRequests"
++  ],
++  "c:objc(cs)CKShare(py)blockedIdentities": [
++    "CloudKit.CKShare.get_BlockedIdentities"
++  ],
++  "c:objc(cs)CKShare(py)currentUserParticipant": [
++    "CloudKit.CKShare.get_CurrentUser"
++  ],
++  "c:objc(cs)CKShare(py)owner": [
++    "CloudKit.CKShare.get_Owner"
++  ],
++  "c:objc(cs)CKShare(py)participants": [
++    "CloudKit.CKShare.get_Participants"
++  ],
++  "c:objc(cs)CKShare(py)publicPermission": [
++    "CloudKit.CKShare.get_PublicPermission",
++    "CloudKit.CKShare.set_PublicPermission"
++  ],
++  "c:objc(cs)CKShare(py)requesters": [
++    "CloudKit.CKShare.get_Requesters"
++  ],
++  "c:objc(cs)CKShareAccessRequester": [
++    "CloudKit.CKShareAccessRequester"
++  ],
++  "c:objc(cs)CKShareAccessRequester(py)participantLookupInfo": [
++    "CloudKit.CKShareAccessRequester.get_ParticipantLookupInfo"
++  ],
++  "c:objc(cs)CKShareAccessRequester(py)userIdentity": [
++    "CloudKit.CKShareAccessRequester.get_UserIdentity"
++  ],
++  "c:objc(cs)CKShareBlockedIdentity": [
++    "CloudKit.CKShareBlockedIdentity"
++  ],
++  "c:objc(cs)CKShareBlockedIdentity(py)userIdentity": [
++    "CloudKit.CKShareBlockedIdentity.get_UserIdentity"
++  ],
 +  "c:objc(cs)CKShareMetadata": [
 +    "CloudKit.CKShareMetadata"
 +  ],
 +  "c:objc(cs)CKShareMetadata(py)containerIdentifier": [
 +    "CloudKit.CKShareMetadata.get_ContainerIdentifier"
++  ],
++  "c:objc(cs)CKShareMetadata(py)hierarchicalRootRecordID": [
++    "CloudKit.CKShareMetadata.get_HierarchicalRootRecordId"
++  ],
++  "c:objc(cs)CKShareMetadata(py)ownerIdentity": [
++    "CloudKit.CKShareMetadata.get_OwnerIdentity"
 +  ],
 +  "c:objc(cs)CKShareMetadata(py)participantPermission": [
 +    "CloudKit.CKShareMetadata.get_Permission"
@@ -93539,6 +94052,464 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +  ],
 +  "c:objc(cs)CKShareMetadata(py)participantStatus": [
 +    "CloudKit.CKShareMetadata.get_Status"
++  ],
++  "c:objc(cs)CKShareMetadata(py)rootRecord": [
++    "CloudKit.CKShareMetadata.get_RootRecord"
++  ],
++  "c:objc(cs)CKShareMetadata(py)share": [
++    "CloudKit.CKShareMetadata.get_Share"
++  ],
++  "c:objc(cs)CKShareParticipant": [
++    "CloudKit.CKShareParticipant"
++  ],
++  "c:objc(cs)CKShareParticipant(cm)oneTimeURLParticipant": [
++    "CloudKit.CKShareParticipant.GetOneTimeUrlParticipant"
++  ],
++  "c:objc(cs)CKShareParticipant(im)isEqual:": [
++    "CloudKit.CKShareParticipant.IsEqual"
++  ],
++  "c:objc(cs)CKShareParticipant(py)acceptanceStatus": [
++    "CloudKit.CKShareParticipant.get_AcceptanceStatus"
++  ],
++  "c:objc(cs)CKShareParticipant(py)dateAddedToShare": [
++    "CloudKit.CKShareParticipant.get_DateAddedToShare"
++  ],
++  "c:objc(cs)CKShareParticipant(py)isApprovedRequester": [
++    "CloudKit.CKShareParticipant.get_IsApprovedRequester"
++  ],
++  "c:objc(cs)CKShareParticipant(py)participantID": [
++    "CloudKit.CKShareParticipant.get_ParticipantId"
++  ],
++  "c:objc(cs)CKShareParticipant(py)permission": [
++    "CloudKit.CKShareParticipant.get_Permission",
++    "CloudKit.CKShareParticipant.set_Permission"
++  ],
++  "c:objc(cs)CKShareParticipant(py)role": [
++    "CloudKit.CKShareParticipant.get_Role",
++    "CloudKit.CKShareParticipant.set_Role"
++  ],
++  "c:objc(cs)CKShareParticipant(py)userIdentity": [
++    "CloudKit.CKShareParticipant.get_UserIdentity"
++  ],
++  "c:objc(cs)CKSubscription": [
++    "CloudKit.CKSubscription"
++  ],
++  "c:objc(cs)CKSubscription(py)notificationInfo": [
++    "CloudKit.CKSubscription.get_NotificationInfo",
++    "CloudKit.CKSubscription.set_NotificationInfo"
++  ],
++  "c:objc(cs)CKSubscription(py)subscriptionID": [
++    "CloudKit.CKSubscription.get_SubscriptionId"
++  ],
++  "c:objc(cs)CKSubscription(py)subscriptionType": [
++    "CloudKit.CKSubscription.get_SubscriptionType"
++  ],
++  "c:objc(cs)CKSyncEngine": [
++    "CloudKit.CKSyncEngine"
++  ],
++  "c:objc(cs)CKSyncEngine(im)initWithConfiguration:": [
++    "CloudKit.CKSyncEngine..ctor"
++  ],
++  "c:objc(cs)CKSyncEngine(py)database": [
++    "CloudKit.CKSyncEngine.get_Database"
++  ],
++  "c:objc(cs)CKSyncEngine(py)state": [
++    "CloudKit.CKSyncEngine.get_State"
++  ],
++  "c:objc(cs)CKSyncEngineAccountChangeEvent": [
++    "CloudKit.CKSyncEngineAccountChangeEvent"
++  ],
++  "c:objc(cs)CKSyncEngineAccountChangeEvent(py)changeType": [
++    "CloudKit.CKSyncEngineAccountChangeEvent.get_ChangeType"
++  ],
++  "c:objc(cs)CKSyncEngineAccountChangeEvent(py)currentUser": [
++    "CloudKit.CKSyncEngineAccountChangeEvent.get_CurrentUser"
++  ],
++  "c:objc(cs)CKSyncEngineAccountChangeEvent(py)previousUser": [
++    "CloudKit.CKSyncEngineAccountChangeEvent.get_PreviousUser"
++  ],
++  "c:objc(cs)CKSyncEngineConfiguration": [
++    "CloudKit.CKSyncEngineConfiguration"
++  ],
++  "c:objc(cs)CKSyncEngineConfiguration(py)automaticallySync": [
++    "CloudKit.CKSyncEngineConfiguration.get_AutomaticallySync",
++    "CloudKit.CKSyncEngineConfiguration.set_AutomaticallySync"
++  ],
++  "c:objc(cs)CKSyncEngineConfiguration(py)database": [
++    "CloudKit.CKSyncEngineConfiguration.get_Database",
++    "CloudKit.CKSyncEngineConfiguration.set_Database"
++  ],
++  "c:objc(cs)CKSyncEngineConfiguration(py)delegate": [
++    "CloudKit.CKSyncEngineConfiguration.get_WeakDelegate",
++    "CloudKit.CKSyncEngineConfiguration.set_WeakDelegate"
++  ],
++  "c:objc(cs)CKSyncEngineConfiguration(py)subscriptionID": [
++    "CloudKit.CKSyncEngineConfiguration.get_SubscriptionId",
++    "CloudKit.CKSyncEngineConfiguration.set_SubscriptionId"
++  ],
++  "c:objc(cs)CKSyncEngineDidFetchChangesEvent": [
++    "CloudKit.CKSyncEngineDidFetchChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineDidFetchChangesEvent(py)context": [
++    "CloudKit.CKSyncEngineDidFetchChangesEvent.get_Context"
++  ],
++  "c:objc(cs)CKSyncEngineDidFetchRecordZoneChangesEvent": [
++    "CloudKit.CKSyncEngineDidFetchRecordZoneChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineDidFetchRecordZoneChangesEvent(py)error": [
++    "CloudKit.CKSyncEngineDidFetchRecordZoneChangesEvent.get_Error"
++  ],
++  "c:objc(cs)CKSyncEngineDidFetchRecordZoneChangesEvent(py)zoneID": [
++    "CloudKit.CKSyncEngineDidFetchRecordZoneChangesEvent.get_ZoneId"
++  ],
++  "c:objc(cs)CKSyncEngineDidSendChangesEvent": [
++    "CloudKit.CKSyncEngineDidSendChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineDidSendChangesEvent(py)context": [
++    "CloudKit.CKSyncEngineDidSendChangesEvent.get_Context"
++  ],
++  "c:objc(cs)CKSyncEngineEvent": [
++    "CloudKit.CKSyncEngineEvent"
++  ],
++  "c:objc(cs)CKSyncEngineEvent(py)accountChangeEvent": [
++    "CloudKit.CKSyncEngineEvent.get_AccountChangeEvent"
++  ],
++  "c:objc(cs)CKSyncEngineEvent(py)didFetchChangesEvent": [
++    "CloudKit.CKSyncEngineEvent.get_DidFetchChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineEvent(py)didFetchRecordZoneChangesEvent": [
++    "CloudKit.CKSyncEngineEvent.get_DidFetchRecordZoneChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineEvent(py)didSendChangesEvent": [
++    "CloudKit.CKSyncEngineEvent.get_DidSendChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineEvent(py)fetchedDatabaseChangesEvent": [
++    "CloudKit.CKSyncEngineEvent.get_FetchedDatabaseChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineEvent(py)fetchedRecordZoneChangesEvent": [
++    "CloudKit.CKSyncEngineEvent.get_FetchedRecordZoneChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineEvent(py)sentDatabaseChangesEvent": [
++    "CloudKit.CKSyncEngineEvent.get_SentDatabaseChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineEvent(py)sentRecordZoneChangesEvent": [
++    "CloudKit.CKSyncEngineEvent.get_SentRecordZoneChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineEvent(py)type": [
++    "CloudKit.CKSyncEngineEvent.get_Type"
++  ],
++  "c:objc(cs)CKSyncEngineEvent(py)willFetchChangesEvent": [
++    "CloudKit.CKSyncEngineEvent.get_WillFetchChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineEvent(py)willFetchRecordZoneChangesEvent": [
++    "CloudKit.CKSyncEngineEvent.get_WillFetchRecordZoneChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineEvent(py)willSendChangesEvent": [
++    "CloudKit.CKSyncEngineEvent.get_WillSendChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineFailedRecordSave": [
++    "CloudKit.CKSyncEngineFailedRecordSave"
++  ],
++  "c:objc(cs)CKSyncEngineFailedRecordSave(py)error": [
++    "CloudKit.CKSyncEngineFailedRecordSave.get_Error"
++  ],
++  "c:objc(cs)CKSyncEngineFailedRecordSave(py)record": [
++    "CloudKit.CKSyncEngineFailedRecordSave.get_Record"
++  ],
++  "c:objc(cs)CKSyncEngineFailedZoneSave": [
++    "CloudKit.CKSyncEngineFailedZoneSave"
++  ],
++  "c:objc(cs)CKSyncEngineFailedZoneSave(py)error": [
++    "CloudKit.CKSyncEngineFailedZoneSave.get_Error"
++  ],
++  "c:objc(cs)CKSyncEngineFailedZoneSave(py)recordZone": [
++    "CloudKit.CKSyncEngineFailedZoneSave.get_RecordZone"
++  ],
++  "c:objc(cs)CKSyncEngineFetchChangesContext": [
++    "CloudKit.CKSyncEngineFetchChangesContext"
++  ],
++  "c:objc(cs)CKSyncEngineFetchChangesContext(py)options": [
++    "CloudKit.CKSyncEngineFetchChangesContext.get_Options"
++  ],
++  "c:objc(cs)CKSyncEngineFetchChangesContext(py)reason": [
++    "CloudKit.CKSyncEngineFetchChangesContext.get_Reason"
++  ],
++  "c:objc(cs)CKSyncEngineFetchChangesOptions": [
++    "CloudKit.CKSyncEngineFetchChangesOptions"
++  ],
++  "c:objc(cs)CKSyncEngineFetchChangesOptions(im)initWithScope:": [
++    "CloudKit.CKSyncEngineFetchChangesOptions..ctor"
++  ],
++  "c:objc(cs)CKSyncEngineFetchChangesOptions(py)operationGroup": [
++    "CloudKit.CKSyncEngineFetchChangesOptions.get_OperationGroup",
++    "CloudKit.CKSyncEngineFetchChangesOptions.set_OperationGroup"
++  ],
++  "c:objc(cs)CKSyncEngineFetchChangesOptions(py)prioritizedZoneIDs": [
++    "CloudKit.CKSyncEngineFetchChangesOptions.get_PrioritizedZoneIds",
++    "CloudKit.CKSyncEngineFetchChangesOptions.set_PrioritizedZoneIds"
++  ],
++  "c:objc(cs)CKSyncEngineFetchChangesOptions(py)scope": [
++    "CloudKit.CKSyncEngineFetchChangesOptions.get_Scope",
++    "CloudKit.CKSyncEngineFetchChangesOptions.set_Scope"
++  ],
++  "c:objc(cs)CKSyncEngineFetchChangesScope": [
++    "CloudKit.CKSyncEngineFetchChangesScope"
++  ],
++  "c:objc(cs)CKSyncEngineFetchChangesScope(im)containsZoneID:": [
++    "CloudKit.CKSyncEngineFetchChangesScope.Contains"
++  ],
++  "c:objc(cs)CKSyncEngineFetchChangesScope(py)excludedZoneIDs": [
++    "CloudKit.CKSyncEngineFetchChangesScope.get_ExcludedZoneIds"
++  ],
++  "c:objc(cs)CKSyncEngineFetchChangesScope(py)zoneIDs": [
++    "CloudKit.CKSyncEngineFetchChangesScope.get_ZoneIds"
++  ],
++  "c:objc(cs)CKSyncEngineFetchedDatabaseChangesEvent": [
++    "CloudKit.CKSyncEngineFetchedDatabaseChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineFetchedDatabaseChangesEvent(py)deletions": [
++    "CloudKit.CKSyncEngineFetchedDatabaseChangesEvent.get_Deletions"
++  ],
++  "c:objc(cs)CKSyncEngineFetchedDatabaseChangesEvent(py)modifications": [
++    "CloudKit.CKSyncEngineFetchedDatabaseChangesEvent.get_Modifications"
++  ],
++  "c:objc(cs)CKSyncEngineFetchedRecordDeletion": [
++    "CloudKit.CKSyncEngineFetchedRecordDeletion"
++  ],
++  "c:objc(cs)CKSyncEngineFetchedRecordDeletion(py)recordID": [
++    "CloudKit.CKSyncEngineFetchedRecordDeletion.get_RecordId"
++  ],
++  "c:objc(cs)CKSyncEngineFetchedRecordDeletion(py)recordType": [
++    "CloudKit.CKSyncEngineFetchedRecordDeletion.get_RecordType"
++  ],
++  "c:objc(cs)CKSyncEngineFetchedRecordZoneChangesEvent": [
++    "CloudKit.CKSyncEngineFetchedRecordZoneChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineFetchedRecordZoneChangesEvent(py)deletions": [
++    "CloudKit.CKSyncEngineFetchedRecordZoneChangesEvent.get_Deletions"
++  ],
++  "c:objc(cs)CKSyncEngineFetchedRecordZoneChangesEvent(py)modifications": [
++    "CloudKit.CKSyncEngineFetchedRecordZoneChangesEvent.get_Modifications"
++  ],
++  "c:objc(cs)CKSyncEngineFetchedZoneDeletion": [
++    "CloudKit.CKSyncEngineFetchedZoneDeletion"
++  ],
++  "c:objc(cs)CKSyncEngineFetchedZoneDeletion(py)reason": [
++    "CloudKit.CKSyncEngineFetchedZoneDeletion.get_Reason"
++  ],
++  "c:objc(cs)CKSyncEngineFetchedZoneDeletion(py)zoneID": [
++    "CloudKit.CKSyncEngineFetchedZoneDeletion.get_ZoneId"
++  ],
++  "c:objc(cs)CKSyncEnginePendingDatabaseChange": [
++    "CloudKit.CKSyncEnginePendingDatabaseChange"
++  ],
++  "c:objc(cs)CKSyncEnginePendingDatabaseChange(py)type": [
++    "CloudKit.CKSyncEnginePendingDatabaseChange.get_Type"
++  ],
++  "c:objc(cs)CKSyncEnginePendingDatabaseChange(py)zoneID": [
++    "CloudKit.CKSyncEnginePendingDatabaseChange.get_ZoneId"
++  ],
++  "c:objc(cs)CKSyncEnginePendingRecordZoneChange": [
++    "CloudKit.CKSyncEnginePendingRecordZoneChange"
++  ],
++  "c:objc(cs)CKSyncEnginePendingRecordZoneChange(im)initWithRecordID:type:": [
++    "CloudKit.CKSyncEnginePendingRecordZoneChange..ctor"
++  ],
++  "c:objc(cs)CKSyncEnginePendingRecordZoneChange(py)recordID": [
++    "CloudKit.CKSyncEnginePendingRecordZoneChange.get_RecordId"
++  ],
++  "c:objc(cs)CKSyncEnginePendingRecordZoneChange(py)type": [
++    "CloudKit.CKSyncEnginePendingRecordZoneChange.get_Type"
++  ],
++  "c:objc(cs)CKSyncEnginePendingZoneDelete": [
++    "CloudKit.CKSyncEnginePendingZoneDelete"
++  ],
++  "c:objc(cs)CKSyncEnginePendingZoneDelete(im)initWithZoneID:": [
++    "CloudKit.CKSyncEnginePendingZoneDelete..ctor"
++  ],
++  "c:objc(cs)CKSyncEnginePendingZoneSave": [
++    "CloudKit.CKSyncEnginePendingZoneSave"
++  ],
++  "c:objc(cs)CKSyncEnginePendingZoneSave(im)initWithZone:": [
++    "CloudKit.CKSyncEnginePendingZoneSave..ctor"
++  ],
++  "c:objc(cs)CKSyncEnginePendingZoneSave(py)zone": [
++    "CloudKit.CKSyncEnginePendingZoneSave.get_Zone"
++  ],
++  "c:objc(cs)CKSyncEngineRecordZoneChangeBatch": [
++    "CloudKit.CKSyncEngineRecordZoneChangeBatch"
++  ],
++  "c:objc(cs)CKSyncEngineRecordZoneChangeBatch(im)initWithRecordsToSave:recordIDsToDelete:atomicByZone:": [
++    "CloudKit.CKSyncEngineRecordZoneChangeBatch..ctor"
++  ],
++  "c:objc(cs)CKSyncEngineRecordZoneChangeBatch(py)atomicByZone": [
++    "CloudKit.CKSyncEngineRecordZoneChangeBatch.get_AtomicByZone",
++    "CloudKit.CKSyncEngineRecordZoneChangeBatch.set_AtomicByZone"
++  ],
++  "c:objc(cs)CKSyncEngineRecordZoneChangeBatch(py)recordIDsToDelete": [
++    "CloudKit.CKSyncEngineRecordZoneChangeBatch.get_RecordIdsToDelete"
++  ],
++  "c:objc(cs)CKSyncEngineRecordZoneChangeBatch(py)recordsToSave": [
++    "CloudKit.CKSyncEngineRecordZoneChangeBatch.get_RecordsToSave"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesContext": [
++    "CloudKit.CKSyncEngineSendChangesContext"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesContext(py)options": [
++    "CloudKit.CKSyncEngineSendChangesContext.get_Options"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesContext(py)reason": [
++    "CloudKit.CKSyncEngineSendChangesContext.get_Reason"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesOptions": [
++    "CloudKit.CKSyncEngineSendChangesOptions"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesOptions(im)initWithScope:": [
++    "CloudKit.CKSyncEngineSendChangesOptions..ctor"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesOptions(py)operationGroup": [
++    "CloudKit.CKSyncEngineSendChangesOptions.get_OperationGroup",
++    "CloudKit.CKSyncEngineSendChangesOptions.set_OperationGroup"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesOptions(py)scope": [
++    "CloudKit.CKSyncEngineSendChangesOptions.get_Scope",
++    "CloudKit.CKSyncEngineSendChangesOptions.set_Scope"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesScope": [
++    "CloudKit.CKSyncEngineSendChangesScope"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesScope(im)containsPendingRecordZoneChange:": [
++    "CloudKit.CKSyncEngineSendChangesScope.ContainsPendingRecordZoneChange"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesScope(im)containsRecordID:": [
++    "CloudKit.CKSyncEngineSendChangesScope.ContainsRecordId"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesScope(im)initWithRecordIDs:": [
++    "CloudKit.CKSyncEngineSendChangesScope..ctor"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesScope(py)excludedZoneIDs": [
++    "CloudKit.CKSyncEngineSendChangesScope.get_ExcludedZoneIds"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesScope(py)recordIDs": [
++    "CloudKit.CKSyncEngineSendChangesScope.get_RecordIds"
++  ],
++  "c:objc(cs)CKSyncEngineSendChangesScope(py)zoneIDs": [
++    "CloudKit.CKSyncEngineSendChangesScope.get_ZoneIds"
++  ],
++  "c:objc(cs)CKSyncEngineSentDatabaseChangesEvent": [
++    "CloudKit.CKSyncEngineSentDatabaseChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineSentDatabaseChangesEvent(py)deletedZoneIDs": [
++    "CloudKit.CKSyncEngineSentDatabaseChangesEvent.get_DeletedZoneIds"
++  ],
++  "c:objc(cs)CKSyncEngineSentDatabaseChangesEvent(py)failedZoneSaves": [
++    "CloudKit.CKSyncEngineSentDatabaseChangesEvent.get_FailedZoneSaves"
++  ],
++  "c:objc(cs)CKSyncEngineSentDatabaseChangesEvent(py)savedZones": [
++    "CloudKit.CKSyncEngineSentDatabaseChangesEvent.get_SavedZones"
++  ],
++  "c:objc(cs)CKSyncEngineSentRecordZoneChangesEvent": [
++    "CloudKit.CKSyncEngineSentRecordZoneChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineSentRecordZoneChangesEvent(py)deletedRecordIDs": [
++    "CloudKit.CKSyncEngineSentRecordZoneChangesEvent.get_DeletedRecordIds"
++  ],
++  "c:objc(cs)CKSyncEngineSentRecordZoneChangesEvent(py)failedRecordSaves": [
++    "CloudKit.CKSyncEngineSentRecordZoneChangesEvent.get_FailedRecordSaves"
++  ],
++  "c:objc(cs)CKSyncEngineSentRecordZoneChangesEvent(py)savedRecords": [
++    "CloudKit.CKSyncEngineSentRecordZoneChangesEvent.get_SavedRecords"
++  ],
++  "c:objc(cs)CKSyncEngineState": [
++    "CloudKit.CKSyncEngineState"
++  ],
++  "c:objc(cs)CKSyncEngineState(im)addPendingDatabaseChanges:": [
++    "CloudKit.CKSyncEngineState.AddPendingDatabaseChanges"
++  ],
++  "c:objc(cs)CKSyncEngineState(im)addPendingRecordZoneChanges:": [
++    "CloudKit.CKSyncEngineState.AddPendingRecordZoneChanges"
++  ],
++  "c:objc(cs)CKSyncEngineState(im)removePendingDatabaseChanges:": [
++    "CloudKit.CKSyncEngineState.RemovePendingDatabaseChanges"
++  ],
++  "c:objc(cs)CKSyncEngineState(im)removePendingRecordZoneChanges:": [
++    "CloudKit.CKSyncEngineState.RemovePendingRecordZoneChanges"
++  ],
++  "c:objc(cs)CKSyncEngineState(py)hasPendingUntrackedChanges": [
++    "CloudKit.CKSyncEngineState.get_HasPendingUntrackedChanges",
++    "CloudKit.CKSyncEngineState.set_HasPendingUntrackedChanges"
++  ],
++  "c:objc(cs)CKSyncEngineState(py)pendingDatabaseChanges": [
++    "CloudKit.CKSyncEngineState.get_PendingDatabaseChanges"
++  ],
++  "c:objc(cs)CKSyncEngineState(py)pendingRecordZoneChanges": [
++    "CloudKit.CKSyncEngineState.get_PendingRecordZoneChanges"
++  ],
++  "c:objc(cs)CKSyncEngineState(py)zoneIDsWithUnfetchedServerChanges": [
++    "CloudKit.CKSyncEngineState.get_ZoneIdsWithUnfetchedServerChanges"
++  ],
++  "c:objc(cs)CKSyncEngineWillFetchChangesEvent": [
++    "CloudKit.CKSyncEngineWillFetchChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineWillFetchChangesEvent(py)context": [
++    "CloudKit.CKSyncEngineWillFetchChangesEvent.get_Context"
++  ],
++  "c:objc(cs)CKSyncEngineWillFetchRecordZoneChangesEvent": [
++    "CloudKit.CKSyncEngineWillFetchRecordZoneChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineWillFetchRecordZoneChangesEvent(py)zoneID": [
++    "CloudKit.CKSyncEngineWillFetchRecordZoneChangesEvent.get_ZoneId"
++  ],
++  "c:objc(cs)CKSyncEngineWillSendChangesEvent": [
++    "CloudKit.CKSyncEngineWillSendChangesEvent"
++  ],
++  "c:objc(cs)CKSyncEngineWillSendChangesEvent(py)context": [
++    "CloudKit.CKSyncEngineWillSendChangesEvent.get_Context"
++  ],
++  "c:objc(cs)CKSystemSharingUIObserver": [
++    "CloudKit.CKSystemSharingUIObserver"
++  ],
++  "c:objc(cs)CKSystemSharingUIObserver(im)initWithContainer:": [
++    "CloudKit.CKSystemSharingUIObserver..ctor"
++  ],
++  "c:objc(cs)CKUserIdentity": [
++    "CloudKit.CKUserIdentity"
++  ],
++  "c:objc(cs)CKUserIdentity(py)hasiCloudAccount": [
++    "CloudKit.CKUserIdentity.get_HasICloudAccount"
++  ],
++  "c:objc(cs)CKUserIdentity(py)lookupInfo": [
++    "CloudKit.CKUserIdentity.get_LookupInfo"
++  ],
++  "c:objc(cs)CKUserIdentity(py)nameComponents": [
++    "CloudKit.CKUserIdentity.get_NameComponents"
++  ],
++  "c:objc(cs)CKUserIdentity(py)userRecordID": [
++    "CloudKit.CKUserIdentity.get_UserRecordID"
++  ],
++  "c:objc(cs)CKUserIdentityLookupInfo": [
++    "CloudKit.CKUserIdentityLookupInfo"
++  ],
++  "c:objc(cs)CKUserIdentityLookupInfo(cm)lookupInfosWithEmails:": [
++    "CloudKit.CKUserIdentityLookupInfo.GetLookupInfosWithEmails"
++  ],
++  "c:objc(cs)CKUserIdentityLookupInfo(cm)lookupInfosWithPhoneNumbers:": [
++    "CloudKit.CKUserIdentityLookupInfo.GetLookupInfosWithPhoneNumbers"
++  ],
++  "c:objc(cs)CKUserIdentityLookupInfo(cm)lookupInfosWithRecordIDs:": [
++    "CloudKit.CKUserIdentityLookupInfo.GetLookupInfos"
++  ],
++  "c:objc(cs)CKUserIdentityLookupInfo(im)initWithUserRecordID:": [
++    "CloudKit.CKUserIdentityLookupInfo..ctor"
++  ],
++  "c:objc(cs)CKUserIdentityLookupInfo(py)emailAddress": [
++    "CloudKit.CKUserIdentityLookupInfo.get_EmailAddress"
++  ],
++  "c:objc(cs)CKUserIdentityLookupInfo(py)phoneNumber": [
++    "CloudKit.CKUserIdentityLookupInfo.get_PhoneNumber"
++  ],
++  "c:objc(cs)CKUserIdentityLookupInfo(py)userRecordID": [
++    "CloudKit.CKUserIdentityLookupInfo.get_UserRecordID"
 +  ],
 +  "c:objc(cs)GCColor": [
 +    "GameController.GCColor"
@@ -94128,8 +95099,595 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +  "c:objc(cs)GCXboxGamepad(py)paddleButton4": [
 +    "GameController.GCXboxGamepad.get_PaddleButton4"
 +  ],
++  "c:objc(cs)INActivateCarSignalIntent": [
++    "Intents.INActivateCarSignalIntent"
++  ],
++  "c:objc(cs)INActivateCarSignalIntent(im)initWithCarName:signals:": [
++    "Intents.INActivateCarSignalIntent..ctor"
++  ],
++  "c:objc(cs)INActivateCarSignalIntent(py)carName": [
++    "Intents.INActivateCarSignalIntent.get_CarName"
++  ],
++  "c:objc(cs)INActivateCarSignalIntent(py)signals": [
++    "Intents.INActivateCarSignalIntent.get_Signals"
++  ],
++  "c:objc(cs)INAddMediaIntent": [
++    "Intents.INAddMediaIntent"
++  ],
++  "c:objc(cs)INAddMediaIntent(im)initWithMediaItems:mediaSearch:mediaDestination:": [
++    "Intents.INAddMediaIntent..ctor"
++  ],
++  "c:objc(cs)INAddMediaIntent(py)mediaDestination": [
++    "Intents.INAddMediaIntent.get_MediaDestination"
++  ],
++  "c:objc(cs)INAddMediaIntent(py)mediaItems": [
++    "Intents.INAddMediaIntent.get_MediaItems"
++  ],
++  "c:objc(cs)INAddMediaIntent(py)mediaSearch": [
++    "Intents.INAddMediaIntent.get_MediaSearch"
++  ],
++  "c:objc(cs)INAirline": [
++    "Intents.INAirline"
++  ],
++  "c:objc(cs)INAirline(im)initWithName:iataCode:icaoCode:": [
++    "Intents.INAirline..ctor"
++  ],
++  "c:objc(cs)INAirline(py)iataCode": [
++    "Intents.INAirline.get_IataCode"
++  ],
++  "c:objc(cs)INAirline(py)icaoCode": [
++    "Intents.INAirline.get_IcaoCode"
++  ],
++  "c:objc(cs)INAirline(py)name": [
++    "Intents.INAirline.get_Name"
++  ],
++  "c:objc(cs)INAirport": [
++    "Intents.INAirport"
++  ],
++  "c:objc(cs)INAirport(im)initWithName:iataCode:icaoCode:": [
++    "Intents.INAirport..ctor"
++  ],
++  "c:objc(cs)INAirport(py)iataCode": [
++    "Intents.INAirport.get_IataCode"
++  ],
++  "c:objc(cs)INAirport(py)icaoCode": [
++    "Intents.INAirport.get_IcaoCode"
++  ],
++  "c:objc(cs)INAirport(py)name": [
++    "Intents.INAirport.get_Name"
++  ],
++  "c:objc(cs)INAirportGate": [
++    "Intents.INAirportGate"
++  ],
++  "c:objc(cs)INAirportGate(im)initWithAirport:terminal:gate:": [
++    "Intents.INAirportGate..ctor"
++  ],
++  "c:objc(cs)INAirportGate(py)airport": [
++    "Intents.INAirportGate.get_Airport"
++  ],
++  "c:objc(cs)INAirportGate(py)gate": [
++    "Intents.INAirportGate.get_Gate"
++  ],
++  "c:objc(cs)INAirportGate(py)terminal": [
++    "Intents.INAirportGate.get_Terminal"
++  ],
++  "c:objc(cs)INAnswerCallIntent": [
++    "Intents.INAnswerCallIntent"
++  ],
++  "c:objc(cs)INAnswerCallIntent(py)audioRoute": [
++    "Intents.INAnswerCallIntent.get_AudioRoute"
++  ],
++  "c:objc(cs)INAnswerCallIntent(py)callIdentifier": [
++    "Intents.INAnswerCallIntent.get_CallIdentifier"
++  ],
++  "c:objc(cs)INBalanceAmount": [
++    "Intents.INBalanceAmount"
++  ],
++  "c:objc(cs)INBalanceAmount(im)initWithAmount:balanceType:": [
++    "Intents.INBalanceAmount..ctor"
++  ],
++  "c:objc(cs)INBalanceAmount(im)initWithAmount:currencyCode:": [
++    "Intents.INBalanceAmount..ctor"
++  ],
++  "c:objc(cs)INBalanceAmount(py)amount": [
++    "Intents.INBalanceAmount.get_Amount"
++  ],
++  "c:objc(cs)INBalanceAmount(py)balanceType": [
++    "Intents.INBalanceAmount.get_BalanceType"
++  ],
++  "c:objc(cs)INBalanceAmount(py)currencyCode": [
++    "Intents.INBalanceAmount.get_CurrencyCode"
++  ],
++  "c:objc(cs)INBoatReservation": [
++    "Intents.INBoatReservation"
++  ],
++  "c:objc(cs)INBoatReservation(im)initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:URL:reservedSeat:boatTrip:": [
++    "Intents.INBoatReservation..ctor"
++  ],
++  "c:objc(cs)INBoatReservation(py)boatTrip": [
++    "Intents.INBoatReservation.get_BoatTrip"
++  ],
++  "c:objc(cs)INBoatReservation(py)reservedSeat": [
++    "Intents.INBoatReservation.get_ReservedSeat"
++  ],
++  "c:objc(cs)INBoatTrip": [
++    "Intents.INBoatTrip"
++  ],
++  "c:objc(cs)INBoatTrip(py)boatName": [
++    "Intents.INBoatTrip.get_BoatName"
++  ],
++  "c:objc(cs)INBoatTrip(py)boatNumber": [
++    "Intents.INBoatTrip.get_BoatNumber"
++  ],
++  "c:objc(cs)INBoatTrip(py)provider": [
++    "Intents.INBoatTrip.get_Provider"
++  ],
++  "c:objc(cs)INBoatTrip(py)tripDuration": [
++    "Intents.INBoatTrip.get_TripDuration"
++  ],
++  "c:objc(cs)INBookRestaurantReservationIntent": [
++    "Intents.INBookRestaurantReservationIntent"
++  ],
++  "c:objc(cs)INBookRestaurantReservationIntent(im)initWithRestaurant:bookingDateComponents:partySize:bookingIdentifier:guest:selectedOffer:guestProvidedSpecialRequestText:": [
++    "Intents.INBookRestaurantReservationIntent..ctor"
++  ],
++  "c:objc(cs)INBookRestaurantReservationIntent(py)bookingDateComponents": [
++    "Intents.INBookRestaurantReservationIntent.get_BookingDateComponents",
++    "Intents.INBookRestaurantReservationIntent.set_BookingDateComponents"
++  ],
++  "c:objc(cs)INBookRestaurantReservationIntent(py)bookingIdentifier": [
++    "Intents.INBookRestaurantReservationIntent.get_BookingIdentifier",
++    "Intents.INBookRestaurantReservationIntent.set_BookingIdentifier"
++  ],
++  "c:objc(cs)INBookRestaurantReservationIntent(py)guest": [
++    "Intents.INBookRestaurantReservationIntent.get_Guest",
++    "Intents.INBookRestaurantReservationIntent.set_Guest"
++  ],
++  "c:objc(cs)INBookRestaurantReservationIntent(py)guestProvidedSpecialRequestText": [
++    "Intents.INBookRestaurantReservationIntent.get_GuestProvidedSpecialRequestText",
++    "Intents.INBookRestaurantReservationIntent.set_GuestProvidedSpecialRequestText"
++  ],
++  "c:objc(cs)INBookRestaurantReservationIntent(py)partySize": [
++    "Intents.INBookRestaurantReservationIntent.get_PartySize",
++    "Intents.INBookRestaurantReservationIntent.set_PartySize"
++  ],
++  "c:objc(cs)INBookRestaurantReservationIntent(py)restaurant": [
++    "Intents.INBookRestaurantReservationIntent.get_Restaurant",
++    "Intents.INBookRestaurantReservationIntent.set_Restaurant"
++  ],
++  "c:objc(cs)INBookRestaurantReservationIntent(py)selectedOffer": [
++    "Intents.INBookRestaurantReservationIntent.get_SelectedOffer",
++    "Intents.INBookRestaurantReservationIntent.set_SelectedOffer"
++  ],
++  "c:objc(cs)INBusReservation": [
++    "Intents.INBusReservation"
++  ],
++  "c:objc(cs)INBusReservation(im)initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:URL:reservedSeat:busTrip:": [
++    "Intents.INBusReservation..ctor"
++  ],
++  "c:objc(cs)INBusReservation(py)busTrip": [
++    "Intents.INBusReservation.get_BusTrip"
++  ],
++  "c:objc(cs)INBusReservation(py)reservedSeat": [
++    "Intents.INBusReservation.get_ReservedSeat"
++  ],
++  "c:objc(cs)INBusTrip": [
++    "Intents.INBusTrip"
++  ],
++  "c:objc(cs)INBusTrip(py)arrivalPlatform": [
++    "Intents.INBusTrip.get_ArrivalPlatform"
++  ],
++  "c:objc(cs)INBusTrip(py)busName": [
++    "Intents.INBusTrip.get_BusName"
++  ],
++  "c:objc(cs)INBusTrip(py)busNumber": [
++    "Intents.INBusTrip.get_BusNumber"
++  ],
++  "c:objc(cs)INBusTrip(py)departurePlatform": [
++    "Intents.INBusTrip.get_DeparturePlatform"
++  ],
++  "c:objc(cs)INBusTrip(py)provider": [
++    "Intents.INBusTrip.get_Provider"
++  ],
++  "c:objc(cs)INBusTrip(py)tripDuration": [
++    "Intents.INBusTrip.get_TripDuration"
++  ],
++  "c:objc(cs)INCallGroup": [
++    "Intents.INCallGroup"
++  ],
++  "c:objc(cs)INCallGroup(im)initWithGroupName:groupId:": [
++    "Intents.INCallGroup..ctor"
++  ],
++  "c:objc(cs)INCallGroup(py)groupId": [
++    "Intents.INCallGroup.get_GroupId"
++  ],
++  "c:objc(cs)INCallGroup(py)groupName": [
++    "Intents.INCallGroup.get_GroupName"
++  ],
++  "c:objc(cs)INCallRecord": [
++    "Intents.INCallRecord"
++  ],
++  "c:objc(cs)INCallRecord(im)initWithIdentifier:dateCreated:callRecordType:callCapability:callDuration:unseen:": [
++    "Intents.INCallRecord..ctor"
++  ],
++  "c:objc(cs)INCallRecord(im)initWithIdentifier:dateCreated:callRecordType:callCapability:callDuration:unseen:numberOfCalls:": [
++    "Intents.INCallRecord..ctor"
++  ],
++  "c:objc(cs)INCallRecord(im)initWithIdentifier:dateCreated:callRecordType:callCapability:callDuration:unseen:participants:numberOfCalls:isCallerIdBlocked:": [
++    "Intents.INCallRecord..ctor"
++  ],
++  "c:objc(cs)INCallRecord(py)callCapability": [
++    "Intents.INCallRecord.get_CallCapability"
++  ],
++  "c:objc(cs)INCallRecord(py)callDuration": [
++    "Intents.INCallRecord.get_WeakCallDuration"
++  ],
++  "c:objc(cs)INCallRecord(py)callRecordType": [
++    "Intents.INCallRecord.get_CallRecordType"
++  ],
++  "c:objc(cs)INCallRecord(py)dateCreated": [
++    "Intents.INCallRecord.get_DateCreated"
++  ],
++  "c:objc(cs)INCallRecord(py)identifier": [
++    "Intents.INCallRecord.get_Identifier"
++  ],
++  "c:objc(cs)INCallRecord(py)participants": [
++    "Intents.INCallRecord.get_Participants"
++  ],
++  "c:objc(cs)INCallRecord(py)unseen": [
++    "Intents.INCallRecord.get_WeakUnseen"
++  ],
++  "c:objc(cs)INCallRecordFilter": [
++    "Intents.INCallRecordFilter"
++  ],
++  "c:objc(cs)INCallRecordFilter(im)initWithParticipants:callTypes:callCapability:": [
++    "Intents.INCallRecordFilter..ctor"
++  ],
++  "c:objc(cs)INCallRecordFilter(py)callCapability": [
++    "Intents.INCallRecordFilter.get_CallCapability"
++  ],
++  "c:objc(cs)INCallRecordFilter(py)callTypes": [
++    "Intents.INCallRecordFilter.get_CallTypes"
++  ],
++  "c:objc(cs)INCallRecordFilter(py)participants": [
++    "Intents.INCallRecordFilter.get_Participants"
++  ],
++  "c:objc(cs)INCancelRideIntent": [
++    "Intents.INCancelRideIntent"
++  ],
++  "c:objc(cs)INCancelRideIntent(im)initWithRideIdentifier:": [
++    "Intents.INCancelRideIntent..ctor"
++  ],
++  "c:objc(cs)INCancelRideIntent(py)rideIdentifier": [
++    "Intents.INCancelRideIntent.get_RideIdentifier"
++  ],
++  "c:objc(cs)INCancelWorkoutIntent": [
++    "Intents.INCancelWorkoutIntent"
++  ],
++  "c:objc(cs)INCancelWorkoutIntent(im)initWithWorkoutName:": [
++    "Intents.INCancelWorkoutIntent..ctor"
++  ],
++  "c:objc(cs)INCancelWorkoutIntent(py)workoutName": [
++    "Intents.INCancelWorkoutIntent.get_WorkoutName"
++  ],
++  "c:objc(cs)INCar": [
++    "Intents.INCar"
++  ],
++  "c:objc(cs)INCar(py)carIdentifier": [
++    "Intents.INCar.get_CarIdentifier"
++  ],
++  "c:objc(cs)INCar(py)displayName": [
++    "Intents.INCar.get_DisplayName"
++  ],
++  "c:objc(cs)INCar(py)headUnit": [
++    "Intents.INCar.get_HeadUnit"
++  ],
++  "c:objc(cs)INCar(py)make": [
++    "Intents.INCar.get_Make"
++  ],
++  "c:objc(cs)INCar(py)model": [
++    "Intents.INCar.get_Model"
++  ],
++  "c:objc(cs)INCar(py)year": [
++    "Intents.INCar.get_Year"
++  ],
++  "c:objc(cs)INCarHeadUnit": [
++    "Intents.INCarHeadUnit"
++  ],
++  "c:objc(cs)INCarHeadUnit(im)initWithBluetoothIdentifier:iAP2Identifier:": [
++    "Intents.INCarHeadUnit..ctor"
++  ],
++  "c:objc(cs)INCarHeadUnit(py)bluetoothIdentifier": [
++    "Intents.INCarHeadUnit.get_BluetoothIdentifier"
++  ],
++  "c:objc(cs)INCarHeadUnit(py)iAP2Identifier": [
++    "Intents.INCarHeadUnit.get_Iap2Identifier"
++  ],
++  "c:objc(cs)INCurrencyAmount": [
++    "Intents.INCurrencyAmount"
++  ],
++  "c:objc(cs)INCurrencyAmount(im)initWithAmount:currencyCode:": [
++    "Intents.INCurrencyAmount..ctor"
++  ],
++  "c:objc(cs)INCurrencyAmount(py)amount": [
++    "Intents.INCurrencyAmount.get_Amount"
++  ],
++  "c:objc(cs)INCurrencyAmount(py)currencyCode": [
++    "Intents.INCurrencyAmount.get_CurrencyCode"
++  ],
++  "c:objc(cs)INDateComponentsRange": [
++    "Intents.INDateComponentsRange"
++  ],
++  "c:objc(cs)INDateComponentsRange(im)initWithStartDateComponents:endDateComponents:": [
++    "Intents.INDateComponentsRange..ctor"
++  ],
++  "c:objc(cs)INDateComponentsRange(im)initWithStartDateComponents:endDateComponents:recurrenceRule:": [
++    "Intents.INDateComponentsRange..ctor"
++  ],
++  "c:objc(cs)INDateComponentsRange(py)endDateComponents": [
++    "Intents.INDateComponentsRange.get_EndDateComponents"
++  ],
++  "c:objc(cs)INDateComponentsRange(py)recurrenceRule": [
++    "Intents.INDateComponentsRange.get_RecurrenceRule"
++  ],
++  "c:objc(cs)INDateComponentsRange(py)startDateComponents": [
++    "Intents.INDateComponentsRange.get_StartDateComponents"
++  ],
++  "c:objc(cs)INDefaultCardTemplate": [
++    "Intents.INDefaultCardTemplate"
++  ],
++  "c:objc(cs)INDefaultCardTemplate(im)initWithTitle:": [
++    "Intents.INDefaultCardTemplate..ctor"
++  ],
++  "c:objc(cs)INDefaultCardTemplate(py)image": [
++    "Intents.INDefaultCardTemplate.get_Image",
++    "Intents.INDefaultCardTemplate.set_Image"
++  ],
++  "c:objc(cs)INDefaultCardTemplate(py)subtitle": [
++    "Intents.INDefaultCardTemplate.get_Subtitle",
++    "Intents.INDefaultCardTemplate.set_Subtitle"
++  ],
++  "c:objc(cs)INDefaultCardTemplate(py)title": [
++    "Intents.INDefaultCardTemplate.get_Title",
++    "Intents.INDefaultCardTemplate.set_Title"
++  ],
++  "c:objc(cs)INEditMessageIntent": [
++    "Intents.INEditMessageIntent"
++  ],
++  "c:objc(cs)INEditMessageIntent(im)initWithMessageIdentifier:editedContent:": [
++    "Intents.INEditMessageIntent..ctor"
++  ],
++  "c:objc(cs)INEditMessageIntent(py)editedContent": [
++    "Intents.INEditMessageIntent.get_EditedContent"
++  ],
++  "c:objc(cs)INEditMessageIntent(py)messageIdentifier": [
++    "Intents.INEditMessageIntent.get_MessageIdentifier"
++  ],
++  "c:objc(cs)INEndWorkoutIntent": [
++    "Intents.INEndWorkoutIntent"
++  ],
++  "c:objc(cs)INEndWorkoutIntent(im)initWithWorkoutName:": [
++    "Intents.INEndWorkoutIntent..ctor"
++  ],
++  "c:objc(cs)INEndWorkoutIntent(py)workoutName": [
++    "Intents.INEndWorkoutIntent.get_WorkoutName"
++  ],
++  "c:objc(cs)INFile": [
++    "Intents.INFile"
++  ],
++  "c:objc(cs)INFile(cm)fileWithData:filename:typeIdentifier:": [
++    "Intents.INFile.Create"
++  ],
++  "c:objc(cs)INFile(cm)fileWithFileURL:filename:typeIdentifier:": [
++    "Intents.INFile.Create"
++  ],
++  "c:objc(cs)INFile(py)data": [
++    "Intents.INFile.get_Data"
++  ],
++  "c:objc(cs)INFile(py)fileURL": [
++    "Intents.INFile.get_FileUrl"
++  ],
++  "c:objc(cs)INFile(py)filename": [
++    "Intents.INFile.get_Filename",
++    "Intents.INFile.set_Filename"
++  ],
++  "c:objc(cs)INFile(py)removedOnCompletion": [
++    "Intents.INFile.get_RemovedOnCompletion",
++    "Intents.INFile.set_RemovedOnCompletion"
++  ],
++  "c:objc(cs)INFile(py)typeIdentifier": [
++    "Intents.INFile.get_TypeIdentifier"
++  ],
++  "c:objc(cs)INFlight": [
++    "Intents.INFlight"
++  ],
++  "c:objc(cs)INFlight(im)initWithAirline:flightNumber:boardingTime:flightDuration:departureAirportGate:arrivalAirportGate:": [
++    "Intents.INFlight..ctor"
++  ],
++  "c:objc(cs)INFlight(py)airline": [
++    "Intents.INFlight.get_Airline"
++  ],
++  "c:objc(cs)INFlight(py)arrivalAirportGate": [
++    "Intents.INFlight.get_ArrivalAirportGate"
++  ],
++  "c:objc(cs)INFlight(py)boardingTime": [
++    "Intents.INFlight.get_BoardingTime"
++  ],
++  "c:objc(cs)INFlight(py)departureAirportGate": [
++    "Intents.INFlight.get_DepartureAirportGate"
++  ],
++  "c:objc(cs)INFlight(py)flightDuration": [
++    "Intents.INFlight.get_FlightDuration"
++  ],
++  "c:objc(cs)INFlight(py)flightNumber": [
++    "Intents.INFlight.get_FlightNumber"
++  ],
++  "c:objc(cs)INFlightReservation": [
++    "Intents.INFlightReservation"
++  ],
++  "c:objc(cs)INFlightReservation(im)initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:URL:reservedSeat:flight:": [
++    "Intents.INFlightReservation..ctor"
++  ],
++  "c:objc(cs)INFlightReservation(im)initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:reservedSeat:flight:": [
++    "Intents.INFlightReservation..ctor"
++  ],
++  "c:objc(cs)INFlightReservation(py)flight": [
++    "Intents.INFlightReservation.get_Flight"
++  ],
++  "c:objc(cs)INFlightReservation(py)reservedSeat": [
++    "Intents.INFlightReservation.get_ReservedSeat"
++  ],
++  "c:objc(cs)INFocusStatus": [
++    "Intents.INFocusStatus"
++  ],
++  "c:objc(cs)INFocusStatus(im)initWithIsFocused:": [
++    "Intents.INFocusStatus..ctor"
++  ],
++  "c:objc(cs)INFocusStatusCenter": [
++    "Intents.INFocusStatusCenter"
++  ],
++  "c:objc(cs)INFocusStatusCenter(cpy)defaultCenter": [
++    "Intents.INFocusStatusCenter.get_DefaultCenter"
++  ],
++  "c:objc(cs)INFocusStatusCenter(py)authorizationStatus": [
++    "Intents.INFocusStatusCenter.get_AuthorizationStatus"
++  ],
++  "c:objc(cs)INFocusStatusCenter(py)focusStatus": [
++    "Intents.INFocusStatusCenter.get_FocusStatus"
++  ],
++  "c:objc(cs)INGetAvailableRestaurantReservationBookingDefaultsIntent": [
++    "Intents.INGetAvailableRestaurantReservationBookingDefaultsIntent"
++  ],
++  "c:objc(cs)INGetAvailableRestaurantReservationBookingDefaultsIntent(im)initWithRestaurant:": [
++    "Intents.INGetAvailableRestaurantReservationBookingDefaultsIntent..ctor"
++  ],
++  "c:objc(cs)INGetAvailableRestaurantReservationBookingDefaultsIntent(py)restaurant": [
++    "Intents.INGetAvailableRestaurantReservationBookingDefaultsIntent.get_Restaurant",
++    "Intents.INGetAvailableRestaurantReservationBookingDefaultsIntent.set_Restaurant"
++  ],
++  "c:objc(cs)INGetAvailableRestaurantReservationBookingsIntent": [
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent"
++  ],
++  "c:objc(cs)INGetAvailableRestaurantReservationBookingsIntent(im)initWithRestaurant:partySize:preferredBookingDateComponents:maximumNumberOfResults:earliestBookingDateForResults:latestBookingDateForResults:": [
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent..ctor"
++  ],
++  "c:objc(cs)INGetAvailableRestaurantReservationBookingsIntent(py)earliestBookingDateForResults": [
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent.get_EarliestBookingDateForResults",
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent.set_EarliestBookingDateForResults"
++  ],
++  "c:objc(cs)INGetAvailableRestaurantReservationBookingsIntent(py)latestBookingDateForResults": [
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent.get_LatestBookingDateForResults",
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent.set_LatestBookingDateForResults"
++  ],
++  "c:objc(cs)INGetAvailableRestaurantReservationBookingsIntent(py)maximumNumberOfResults": [
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent.get_MaximumNumberOfResults",
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent.set_MaximumNumberOfResults"
++  ],
++  "c:objc(cs)INGetAvailableRestaurantReservationBookingsIntent(py)partySize": [
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent.get_PartySize",
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent.set_PartySize"
++  ],
++  "c:objc(cs)INGetAvailableRestaurantReservationBookingsIntent(py)preferredBookingDateComponents": [
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent.get_PreferredBookingDateComponents",
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent.set_PreferredBookingDateComponents"
++  ],
++  "c:objc(cs)INGetAvailableRestaurantReservationBookingsIntent(py)restaurant": [
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent.get_Restaurant",
++    "Intents.INGetAvailableRestaurantReservationBookingsIntent.set_Restaurant"
++  ],
++  "c:objc(cs)INGetCarLockStatusIntent": [
++    "Intents.INGetCarLockStatusIntent"
++  ],
++  "c:objc(cs)INGetCarLockStatusIntent(im)initWithCarName:": [
++    "Intents.INGetCarLockStatusIntent..ctor"
++  ],
++  "c:objc(cs)INGetCarLockStatusIntent(py)carName": [
++    "Intents.INGetCarLockStatusIntent.get_CarName"
++  ],
++  "c:objc(cs)INGetCarPowerLevelStatusIntent": [
++    "Intents.INGetCarPowerLevelStatusIntent"
++  ],
++  "c:objc(cs)INGetCarPowerLevelStatusIntent(im)initWithCarName:": [
++    "Intents.INGetCarPowerLevelStatusIntent..ctor"
++  ],
++  "c:objc(cs)INGetCarPowerLevelStatusIntent(py)carName": [
++    "Intents.INGetCarPowerLevelStatusIntent.get_CarName"
++  ],
++  "c:objc(cs)INGetReservationDetailsIntent": [
++    "Intents.INGetReservationDetailsIntent"
++  ],
++  "c:objc(cs)INGetReservationDetailsIntent(im)initWithReservationContainerReference:reservationItemReferences:": [
++    "Intents.INGetReservationDetailsIntent..ctor"
++  ],
++  "c:objc(cs)INGetReservationDetailsIntent(py)reservationContainerReference": [
++    "Intents.INGetReservationDetailsIntent.get_ReservationContainerReference"
++  ],
++  "c:objc(cs)INGetReservationDetailsIntent(py)reservationItemReferences": [
++    "Intents.INGetReservationDetailsIntent.get_ReservationItemReferences"
++  ],
++  "c:objc(cs)INGetRideStatusIntent": [
++    "Intents.INGetRideStatusIntent"
++  ],
++  "c:objc(cs)INGetRideStatusIntent(im)init": [
++    "Intents.INGetRideStatusIntent..ctor"
++  ],
++  "c:objc(cs)INGetUserCurrentRestaurantReservationBookingsIntent": [
++    "Intents.INGetUserCurrentRestaurantReservationBookingsIntent"
++  ],
++  "c:objc(cs)INGetUserCurrentRestaurantReservationBookingsIntent(im)initWithRestaurant:reservationIdentifier:maximumNumberOfResults:earliestBookingDateForResults:": [
++    "Intents.INGetUserCurrentRestaurantReservationBookingsIntent..ctor"
++  ],
++  "c:objc(cs)INGetUserCurrentRestaurantReservationBookingsIntent(py)earliestBookingDateForResults": [
++    "Intents.INGetUserCurrentRestaurantReservationBookingsIntent.get_EarliestBookingDateForResults",
++    "Intents.INGetUserCurrentRestaurantReservationBookingsIntent.set_EarliestBookingDateForResults"
++  ],
++  "c:objc(cs)INGetUserCurrentRestaurantReservationBookingsIntent(py)maximumNumberOfResults": [
++    "Intents.INGetUserCurrentRestaurantReservationBookingsIntent.get_MaximumNumberOfResults",
++    "Intents.INGetUserCurrentRestaurantReservationBookingsIntent.set_MaximumNumberOfResults"
++  ],
++  "c:objc(cs)INGetUserCurrentRestaurantReservationBookingsIntent(py)reservationIdentifier": [
++    "Intents.INGetUserCurrentRestaurantReservationBookingsIntent.get_ReservationIdentifier",
++    "Intents.INGetUserCurrentRestaurantReservationBookingsIntent.set_ReservationIdentifier"
++  ],
++  "c:objc(cs)INGetUserCurrentRestaurantReservationBookingsIntent(py)restaurant": [
++    "Intents.INGetUserCurrentRestaurantReservationBookingsIntent.get_Restaurant",
++    "Intents.INGetUserCurrentRestaurantReservationBookingsIntent.set_Restaurant"
++  ],
++  "c:objc(cs)INHangUpCallIntent": [
++    "Intents.INHangUpCallIntent"
++  ],
++  "c:objc(cs)INHangUpCallIntent(py)callIdentifier": [
++    "Intents.INHangUpCallIntent.get_CallIdentifier"
++  ],
++  "c:objc(cs)INImage": [
++    "Intents.INImage"
++  ],
++  "c:objc(cs)INImage(cm)imageNamed:": [
++    "Intents.INImage.FromName"
++  ],
++  "c:objc(cs)INImage(cm)imageWithImageData:": [
++    "Intents.INImage.FromData"
++  ],
++  "c:objc(cs)INImage(cm)imageWithURL:": [
++    "Intents.INImage.FromUrl"
++  ],
++  "c:objc(cs)INImage(cm)imageWithURL:width:height:": [
++    "Intents.INImage.FromUrl"
++  ],
++  "c:objc(cs)INImage(cm)systemImageNamed:": [
++    "Intents.INImage.FromSystem"
++  ],
 +  "c:objc(cs)INIntent": [
 +    "Intents.INIntent"
++  ],
++  "c:objc(cs)INIntent(im)imageForParameterNamed:": [
++    "Intents.INIntent.GetImage"
++  ],
++  "c:objc(cs)INIntent(im)keyImage": [
++    "Intents.INIntent.GetKeyImage"
++  ],
++  "c:objc(cs)INIntent(im)setImage:forParameterNamed:": [
++    "Intents.INIntent.SetImage"
 +  ],
 +  "c:objc(cs)INIntent(py)identifier": [
 +    "Intents.INIntent.get_IdentifierString"
@@ -94145,6 +95703,275 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +    "Intents.INIntent.get_SuggestedInvocationPhrase",
 +    "Intents.INIntent.set_SuggestedInvocationPhrase"
 +  ],
++  "c:objc(cs)INInteraction": [
++    "Intents.INInteraction"
++  ],
++  "c:objc(cs)INInteraction(py)dateInterval": [
++    "Intents.INInteraction.get_DateInterval",
++    "Intents.INInteraction.set_DateInterval"
++  ],
++  "c:objc(cs)INInteraction(py)direction": [
++    "Intents.INInteraction.get_Direction",
++    "Intents.INInteraction.set_Direction"
++  ],
++  "c:objc(cs)INInteraction(py)groupIdentifier": [
++    "Intents.INInteraction.get_GroupIdentifier",
++    "Intents.INInteraction.set_GroupIdentifier"
++  ],
++  "c:objc(cs)INInteraction(py)identifier": [
++    "Intents.INInteraction.get_Identifier",
++    "Intents.INInteraction.set_Identifier"
++  ],
++  "c:objc(cs)INInteraction(py)intent": [
++    "Intents.INInteraction.get_Intent"
++  ],
++  "c:objc(cs)INInteraction(py)intentHandlingStatus": [
++    "Intents.INInteraction.get_IntentHandlingStatus"
++  ],
++  "c:objc(cs)INLodgingReservation": [
++    "Intents.INLodgingReservation"
++  ],
++  "c:objc(cs)INLodgingReservation(py)reservationDuration": [
++    "Intents.INLodgingReservation.get_ReservationDuration"
++  ],
++  "c:objc(cs)INMediaDestination": [
++    "Intents.INMediaDestination"
++  ],
++  "c:objc(cs)INMediaDestination(cm)libraryDestination": [
++    "Intents.INMediaDestination.CreateLibraryDestination"
++  ],
++  "c:objc(cs)INMediaDestination(cm)playlistDestinationWithName:": [
++    "Intents.INMediaDestination.CreatePlaylistDestination"
++  ],
++  "c:objc(cs)INMediaDestination(py)mediaDestinationType": [
++    "Intents.INMediaDestination.get_MediaDestinationType"
++  ],
++  "c:objc(cs)INMediaDestination(py)playlistName": [
++    "Intents.INMediaDestination.get_PlaylistName"
++  ],
++  "c:objc(cs)INMediaItem": [
++    "Intents.INMediaItem"
++  ],
++  "c:objc(cs)INMediaItem(im)initWithIdentifier:title:type:artwork:": [
++    "Intents.INMediaItem..ctor"
++  ],
++  "c:objc(cs)INMediaItem(im)initWithIdentifier:title:type:artwork:artist:": [
++    "Intents.INMediaItem..ctor"
++  ],
++  "c:objc(cs)INMediaItem(py)artist": [
++    "Intents.INMediaItem.get_Artist"
++  ],
++  "c:objc(cs)INMediaItem(py)artwork": [
++    "Intents.INMediaItem.get_Artwork"
++  ],
++  "c:objc(cs)INMediaItem(py)identifier": [
++    "Intents.INMediaItem.get_Identifier"
++  ],
++  "c:objc(cs)INMediaItem(py)title": [
++    "Intents.INMediaItem.get_Title"
++  ],
++  "c:objc(cs)INMediaItem(py)type": [
++    "Intents.INMediaItem.get_Type"
++  ],
++  "c:objc(cs)INMediaSearch": [
++    "Intents.INMediaSearch"
++  ],
++  "c:objc(cs)INMediaSearch(im)initWithMediaType:sortOrder:mediaName:artistName:albumName:genreNames:moodNames:releaseDate:reference:mediaIdentifier:": [
++    "Intents.INMediaSearch..ctor"
++  ],
++  "c:objc(cs)INMediaSearch(py)albumName": [
++    "Intents.INMediaSearch.get_AlbumName"
++  ],
++  "c:objc(cs)INMediaSearch(py)artistName": [
++    "Intents.INMediaSearch.get_ArtistName"
++  ],
++  "c:objc(cs)INMediaSearch(py)genreNames": [
++    "Intents.INMediaSearch.get_GenreNames"
++  ],
++  "c:objc(cs)INMediaSearch(py)mediaIdentifier": [
++    "Intents.INMediaSearch.get_MediaIdentifier"
++  ],
++  "c:objc(cs)INMediaSearch(py)mediaName": [
++    "Intents.INMediaSearch.get_MediaName"
++  ],
++  "c:objc(cs)INMediaSearch(py)mediaType": [
++    "Intents.INMediaSearch.get_MediaType"
++  ],
++  "c:objc(cs)INMediaSearch(py)moodNames": [
++    "Intents.INMediaSearch.get_MoodNames"
++  ],
++  "c:objc(cs)INMediaSearch(py)reference": [
++    "Intents.INMediaSearch.get_Reference"
++  ],
++  "c:objc(cs)INMediaSearch(py)releaseDate": [
++    "Intents.INMediaSearch.get_ReleaseDate"
++  ],
++  "c:objc(cs)INMediaSearch(py)sortOrder": [
++    "Intents.INMediaSearch.get_SortOrder"
++  ],
++  "c:objc(cs)INMediaUserContext": [
++    "Intents.INMediaUserContext"
++  ],
++  "c:objc(cs)INMediaUserContext(py)subscriptionStatus": [
++    "Intents.INMediaUserContext.get_SubscriptionStatus",
++    "Intents.INMediaUserContext.set_SubscriptionStatus"
++  ],
++  "c:objc(cs)INMessage": [
++    "Intents.INMessage"
++  ],
++  "c:objc(cs)INMessage(im)initWithIdentifier:content:dateSent:sender:recipients:": [
++    "Intents.INMessage..ctor"
++  ],
++  "c:objc(cs)INMessage(im)initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:messageType:serviceName:": [
++    "Intents.INMessage..ctor"
++  ],
++  "c:objc(cs)INMessage(im)initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:messageType:serviceName:attachmentFiles:": [
++    "Intents.INMessage..ctor"
++  ],
++  "c:objc(cs)INMessage(im)initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:messageType:serviceName:audioMessageFile:": [
++    "Intents.INMessage..ctor"
++  ],
++  "c:objc(cs)INMessage(im)initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:serviceName:linkMetadata:": [
++    "Intents.INMessage..ctor"
++  ],
++  "c:objc(cs)INMessage(im)initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:serviceName:messageType:numberOfAttachments:": [
++    "Intents.INMessage..ctor"
++  ],
++  "c:objc(cs)INMessage(im)initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:serviceName:messageType:referencedMessage:reaction:": [
++    "Intents.INMessage..ctor"
++  ],
++  "c:objc(cs)INMessage(im)initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:serviceName:messageType:referencedMessage:sticker:reaction:": [
++    "Intents.INMessage..ctor"
++  ],
++  "c:objc(cs)INMessage(py)attachmentFiles": [
++    "Intents.INMessage.get_AttachmentFiles"
++  ],
++  "c:objc(cs)INMessage(py)content": [
++    "Intents.INMessage.get_Content"
++  ],
++  "c:objc(cs)INMessage(py)conversationIdentifier": [
++    "Intents.INMessage.get_ConversationIdentifier"
++  ],
++  "c:objc(cs)INMessage(py)dateSent": [
++    "Intents.INMessage.get_DateSent"
++  ],
++  "c:objc(cs)INMessage(py)groupName": [
++    "Intents.INMessage.get_GroupName"
++  ],
++  "c:objc(cs)INMessage(py)identifier": [
++    "Intents.INMessage.get_Identifier"
++  ],
++  "c:objc(cs)INMessage(py)linkMetadata": [
++    "Intents.INMessage.get_LinkMetadata"
++  ],
++  "c:objc(cs)INMessage(py)messageType": [
++    "Intents.INMessage.get_MessageType"
++  ],
++  "c:objc(cs)INMessage(py)reaction": [
++    "Intents.INMessage.get_Reaction",
++    "Intents.INMessage.set_Reaction"
++  ],
++  "c:objc(cs)INMessage(py)recipients": [
++    "Intents.INMessage.get_Recipients"
++  ],
++  "c:objc(cs)INMessage(py)sender": [
++    "Intents.INMessage.get_Sender"
++  ],
++  "c:objc(cs)INMessage(py)serviceName": [
++    "Intents.INMessage.get_ServiceName"
++  ],
++  "c:objc(cs)INMessage(py)sticker": [
++    "Intents.INMessage.get_Sticker",
++    "Intents.INMessage.set_Sticker"
++  ],
++  "c:objc(cs)INMessageLinkMetadata": [
++    "Intents.INMessageLinkMetadata"
++  ],
++  "c:objc(cs)INMessageLinkMetadata(im)initWithSiteName:summary:title:openGraphType:linkURL:": [
++    "Intents.INMessageLinkMetadata..ctor"
++  ],
++  "c:objc(cs)INMessageLinkMetadata(py)linkURL": [
++    "Intents.INMessageLinkMetadata.get_LinkUrl",
++    "Intents.INMessageLinkMetadata.set_LinkUrl"
++  ],
++  "c:objc(cs)INMessageLinkMetadata(py)openGraphType": [
++    "Intents.INMessageLinkMetadata.get_OpenGraphType",
++    "Intents.INMessageLinkMetadata.set_OpenGraphType"
++  ],
++  "c:objc(cs)INMessageLinkMetadata(py)siteName": [
++    "Intents.INMessageLinkMetadata.get_SiteName",
++    "Intents.INMessageLinkMetadata.set_SiteName"
++  ],
++  "c:objc(cs)INMessageLinkMetadata(py)summary": [
++    "Intents.INMessageLinkMetadata.get_Summary",
++    "Intents.INMessageLinkMetadata.set_Summary"
++  ],
++  "c:objc(cs)INMessageLinkMetadata(py)title": [
++    "Intents.INMessageLinkMetadata.get_Title",
++    "Intents.INMessageLinkMetadata.set_Title"
++  ],
++  "c:objc(cs)INMessageReaction": [
++    "Intents.INMessageReaction"
++  ],
++  "c:objc(cs)INMessageReaction(im)initWithReactionType:reactionDescription:emoji:": [
++    "Intents.INMessageReaction..ctor"
++  ],
++  "c:objc(cs)INMessageReaction(py)emoji": [
++    "Intents.INMessageReaction.get_Emoji"
++  ],
++  "c:objc(cs)INMessageReaction(py)reactionDescription": [
++    "Intents.INMessageReaction.get_ReactionDescription"
++  ],
++  "c:objc(cs)INMessageReaction(py)reactionType": [
++    "Intents.INMessageReaction.get_ReactionType"
++  ],
++  "c:objc(cs)INObject": [
++    "Intents.INObject"
++  ],
++  "c:objc(cs)INObject(im)initWithIdentifier:displayString:": [
++    "Intents.INObject..ctor"
++  ],
++  "c:objc(cs)INObject(im)initWithIdentifier:displayString:pronunciationHint:": [
++    "Intents.INObject..ctor"
++  ],
++  "c:objc(cs)INObject(im)initWithIdentifier:displayString:pronunciationHint:subtitleString:displayImage:": [
++    "Intents.INObject..ctor"
++  ],
++  "c:objc(cs)INObject(im)initWithIdentifier:displayString:subtitleString:displayImage:": [
++    "Intents.INObject..ctor"
++  ],
++  "c:objc(cs)INObject(py)displayImage": [
++    "Intents.INObject.get_DisplayImage",
++    "Intents.INObject.set_DisplayImage"
++  ],
++  "c:objc(cs)INObject(py)displayString": [
++    "Intents.INObject.get_DisplayString"
++  ],
++  "c:objc(cs)INObject(py)subtitleString": [
++    "Intents.INObject.get_SubtitleString",
++    "Intents.INObject.set_SubtitleString"
++  ],
++  "c:objc(cs)INParameter": [
++    "Intents.INParameter"
++  ],
++  "c:objc(cs)INParameter(cm)parameterForClass:keyPath:": [
++    "Intents.INParameter.GetParameter"
++  ],
++  "c:objc(cs)INParameter(im)indexForSubKeyPath:": [
++    "Intents.INParameter.GetIndex"
++  ],
++  "c:objc(cs)INParameter(im)isEqualToParameter:": [
++    "Intents.INParameter.IsEqualTo"
++  ],
++  "c:objc(cs)INParameter(im)setIndex:forSubKeyPath:": [
++    "Intents.INParameter.SetIndex"
++  ],
++  "c:objc(cs)INParameter(py)parameterClass": [
++    "Intents.INParameter.get_ParameterClass"
++  ],
++  "c:objc(cs)INParameter(py)parameterKeyPath": [
++    "Intents.INParameter.get_ParameterKeyPath"
++  ],
 +  "c:objc(cs)INPauseWorkoutIntent": [
 +    "Intents.INPauseWorkoutIntent"
 +  ],
@@ -94154,11 +95981,1169 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +  "c:objc(cs)INPauseWorkoutIntent(py)workoutName": [
 +    "Intents.INPauseWorkoutIntent.get_WorkoutName"
 +  ],
++  "c:objc(cs)INPaymentAccount": [
++    "Intents.INPaymentAccount"
++  ],
++  "c:objc(cs)INPaymentAccount(im)initWithNickname:number:accountType:organizationName:balance:secondaryBalance:": [
++    "Intents.INPaymentAccount..ctor"
++  ],
++  "c:objc(cs)INPaymentAccount(py)accountNumber": [
++    "Intents.INPaymentAccount.get_AccountNumber"
++  ],
++  "c:objc(cs)INPaymentAccount(py)accountType": [
++    "Intents.INPaymentAccount.get_AccountType"
++  ],
++  "c:objc(cs)INPaymentAccount(py)balance": [
++    "Intents.INPaymentAccount.get_Balance"
++  ],
++  "c:objc(cs)INPaymentAccount(py)nickname": [
++    "Intents.INPaymentAccount.get_Nickname"
++  ],
++  "c:objc(cs)INPaymentAccount(py)organizationName": [
++    "Intents.INPaymentAccount.get_OrganizationName"
++  ],
++  "c:objc(cs)INPaymentAccount(py)secondaryBalance": [
++    "Intents.INPaymentAccount.get_SecondaryBalance"
++  ],
++  "c:objc(cs)INPaymentAmount": [
++    "Intents.INPaymentAmount"
++  ],
++  "c:objc(cs)INPaymentAmount(im)initWithAmountType:amount:": [
++    "Intents.INPaymentAmount..ctor"
++  ],
++  "c:objc(cs)INPaymentAmount(py)amount": [
++    "Intents.INPaymentAmount.get_Amount"
++  ],
++  "c:objc(cs)INPaymentAmount(py)amountType": [
++    "Intents.INPaymentAmount.get_AmountType"
++  ],
++  "c:objc(cs)INPaymentMethod": [
++    "Intents.INPaymentMethod"
++  ],
++  "c:objc(cs)INPaymentMethod(cm)applePayPaymentMethod": [
++    "Intents.INPaymentMethod.get_ApplePayPaymentMethod"
++  ],
++  "c:objc(cs)INPaymentMethod(im)initWithType:name:identificationHint:icon:": [
++    "Intents.INPaymentMethod..ctor"
++  ],
++  "c:objc(cs)INPaymentMethod(py)icon": [
++    "Intents.INPaymentMethod.get_Icon"
++  ],
++  "c:objc(cs)INPaymentMethod(py)identificationHint": [
++    "Intents.INPaymentMethod.get_IdentificationHint"
++  ],
++  "c:objc(cs)INPaymentMethod(py)name": [
++    "Intents.INPaymentMethod.get_Name"
++  ],
++  "c:objc(cs)INPaymentMethod(py)type": [
++    "Intents.INPaymentMethod.get_Type"
++  ],
++  "c:objc(cs)INPaymentRecord": [
++    "Intents.INPaymentRecord"
++  ],
++  "c:objc(cs)INPaymentRecord(im)initWithPayee:payer:currencyAmount:paymentMethod:note:status:": [
++    "Intents.INPaymentRecord..ctor"
++  ],
++  "c:objc(cs)INPaymentRecord(im)initWithPayee:payer:currencyAmount:paymentMethod:note:status:feeAmount:": [
++    "Intents.INPaymentRecord..ctor"
++  ],
++  "c:objc(cs)INPaymentRecord(py)currencyAmount": [
++    "Intents.INPaymentRecord.get_CurrencyAmount"
++  ],
++  "c:objc(cs)INPaymentRecord(py)feeAmount": [
++    "Intents.INPaymentRecord.get_FeeAmount"
++  ],
++  "c:objc(cs)INPaymentRecord(py)note": [
++    "Intents.INPaymentRecord.get_Note"
++  ],
++  "c:objc(cs)INPaymentRecord(py)payee": [
++    "Intents.INPaymentRecord.get_Payee"
++  ],
++  "c:objc(cs)INPaymentRecord(py)payer": [
++    "Intents.INPaymentRecord.get_Payer"
++  ],
++  "c:objc(cs)INPaymentRecord(py)paymentMethod": [
++    "Intents.INPaymentRecord.get_PaymentMethod"
++  ],
++  "c:objc(cs)INPaymentRecord(py)status": [
++    "Intents.INPaymentRecord.get_Status"
++  ],
++  "c:objc(cs)INPerson": [
++    "Intents.INPerson"
++  ],
++  "c:objc(cs)INPerson(im)initWithPersonHandle:nameComponents:displayName:image:contactIdentifier:customIdentifier:": [
++    "Intents.INPerson..ctor"
++  ],
++  "c:objc(cs)INPerson(im)initWithPersonHandle:nameComponents:displayName:image:contactIdentifier:customIdentifier:aliases:suggestionType:": [
++    "Intents.INPerson..ctor"
++  ],
++  "c:objc(cs)INPerson(im)initWithPersonHandle:nameComponents:displayName:image:contactIdentifier:customIdentifier:isMe:": [
++    "Intents.INPerson..ctor"
++  ],
++  "c:objc(cs)INPerson(im)initWithPersonHandle:nameComponents:displayName:image:contactIdentifier:customIdentifier:relationship:": [
++    "Intents.INPerson..ctor"
++  ],
++  "c:objc(cs)INPerson(py)aliases": [
++    "Intents.INPerson.get_Aliases"
++  ],
++  "c:objc(cs)INPerson(py)contactIdentifier": [
++    "Intents.INPerson.get_ContactIdentifier"
++  ],
++  "c:objc(cs)INPerson(py)contactSuggestion": [
++    "Intents.INPerson.get_ContactSuggestion"
++  ],
++  "c:objc(cs)INPerson(py)customIdentifier": [
++    "Intents.INPerson.get_CustomIdentifier"
++  ],
++  "c:objc(cs)INPerson(py)displayName": [
++    "Intents.INPerson.get_DisplayName"
++  ],
++  "c:objc(cs)INPerson(py)image": [
++    "Intents.INPerson.get_Image"
++  ],
++  "c:objc(cs)INPerson(py)isMe": [
++    "Intents.INPerson.get_IsMe"
++  ],
++  "c:objc(cs)INPerson(py)nameComponents": [
++    "Intents.INPerson.get_NameComponents"
++  ],
++  "c:objc(cs)INPerson(py)personHandle": [
++    "Intents.INPerson.get_PersonHandle"
++  ],
++  "c:objc(cs)INPerson(py)relationship": [
++    "Intents.INPerson.get_WeakRelationship"
++  ],
++  "c:objc(cs)INPerson(py)siriMatches": [
++    "Intents.INPerson.get_SiriMatches"
++  ],
++  "c:objc(cs)INPerson(py)suggestionType": [
++    "Intents.INPerson.get_SuggestionType"
++  ],
++  "c:objc(cs)INPersonHandle": [
++    "Intents.INPersonHandle"
++  ],
++  "c:objc(cs)INPersonHandle(im)initWithValue:type:": [
++    "Intents.INPersonHandle..ctor"
++  ],
++  "c:objc(cs)INPersonHandle(im)initWithValue:type:label:": [
++    "Intents.INPersonHandle..ctor"
++  ],
++  "c:objc(cs)INPersonHandle(py)label": [
++    "Intents.INPersonHandle.get_WeakLabel"
++  ],
++  "c:objc(cs)INPersonHandle(py)type": [
++    "Intents.INPersonHandle.get_Type"
++  ],
++  "c:objc(cs)INPersonHandle(py)value": [
++    "Intents.INPersonHandle.get_Value"
++  ],
++  "c:objc(cs)INPlayMediaIntent": [
++    "Intents.INPlayMediaIntent"
++  ],
++  "c:objc(cs)INPlayMediaIntent(im)initWithMediaItems:mediaContainer:playShuffled:playbackRepeatMode:resumePlayback:playbackQueueLocation:playbackSpeed:mediaSearch:": [
++    "Intents.INPlayMediaIntent..ctor"
++  ],
++  "c:objc(cs)INPlayMediaIntent(py)mediaContainer": [
++    "Intents.INPlayMediaIntent.get_MediaContainer"
++  ],
++  "c:objc(cs)INPlayMediaIntent(py)mediaItems": [
++    "Intents.INPlayMediaIntent.get_MediaItems"
++  ],
++  "c:objc(cs)INPlayMediaIntent(py)mediaSearch": [
++    "Intents.INPlayMediaIntent.get_MediaSearch"
++  ],
++  "c:objc(cs)INPlayMediaIntent(py)playbackQueueLocation": [
++    "Intents.INPlayMediaIntent.get_PlaybackQueueLocation"
++  ],
++  "c:objc(cs)INPlayMediaIntent(py)playbackRepeatMode": [
++    "Intents.INPlayMediaIntent.get_PlaybackRepeatMode"
++  ],
++  "c:objc(cs)INPreferences": [
++    "Intents.INPreferences"
++  ],
++  "c:objc(cs)INPreferences(cm)siriAuthorizationStatus": [
++    "Intents.INPreferences.get_SiriAuthorizationStatus"
++  ],
++  "c:objc(cs)INPreferences(cm)siriLanguageCode": [
++    "Intents.INPreferences.get_SiriLanguageCode"
++  ],
++  "c:objc(cs)INPriceRange": [
++    "Intents.INPriceRange"
++  ],
++  "c:objc(cs)INPriceRange(im)initWithPrice:currencyCode:": [
++    "Intents.INPriceRange..ctor"
++  ],
++  "c:objc(cs)INPriceRange(im)initWithRangeBetweenPrice:andPrice:currencyCode:": [
++    "Intents.INPriceRange..ctor"
++  ],
++  "c:objc(cs)INPriceRange(py)currencyCode": [
++    "Intents.INPriceRange.get_CurrencyCode"
++  ],
++  "c:objc(cs)INPriceRange(py)maximumPrice": [
++    "Intents.INPriceRange.get_MaximumPrice"
++  ],
++  "c:objc(cs)INPriceRange(py)minimumPrice": [
++    "Intents.INPriceRange.get_MinimumPrice"
++  ],
++  "c:objc(cs)INRecurrenceRule": [
++    "Intents.INRecurrenceRule"
++  ],
++  "c:objc(cs)INRecurrenceRule(im)initWithInterval:frequency:": [
++    "Intents.INRecurrenceRule..ctor"
++  ],
++  "c:objc(cs)INRecurrenceRule(im)initWithInterval:frequency:weeklyRecurrenceDays:": [
++    "Intents.INRecurrenceRule..ctor"
++  ],
++  "c:objc(cs)INRecurrenceRule(py)frequency": [
++    "Intents.INRecurrenceRule.get_Frequency"
++  ],
++  "c:objc(cs)INRecurrenceRule(py)interval": [
++    "Intents.INRecurrenceRule.get_Interval"
++  ],
++  "c:objc(cs)INRecurrenceRule(py)weeklyRecurrenceDays": [
++    "Intents.INRecurrenceRule.get_WeeklyRecurrenceDays"
++  ],
++  "c:objc(cs)INRelevantShortcut": [
++    "Intents.INRelevantShortcut"
++  ],
++  "c:objc(cs)INRelevantShortcut(im)initWithShortcut:": [
++    "Intents.INRelevantShortcut..ctor"
++  ],
++  "c:objc(cs)INRelevantShortcut(py)shortcut": [
++    "Intents.INRelevantShortcut.get_Shortcut"
++  ],
++  "c:objc(cs)INRelevantShortcut(py)shortcutRole": [
++    "Intents.INRelevantShortcut.get_ShortcutRole",
++    "Intents.INRelevantShortcut.set_ShortcutRole"
++  ],
++  "c:objc(cs)INRelevantShortcut(py)watchTemplate": [
++    "Intents.INRelevantShortcut.get_WatchTemplate",
++    "Intents.INRelevantShortcut.set_WatchTemplate"
++  ],
++  "c:objc(cs)INRelevantShortcut(py)widgetKind": [
++    "Intents.INRelevantShortcut.get_WidgetKind",
++    "Intents.INRelevantShortcut.set_WidgetKind"
++  ],
++  "c:objc(cs)INRelevantShortcutStore": [
++    "Intents.INRelevantShortcutStore"
++  ],
++  "c:objc(cs)INRelevantShortcutStore(cpy)defaultStore": [
++    "Intents.INRelevantShortcutStore.get_DefaultStore"
++  ],
++  "c:objc(cs)INRentalCar": [
++    "Intents.INRentalCar"
++  ],
++  "c:objc(cs)INRentalCar(im)initWithRentalCompanyName:type:make:model:rentalCarDescription:": [
++    "Intents.INRentalCar..ctor"
++  ],
++  "c:objc(cs)INRentalCar(py)make": [
++    "Intents.INRentalCar.get_Make"
++  ],
++  "c:objc(cs)INRentalCar(py)model": [
++    "Intents.INRentalCar.get_Model"
++  ],
++  "c:objc(cs)INRentalCar(py)rentalCarDescription": [
++    "Intents.INRentalCar.get_RentalCarDescription"
++  ],
++  "c:objc(cs)INRentalCar(py)rentalCompanyName": [
++    "Intents.INRentalCar.get_RentalCompanyName"
++  ],
++  "c:objc(cs)INRentalCar(py)type": [
++    "Intents.INRentalCar.get_Type"
++  ],
++  "c:objc(cs)INRentalCarReservation": [
++    "Intents.INRentalCarReservation"
++  ],
++  "c:objc(cs)INRentalCarReservation(py)rentalCar": [
++    "Intents.INRentalCarReservation.get_RentalCar"
++  ],
++  "c:objc(cs)INRentalCarReservation(py)rentalDuration": [
++    "Intents.INRentalCarReservation.get_RentalDuration"
++  ],
++  "c:objc(cs)INRequestPaymentIntent": [
++    "Intents.INRequestPaymentIntent"
++  ],
++  "c:objc(cs)INRequestPaymentIntent(im)initWithPayer:currencyAmount:note:": [
++    "Intents.INRequestPaymentIntent..ctor"
++  ],
++  "c:objc(cs)INRequestPaymentIntent(py)currencyAmount": [
++    "Intents.INRequestPaymentIntent.get_CurrencyAmount"
++  ],
++  "c:objc(cs)INRequestPaymentIntent(py)note": [
++    "Intents.INRequestPaymentIntent.get_Note"
++  ],
++  "c:objc(cs)INRequestPaymentIntent(py)payer": [
++    "Intents.INRequestPaymentIntent.get_Payer"
++  ],
++  "c:objc(cs)INRequestRideIntent": [
++    "Intents.INRequestRideIntent"
++  ],
++  "c:objc(cs)INRequestRideIntent(py)partySize": [
++    "Intents.INRequestRideIntent.get_PartySize"
++  ],
++  "c:objc(cs)INRequestRideIntent(py)paymentMethod": [
++    "Intents.INRequestRideIntent.get_PaymentMethod"
++  ],
++  "c:objc(cs)INRequestRideIntent(py)rideOptionName": [
++    "Intents.INRequestRideIntent.get_RideOptionName"
++  ],
++  "c:objc(cs)INRequestRideIntent(py)scheduledPickupTime": [
++    "Intents.INRequestRideIntent.get_ScheduledPickupTime"
++  ],
++  "c:objc(cs)INReservation": [
++    "Intents.INReservation"
++  ],
++  "c:objc(cs)INReservation(py)URL": [
++    "Intents.INReservation.get_Url"
++  ],
++  "c:objc(cs)INReservation(py)actions": [
++    "Intents.INReservation.get_Actions"
++  ],
++  "c:objc(cs)INReservation(py)bookingTime": [
++    "Intents.INReservation.get_BookingTime"
++  ],
++  "c:objc(cs)INReservation(py)itemReference": [
++    "Intents.INReservation.get_ItemReference"
++  ],
++  "c:objc(cs)INReservation(py)reservationHolderName": [
++    "Intents.INReservation.get_ReservationHolderName"
++  ],
++  "c:objc(cs)INReservation(py)reservationNumber": [
++    "Intents.INReservation.get_ReservationNumber"
++  ],
++  "c:objc(cs)INReservation(py)reservationStatus": [
++    "Intents.INReservation.get_ReservationStatus"
++  ],
++  "c:objc(cs)INReservationAction": [
++    "Intents.INReservationAction"
++  ],
++  "c:objc(cs)INReservationAction(im)initWithType:validDuration:userActivity:": [
++    "Intents.INReservationAction..ctor"
++  ],
++  "c:objc(cs)INReservationAction(py)type": [
++    "Intents.INReservationAction.get_Type"
++  ],
++  "c:objc(cs)INReservationAction(py)userActivity": [
++    "Intents.INReservationAction.get_UserActivity"
++  ],
++  "c:objc(cs)INReservationAction(py)validDuration": [
++    "Intents.INReservationAction.get_ValidDuration"
++  ],
++  "c:objc(cs)INRestaurant": [
++    "Intents.INRestaurant"
++  ],
++  "c:objc(cs)INRestaurant(py)name": [
++    "Intents.INRestaurant.get_Name",
++    "Intents.INRestaurant.set_Name"
++  ],
++  "c:objc(cs)INRestaurant(py)restaurantIdentifier": [
++    "Intents.INRestaurant.get_RestaurantIdentifier",
++    "Intents.INRestaurant.set_RestaurantIdentifier"
++  ],
++  "c:objc(cs)INRestaurant(py)vendorIdentifier": [
++    "Intents.INRestaurant.get_VendorIdentifier",
++    "Intents.INRestaurant.set_VendorIdentifier"
++  ],
++  "c:objc(cs)INRestaurantGuest": [
++    "Intents.INRestaurantGuest"
++  ],
++  "c:objc(cs)INRestaurantGuest(im)initWithNameComponents:phoneNumber:emailAddress:": [
++    "Intents.INRestaurantGuest..ctor"
++  ],
++  "c:objc(cs)INRestaurantGuest(py)emailAddress": [
++    "Intents.INRestaurantGuest.get_EmailAddress",
++    "Intents.INRestaurantGuest.set_EmailAddress"
++  ],
++  "c:objc(cs)INRestaurantGuest(py)phoneNumber": [
++    "Intents.INRestaurantGuest.get_PhoneNumber",
++    "Intents.INRestaurantGuest.set_PhoneNumber"
++  ],
++  "c:objc(cs)INRestaurantGuestDisplayPreferences": [
++    "Intents.INRestaurantGuestDisplayPreferences"
++  ],
++  "c:objc(cs)INRestaurantGuestDisplayPreferences(py)emailAddressEditable": [
++    "Intents.INRestaurantGuestDisplayPreferences.get_EmailAddressEditable",
++    "Intents.INRestaurantGuestDisplayPreferences.set_EmailAddressEditable"
++  ],
++  "c:objc(cs)INRestaurantGuestDisplayPreferences(py)emailAddressFieldShouldBeDisplayed": [
++    "Intents.INRestaurantGuestDisplayPreferences.get_EmailAddressFieldShouldBeDisplayed",
++    "Intents.INRestaurantGuestDisplayPreferences.set_EmailAddressFieldShouldBeDisplayed"
++  ],
++  "c:objc(cs)INRestaurantGuestDisplayPreferences(py)nameEditable": [
++    "Intents.INRestaurantGuestDisplayPreferences.get_NameEditable",
++    "Intents.INRestaurantGuestDisplayPreferences.set_NameEditable"
++  ],
++  "c:objc(cs)INRestaurantGuestDisplayPreferences(py)nameFieldFirstNameOptional": [
++    "Intents.INRestaurantGuestDisplayPreferences.get_NameFieldFirstNameOptional",
++    "Intents.INRestaurantGuestDisplayPreferences.set_NameFieldFirstNameOptional"
++  ],
++  "c:objc(cs)INRestaurantGuestDisplayPreferences(py)nameFieldLastNameOptional": [
++    "Intents.INRestaurantGuestDisplayPreferences.get_NameFieldLastNameOptional",
++    "Intents.INRestaurantGuestDisplayPreferences.set_NameFieldLastNameOptional"
++  ],
++  "c:objc(cs)INRestaurantGuestDisplayPreferences(py)nameFieldShouldBeDisplayed": [
++    "Intents.INRestaurantGuestDisplayPreferences.get_NameFieldShouldBeDisplayed",
++    "Intents.INRestaurantGuestDisplayPreferences.set_NameFieldShouldBeDisplayed"
++  ],
++  "c:objc(cs)INRestaurantGuestDisplayPreferences(py)phoneNumberEditable": [
++    "Intents.INRestaurantGuestDisplayPreferences.get_PhoneNumberEditable",
++    "Intents.INRestaurantGuestDisplayPreferences.set_PhoneNumberEditable"
++  ],
++  "c:objc(cs)INRestaurantGuestDisplayPreferences(py)phoneNumberFieldShouldBeDisplayed": [
++    "Intents.INRestaurantGuestDisplayPreferences.get_PhoneNumberFieldShouldBeDisplayed",
++    "Intents.INRestaurantGuestDisplayPreferences.set_PhoneNumberFieldShouldBeDisplayed"
++  ],
++  "c:objc(cs)INRestaurantOffer": [
++    "Intents.INRestaurantOffer"
++  ],
++  "c:objc(cs)INRestaurantOffer(py)offerDetailText": [
++    "Intents.INRestaurantOffer.get_OfferDetailText",
++    "Intents.INRestaurantOffer.set_OfferDetailText"
++  ],
++  "c:objc(cs)INRestaurantOffer(py)offerIdentifier": [
++    "Intents.INRestaurantOffer.get_OfferIdentifier",
++    "Intents.INRestaurantOffer.set_OfferIdentifier"
++  ],
++  "c:objc(cs)INRestaurantOffer(py)offerTitleText": [
++    "Intents.INRestaurantOffer.get_OfferTitleText",
++    "Intents.INRestaurantOffer.set_OfferTitleText"
++  ],
++  "c:objc(cs)INRestaurantReservation": [
++    "Intents.INRestaurantReservation"
++  ],
++  "c:objc(cs)INRestaurantReservation(py)reservationDuration": [
++    "Intents.INRestaurantReservation.get_ReservationDuration"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking": [
++    "Intents.INRestaurantReservationBooking"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking(im)initWithRestaurant:bookingDate:partySize:bookingIdentifier:": [
++    "Intents.INRestaurantReservationBooking..ctor"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking(py)bookingAvailable": [
++    "Intents.INRestaurantReservationBooking.get_BookingAvailable",
++    "Intents.INRestaurantReservationBooking.set_BookingAvailable"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking(py)bookingDate": [
++    "Intents.INRestaurantReservationBooking.get_BookingDate",
++    "Intents.INRestaurantReservationBooking.set_BookingDate"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking(py)bookingDescription": [
++    "Intents.INRestaurantReservationBooking.get_BookingDescription",
++    "Intents.INRestaurantReservationBooking.set_BookingDescription"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking(py)bookingIdentifier": [
++    "Intents.INRestaurantReservationBooking.get_BookingIdentifier",
++    "Intents.INRestaurantReservationBooking.set_BookingIdentifier"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking(py)offers": [
++    "Intents.INRestaurantReservationBooking.get_Offers",
++    "Intents.INRestaurantReservationBooking.set_Offers"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking(py)partySize": [
++    "Intents.INRestaurantReservationBooking.get_PartySize",
++    "Intents.INRestaurantReservationBooking.set_PartySize"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking(py)requiresEmailAddress": [
++    "Intents.INRestaurantReservationBooking.get_RequiresEmailAddress",
++    "Intents.INRestaurantReservationBooking.set_RequiresEmailAddress"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking(py)requiresManualRequest": [
++    "Intents.INRestaurantReservationBooking.get_RequiresManualRequest",
++    "Intents.INRestaurantReservationBooking.set_RequiresManualRequest"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking(py)requiresName": [
++    "Intents.INRestaurantReservationBooking.get_RequiresName",
++    "Intents.INRestaurantReservationBooking.set_RequiresName"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking(py)requiresPhoneNumber": [
++    "Intents.INRestaurantReservationBooking.get_RequiresPhoneNumber",
++    "Intents.INRestaurantReservationBooking.set_RequiresPhoneNumber"
++  ],
++  "c:objc(cs)INRestaurantReservationBooking(py)restaurant": [
++    "Intents.INRestaurantReservationBooking.get_Restaurant",
++    "Intents.INRestaurantReservationBooking.set_Restaurant"
++  ],
++  "c:objc(cs)INRestaurantReservationUserBooking": [
++    "Intents.INRestaurantReservationUserBooking"
++  ],
++  "c:objc(cs)INRestaurantReservationUserBooking(im)initWithRestaurant:bookingDate:partySize:bookingIdentifier:guest:status:dateStatusModified:": [
++    "Intents.INRestaurantReservationUserBooking..ctor"
++  ],
++  "c:objc(cs)INRestaurantReservationUserBooking(py)advisementText": [
++    "Intents.INRestaurantReservationUserBooking.get_AdvisementText",
++    "Intents.INRestaurantReservationUserBooking.set_AdvisementText"
++  ],
++  "c:objc(cs)INRestaurantReservationUserBooking(py)dateStatusModified": [
++    "Intents.INRestaurantReservationUserBooking.get_DateStatusModified",
++    "Intents.INRestaurantReservationUserBooking.set_DateStatusModified"
++  ],
++  "c:objc(cs)INRestaurantReservationUserBooking(py)guest": [
++    "Intents.INRestaurantReservationUserBooking.get_Guest",
++    "Intents.INRestaurantReservationUserBooking.set_Guest"
++  ],
++  "c:objc(cs)INRestaurantReservationUserBooking(py)guestProvidedSpecialRequestText": [
++    "Intents.INRestaurantReservationUserBooking.get_GuestProvidedSpecialRequestText",
++    "Intents.INRestaurantReservationUserBooking.set_GuestProvidedSpecialRequestText"
++  ],
++  "c:objc(cs)INRestaurantReservationUserBooking(py)selectedOffer": [
++    "Intents.INRestaurantReservationUserBooking.get_SelectedOffer",
++    "Intents.INRestaurantReservationUserBooking.set_SelectedOffer"
++  ],
++  "c:objc(cs)INRestaurantReservationUserBooking(py)status": [
++    "Intents.INRestaurantReservationUserBooking.get_Status",
++    "Intents.INRestaurantReservationUserBooking.set_Status"
++  ],
++  "c:objc(cs)INResumeWorkoutIntent": [
++    "Intents.INResumeWorkoutIntent"
++  ],
++  "c:objc(cs)INResumeWorkoutIntent(im)initWithWorkoutName:": [
++    "Intents.INResumeWorkoutIntent..ctor"
++  ],
++  "c:objc(cs)INResumeWorkoutIntent(py)workoutName": [
++    "Intents.INResumeWorkoutIntent.get_WorkoutName"
++  ],
++  "c:objc(cs)INRideCompletionStatus": [
++    "Intents.INRideCompletionStatus"
++  ],
++  "c:objc(cs)INRideCompletionStatus(cm)canceledByService": [
++    "Intents.INRideCompletionStatus.GetCanceledByService"
++  ],
++  "c:objc(cs)INRideCompletionStatus(cm)canceledByUser": [
++    "Intents.INRideCompletionStatus.GetCanceledByUser"
++  ],
++  "c:objc(cs)INRideCompletionStatus(cm)canceledMissedPickup": [
++    "Intents.INRideCompletionStatus.GetCanceledMissedPickup"
++  ],
++  "c:objc(cs)INRideCompletionStatus(cm)completedWithOutstandingFeedbackType:": [
++    "Intents.INRideCompletionStatus.GetCompleted"
++  ],
++  "c:objc(cs)INRideCompletionStatus(cm)completedWithOutstandingPaymentAmount:": [
++    "Intents.INRideCompletionStatus.GetOutstandingPaymentAmount"
++  ],
++  "c:objc(cs)INRideCompletionStatus(cm)completedWithSettledPaymentAmount:": [
++    "Intents.INRideCompletionStatus.GetSettledPaymentAmount"
++  ],
++  "c:objc(cs)INRideCompletionStatus(py)canceled": [
++    "Intents.INRideCompletionStatus.get_Canceled"
++  ],
++  "c:objc(cs)INRideCompletionStatus(py)completionUserActivity": [
++    "Intents.INRideCompletionStatus.get_CompletionUserActivity",
++    "Intents.INRideCompletionStatus.set_CompletionUserActivity"
++  ],
++  "c:objc(cs)INRideCompletionStatus(py)defaultTippingOptions": [
++    "Intents.INRideCompletionStatus.get_DefaultTippingOptions",
++    "Intents.INRideCompletionStatus.set_DefaultTippingOptions"
++  ],
++  "c:objc(cs)INRideCompletionStatus(py)feedbackType": [
++    "Intents.INRideCompletionStatus.get_FeedbackType"
++  ],
++  "c:objc(cs)INRideCompletionStatus(py)missedPickup": [
++    "Intents.INRideCompletionStatus.get_MissedPickup"
++  ],
++  "c:objc(cs)INRideCompletionStatus(py)outstanding": [
++    "Intents.INRideCompletionStatus.get_Outstanding"
++  ],
++  "c:objc(cs)INRideCompletionStatus(py)paymentAmount": [
++    "Intents.INRideCompletionStatus.get_PaymentAmount"
++  ],
++  "c:objc(cs)INRideDriver": [
++    "Intents.INRideDriver"
++  ],
++  "c:objc(cs)INRideDriver(im)initWithPhoneNumber:nameComponents:displayName:image:rating:": [
++    "Intents.INRideDriver..ctor"
++  ],
++  "c:objc(cs)INRideDriver(py)phoneNumber": [
++    "Intents.INRideDriver.get_PhoneNumber"
++  ],
++  "c:objc(cs)INRideDriver(py)rating": [
++    "Intents.INRideDriver.get_Rating"
++  ],
++  "c:objc(cs)INRideFareLineItem": [
++    "Intents.INRideFareLineItem"
++  ],
++  "c:objc(cs)INRideFareLineItem(im)initWithTitle:price:currencyCode:": [
++    "Intents.INRideFareLineItem..ctor"
++  ],
++  "c:objc(cs)INRideFareLineItem(py)currencyCode": [
++    "Intents.INRideFareLineItem.get_CurrencyCode"
++  ],
++  "c:objc(cs)INRideFareLineItem(py)price": [
++    "Intents.INRideFareLineItem.get_Price"
++  ],
++  "c:objc(cs)INRideFareLineItem(py)title": [
++    "Intents.INRideFareLineItem.get_Title"
++  ],
++  "c:objc(cs)INRideOption": [
++    "Intents.INRideOption"
++  ],
++  "c:objc(cs)INRideOption(im)initWithName:estimatedPickupDate:": [
++    "Intents.INRideOption..ctor"
++  ],
++  "c:objc(cs)INRideOption(py)availablePartySizeOptions": [
++    "Intents.INRideOption.get_AvailablePartySizeOptions",
++    "Intents.INRideOption.set_AvailablePartySizeOptions"
++  ],
++  "c:objc(cs)INRideOption(py)availablePartySizeOptionsSelectionPrompt": [
++    "Intents.INRideOption.get_AvailablePartySizeOptionsSelectionPrompt",
++    "Intents.INRideOption.set_AvailablePartySizeOptionsSelectionPrompt"
++  ],
++  "c:objc(cs)INRideOption(py)disclaimerMessage": [
++    "Intents.INRideOption.get_DisclaimerMessage",
++    "Intents.INRideOption.set_DisclaimerMessage"
++  ],
++  "c:objc(cs)INRideOption(py)estimatedPickupDate": [
++    "Intents.INRideOption.get_EstimatedPickupDate",
++    "Intents.INRideOption.set_EstimatedPickupDate"
++  ],
++  "c:objc(cs)INRideOption(py)fareLineItems": [
++    "Intents.INRideOption.get_FareLineItems",
++    "Intents.INRideOption.set_FareLineItems"
++  ],
++  "c:objc(cs)INRideOption(py)name": [
++    "Intents.INRideOption.get_Name",
++    "Intents.INRideOption.set_Name"
++  ],
++  "c:objc(cs)INRideOption(py)priceRange": [
++    "Intents.INRideOption.get_PriceRange",
++    "Intents.INRideOption.set_PriceRange"
++  ],
++  "c:objc(cs)INRideOption(py)specialPricing": [
++    "Intents.INRideOption.get_SpecialPricing",
++    "Intents.INRideOption.set_SpecialPricing"
++  ],
++  "c:objc(cs)INRideOption(py)specialPricingBadgeImage": [
++    "Intents.INRideOption.get_SpecialPricingBadgeImage",
++    "Intents.INRideOption.set_SpecialPricingBadgeImage"
++  ],
++  "c:objc(cs)INRideOption(py)userActivityForBookingInApplication": [
++    "Intents.INRideOption.get_UserActivityForBookingInApplication",
++    "Intents.INRideOption.set_UserActivityForBookingInApplication"
++  ],
++  "c:objc(cs)INRidePartySizeOption": [
++    "Intents.INRidePartySizeOption"
++  ],
++  "c:objc(cs)INRidePartySizeOption(im)initWithPartySizeRange:sizeDescription:priceRange:": [
++    "Intents.INRidePartySizeOption..ctor"
++  ],
++  "c:objc(cs)INRidePartySizeOption(py)partySizeRange": [
++    "Intents.INRidePartySizeOption.get_PartySizeRange"
++  ],
++  "c:objc(cs)INRidePartySizeOption(py)priceRange": [
++    "Intents.INRidePartySizeOption.get_PriceRange"
++  ],
++  "c:objc(cs)INRidePartySizeOption(py)sizeDescription": [
++    "Intents.INRidePartySizeOption.get_SizeDescription"
++  ],
++  "c:objc(cs)INRideStatus": [
++    "Intents.INRideStatus"
++  ],
++  "c:objc(cs)INRideStatus(py)additionalActionActivities": [
++    "Intents.INRideStatus.get_AdditionalActionActivities",
++    "Intents.INRideStatus.set_AdditionalActionActivities"
++  ],
++  "c:objc(cs)INRideStatus(py)completionStatus": [
++    "Intents.INRideStatus.get_CompletionStatus",
++    "Intents.INRideStatus.set_CompletionStatus"
++  ],
++  "c:objc(cs)INRideStatus(py)driver": [
++    "Intents.INRideStatus.get_Driver",
++    "Intents.INRideStatus.set_Driver"
++  ],
++  "c:objc(cs)INRideStatus(py)estimatedDropOffDate": [
++    "Intents.INRideStatus.get_EstimatedDropOffDate",
++    "Intents.INRideStatus.set_EstimatedDropOffDate"
++  ],
++  "c:objc(cs)INRideStatus(py)estimatedPickupDate": [
++    "Intents.INRideStatus.get_EstimatedPickupDate",
++    "Intents.INRideStatus.set_EstimatedPickupDate"
++  ],
++  "c:objc(cs)INRideStatus(py)estimatedPickupEndDate": [
++    "Intents.INRideStatus.get_EstimatedPickupEndDate",
++    "Intents.INRideStatus.set_EstimatedPickupEndDate"
++  ],
++  "c:objc(cs)INRideStatus(py)phase": [
++    "Intents.INRideStatus.get_Phase",
++    "Intents.INRideStatus.set_Phase"
++  ],
++  "c:objc(cs)INRideStatus(py)rideIdentifier": [
++    "Intents.INRideStatus.get_RideIdentifier",
++    "Intents.INRideStatus.set_RideIdentifier"
++  ],
++  "c:objc(cs)INRideStatus(py)rideOption": [
++    "Intents.INRideStatus.get_RideOption",
++    "Intents.INRideStatus.set_RideOption"
++  ],
++  "c:objc(cs)INRideStatus(py)scheduledPickupTime": [
++    "Intents.INRideStatus.get_ScheduledPickupTime",
++    "Intents.INRideStatus.set_ScheduledPickupTime"
++  ],
++  "c:objc(cs)INRideStatus(py)userActivityForCancelingInApplication": [
++    "Intents.INRideStatus.get_UserActivityForCancelingInApplication",
++    "Intents.INRideStatus.set_UserActivityForCancelingInApplication"
++  ],
++  "c:objc(cs)INRideStatus(py)vehicle": [
++    "Intents.INRideStatus.get_Vehicle",
++    "Intents.INRideStatus.set_Vehicle"
++  ],
++  "c:objc(cs)INRideVehicle": [
++    "Intents.INRideVehicle"
++  ],
++  "c:objc(cs)INRideVehicle(py)manufacturer": [
++    "Intents.INRideVehicle.get_Manufacturer",
++    "Intents.INRideVehicle.set_Manufacturer"
++  ],
++  "c:objc(cs)INRideVehicle(py)mapAnnotationImage": [
++    "Intents.INRideVehicle.get_MapAnnotationImage",
++    "Intents.INRideVehicle.set_MapAnnotationImage"
++  ],
++  "c:objc(cs)INRideVehicle(py)model": [
++    "Intents.INRideVehicle.get_Model",
++    "Intents.INRideVehicle.set_Model"
++  ],
++  "c:objc(cs)INRideVehicle(py)registrationPlate": [
++    "Intents.INRideVehicle.get_RegistrationPlate",
++    "Intents.INRideVehicle.set_RegistrationPlate"
++  ],
++  "c:objc(cs)INSearchForAccountsIntent": [
++    "Intents.INSearchForAccountsIntent"
++  ],
++  "c:objc(cs)INSearchForAccountsIntent(im)initWithAccountNickname:accountType:organizationName:requestedBalanceType:": [
++    "Intents.INSearchForAccountsIntent..ctor"
++  ],
++  "c:objc(cs)INSearchForAccountsIntent(py)accountNickname": [
++    "Intents.INSearchForAccountsIntent.get_AccountNickname"
++  ],
++  "c:objc(cs)INSearchForAccountsIntent(py)accountType": [
++    "Intents.INSearchForAccountsIntent.get_AccountType"
++  ],
++  "c:objc(cs)INSearchForAccountsIntent(py)organizationName": [
++    "Intents.INSearchForAccountsIntent.get_OrganizationName"
++  ],
++  "c:objc(cs)INSearchForAccountsIntent(py)requestedBalanceType": [
++    "Intents.INSearchForAccountsIntent.get_RequestedBalanceType"
++  ],
++  "c:objc(cs)INSearchForMediaIntent": [
++    "Intents.INSearchForMediaIntent"
++  ],
++  "c:objc(cs)INSearchForMediaIntent(im)initWithMediaItems:mediaSearch:": [
++    "Intents.INSearchForMediaIntent..ctor"
++  ],
++  "c:objc(cs)INSearchForMediaIntent(py)mediaItems": [
++    "Intents.INSearchForMediaIntent.get_MediaItems"
++  ],
++  "c:objc(cs)INSearchForMediaIntent(py)mediaSearch": [
++    "Intents.INSearchForMediaIntent.get_MediaSearch"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent": [
++    "Intents.INSearchForMessagesIntent"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(im)initWithRecipients:senders:searchTerms:attributes:dateTimeRange:identifiers:notificationIdentifiers:speakableGroupNames:conversationIdentifiers:": [
++    "Intents.INSearchForMessagesIntent..ctor"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)attributes": [
++    "Intents.INSearchForMessagesIntent.get_Attributes"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)conversationIdentifiers": [
++    "Intents.INSearchForMessagesIntent.get_ConversationIdentifiers"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)conversationIdentifiersOperator": [
++    "Intents.INSearchForMessagesIntent.get_ConversationIdentifiersOperator"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)dateTimeRange": [
++    "Intents.INSearchForMessagesIntent.get_DateTimeRange"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)identifiers": [
++    "Intents.INSearchForMessagesIntent.get_Identifiers"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)identifiersOperator": [
++    "Intents.INSearchForMessagesIntent.get_IdentifiersOperator"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)notificationIdentifiers": [
++    "Intents.INSearchForMessagesIntent.get_NotificationIdentifiers"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)notificationIdentifiersOperator": [
++    "Intents.INSearchForMessagesIntent.get_NotificationIdentifiersOperator"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)recipients": [
++    "Intents.INSearchForMessagesIntent.get_Recipients"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)recipientsOperator": [
++    "Intents.INSearchForMessagesIntent.get_RecipientsOperator"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)searchTerms": [
++    "Intents.INSearchForMessagesIntent.get_SearchTerms"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)searchTermsOperator": [
++    "Intents.INSearchForMessagesIntent.get_SearchTermsOperator"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)senders": [
++    "Intents.INSearchForMessagesIntent.get_Senders"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)sendersOperator": [
++    "Intents.INSearchForMessagesIntent.get_SendersOperator"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)speakableGroupNames": [
++    "Intents.INSearchForMessagesIntent.get_SpeakableGroupNames"
++  ],
++  "c:objc(cs)INSearchForMessagesIntent(py)speakableGroupNamesOperator": [
++    "Intents.INSearchForMessagesIntent.get_SpeakableGroupNamesOperator"
++  ],
++  "c:objc(cs)INSeat": [
++    "Intents.INSeat"
++  ],
++  "c:objc(cs)INSeat(im)initWithSeatSection:seatRow:seatNumber:seatingType:": [
++    "Intents.INSeat..ctor"
++  ],
++  "c:objc(cs)INSeat(py)seatNumber": [
++    "Intents.INSeat.get_SeatNumber"
++  ],
++  "c:objc(cs)INSeat(py)seatRow": [
++    "Intents.INSeat.get_SeatRow"
++  ],
++  "c:objc(cs)INSeat(py)seatSection": [
++    "Intents.INSeat.get_SeatSection"
++  ],
++  "c:objc(cs)INSeat(py)seatingType": [
++    "Intents.INSeat.get_SeatingType"
++  ],
++  "c:objc(cs)INSendMessageAttachment": [
++    "Intents.INSendMessageAttachment"
++  ],
++  "c:objc(cs)INSendMessageAttachment(cm)attachmentWithAudioMessageFile:": [
++    "Intents.INSendMessageAttachment.Create"
++  ],
++  "c:objc(cs)INSendMessageAttachment(py)audioMessageFile": [
++    "Intents.INSendMessageAttachment.get_AudioMessageFile"
++  ],
++  "c:objc(cs)INSendMessageIntent": [
++    "Intents.INSendMessageIntent"
++  ],
++  "c:objc(cs)INSendMessageIntent(im)initWithRecipients:outgoingMessageType:content:speakableGroupName:conversationIdentifier:serviceName:sender:attachments:": [
++    "Intents.INSendMessageIntent..ctor"
++  ],
++  "c:objc(cs)INSendMessageIntent(py)attachments": [
++    "Intents.INSendMessageIntent.get_Attachments"
++  ],
++  "c:objc(cs)INSendMessageIntent(py)content": [
++    "Intents.INSendMessageIntent.get_Content"
++  ],
++  "c:objc(cs)INSendMessageIntent(py)conversationIdentifier": [
++    "Intents.INSendMessageIntent.get_ConversationIdentifier"
++  ],
++  "c:objc(cs)INSendMessageIntent(py)outgoingMessageType": [
++    "Intents.INSendMessageIntent.get_OutgoingMessageType"
++  ],
++  "c:objc(cs)INSendMessageIntent(py)recipients": [
++    "Intents.INSendMessageIntent.get_Recipients"
++  ],
++  "c:objc(cs)INSendMessageIntent(py)sender": [
++    "Intents.INSendMessageIntent.get_Sender"
++  ],
++  "c:objc(cs)INSendMessageIntent(py)serviceName": [
++    "Intents.INSendMessageIntent.get_ServiceName"
++  ],
++  "c:objc(cs)INSendMessageIntent(py)speakableGroupName": [
++    "Intents.INSendMessageIntent.get_SpeakableGroupName"
++  ],
++  "c:objc(cs)INSendPaymentIntent": [
++    "Intents.INSendPaymentIntent"
++  ],
++  "c:objc(cs)INSendPaymentIntent(im)initWithPayee:currencyAmount:note:": [
++    "Intents.INSendPaymentIntent..ctor"
++  ],
++  "c:objc(cs)INSendPaymentIntent(py)currencyAmount": [
++    "Intents.INSendPaymentIntent.get_CurrencyAmount"
++  ],
++  "c:objc(cs)INSendPaymentIntent(py)note": [
++    "Intents.INSendPaymentIntent.get_Note"
++  ],
++  "c:objc(cs)INSendPaymentIntent(py)payee": [
++    "Intents.INSendPaymentIntent.get_Payee"
++  ],
++  "c:objc(cs)INSendRideFeedbackIntent": [
++    "Intents.INSendRideFeedbackIntent"
++  ],
++  "c:objc(cs)INSendRideFeedbackIntent(im)initWithRideIdentifier:": [
++    "Intents.INSendRideFeedbackIntent..ctor"
++  ],
++  "c:objc(cs)INSendRideFeedbackIntent(py)rating": [
++    "Intents.INSendRideFeedbackIntent.get_Rating",
++    "Intents.INSendRideFeedbackIntent.set_Rating"
++  ],
++  "c:objc(cs)INSendRideFeedbackIntent(py)rideIdentifier": [
++    "Intents.INSendRideFeedbackIntent.get_RideIdentifier"
++  ],
++  "c:objc(cs)INSendRideFeedbackIntent(py)tip": [
++    "Intents.INSendRideFeedbackIntent.get_Tip",
++    "Intents.INSendRideFeedbackIntent.set_Tip"
++  ],
++  "c:objc(cs)INSetCarLockStatusIntent": [
++    "Intents.INSetCarLockStatusIntent"
++  ],
++  "c:objc(cs)INSetCarLockStatusIntent(im)initWithLocked:carName:": [
++    "Intents.INSetCarLockStatusIntent..ctor"
++  ],
++  "c:objc(cs)INSetCarLockStatusIntent(py)carName": [
++    "Intents.INSetCarLockStatusIntent.get_CarName"
++  ],
++  "c:objc(cs)INSetMessageAttributeIntent": [
++    "Intents.INSetMessageAttributeIntent"
++  ],
++  "c:objc(cs)INSetMessageAttributeIntent(im)initWithIdentifiers:attribute:": [
++    "Intents.INSetMessageAttributeIntent..ctor"
++  ],
++  "c:objc(cs)INSetMessageAttributeIntent(py)attribute": [
++    "Intents.INSetMessageAttributeIntent.get_Attribute"
++  ],
++  "c:objc(cs)INSetMessageAttributeIntent(py)identifiers": [
++    "Intents.INSetMessageAttributeIntent.get_Identifiers"
++  ],
++  "c:objc(cs)INShareFocusStatusIntent": [
++    "Intents.INShareFocusStatusIntent"
++  ],
++  "c:objc(cs)INShareFocusStatusIntent(im)initWithFocusStatus:": [
++    "Intents.INShareFocusStatusIntent..ctor"
++  ],
++  "c:objc(cs)INShareFocusStatusIntent(py)focusStatus": [
++    "Intents.INShareFocusStatusIntent.get_FocusStatus"
++  ],
++  "c:objc(cs)INShortcut": [
++    "Intents.INShortcut"
++  ],
++  "c:objc(cs)INShortcut(im)initWithIntent:": [
++    "Intents.INShortcut..ctor"
++  ],
++  "c:objc(cs)INShortcut(im)initWithUserActivity:": [
++    "Intents.INShortcut..ctor"
++  ],
++  "c:objc(cs)INShortcut(py)intent": [
++    "Intents.INShortcut.get_Intent"
++  ],
++  "c:objc(cs)INShortcut(py)userActivity": [
++    "Intents.INShortcut.get_UserActivity"
++  ],
++  "c:objc(cs)INSpatialEventTrigger": [
++    "Intents.INSpatialEventTrigger"
++  ],
++  "c:objc(cs)INSpatialEventTrigger(py)event": [
++    "Intents.INSpatialEventTrigger.get_Event"
++  ],
 +  "c:objc(cs)INSpeakableString": [
 +    "Intents.INSpeakableString"
 +  ],
 +  "c:objc(cs)INSpeakableString(im)initWithSpokenPhrase:": [
 +    "Intents.INSpeakableString..ctor"
++  ],
++  "c:objc(cs)INSpeakableString(im)initWithVocabularyIdentifier:spokenPhrase:pronunciationHint:": [
++    "Intents.INSpeakableString..ctor"
++  ],
++  "c:objc(cs)INStartCallIntent": [
++    "Intents.INStartCallIntent"
++  ],
++  "c:objc(cs)INStartCallIntent(im)initWithCallRecordFilter:callRecordToCallBack:audioRoute:destinationType:contacts:callCapability:": [
++    "Intents.INStartCallIntent..ctor"
++  ],
++  "c:objc(cs)INStartCallIntent(py)audioRoute": [
++    "Intents.INStartCallIntent.get_AudioRoute"
++  ],
++  "c:objc(cs)INStartCallIntent(py)callCapability": [
++    "Intents.INStartCallIntent.get_CallCapability"
++  ],
++  "c:objc(cs)INStartCallIntent(py)callRecordFilter": [
++    "Intents.INStartCallIntent.get_CallRecordFilter"
++  ],
++  "c:objc(cs)INStartCallIntent(py)callRecordToCallBack": [
++    "Intents.INStartCallIntent.get_CallRecordToCallBack"
++  ],
++  "c:objc(cs)INStartCallIntent(py)contacts": [
++    "Intents.INStartCallIntent.get_Contacts"
++  ],
++  "c:objc(cs)INStartCallIntent(py)destinationType": [
++    "Intents.INStartCallIntent.get_DestinationType"
++  ],
++  "c:objc(cs)INStartWorkoutIntent": [
++    "Intents.INStartWorkoutIntent"
++  ],
++  "c:objc(cs)INStartWorkoutIntent(im)initWithWorkoutName:goalValue:workoutGoalUnitType:workoutLocationType:isOpenEnded:": [
++    "Intents.INStartWorkoutIntent..ctor"
++  ],
++  "c:objc(cs)INStartWorkoutIntent(py)goalValue": [
++    "Intents.INStartWorkoutIntent.get_GoalValue"
++  ],
++  "c:objc(cs)INStartWorkoutIntent(py)workoutGoalUnitType": [
++    "Intents.INStartWorkoutIntent.get_WorkoutGoalUnitType"
++  ],
++  "c:objc(cs)INStartWorkoutIntent(py)workoutLocationType": [
++    "Intents.INStartWorkoutIntent.get_WorkoutLocationType"
++  ],
++  "c:objc(cs)INStartWorkoutIntent(py)workoutName": [
++    "Intents.INStartWorkoutIntent.get_WorkoutName"
++  ],
++  "c:objc(cs)INSticker": [
++    "Intents.INSticker"
++  ],
++  "c:objc(cs)INSticker(im)initWithType:emoji:": [
++    "Intents.INSticker..ctor"
++  ],
++  "c:objc(cs)INSticker(py)emoji": [
++    "Intents.INSticker.get_Emoji"
++  ],
++  "c:objc(cs)INSticker(py)type": [
++    "Intents.INSticker.get_Type"
++  ],
++  "c:objc(cs)INTemporalEventTrigger": [
++    "Intents.INTemporalEventTrigger"
++  ],
++  "c:objc(cs)INTemporalEventTrigger(im)initWithDateComponentsRange:": [
++    "Intents.INTemporalEventTrigger..ctor"
++  ],
++  "c:objc(cs)INTemporalEventTrigger(py)dateComponentsRange": [
++    "Intents.INTemporalEventTrigger.get_DateComponentsRange"
++  ],
++  "c:objc(cs)INTermsAndConditions": [
++    "Intents.INTermsAndConditions"
++  ],
++  "c:objc(cs)INTermsAndConditions(im)initWithLocalizedTermsAndConditionsText:privacyPolicyURL:termsAndConditionsURL:": [
++    "Intents.INTermsAndConditions..ctor"
++  ],
++  "c:objc(cs)INTermsAndConditions(py)localizedTermsAndConditionsText": [
++    "Intents.INTermsAndConditions.get_LocalizedTermsAndConditionsText"
++  ],
++  "c:objc(cs)INTermsAndConditions(py)privacyPolicyURL": [
++    "Intents.INTermsAndConditions.get_PrivacyPolicyUrl"
++  ],
++  "c:objc(cs)INTermsAndConditions(py)termsAndConditionsURL": [
++    "Intents.INTermsAndConditions.get_TermsAndConditionsUrl"
++  ],
++  "c:objc(cs)INTicketedEvent": [
++    "Intents.INTicketedEvent"
++  ],
++  "c:objc(cs)INTicketedEvent(py)category": [
++    "Intents.INTicketedEvent.get_Category"
++  ],
++  "c:objc(cs)INTicketedEvent(py)eventDuration": [
++    "Intents.INTicketedEvent.get_EventDuration"
++  ],
++  "c:objc(cs)INTicketedEvent(py)name": [
++    "Intents.INTicketedEvent.get_Name"
++  ],
++  "c:objc(cs)INTicketedEventReservation": [
++    "Intents.INTicketedEventReservation"
++  ],
++  "c:objc(cs)INTicketedEventReservation(im)initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:URL:reservedSeat:event:": [
++    "Intents.INTicketedEventReservation..ctor"
++  ],
++  "c:objc(cs)INTicketedEventReservation(im)initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:reservedSeat:event:": [
++    "Intents.INTicketedEventReservation..ctor"
++  ],
++  "c:objc(cs)INTicketedEventReservation(py)event": [
++    "Intents.INTicketedEventReservation.get_Event"
++  ],
++  "c:objc(cs)INTicketedEventReservation(py)reservedSeat": [
++    "Intents.INTicketedEventReservation.get_ReservedSeat"
++  ],
++  "c:objc(cs)INTrainReservation": [
++    "Intents.INTrainReservation"
++  ],
++  "c:objc(cs)INTrainReservation(im)initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:URL:reservedSeat:trainTrip:": [
++    "Intents.INTrainReservation..ctor"
++  ],
++  "c:objc(cs)INTrainReservation(im)initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:reservedSeat:trainTrip:": [
++    "Intents.INTrainReservation..ctor"
++  ],
++  "c:objc(cs)INTrainReservation(py)reservedSeat": [
++    "Intents.INTrainReservation.get_ReservedSeat"
++  ],
++  "c:objc(cs)INTrainReservation(py)trainTrip": [
++    "Intents.INTrainReservation.get_TrainTrip"
++  ],
++  "c:objc(cs)INTrainTrip": [
++    "Intents.INTrainTrip"
++  ],
++  "c:objc(cs)INTrainTrip(py)arrivalPlatform": [
++    "Intents.INTrainTrip.get_ArrivalPlatform"
++  ],
++  "c:objc(cs)INTrainTrip(py)departurePlatform": [
++    "Intents.INTrainTrip.get_DeparturePlatform"
++  ],
++  "c:objc(cs)INTrainTrip(py)provider": [
++    "Intents.INTrainTrip.get_Provider"
++  ],
++  "c:objc(cs)INTrainTrip(py)trainName": [
++    "Intents.INTrainTrip.get_TrainName"
++  ],
++  "c:objc(cs)INTrainTrip(py)trainNumber": [
++    "Intents.INTrainTrip.get_TrainNumber"
++  ],
++  "c:objc(cs)INTrainTrip(py)tripDuration": [
++    "Intents.INTrainTrip.get_TripDuration"
++  ],
++  "c:objc(cs)INUnsendMessagesIntent": [
++    "Intents.INUnsendMessagesIntent"
++  ],
++  "c:objc(cs)INUnsendMessagesIntent(im)initWithMessageIdentifiers:": [
++    "Intents.INUnsendMessagesIntent..ctor"
++  ],
++  "c:objc(cs)INUnsendMessagesIntent(py)messageIdentifiers": [
++    "Intents.INUnsendMessagesIntent.get_MessageIdentifiers"
++  ],
++  "c:objc(cs)INUpcomingMediaManager": [
++    "Intents.INUpcomingMediaManager"
++  ],
++  "c:objc(cs)INUpcomingMediaManager(cpy)sharedManager": [
++    "Intents.INUpcomingMediaManager.get_SharedManager"
++  ],
++  "c:objc(cs)INUpcomingMediaManager(im)setPredictionMode:forType:": [
++    "Intents.INUpcomingMediaManager.SetPredictionMode"
++  ],
++  "c:objc(cs)INUpdateMediaAffinityIntent": [
++    "Intents.INUpdateMediaAffinityIntent"
++  ],
++  "c:objc(cs)INUpdateMediaAffinityIntent(im)initWithMediaItems:mediaSearch:affinityType:": [
++    "Intents.INUpdateMediaAffinityIntent..ctor"
++  ],
++  "c:objc(cs)INUpdateMediaAffinityIntent(py)affinityType": [
++    "Intents.INUpdateMediaAffinityIntent.get_AffinityType"
++  ],
++  "c:objc(cs)INUpdateMediaAffinityIntent(py)mediaItems": [
++    "Intents.INUpdateMediaAffinityIntent.get_MediaItems"
++  ],
++  "c:objc(cs)INUpdateMediaAffinityIntent(py)mediaSearch": [
++    "Intents.INUpdateMediaAffinityIntent.get_MediaSearch"
++  ],
++  "c:objc(cs)INUserContext": [
++    "Intents.INUserContext"
++  ],
++  "c:objc(cs)INUserContext(im)becomeCurrent": [
++    "Intents.INUserContext.BecomeCurrent"
++  ],
++  "c:objc(cs)INVocabulary": [
++    "Intents.INVocabulary"
++  ],
++  "c:objc(cs)INVocabulary(cm)sharedVocabulary": [
++    "Intents.INVocabulary.get_SharedVocabulary"
++  ],
++  "c:objc(cs)INVocabulary(im)removeAllVocabularyStrings": [
++    "Intents.INVocabulary.RemoveAllVocabularyStrings"
++  ],
++  "c:objc(cs)INVoiceShortcut": [
++    "Intents.INVoiceShortcut"
++  ],
++  "c:objc(cs)INVoiceShortcut(py)invocationPhrase": [
++    "Intents.INVoiceShortcut.get_InvocationPhrase"
++  ],
++  "c:objc(cs)INVoiceShortcut(py)shortcut": [
++    "Intents.INVoiceShortcut.get_Shortcut"
++  ],
++  "c:objc(cs)INVoiceShortcutCenter": [
++    "Intents.INVoiceShortcutCenter"
++  ],
++  "c:objc(cs)INVoiceShortcutCenter(cpy)sharedCenter": [
++    "Intents.INVoiceShortcutCenter.get_SharedCenter"
++  ],
++  "c:objc(cs)INVoiceShortcutCenter(im)setShortcutSuggestions:": [
++    "Intents.INVoiceShortcutCenter.SetShortcutSuggestions"
 +  ],
 +  "c:objc(cs)MTKMesh": [
 +    "MetalKit.MTKMesh"
@@ -115439,6 +118424,12 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +  "c:objc(cs)UNNotificationAttachment(py)type": [
 +    "UserNotifications.UNNotificationAttachment.get_Type"
 +  ],
++  "c:objc(cs)UNNotificationAttributedMessageContext": [
++    "UserNotifications.UNNotificationAttributedMessageContext"
++  ],
++  "c:objc(cs)UNNotificationAttributedMessageContext(cm)contextWithSendMessageIntent:attributedContent:": [
++    "UserNotifications.UNNotificationAttributedMessageContext.Create"
++  ],
 +  "c:objc(cs)UNNotificationCategory": [
 +    "UserNotifications.UNNotificationCategory"
 +  ],
@@ -115537,6 +118528,15 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +  ],
 +  "c:objc(cs)UNNotificationResponse(py)notification": [
 +    "UserNotifications.UNNotificationResponse.get_Notification"
++  ],
++  "c:objc(cs)UNNotificationServiceExtension": [
++    "UserNotifications.UNNotificationServiceExtension"
++  ],
++  "c:objc(cs)UNNotificationServiceExtension(im)didReceiveNotificationRequest:withContentHandler:": [
++    "UserNotifications.UNNotificationServiceExtension.DidReceiveNotificationRequest"
++  ],
++  "c:objc(cs)UNNotificationServiceExtension(im)serviceExtensionTimeWillExpire": [
++    "UserNotifications.UNNotificationServiceExtension.TimeWillExpire"
 +  ],
 +  "c:objc(cs)UNNotificationSettings": [
 +    "UserNotifications.UNNotificationSettings"
@@ -115734,6 +118734,21 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +  "c:objc(cs)WKBackForwardListItem(py)title": [
 +    "WebKit.WKBackForwardListItem.get_Title"
 +  ],
++  "c:objc(cs)WKContentRuleList": [
++    "WebKit.WKContentRuleList"
++  ],
++  "c:objc(cs)WKContentRuleList(py)identifier": [
++    "WebKit.WKContentRuleList.get_Identifier"
++  ],
++  "c:objc(cs)WKContentRuleListStore": [
++    "WebKit.WKContentRuleListStore"
++  ],
++  "c:objc(cs)WKContentRuleListStore(cm)defaultStore": [
++    "WebKit.WKContentRuleListStore.get_DefaultStore"
++  ],
++  "c:objc(cs)WKContentRuleListStore(cm)storeWithURL:": [
++    "WebKit.WKContentRuleListStore.FromUrl"
++  ],
 +  "c:objc(cs)WKContentWorld": [
 +    "WebKit.WKContentWorld"
 +  ],
@@ -115794,6 +118809,10 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +  ],
 +  "c:objc(cs)WKDownload(im)cancel:": [
 +    "WebKit.WKDownload.Cancel"
++  ],
++  "c:objc(cs)WKDownload(py)delegate": [
++    "WebKit.WKDownload.get_WeakDelegate",
++    "WebKit.WKDownload.set_WeakDelegate"
 +  ],
 +  "c:objc(cs)WKDownload(py)originalRequest": [
 +    "WebKit.WKDownload.get_OriginalRequest"
@@ -115867,8 +118886,20 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +  "c:objc(cs)WKImmersiveEnvironment(py)sourceFrame": [
 +    "WebKit.WKImmersiveEnvironment.get_SourceFrame"
 +  ],
++  "c:objc(cs)WKJSHandle": [
++    "WebKit.WKJSHandle"
++  ],
++  "c:objc(cs)WKJSHandle(py)contentWorld": [
++    "WebKit.WKJSHandle.get_ContentWorld"
++  ],
++  "c:objc(cs)WKJSHandle(py)sourceFrame": [
++    "WebKit.WKJSHandle.get_SourceFrame"
++  ],
 +  "c:objc(cs)WKNavigation": [
 +    "WebKit.WKNavigation"
++  ],
++  "c:objc(cs)WKNavigation(py)effectiveContentMode": [
++    "WebKit.WKNavigation.get_EffectiveContentMode"
 +  ],
 +  "c:objc(cs)WKNavigationAction": [
 +    "WebKit.WKNavigationAction"
@@ -115966,6 +118997,24 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +    "WebKit.WKPreferences.get_SiteSpecificQuirksModeEnabled",
 +    "WebKit.WKPreferences.set_SiteSpecificQuirksModeEnabled"
 +  ],
++  "c:objc(cs)WKScriptMessage": [
++    "WebKit.WKScriptMessage"
++  ],
++  "c:objc(cs)WKScriptMessage(py)body": [
++    "WebKit.WKScriptMessage.get_Body"
++  ],
++  "c:objc(cs)WKScriptMessage(py)frameInfo": [
++    "WebKit.WKScriptMessage.get_FrameInfo"
++  ],
++  "c:objc(cs)WKScriptMessage(py)name": [
++    "WebKit.WKScriptMessage.get_Name"
++  ],
++  "c:objc(cs)WKScriptMessage(py)webView": [
++    "WebKit.WKScriptMessage.get_WebView"
++  ],
++  "c:objc(cs)WKScriptMessage(py)world": [
++    "WebKit.WKScriptMessage.get_World"
++  ],
 +  "c:objc(cs)WKSecurityOrigin": [
 +    "WebKit.WKSecurityOrigin"
 +  ],
@@ -115999,6 +119048,12 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +  "c:objc(cs)WKUserContentController(im)addBuffer:name:contentWorld:": [
 +    "WebKit.WKUserContentController.AddBuffer"
 +  ],
++  "c:objc(cs)WKUserContentController(im)addContentRuleList:": [
++    "WebKit.WKUserContentController.AddContentRuleList"
++  ],
++  "c:objc(cs)WKUserContentController(im)addUserScript:": [
++    "WebKit.WKUserContentController.AddUserScript"
++  ],
 +  "c:objc(cs)WKUserContentController(im)removeAllContentRuleLists": [
 +    "WebKit.WKUserContentController.RemoveAllContentRuleLists"
 +  ],
@@ -116014,17 +119069,474 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +  "c:objc(cs)WKUserContentController(im)removeBufferWithName:contentWorld:": [
 +    "WebKit.WKUserContentController.RemoveBuffer"
 +  ],
++  "c:objc(cs)WKUserContentController(im)removeContentRuleList:": [
++    "WebKit.WKUserContentController.RemoveContentRuleList"
++  ],
 +  "c:objc(cs)WKUserContentController(im)removeScriptMessageHandlerForName:": [
 +    "WebKit.WKUserContentController.RemoveScriptMessageHandler"
 +  ],
 +  "c:objc(cs)WKUserContentController(im)removeScriptMessageHandlerForName:contentWorld:": [
 +    "WebKit.WKUserContentController.RemoveScriptMessageHandler"
 +  ],
++  "c:objc(cs)WKUserContentController(py)userScripts": [
++    "WebKit.WKUserContentController.get_UserScripts"
++  ],
++  "c:objc(cs)WKUserScript": [
++    "WebKit.WKUserScript"
++  ],
++  "c:objc(cs)WKUserScript(im)initWithSource:injectionTime:forMainFrameOnly:": [
++    "WebKit.WKUserScript..ctor"
++  ],
++  "c:objc(cs)WKUserScript(im)initWithSource:injectionTime:forMainFrameOnly:inContentWorld:": [
++    "WebKit.WKUserScript..ctor"
++  ],
++  "c:objc(cs)WKUserScript(py)forMainFrameOnly": [
++    "WebKit.WKUserScript.get_IsForMainFrameOnly"
++  ],
++  "c:objc(cs)WKUserScript(py)injectionTime": [
++    "WebKit.WKUserScript.get_InjectionTime"
++  ],
++  "c:objc(cs)WKUserScript(py)source": [
++    "WebKit.WKUserScript.get_Source"
++  ],
++  "c:objc(cs)WKWebExtension": [
++    "WebKit.WKWebExtension"
++  ],
++  "c:objc(cs)WKWebExtension(im)actionIconForSize:": [
++    "WebKit.WKWebExtension.GetActionIcon"
++  ],
++  "c:objc(cs)WKWebExtension(im)iconForSize:": [
++    "WebKit.WKWebExtension.GetIcon"
++  ],
++  "c:objc(cs)WKWebExtension(im)supportsManifestVersion:": [
++    "WebKit.WKWebExtension.SupportsManifestVersion"
++  ],
++  "c:objc(cs)WKWebExtension(py)allRequestedMatchPatterns": [
++    "WebKit.WKWebExtension.get_AllRequestedMatchPatterns"
++  ],
++  "c:objc(cs)WKWebExtension(py)defaultLocale": [
++    "WebKit.WKWebExtension.get_DefaultLocale"
++  ],
++  "c:objc(cs)WKWebExtension(py)displayActionLabel": [
++    "WebKit.WKWebExtension.get_DisplayActionLabel"
++  ],
++  "c:objc(cs)WKWebExtension(py)displayDescription": [
++    "WebKit.WKWebExtension.get_DisplayDescription"
++  ],
++  "c:objc(cs)WKWebExtension(py)displayName": [
++    "WebKit.WKWebExtension.get_DisplayName"
++  ],
++  "c:objc(cs)WKWebExtension(py)displayShortName": [
++    "WebKit.WKWebExtension.get_DisplayShortName"
++  ],
++  "c:objc(cs)WKWebExtension(py)displayVersion": [
++    "WebKit.WKWebExtension.get_DisplayVersion"
++  ],
++  "c:objc(cs)WKWebExtension(py)errors": [
++    "WebKit.WKWebExtension.get_Errors"
++  ],
++  "c:objc(cs)WKWebExtension(py)hasBackgroundContent": [
++    "WebKit.WKWebExtension.get_HasBackgroundContent"
++  ],
++  "c:objc(cs)WKWebExtension(py)hasCommands": [
++    "WebKit.WKWebExtension.get_HasCommands"
++  ],
++  "c:objc(cs)WKWebExtension(py)hasContentModificationRules": [
++    "WebKit.WKWebExtension.get_HasContentModificationRules"
++  ],
++  "c:objc(cs)WKWebExtension(py)hasInjectedContent": [
++    "WebKit.WKWebExtension.get_HasInjectedContent"
++  ],
++  "c:objc(cs)WKWebExtension(py)hasOptionsPage": [
++    "WebKit.WKWebExtension.get_HasOptionsPage"
++  ],
++  "c:objc(cs)WKWebExtension(py)hasOverrideNewTabPage": [
++    "WebKit.WKWebExtension.get_HasOverrideNewTabPage"
++  ],
++  "c:objc(cs)WKWebExtension(py)hasPersistentBackgroundContent": [
++    "WebKit.WKWebExtension.get_HasPersistentBackgroundContent"
++  ],
++  "c:objc(cs)WKWebExtension(py)manifestVersion": [
++    "WebKit.WKWebExtension.get_ManifestVersion"
++  ],
++  "c:objc(cs)WKWebExtension(py)optionalPermissionMatchPatterns": [
++    "WebKit.WKWebExtension.get_OptionalPermissionMatchPatterns"
++  ],
++  "c:objc(cs)WKWebExtension(py)optionalPermissions": [
++    "WebKit.WKWebExtension.get_WeakOptionalPermissions"
++  ],
++  "c:objc(cs)WKWebExtension(py)requestedPermissionMatchPatterns": [
++    "WebKit.WKWebExtension.get_RequestedPermissionMatchPatterns"
++  ],
++  "c:objc(cs)WKWebExtension(py)requestedPermissions": [
++    "WebKit.WKWebExtension.get_WeakRequestedPermissions"
++  ],
++  "c:objc(cs)WKWebExtension(py)version": [
++    "WebKit.WKWebExtension.get_Version"
++  ],
++  "c:objc(cs)WKWebExtensionAction": [
++    "WebKit.WKWebExtensionAction"
++  ],
++  "c:objc(cs)WKWebExtensionAction(im)closePopup": [
++    "WebKit.WKWebExtensionAction.ClosePopup"
++  ],
++  "c:objc(cs)WKWebExtensionAction(im)iconForSize:": [
++    "WebKit.WKWebExtensionAction.GetIcon"
++  ],
++  "c:objc(cs)WKWebExtensionAction(py)badgeText": [
++    "WebKit.WKWebExtensionAction.get_BadgeText"
++  ],
++  "c:objc(cs)WKWebExtensionAction(py)enabled": [
++    "WebKit.WKWebExtensionAction.get_Enabled"
++  ],
++  "c:objc(cs)WKWebExtensionAction(py)hasUnreadBadgeText": [
++    "WebKit.WKWebExtensionAction.get_HasUnreadBadgeText",
++    "WebKit.WKWebExtensionAction.set_HasUnreadBadgeText"
++  ],
++  "c:objc(cs)WKWebExtensionAction(py)inspectionName": [
++    "WebKit.WKWebExtensionAction.get_InspectionName",
++    "WebKit.WKWebExtensionAction.set_InspectionName"
++  ],
++  "c:objc(cs)WKWebExtensionAction(py)label": [
++    "WebKit.WKWebExtensionAction.get_Label"
++  ],
++  "c:objc(cs)WKWebExtensionAction(py)popupViewController": [
++    "WebKit.WKWebExtensionAction.get_PopupViewController"
++  ],
++  "c:objc(cs)WKWebExtensionAction(py)popupWebView": [
++    "WebKit.WKWebExtensionAction.get_PopupWebView"
++  ],
++  "c:objc(cs)WKWebExtensionAction(py)presentsPopup": [
++    "WebKit.WKWebExtensionAction.get_PresentsPopup"
++  ],
++  "c:objc(cs)WKWebExtensionAction(py)webExtensionContext": [
++    "WebKit.WKWebExtensionAction.get_WebExtensionContext"
++  ],
++  "c:objc(cs)WKWebExtensionCommand": [
++    "WebKit.WKWebExtensionCommand"
++  ],
++  "c:objc(cs)WKWebExtensionCommand(py)activationKey": [
++    "WebKit.WKWebExtensionCommand.get_ActivationKey",
++    "WebKit.WKWebExtensionCommand.set_ActivationKey"
++  ],
++  "c:objc(cs)WKWebExtensionCommand(py)identifier": [
++    "WebKit.WKWebExtensionCommand.get_Identifier"
++  ],
++  "c:objc(cs)WKWebExtensionCommand(py)title": [
++    "WebKit.WKWebExtensionCommand.get_Title"
++  ],
++  "c:objc(cs)WKWebExtensionCommand(py)webExtensionContext": [
++    "WebKit.WKWebExtensionCommand.get_WebExtensionContext"
++  ],
++  "c:objc(cs)WKWebExtensionContext": [
++    "WebKit.WKWebExtensionContext"
++  ],
++  "c:objc(cs)WKWebExtensionContext(cm)contextForExtension:": [
++    "WebKit.WKWebExtensionContext.Create"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)hasAccessToURL:": [
++    "WebKit.WKWebExtensionContext.HasAccessToUrl"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)hasInjectedContentForURL:": [
++    "WebKit.WKWebExtensionContext.HasInjectedContentForUrl"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)hasPermission:": [
++    "WebKit.WKWebExtensionContext.HasPermission"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)initForExtension:": [
++    "WebKit.WKWebExtensionContext..ctor"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)performCommand:": [
++    "WebKit.WKWebExtensionContext.PerformCommand"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)permissionStatusForMatchPattern:": [
++    "WebKit.WKWebExtensionContext.GetPermissionStatus"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)permissionStatusForPermission:": [
++    "WebKit.WKWebExtensionContext.GetPermissionStatus"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)permissionStatusForURL:": [
++    "WebKit.WKWebExtensionContext.GetPermissionStatus"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)setPermissionStatus:forMatchPattern:": [
++    "WebKit.WKWebExtensionContext.SetPermissionStatus"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)setPermissionStatus:forMatchPattern:expirationDate:": [
++    "WebKit.WKWebExtensionContext.SetPermissionStatus"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)setPermissionStatus:forPermission:": [
++    "WebKit.WKWebExtensionContext.SetPermissionStatus"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)setPermissionStatus:forPermission:expirationDate:": [
++    "WebKit.WKWebExtensionContext.SetPermissionStatus"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)setPermissionStatus:forURL:": [
++    "WebKit.WKWebExtensionContext.SetPermissionStatus"
++  ],
++  "c:objc(cs)WKWebExtensionContext(im)setPermissionStatus:forURL:expirationDate:": [
++    "WebKit.WKWebExtensionContext.SetPermissionStatus"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)baseURL": [
++    "WebKit.WKWebExtensionContext.get_BaseUrl",
++    "WebKit.WKWebExtensionContext.set_BaseUrl"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)commands": [
++    "WebKit.WKWebExtensionContext.get_Commands"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)currentPermissionMatchPatterns": [
++    "WebKit.WKWebExtensionContext.get_CurrentPermissionMatchPatterns"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)currentPermissions": [
++    "WebKit.WKWebExtensionContext.get_WeakCurrentPermissions"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)errors": [
++    "WebKit.WKWebExtensionContext.get_Errors"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)hasAccessToAllHosts": [
++    "WebKit.WKWebExtensionContext.get_HasAccessToAllHosts"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)hasAccessToAllURLs": [
++    "WebKit.WKWebExtensionContext.get_HasAccessToAllUrls"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)hasAccessToPrivateData": [
++    "WebKit.WKWebExtensionContext.get_HasAccessToPrivateData",
++    "WebKit.WKWebExtensionContext.set_HasAccessToPrivateData"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)hasContentModificationRules": [
++    "WebKit.WKWebExtensionContext.get_HasContentModificationRules"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)hasInjectedContent": [
++    "WebKit.WKWebExtensionContext.get_HasInjectedContent"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)hasRequestedOptionalAccessToAllHosts": [
++    "WebKit.WKWebExtensionContext.get_HasRequestedOptionalAccessToAllHosts",
++    "WebKit.WKWebExtensionContext.set_HasRequestedOptionalAccessToAllHosts"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)inspectable": [
++    "WebKit.WKWebExtensionContext.get_Inspectable",
++    "WebKit.WKWebExtensionContext.set_Inspectable"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)inspectionName": [
++    "WebKit.WKWebExtensionContext.get_InspectionName",
++    "WebKit.WKWebExtensionContext.set_InspectionName"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)loaded": [
++    "WebKit.WKWebExtensionContext.get_Loaded"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)optionsPageURL": [
++    "WebKit.WKWebExtensionContext.get_OptionsPageUrl"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)overrideNewTabPageURL": [
++    "WebKit.WKWebExtensionContext.get_OverrideNewTabPageUrl"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)uniqueIdentifier": [
++    "WebKit.WKWebExtensionContext.get_UniqueIdentifier",
++    "WebKit.WKWebExtensionContext.set_UniqueIdentifier"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)unsupportedAPIs": [
++    "WebKit.WKWebExtensionContext.get_UnsupportedAPIs",
++    "WebKit.WKWebExtensionContext.set_UnsupportedAPIs"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)webExtension": [
++    "WebKit.WKWebExtensionContext.get_WebExtension"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)webExtensionController": [
++    "WebKit.WKWebExtensionContext.get_WebExtensionController"
++  ],
++  "c:objc(cs)WKWebExtensionContext(py)webViewConfiguration": [
++    "WebKit.WKWebExtensionContext.get_WebViewConfiguration"
++  ],
 +  "c:objc(cs)WKWebExtensionController": [
 +    "WebKit.WKWebExtensionController"
 +  ],
++  "c:objc(cs)WKWebExtensionController(cpy)allExtensionDataTypes": [
++    "WebKit.WKWebExtensionController.get_WeakAllExtensionDataTypes"
++  ],
++  "c:objc(cs)WKWebExtensionController(im)extensionContextForExtension:": [
++    "WebKit.WKWebExtensionController.GetExtensionContext"
++  ],
++  "c:objc(cs)WKWebExtensionController(im)extensionContextForURL:": [
++    "WebKit.WKWebExtensionController.GetExtensionContext"
++  ],
 +  "c:objc(cs)WKWebExtensionController(im)init": [
 +    "WebKit.WKWebExtensionController..ctor"
++  ],
++  "c:objc(cs)WKWebExtensionController(im)initWithConfiguration:": [
++    "WebKit.WKWebExtensionController..ctor"
++  ],
++  "c:objc(cs)WKWebExtensionController(im)loadExtensionContext:error:": [
++    "WebKit.WKWebExtensionController.LoadExtensionContext"
++  ],
++  "c:objc(cs)WKWebExtensionController(im)unloadExtensionContext:error:": [
++    "WebKit.WKWebExtensionController.UnloadExtensionContext"
++  ],
++  "c:objc(cs)WKWebExtensionController(py)configuration": [
++    "WebKit.WKWebExtensionController.get_Configuration"
++  ],
++  "c:objc(cs)WKWebExtensionController(py)delegate": [
++    "WebKit.WKWebExtensionController.get_WeakDelegate",
++    "WebKit.WKWebExtensionController.set_WeakDelegate"
++  ],
++  "c:objc(cs)WKWebExtensionController(py)extensionContexts": [
++    "WebKit.WKWebExtensionController.get_ExtensionContexts"
++  ],
++  "c:objc(cs)WKWebExtensionController(py)extensions": [
++    "WebKit.WKWebExtensionController.get_Extensions"
++  ],
++  "c:objc(cs)WKWebExtensionControllerConfiguration": [
++    "WebKit.WKWebExtensionControllerConfiguration"
++  ],
++  "c:objc(cs)WKWebExtensionControllerConfiguration(cm)defaultConfiguration": [
++    "WebKit.WKWebExtensionControllerConfiguration.GetDefaultConfiguration"
++  ],
++  "c:objc(cs)WKWebExtensionControllerConfiguration(cm)nonPersistentConfiguration": [
++    "WebKit.WKWebExtensionControllerConfiguration.GetNonPersistentConfiguration"
++  ],
++  "c:objc(cs)WKWebExtensionControllerConfiguration(py)defaultWebsiteDataStore": [
++    "WebKit.WKWebExtensionControllerConfiguration.get_DefaultWebsiteDataStore",
++    "WebKit.WKWebExtensionControllerConfiguration.set_DefaultWebsiteDataStore"
++  ],
++  "c:objc(cs)WKWebExtensionControllerConfiguration(py)persistent": [
++    "WebKit.WKWebExtensionControllerConfiguration.get_Persistent"
++  ],
++  "c:objc(cs)WKWebExtensionControllerConfiguration(py)webViewConfiguration": [
++    "WebKit.WKWebExtensionControllerConfiguration.get_WebViewConfiguration",
++    "WebKit.WKWebExtensionControllerConfiguration.set_WebViewConfiguration"
++  ],
++  "c:objc(cs)WKWebExtensionDataRecord": [
++    "WebKit.WKWebExtensionDataRecord"
++  ],
++  "c:objc(cs)WKWebExtensionDataRecord(im)sizeInBytesOfTypes:": [
++    "WebKit.WKWebExtensionDataRecord.GetSizeInBytes"
++  ],
++  "c:objc(cs)WKWebExtensionDataRecord(py)containedDataTypes": [
++    "WebKit.WKWebExtensionDataRecord.get_WeakContainedDataTypes"
++  ],
++  "c:objc(cs)WKWebExtensionDataRecord(py)displayName": [
++    "WebKit.WKWebExtensionDataRecord.get_DisplayName"
++  ],
++  "c:objc(cs)WKWebExtensionDataRecord(py)errors": [
++    "WebKit.WKWebExtensionDataRecord.get_Errors"
++  ],
++  "c:objc(cs)WKWebExtensionDataRecord(py)totalSizeInBytes": [
++    "WebKit.WKWebExtensionDataRecord.get_TotalSizeInBytes"
++  ],
++  "c:objc(cs)WKWebExtensionDataRecord(py)uniqueIdentifier": [
++    "WebKit.WKWebExtensionDataRecord.get_UniqueIdentifier"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern": [
++    "WebKit.WKWebExtensionMatchPattern"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(cm)allHostsAndSchemesMatchPattern": [
++    "WebKit.WKWebExtensionMatchPattern.GetAllHostsAndSchemesMatchPattern"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(cm)allURLsMatchPattern": [
++    "WebKit.WKWebExtensionMatchPattern.GetAllUrlsMatchPattern"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(cm)matchPatternWithScheme:host:path:": [
++    "WebKit.WKWebExtensionMatchPattern.Create"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(cm)matchPatternWithString:": [
++    "WebKit.WKWebExtensionMatchPattern.Create"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(cm)registerCustomURLScheme:": [
++    "WebKit.WKWebExtensionMatchPattern.RegisterCustomUrlScheme"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(im)initWithScheme:host:path:error:": [
++    "WebKit.WKWebExtensionMatchPattern..ctor"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(im)initWithString:error:": [
++    "WebKit.WKWebExtensionMatchPattern..ctor"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(im)matchesPattern:": [
++    "WebKit.WKWebExtensionMatchPattern.MatchesPattern"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(im)matchesPattern:options:": [
++    "WebKit.WKWebExtensionMatchPattern.MatchesPattern"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(im)matchesURL:": [
++    "WebKit.WKWebExtensionMatchPattern.MatchesUrl"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(im)matchesURL:options:": [
++    "WebKit.WKWebExtensionMatchPattern.MatchesUrl"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(py)host": [
++    "WebKit.WKWebExtensionMatchPattern.get_Host"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(py)matchesAllHosts": [
++    "WebKit.WKWebExtensionMatchPattern.get_MatchesAllHosts"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(py)matchesAllURLs": [
++    "WebKit.WKWebExtensionMatchPattern.get_MatchesAllUrls"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(py)path": [
++    "WebKit.WKWebExtensionMatchPattern.get_Path"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(py)scheme": [
++    "WebKit.WKWebExtensionMatchPattern.get_Scheme"
++  ],
++  "c:objc(cs)WKWebExtensionMatchPattern(py)string": [
++    "WebKit.WKWebExtensionMatchPattern.get_String"
++  ],
++  "c:objc(cs)WKWebExtensionMessagePort": [
++    "WebKit.WKWebExtensionMessagePort"
++  ],
++  "c:objc(cs)WKWebExtensionMessagePort(im)disconnect": [
++    "WebKit.WKWebExtensionMessagePort.Disconnect"
++  ],
++  "c:objc(cs)WKWebExtensionMessagePort(im)disconnectWithError:": [
++    "WebKit.WKWebExtensionMessagePort.Disconnect"
++  ],
++  "c:objc(cs)WKWebExtensionMessagePort(py)applicationIdentifier": [
++    "WebKit.WKWebExtensionMessagePort.get_ApplicationIdentifier"
++  ],
++  "c:objc(cs)WKWebExtensionMessagePort(py)disconnected": [
++    "WebKit.WKWebExtensionMessagePort.get_Disconnected"
++  ],
++  "c:objc(cs)WKWebExtensionTabConfiguration": [
++    "WebKit.WKWebExtensionTabConfiguration"
++  ],
++  "c:objc(cs)WKWebExtensionTabConfiguration(py)index": [
++    "WebKit.WKWebExtensionTabConfiguration.get_Index"
++  ],
++  "c:objc(cs)WKWebExtensionTabConfiguration(py)shouldAddToSelection": [
++    "WebKit.WKWebExtensionTabConfiguration.get_ShouldAddToSelection"
++  ],
++  "c:objc(cs)WKWebExtensionTabConfiguration(py)shouldBeActive": [
++    "WebKit.WKWebExtensionTabConfiguration.get_ShouldBeActive"
++  ],
++  "c:objc(cs)WKWebExtensionTabConfiguration(py)shouldBeMuted": [
++    "WebKit.WKWebExtensionTabConfiguration.get_ShouldBeMuted"
++  ],
++  "c:objc(cs)WKWebExtensionTabConfiguration(py)shouldBePinned": [
++    "WebKit.WKWebExtensionTabConfiguration.get_ShouldBePinned"
++  ],
++  "c:objc(cs)WKWebExtensionTabConfiguration(py)shouldReaderModeBeActive": [
++    "WebKit.WKWebExtensionTabConfiguration.get_ShouldReaderModeBeActive"
++  ],
++  "c:objc(cs)WKWebExtensionTabConfiguration(py)url": [
++    "WebKit.WKWebExtensionTabConfiguration.get_Url"
++  ],
++  "c:objc(cs)WKWebExtensionWindowConfiguration": [
++    "WebKit.WKWebExtensionWindowConfiguration"
++  ],
++  "c:objc(cs)WKWebExtensionWindowConfiguration(py)frame": [
++    "WebKit.WKWebExtensionWindowConfiguration.get_Frame"
++  ],
++  "c:objc(cs)WKWebExtensionWindowConfiguration(py)shouldBeFocused": [
++    "WebKit.WKWebExtensionWindowConfiguration.get_ShouldBeFocused"
++  ],
++  "c:objc(cs)WKWebExtensionWindowConfiguration(py)shouldBePrivate": [
++    "WebKit.WKWebExtensionWindowConfiguration.get_ShouldBePrivate"
++  ],
++  "c:objc(cs)WKWebExtensionWindowConfiguration(py)tabURLs": [
++    "WebKit.WKWebExtensionWindowConfiguration.get_TabUrls"
++  ],
++  "c:objc(cs)WKWebExtensionWindowConfiguration(py)windowState": [
++    "WebKit.WKWebExtensionWindowConfiguration.get_WindowState"
++  ],
++  "c:objc(cs)WKWebExtensionWindowConfiguration(py)windowType": [
++    "WebKit.WKWebExtensionWindowConfiguration.get_WindowType"
 +  ],
 +  "c:objc(cs)WKWebView": [
 +    "WebKit.WKWebView"
@@ -116370,8 +119882,20 @@ index 0000000000000000000000000000000000000000..57dfb0a956c2e9e4f4cb1385286cda92
 +    "WebKit.WKWebpagePreferences.get_SecurityRestrictionMode",
 +    "WebKit.WKWebpagePreferences.set_SecurityRestrictionMode"
 +  ],
++  "c:objc(cs)WKWebsiteDataRecord": [
++    "WebKit.WKWebsiteDataRecord"
++  ],
++  "c:objc(cs)WKWebsiteDataRecord(py)dataTypes": [
++    "WebKit.WKWebsiteDataRecord.get_DataTypes"
++  ],
++  "c:objc(cs)WKWebsiteDataRecord(py)displayName": [
++    "WebKit.WKWebsiteDataRecord.get_DisplayName"
++  ],
 +  "c:objc(cs)WKWebsiteDataStore": [
 +    "WebKit.WKWebsiteDataStore"
++  ],
++  "c:objc(cs)WKWebsiteDataStore(cm)allWebsiteDataTypes": [
++    "WebKit.WKWebsiteDataStore.get_AllWebsiteDataTypes"
 +  ],
 +  "c:objc(cs)WKWebsiteDataStore(cm)defaultDataStore": [
 +    "WebKit.WKWebsiteDataStore.get_DefaultDataStore"
@@ -125523,20 +129047,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..1f875791a1a21ef486ef961ceceaeb475df3f9e6
+index 0000000000000000000000000000000000000000..a6557c4a0579a13cbeb94c6a9bec8ca0e459d707
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 119
++  "packRevision": 120
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..819b68693549f0837e9567b6018b1fa4dcb8292a
+index 0000000000000000000000000000000000000000..51e8e7da367eb4c9a7b2cc43401d160720e3301d
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,8570 @@
+@@ -0,0 +1,9855 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -132236,7 +135760,8 @@ index 0000000000000000000000000000000000000000..819b68693549f0837e9567b6018b1fa4
 +    "WKWebsiteDataStore": [
 +      "nonPersistentDataStore",
 +      "defaultDataStore",
-+      "persistent"
++      "persistent",
++      "allWebsiteDataTypes"
 +    ],
 +    "WKPreferences": [
 +      "minimumFontSize",
@@ -132255,9 +135780,15 @@ index 0000000000000000000000000000000000000000..819b68693549f0837e9567b6018b1fa4
 +      "removeScriptMessageHandlerForName:contentWorld:",
 +      "removeAllScriptMessageHandlersFromContentWorld:",
 +      "addBuffer:name:contentWorld:",
-+      "removeBufferWithName:contentWorld:"
++      "removeBufferWithName:contentWorld:",
++      "userScripts",
++      "addUserScript:",
++      "addContentRuleList:",
++      "removeContentRuleList:"
 +    ],
-+    "WKNavigation": [],
++    "WKNavigation": [
++      "effectiveContentMode"
++    ],
 +    "WKWebpagePreferences": [
 +      "preferredContentMode",
 +      "allowsContentJavaScript",
@@ -132321,7 +135852,8 @@ index 0000000000000000000000000000000000000000..819b68693549f0837e9567b6018b1fa4
 +      "originalRequest",
 +      "originatingFrame",
 +      "userInitiated",
-+      "webView"
++      "webView",
++      "delegate"
 +    ],
 +    "WKContentWorld": [
 +      "worldWithConfiguration:",
@@ -132357,7 +135889,17 @@ index 0000000000000000000000000000000000000000..819b68693549f0837e9567b6018b1fa4
 +      "wraps"
 +    ],
 +    "WKWebExtensionController": [
-+      "init"
++      "init",
++      "initWithConfiguration:",
++      "delegate",
++      "configuration",
++      "loadExtensionContext:error:",
++      "unloadExtensionContext:error:",
++      "extensionContextForExtension:",
++      "extensionContextForURL:",
++      "extensions",
++      "extensionContexts",
++      "allExtensionDataTypes"
 +    ],
 +    "WKContextMenuElementInfo": [
 +      "linkURL"
@@ -132378,6 +135920,175 @@ index 0000000000000000000000000000000000000000..819b68693549f0837e9567b6018b1fa4
 +    ],
 +    "WKImmersiveEnvironment": [
 +      "sourceFrame"
++    ],
++    "WKContentRuleList": [
++      "identifier"
++    ],
++    "WKContentRuleListStore": [
++      "defaultStore",
++      "storeWithURL:"
++    ],
++    "WKJSHandle": [
++      "sourceFrame",
++      "contentWorld"
++    ],
++    "WKScriptMessage": [
++      "body",
++      "webView",
++      "name",
++      "frameInfo",
++      "world"
++    ],
++    "WKUserScript": [
++      "initWithSource:injectionTime:forMainFrameOnly:",
++      "initWithSource:injectionTime:forMainFrameOnly:inContentWorld:",
++      "source",
++      "injectionTime",
++      "forMainFrameOnly"
++    ],
++    "WKWebExtension": [
++      "errors",
++      "manifestVersion",
++      "supportsManifestVersion:",
++      "defaultLocale",
++      "displayName",
++      "displayShortName",
++      "displayVersion",
++      "displayDescription",
++      "displayActionLabel",
++      "version",
++      "iconForSize:",
++      "actionIconForSize:",
++      "requestedPermissions",
++      "optionalPermissions",
++      "requestedPermissionMatchPatterns",
++      "optionalPermissionMatchPatterns",
++      "allRequestedMatchPatterns",
++      "hasBackgroundContent",
++      "hasPersistentBackgroundContent",
++      "hasInjectedContent",
++      "hasOptionsPage",
++      "hasOverrideNewTabPage",
++      "hasCommands",
++      "hasContentModificationRules"
++    ],
++    "WKWebExtensionAction": [
++      "webExtensionContext",
++      "iconForSize:",
++      "label",
++      "badgeText",
++      "hasUnreadBadgeText",
++      "inspectionName",
++      "enabled",
++      "presentsPopup",
++      "popupViewController",
++      "popupWebView",
++      "closePopup"
++    ],
++    "WKWebExtensionCommand": [
++      "webExtensionContext",
++      "identifier",
++      "title",
++      "activationKey"
++    ],
++    "WKWebExtensionContext": [
++      "contextForExtension:",
++      "initForExtension:",
++      "webExtension",
++      "webExtensionController",
++      "loaded",
++      "errors",
++      "baseURL",
++      "uniqueIdentifier",
++      "inspectable",
++      "inspectionName",
++      "unsupportedAPIs",
++      "webViewConfiguration",
++      "optionsPageURL",
++      "overrideNewTabPageURL",
++      "hasRequestedOptionalAccessToAllHosts",
++      "hasAccessToPrivateData",
++      "currentPermissions",
++      "currentPermissionMatchPatterns",
++      "hasPermission:",
++      "hasAccessToURL:",
++      "hasAccessToAllURLs",
++      "hasAccessToAllHosts",
++      "hasInjectedContent",
++      "hasInjectedContentForURL:",
++      "hasContentModificationRules",
++      "permissionStatusForPermission:",
++      "setPermissionStatus:forPermission:",
++      "setPermissionStatus:forPermission:expirationDate:",
++      "permissionStatusForURL:",
++      "setPermissionStatus:forURL:",
++      "setPermissionStatus:forURL:expirationDate:",
++      "permissionStatusForMatchPattern:",
++      "setPermissionStatus:forMatchPattern:",
++      "setPermissionStatus:forMatchPattern:expirationDate:",
++      "commands",
++      "performCommand:"
++    ],
++    "WKWebExtensionControllerConfiguration": [
++      "defaultConfiguration",
++      "nonPersistentConfiguration",
++      "persistent",
++      "webViewConfiguration",
++      "defaultWebsiteDataStore"
++    ],
++    "WKWebExtensionDataRecord": [
++      "displayName",
++      "uniqueIdentifier",
++      "containedDataTypes",
++      "errors",
++      "totalSizeInBytes",
++      "sizeInBytesOfTypes:"
++    ],
++    "WKWebExtensionMatchPattern": [
++      "registerCustomURLScheme:",
++      "allURLsMatchPattern",
++      "allHostsAndSchemesMatchPattern",
++      "matchPatternWithString:",
++      "matchPatternWithScheme:host:path:",
++      "initWithString:error:",
++      "initWithScheme:host:path:error:",
++      "string",
++      "scheme",
++      "host",
++      "path",
++      "matchesAllURLs",
++      "matchesAllHosts",
++      "matchesURL:",
++      "matchesURL:options:",
++      "matchesPattern:",
++      "matchesPattern:options:"
++    ],
++    "WKWebExtensionMessagePort": [
++      "applicationIdentifier",
++      "disconnected",
++      "disconnect",
++      "disconnectWithError:"
++    ],
++    "WKWebExtensionTabConfiguration": [
++      "index",
++      "url",
++      "shouldBeActive",
++      "shouldAddToSelection",
++      "shouldBePinned",
++      "shouldBeMuted",
++      "shouldReaderModeBeActive"
++    ],
++    "WKWebExtensionWindowConfiguration": [
++      "windowType",
++      "windowState",
++      "frame",
++      "tabURLs",
++      "shouldBeFocused",
++      "shouldBePrivate"
++    ],
++    "WKWebsiteDataRecord": [
++      "displayName",
++      "dataTypes"
 +    ]
 +  },
 +  "Intents": {
@@ -132385,14 +136096,762 @@ index 0000000000000000000000000000000000000000..819b68693549f0837e9567b6018b1fa4
 +      "identifier",
 +      "intentDescription",
 +      "suggestedInvocationPhrase",
-+      "shortcutAvailability"
++      "shortcutAvailability",
++      "setImage:forParameterNamed:",
++      "imageForParameterNamed:",
++      "keyImage"
 +    ],
 +    "INPauseWorkoutIntent": [
 +      "initWithWorkoutName:",
 +      "workoutName"
 +    ],
 +    "INSpeakableString": [
-+      "initWithSpokenPhrase:"
++      "initWithSpokenPhrase:",
++      "initWithVocabularyIdentifier:spokenPhrase:pronunciationHint:"
++    ],
++    "INActivateCarSignalIntent": [
++      "initWithCarName:signals:",
++      "carName",
++      "signals"
++    ],
++    "INAddMediaIntent": [
++      "initWithMediaItems:mediaSearch:mediaDestination:",
++      "mediaItems",
++      "mediaSearch",
++      "mediaDestination"
++    ],
++    "INAirline": [
++      "initWithName:iataCode:icaoCode:",
++      "name",
++      "iataCode",
++      "icaoCode"
++    ],
++    "INAirport": [
++      "initWithName:iataCode:icaoCode:",
++      "name",
++      "iataCode",
++      "icaoCode"
++    ],
++    "INAirportGate": [
++      "initWithAirport:terminal:gate:",
++      "airport",
++      "terminal",
++      "gate"
++    ],
++    "INAnswerCallIntent": [
++      "audioRoute",
++      "callIdentifier"
++    ],
++    "INBalanceAmount": [
++      "initWithAmount:balanceType:",
++      "initWithAmount:currencyCode:",
++      "amount",
++      "balanceType",
++      "currencyCode"
++    ],
++    "INBoatTrip": [
++      "provider",
++      "boatName",
++      "boatNumber",
++      "tripDuration"
++    ],
++    "INBookRestaurantReservationIntent": [
++      "initWithRestaurant:bookingDateComponents:partySize:bookingIdentifier:guest:selectedOffer:guestProvidedSpecialRequestText:",
++      "restaurant",
++      "bookingDateComponents",
++      "partySize",
++      "bookingIdentifier",
++      "guest",
++      "selectedOffer",
++      "guestProvidedSpecialRequestText"
++    ],
++    "INBusTrip": [
++      "provider",
++      "busName",
++      "busNumber",
++      "tripDuration",
++      "departurePlatform",
++      "arrivalPlatform"
++    ],
++    "INCallGroup": [
++      "initWithGroupName:groupId:",
++      "groupName",
++      "groupId"
++    ],
++    "INCallRecord": [
++      "initWithIdentifier:dateCreated:callRecordType:callCapability:callDuration:unseen:participants:numberOfCalls:isCallerIdBlocked:",
++      "initWithIdentifier:dateCreated:callRecordType:callCapability:callDuration:unseen:numberOfCalls:",
++      "initWithIdentifier:dateCreated:callRecordType:callCapability:callDuration:unseen:",
++      "identifier",
++      "dateCreated",
++      "callRecordType",
++      "callCapability",
++      "callDuration",
++      "unseen",
++      "participants"
++    ],
++    "INCallRecordFilter": [
++      "initWithParticipants:callTypes:callCapability:",
++      "participants",
++      "callTypes",
++      "callCapability"
++    ],
++    "INCancelRideIntent": [
++      "initWithRideIdentifier:",
++      "rideIdentifier"
++    ],
++    "INCancelWorkoutIntent": [
++      "initWithWorkoutName:",
++      "workoutName"
++    ],
++    "INCar": [
++      "carIdentifier",
++      "displayName",
++      "year",
++      "make",
++      "model",
++      "headUnit"
++    ],
++    "INCarHeadUnit": [
++      "initWithBluetoothIdentifier:iAP2Identifier:",
++      "bluetoothIdentifier",
++      "iAP2Identifier"
++    ],
++    "INCurrencyAmount": [
++      "initWithAmount:currencyCode:",
++      "amount",
++      "currencyCode"
++    ],
++    "INDateComponentsRange": [
++      "initWithStartDateComponents:endDateComponents:",
++      "initWithStartDateComponents:endDateComponents:recurrenceRule:",
++      "startDateComponents",
++      "endDateComponents",
++      "recurrenceRule"
++    ],
++    "INDefaultCardTemplate": [
++      "title",
++      "subtitle",
++      "image",
++      "initWithTitle:"
++    ],
++    "INEditMessageIntent": [
++      "initWithMessageIdentifier:editedContent:",
++      "messageIdentifier",
++      "editedContent"
++    ],
++    "INEndWorkoutIntent": [
++      "initWithWorkoutName:",
++      "workoutName"
++    ],
++    "INFile": [
++      "fileWithData:filename:typeIdentifier:",
++      "fileWithFileURL:filename:typeIdentifier:",
++      "data",
++      "filename",
++      "typeIdentifier",
++      "fileURL",
++      "removedOnCompletion"
++    ],
++    "INFlight": [
++      "initWithAirline:flightNumber:boardingTime:flightDuration:departureAirportGate:arrivalAirportGate:",
++      "airline",
++      "flightNumber",
++      "boardingTime",
++      "flightDuration",
++      "departureAirportGate",
++      "arrivalAirportGate"
++    ],
++    "INFocusStatus": [
++      "initWithIsFocused:"
++    ],
++    "INFocusStatusCenter": [
++      "defaultCenter",
++      "focusStatus",
++      "authorizationStatus"
++    ],
++    "INGetAvailableRestaurantReservationBookingDefaultsIntent": [
++      "initWithRestaurant:",
++      "restaurant"
++    ],
++    "INGetAvailableRestaurantReservationBookingsIntent": [
++      "initWithRestaurant:partySize:preferredBookingDateComponents:maximumNumberOfResults:earliestBookingDateForResults:latestBookingDateForResults:",
++      "restaurant",
++      "partySize",
++      "preferredBookingDateComponents",
++      "maximumNumberOfResults",
++      "earliestBookingDateForResults",
++      "latestBookingDateForResults"
++    ],
++    "INGetCarLockStatusIntent": [
++      "initWithCarName:",
++      "carName"
++    ],
++    "INGetCarPowerLevelStatusIntent": [
++      "initWithCarName:",
++      "carName"
++    ],
++    "INGetReservationDetailsIntent": [
++      "initWithReservationContainerReference:reservationItemReferences:",
++      "reservationContainerReference",
++      "reservationItemReferences"
++    ],
++    "INGetRideStatusIntent": [
++      "init"
++    ],
++    "INGetUserCurrentRestaurantReservationBookingsIntent": [
++      "initWithRestaurant:reservationIdentifier:maximumNumberOfResults:earliestBookingDateForResults:",
++      "restaurant",
++      "reservationIdentifier",
++      "maximumNumberOfResults",
++      "earliestBookingDateForResults"
++    ],
++    "INHangUpCallIntent": [
++      "callIdentifier"
++    ],
++    "INImage": [
++      "imageNamed:",
++      "systemImageNamed:",
++      "imageWithImageData:",
++      "imageWithURL:",
++      "imageWithURL:width:height:"
++    ],
++    "INInteraction": [
++      "intent",
++      "intentHandlingStatus",
++      "direction",
++      "dateInterval",
++      "identifier",
++      "groupIdentifier"
++    ],
++    "INMediaDestination": [
++      "libraryDestination",
++      "playlistDestinationWithName:",
++      "mediaDestinationType",
++      "playlistName"
++    ],
++    "INMediaItem": [
++      "initWithIdentifier:title:type:artwork:artist:",
++      "initWithIdentifier:title:type:artwork:",
++      "identifier",
++      "title",
++      "type",
++      "artwork",
++      "artist"
++    ],
++    "INMediaSearch": [
++      "initWithMediaType:sortOrder:mediaName:artistName:albumName:genreNames:moodNames:releaseDate:reference:mediaIdentifier:",
++      "mediaType",
++      "sortOrder",
++      "mediaName",
++      "artistName",
++      "albumName",
++      "genreNames",
++      "moodNames",
++      "releaseDate",
++      "reference",
++      "mediaIdentifier"
++    ],
++    "INMessage": [
++      "initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:messageType:serviceName:audioMessageFile:",
++      "initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:messageType:serviceName:",
++      "initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:serviceName:messageType:referencedMessage:reaction:",
++      "initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:serviceName:messageType:referencedMessage:sticker:reaction:",
++      "initWithIdentifier:content:dateSent:sender:recipients:",
++      "identifier",
++      "conversationIdentifier",
++      "content",
++      "dateSent",
++      "sender",
++      "recipients",
++      "groupName",
++      "messageType",
++      "serviceName",
++      "initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:messageType:serviceName:attachmentFiles:",
++      "initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:serviceName:linkMetadata:",
++      "initWithIdentifier:conversationIdentifier:content:dateSent:sender:recipients:groupName:serviceName:messageType:numberOfAttachments:",
++      "attachmentFiles",
++      "linkMetadata",
++      "sticker",
++      "reaction"
++    ],
++    "INMessageLinkMetadata": [
++      "initWithSiteName:summary:title:openGraphType:linkURL:",
++      "siteName",
++      "summary",
++      "title",
++      "openGraphType",
++      "linkURL"
++    ],
++    "INMessageReaction": [
++      "initWithReactionType:reactionDescription:emoji:",
++      "reactionType",
++      "reactionDescription",
++      "emoji"
++    ],
++    "INObject": [
++      "initWithIdentifier:displayString:pronunciationHint:",
++      "initWithIdentifier:displayString:",
++      "initWithIdentifier:displayString:subtitleString:displayImage:",
++      "initWithIdentifier:displayString:pronunciationHint:subtitleString:displayImage:",
++      "displayString",
++      "subtitleString",
++      "displayImage"
++    ],
++    "INParameter": [
++      "parameterForClass:keyPath:",
++      "parameterClass",
++      "parameterKeyPath",
++      "isEqualToParameter:",
++      "setIndex:forSubKeyPath:",
++      "indexForSubKeyPath:"
++    ],
++    "INPaymentAccount": [
++      "initWithNickname:number:accountType:organizationName:balance:secondaryBalance:",
++      "nickname",
++      "accountNumber",
++      "accountType",
++      "organizationName",
++      "balance",
++      "secondaryBalance"
++    ],
++    "INPaymentAmount": [
++      "initWithAmountType:amount:",
++      "amount",
++      "amountType"
++    ],
++    "INPaymentMethod": [
++      "initWithType:name:identificationHint:icon:",
++      "type",
++      "name",
++      "identificationHint",
++      "icon",
++      "applePayPaymentMethod"
++    ],
++    "INPaymentRecord": [
++      "initWithPayee:payer:currencyAmount:paymentMethod:note:status:feeAmount:",
++      "initWithPayee:payer:currencyAmount:paymentMethod:note:status:",
++      "payee",
++      "payer",
++      "currencyAmount",
++      "paymentMethod",
++      "note",
++      "status",
++      "feeAmount"
++    ],
++    "INPerson": [
++      "initWithPersonHandle:nameComponents:displayName:image:contactIdentifier:customIdentifier:",
++      "initWithPersonHandle:nameComponents:displayName:image:contactIdentifier:customIdentifier:relationship:",
++      "initWithPersonHandle:nameComponents:displayName:image:contactIdentifier:customIdentifier:isMe:",
++      "personHandle",
++      "nameComponents",
++      "displayName",
++      "image",
++      "contactIdentifier",
++      "customIdentifier",
++      "relationship",
++      "aliases",
++      "suggestionType",
++      "initWithPersonHandle:nameComponents:displayName:image:contactIdentifier:customIdentifier:aliases:suggestionType:",
++      "siriMatches",
++      "isMe",
++      "contactSuggestion"
++    ],
++    "INPersonHandle": [
++      "value",
++      "type",
++      "label",
++      "initWithValue:type:label:",
++      "initWithValue:type:"
++    ],
++    "INPlayMediaIntent": [
++      "initWithMediaItems:mediaContainer:playShuffled:playbackRepeatMode:resumePlayback:playbackQueueLocation:playbackSpeed:mediaSearch:",
++      "mediaItems",
++      "mediaContainer",
++      "playbackRepeatMode",
++      "playbackQueueLocation",
++      "mediaSearch"
++    ],
++    "INPreferences": [
++      "siriAuthorizationStatus",
++      "siriLanguageCode"
++    ],
++    "INPriceRange": [
++      "initWithRangeBetweenPrice:andPrice:currencyCode:",
++      "initWithPrice:currencyCode:",
++      "minimumPrice",
++      "maximumPrice",
++      "currencyCode"
++    ],
++    "INRecurrenceRule": [
++      "initWithInterval:frequency:",
++      "initWithInterval:frequency:weeklyRecurrenceDays:",
++      "interval",
++      "frequency",
++      "weeklyRecurrenceDays"
++    ],
++    "INRelevantShortcut": [
++      "watchTemplate",
++      "widgetKind",
++      "shortcutRole",
++      "shortcut",
++      "initWithShortcut:"
++    ],
++    "INRelevantShortcutStore": [
++      "defaultStore"
++    ],
++    "INRentalCar": [
++      "initWithRentalCompanyName:type:make:model:rentalCarDescription:",
++      "rentalCompanyName",
++      "type",
++      "make",
++      "model",
++      "rentalCarDescription"
++    ],
++    "INRequestPaymentIntent": [
++      "initWithPayer:currencyAmount:note:",
++      "payer",
++      "currencyAmount",
++      "note"
++    ],
++    "INRequestRideIntent": [
++      "rideOptionName",
++      "partySize",
++      "paymentMethod",
++      "scheduledPickupTime"
++    ],
++    "INReservation": [
++      "itemReference",
++      "reservationNumber",
++      "bookingTime",
++      "reservationStatus",
++      "reservationHolderName",
++      "actions",
++      "URL"
++    ],
++    "INReservationAction": [
++      "initWithType:validDuration:userActivity:",
++      "type",
++      "validDuration",
++      "userActivity"
++    ],
++    "INRestaurant": [
++      "name",
++      "vendorIdentifier",
++      "restaurantIdentifier"
++    ],
++    "INRestaurantGuestDisplayPreferences": [
++      "nameFieldFirstNameOptional",
++      "nameFieldLastNameOptional",
++      "nameFieldShouldBeDisplayed",
++      "emailAddressFieldShouldBeDisplayed",
++      "phoneNumberFieldShouldBeDisplayed",
++      "nameEditable",
++      "emailAddressEditable",
++      "phoneNumberEditable"
++    ],
++    "INRestaurantOffer": [
++      "offerTitleText",
++      "offerDetailText",
++      "offerIdentifier"
++    ],
++    "INRestaurantReservationBooking": [
++      "initWithRestaurant:bookingDate:partySize:bookingIdentifier:",
++      "restaurant",
++      "bookingDescription",
++      "bookingDate",
++      "partySize",
++      "bookingIdentifier",
++      "bookingAvailable",
++      "offers",
++      "requiresManualRequest",
++      "requiresEmailAddress",
++      "requiresName",
++      "requiresPhoneNumber"
++    ],
++    "INResumeWorkoutIntent": [
++      "initWithWorkoutName:",
++      "workoutName"
++    ],
++    "INRideCompletionStatus": [
++      "completedWithSettledPaymentAmount:",
++      "completedWithOutstandingPaymentAmount:",
++      "completedWithOutstandingFeedbackType:",
++      "canceledByService",
++      "canceledByUser",
++      "canceledMissedPickup",
++      "completionUserActivity",
++      "canceled",
++      "missedPickup",
++      "paymentAmount",
++      "feedbackType",
++      "outstanding",
++      "defaultTippingOptions"
++    ],
++    "INRideFareLineItem": [
++      "initWithTitle:price:currencyCode:",
++      "title",
++      "price",
++      "currencyCode"
++    ],
++    "INRideOption": [
++      "initWithName:estimatedPickupDate:",
++      "name",
++      "estimatedPickupDate",
++      "priceRange",
++      "disclaimerMessage",
++      "availablePartySizeOptions",
++      "availablePartySizeOptionsSelectionPrompt",
++      "specialPricing",
++      "specialPricingBadgeImage",
++      "fareLineItems",
++      "userActivityForBookingInApplication"
++    ],
++    "INRidePartySizeOption": [
++      "initWithPartySizeRange:sizeDescription:priceRange:",
++      "partySizeRange",
++      "sizeDescription",
++      "priceRange"
++    ],
++    "INRideStatus": [
++      "rideIdentifier",
++      "phase",
++      "completionStatus",
++      "vehicle",
++      "driver",
++      "estimatedPickupDate",
++      "estimatedDropOffDate",
++      "estimatedPickupEndDate",
++      "scheduledPickupTime",
++      "rideOption",
++      "userActivityForCancelingInApplication",
++      "additionalActionActivities"
++    ],
++    "INRideVehicle": [
++      "registrationPlate",
++      "manufacturer",
++      "model",
++      "mapAnnotationImage"
++    ],
++    "INSearchForAccountsIntent": [
++      "initWithAccountNickname:accountType:organizationName:requestedBalanceType:",
++      "accountNickname",
++      "accountType",
++      "organizationName",
++      "requestedBalanceType"
++    ],
++    "INSearchForMediaIntent": [
++      "initWithMediaItems:mediaSearch:",
++      "mediaItems",
++      "mediaSearch"
++    ],
++    "INSearchForMessagesIntent": [
++      "initWithRecipients:senders:searchTerms:attributes:dateTimeRange:identifiers:notificationIdentifiers:speakableGroupNames:conversationIdentifiers:",
++      "recipients",
++      "recipientsOperator",
++      "senders",
++      "sendersOperator",
++      "searchTerms",
++      "searchTermsOperator",
++      "attributes",
++      "dateTimeRange",
++      "identifiers",
++      "identifiersOperator",
++      "notificationIdentifiers",
++      "notificationIdentifiersOperator",
++      "speakableGroupNames",
++      "speakableGroupNamesOperator",
++      "conversationIdentifiers",
++      "conversationIdentifiersOperator"
++    ],
++    "INSeat": [
++      "initWithSeatSection:seatRow:seatNumber:seatingType:",
++      "seatSection",
++      "seatRow",
++      "seatNumber",
++      "seatingType"
++    ],
++    "INSendMessageAttachment": [
++      "attachmentWithAudioMessageFile:",
++      "audioMessageFile"
++    ],
++    "INSendMessageIntent": [
++      "initWithRecipients:outgoingMessageType:content:speakableGroupName:conversationIdentifier:serviceName:sender:attachments:",
++      "recipients",
++      "outgoingMessageType",
++      "content",
++      "speakableGroupName",
++      "conversationIdentifier",
++      "serviceName",
++      "sender",
++      "attachments"
++    ],
++    "INSendPaymentIntent": [
++      "initWithPayee:currencyAmount:note:",
++      "payee",
++      "currencyAmount",
++      "note"
++    ],
++    "INSendRideFeedbackIntent": [
++      "initWithRideIdentifier:",
++      "rideIdentifier",
++      "rating",
++      "tip"
++    ],
++    "INSetCarLockStatusIntent": [
++      "initWithLocked:carName:",
++      "carName"
++    ],
++    "INSetMessageAttributeIntent": [
++      "initWithIdentifiers:attribute:",
++      "identifiers",
++      "attribute"
++    ],
++    "INShareFocusStatusIntent": [
++      "initWithFocusStatus:",
++      "focusStatus"
++    ],
++    "INShortcut": [
++      "intent",
++      "userActivity",
++      "initWithIntent:",
++      "initWithUserActivity:"
++    ],
++    "INSpatialEventTrigger": [
++      "event"
++    ],
++    "INStartCallIntent": [
++      "initWithCallRecordFilter:callRecordToCallBack:audioRoute:destinationType:contacts:callCapability:",
++      "callRecordFilter",
++      "callRecordToCallBack",
++      "audioRoute",
++      "destinationType",
++      "contacts",
++      "callCapability"
++    ],
++    "INStartWorkoutIntent": [
++      "initWithWorkoutName:goalValue:workoutGoalUnitType:workoutLocationType:isOpenEnded:",
++      "workoutName",
++      "goalValue",
++      "workoutGoalUnitType",
++      "workoutLocationType"
++    ],
++    "INSticker": [
++      "initWithType:emoji:",
++      "type",
++      "emoji"
++    ],
++    "INTemporalEventTrigger": [
++      "initWithDateComponentsRange:",
++      "dateComponentsRange"
++    ],
++    "INTermsAndConditions": [
++      "initWithLocalizedTermsAndConditionsText:privacyPolicyURL:termsAndConditionsURL:",
++      "localizedTermsAndConditionsText",
++      "privacyPolicyURL",
++      "termsAndConditionsURL"
++    ],
++    "INTicketedEvent": [
++      "category",
++      "name",
++      "eventDuration"
++    ],
++    "INTrainTrip": [
++      "provider",
++      "trainName",
++      "trainNumber",
++      "tripDuration",
++      "departurePlatform",
++      "arrivalPlatform"
++    ],
++    "INUnsendMessagesIntent": [
++      "initWithMessageIdentifiers:",
++      "messageIdentifiers"
++    ],
++    "INUpcomingMediaManager": [
++      "sharedManager",
++      "setPredictionMode:forType:"
++    ],
++    "INUpdateMediaAffinityIntent": [
++      "initWithMediaItems:mediaSearch:affinityType:",
++      "mediaItems",
++      "mediaSearch",
++      "affinityType"
++    ],
++    "INUserContext": [
++      "becomeCurrent"
++    ],
++    "INVocabulary": [
++      "sharedVocabulary",
++      "removeAllVocabularyStrings"
++    ],
++    "INVoiceShortcut": [
++      "invocationPhrase",
++      "shortcut"
++    ],
++    "INVoiceShortcutCenter": [
++      "sharedCenter",
++      "setShortcutSuggestions:"
++    ],
++    "INBoatReservation": [
++      "initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:URL:reservedSeat:boatTrip:",
++      "reservedSeat",
++      "boatTrip"
++    ],
++    "INBusReservation": [
++      "initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:URL:reservedSeat:busTrip:",
++      "reservedSeat",
++      "busTrip"
++    ],
++    "INFlightReservation": [
++      "initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:URL:reservedSeat:flight:",
++      "initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:reservedSeat:flight:",
++      "reservedSeat",
++      "flight"
++    ],
++    "INLodgingReservation": [
++      "reservationDuration"
++    ],
++    "INMediaUserContext": [
++      "subscriptionStatus"
++    ],
++    "INRentalCarReservation": [
++      "rentalCar",
++      "rentalDuration"
++    ],
++    "INRestaurantGuest": [
++      "initWithNameComponents:phoneNumber:emailAddress:",
++      "phoneNumber",
++      "emailAddress"
++    ],
++    "INRestaurantReservation": [
++      "reservationDuration"
++    ],
++    "INRestaurantReservationUserBooking": [
++      "initWithRestaurant:bookingDate:partySize:bookingIdentifier:guest:status:dateStatusModified:",
++      "guest",
++      "advisementText",
++      "selectedOffer",
++      "guestProvidedSpecialRequestText",
++      "status",
++      "dateStatusModified"
++    ],
++    "INRideDriver": [
++      "initWithPhoneNumber:nameComponents:displayName:image:rating:",
++      "rating",
++      "phoneNumber"
++    ],
++    "INTicketedEventReservation": [
++      "initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:URL:reservedSeat:event:",
++      "initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:reservedSeat:event:",
++      "event",
++      "reservedSeat"
++    ],
++    "INTrainReservation": [
++      "initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:URL:reservedSeat:trainTrip:",
++      "initWithItemReference:reservationNumber:bookingTime:reservationStatus:reservationHolderName:actions:reservedSeat:trainTrip:",
++      "reservedSeat",
++      "trainTrip"
 +    ]
 +  },
 +  "CloudKit": {
@@ -132400,7 +136859,350 @@ index 0000000000000000000000000000000000000000..819b68693549f0837e9567b6018b1fa4
 +      "containerIdentifier",
 +      "participantRole",
 +      "participantStatus",
-+      "participantPermission"
++      "participantPermission",
++      "share",
++      "ownerIdentity",
++      "rootRecord",
++      "hierarchicalRootRecordID"
++    ],
++    "CKAllowedSharingOptions": [
++      "initWithAllowedParticipantPermissionOptions:allowedParticipantAccessOptions:",
++      "allowedParticipantPermissionOptions",
++      "allowedParticipantAccessOptions",
++      "standardOptions",
++      "allowsParticipantsToInviteOthers",
++      "allowsAccessRequests"
++    ],
++    "CKAsset": [
++      "initWithFileURL:",
++      "fileURL"
++    ],
++    "CKContainer": [
++      "defaultContainer",
++      "containerWithIdentifier:",
++      "containerIdentifier",
++      "privateCloudDatabase",
++      "publicCloudDatabase",
++      "sharedCloudDatabase",
++      "databaseWithDatabaseScope:"
++    ],
++    "CKDatabase": [
++      "databaseScope"
++    ],
++    "CKFetchRecordZoneChangesConfiguration": [
++      "resultsLimit",
++      "desiredKeys"
++    ],
++    "CKNotificationInfo": [
++      "alertBody",
++      "alertLocalizationKey",
++      "alertLocalizationArgs",
++      "alertActionLocalizationKey",
++      "alertLaunchImage",
++      "soundName",
++      "desiredKeys",
++      "shouldBadge",
++      "shouldSendContentAvailable",
++      "category",
++      "title",
++      "titleLocalizationKey",
++      "titleLocalizationArgs",
++      "subtitle",
++      "subtitleLocalizationKey",
++      "subtitleLocalizationArgs",
++      "shouldSendMutableContent",
++      "collapseIDKey"
++    ],
++    "CKOperationConfiguration": [
++      "container",
++      "qualityOfService",
++      "allowsCellularAccess",
++      "longLived",
++      "timeoutIntervalForRequest",
++      "timeoutIntervalForResource"
++    ],
++    "CKOperationGroup": [
++      "operationGroupID",
++      "defaultConfiguration",
++      "name",
++      "quantity",
++      "expectedSendSize",
++      "expectedReceiveSize"
++    ],
++    "CKQuery": [
++      "initWithRecordType:predicate:",
++      "recordType",
++      "predicate",
++      "sortDescriptors"
++    ],
++    "CKRecord": [
++      "initWithRecordType:",
++      "initWithRecordType:recordID:",
++      "initWithRecordType:zoneID:",
++      "recordType",
++      "recordID",
++      "recordChangeTag",
++      "creatorUserRecordID",
++      "creationDate",
++      "lastModifiedUserRecordID",
++      "modificationDate",
++      "allKeys",
++      "allTokens",
++      "changedKeys",
++      "encodeSystemFieldsWithCoder:",
++      "share",
++      "parent",
++      "setParentReferenceFromRecord:",
++      "setParentReferenceFromRecordID:"
++    ],
++    "CKRecordID": [
++      "initWithRecordName:",
++      "initWithRecordName:zoneID:",
++      "recordName",
++      "zoneID"
++    ],
++    "CKRecordZone": [
++      "initWithZoneName:",
++      "initWithZoneID:",
++      "zoneID",
++      "capabilities",
++      "defaultRecordZone",
++      "share",
++      "encryptionScope"
++    ],
++    "CKRecordZoneID": [
++      "initWithZoneName:ownerName:",
++      "zoneName",
++      "ownerName"
++    ],
++    "CKReference": [
++      "initWithRecordID:action:",
++      "initWithRecord:action:",
++      "referenceAction",
++      "recordID"
++    ],
++    "CKShareAccessRequester": [
++      "userIdentity",
++      "participantLookupInfo"
++    ],
++    "CKShareBlockedIdentity": [
++      "userIdentity"
++    ],
++    "CKShareParticipant": [
++      "userIdentity",
++      "role",
++      "acceptanceStatus",
++      "permission",
++      "participantID",
++      "isApprovedRequester",
++      "dateAddedToShare",
++      "oneTimeURLParticipant",
++      "isEqual:"
++    ],
++    "CKSubscription": [
++      "subscriptionID",
++      "subscriptionType",
++      "notificationInfo"
++    ],
++    "CKSyncEngine": [
++      "initWithConfiguration:",
++      "database",
++      "state"
++    ],
++    "CKSyncEngineConfiguration": [
++      "database",
++      "delegate",
++      "automaticallySync",
++      "subscriptionID"
++    ],
++    "CKSyncEngineEvent": [
++      "type",
++      "accountChangeEvent",
++      "fetchedDatabaseChangesEvent",
++      "fetchedRecordZoneChangesEvent",
++      "sentDatabaseChangesEvent",
++      "sentRecordZoneChangesEvent",
++      "willFetchChangesEvent",
++      "willFetchRecordZoneChangesEvent",
++      "didFetchRecordZoneChangesEvent",
++      "didFetchChangesEvent",
++      "willSendChangesEvent",
++      "didSendChangesEvent"
++    ],
++    "CKSyncEngineFailedRecordSave": [
++      "record",
++      "error"
++    ],
++    "CKSyncEngineFailedZoneSave": [
++      "recordZone",
++      "error"
++    ],
++    "CKSyncEngineFetchChangesContext": [
++      "reason",
++      "options"
++    ],
++    "CKSyncEngineFetchChangesOptions": [
++      "scope",
++      "operationGroup",
++      "prioritizedZoneIDs",
++      "initWithScope:"
++    ],
++    "CKSyncEngineFetchChangesScope": [
++      "zoneIDs",
++      "excludedZoneIDs",
++      "containsZoneID:"
++    ],
++    "CKSyncEngineFetchedRecordDeletion": [
++      "recordID",
++      "recordType"
++    ],
++    "CKSyncEngineFetchedZoneDeletion": [
++      "zoneID",
++      "reason"
++    ],
++    "CKSyncEnginePendingDatabaseChange": [
++      "zoneID",
++      "type"
++    ],
++    "CKSyncEnginePendingRecordZoneChange": [
++      "initWithRecordID:type:",
++      "recordID",
++      "type"
++    ],
++    "CKSyncEngineRecordZoneChangeBatch": [
++      "initWithRecordsToSave:recordIDsToDelete:atomicByZone:",
++      "recordsToSave",
++      "recordIDsToDelete",
++      "atomicByZone"
++    ],
++    "CKSyncEngineSendChangesContext": [
++      "reason",
++      "options"
++    ],
++    "CKSyncEngineSendChangesOptions": [
++      "scope",
++      "operationGroup",
++      "initWithScope:"
++    ],
++    "CKSyncEngineSendChangesScope": [
++      "zoneIDs",
++      "excludedZoneIDs",
++      "recordIDs",
++      "initWithRecordIDs:",
++      "containsRecordID:",
++      "containsPendingRecordZoneChange:"
++    ],
++    "CKSyncEngineState": [
++      "pendingRecordZoneChanges",
++      "pendingDatabaseChanges",
++      "hasPendingUntrackedChanges",
++      "zoneIDsWithUnfetchedServerChanges",
++      "addPendingRecordZoneChanges:",
++      "removePendingRecordZoneChanges:",
++      "addPendingDatabaseChanges:",
++      "removePendingDatabaseChanges:"
++    ],
++    "CKSystemSharingUIObserver": [
++      "initWithContainer:"
++    ],
++    "CKUserIdentity": [
++      "lookupInfo",
++      "nameComponents",
++      "userRecordID",
++      "hasiCloudAccount"
++    ],
++    "CKUserIdentityLookupInfo": [
++      "initWithUserRecordID:",
++      "lookupInfosWithEmails:",
++      "lookupInfosWithPhoneNumbers:",
++      "lookupInfosWithRecordIDs:",
++      "emailAddress",
++      "phoneNumber",
++      "userRecordID"
++    ],
++    "CKDatabaseSubscription": [
++      "initWithSubscriptionID:",
++      "recordType"
++    ],
++    "CKQuerySubscription": [
++      "initWithRecordType:predicate:subscriptionID:options:",
++      "recordType",
++      "predicate",
++      "zoneID",
++      "querySubscriptionOptions"
++    ],
++    "CKRecordZoneSubscription": [
++      "initWithZoneID:subscriptionID:",
++      "zoneID",
++      "recordType"
++    ],
++    "CKShare": [
++      "initWithRootRecord:",
++      "initWithRootRecord:shareID:",
++      "initWithRecordZoneID:",
++      "publicPermission",
++      "URL",
++      "participants",
++      "owner",
++      "currentUserParticipant",
++      "addParticipant:",
++      "removeParticipant:",
++      "oneTimeURLForParticipantID:",
++      "requesters",
++      "blockedIdentities",
++      "allowsAccessRequests",
++      "denyRequesters:",
++      "blockRequesters:",
++      "unblockIdentities:"
++    ],
++    "CKSyncEngineAccountChangeEvent": [
++      "changeType",
++      "previousUser",
++      "currentUser"
++    ],
++    "CKSyncEngineDidFetchChangesEvent": [
++      "context"
++    ],
++    "CKSyncEngineDidFetchRecordZoneChangesEvent": [
++      "zoneID",
++      "error"
++    ],
++    "CKSyncEngineDidSendChangesEvent": [
++      "context"
++    ],
++    "CKSyncEngineFetchedDatabaseChangesEvent": [
++      "modifications",
++      "deletions"
++    ],
++    "CKSyncEngineFetchedRecordZoneChangesEvent": [
++      "modifications",
++      "deletions"
++    ],
++    "CKSyncEnginePendingZoneDelete": [
++      "initWithZoneID:"
++    ],
++    "CKSyncEnginePendingZoneSave": [
++      "initWithZone:",
++      "zone"
++    ],
++    "CKSyncEngineSentDatabaseChangesEvent": [
++      "savedZones",
++      "failedZoneSaves",
++      "deletedZoneIDs"
++    ],
++    "CKSyncEngineSentRecordZoneChangesEvent": [
++      "savedRecords",
++      "failedRecordSaves",
++      "deletedRecordIDs"
++    ],
++    "CKSyncEngineWillFetchChangesEvent": [
++      "context"
++    ],
++    "CKSyncEngineWillFetchRecordZoneChangesEvent": [
++      "zoneID"
++    ],
++    "CKSyncEngineWillSendChangesEvent": [
++      "context"
 +    ]
 +  },
 +  "UserNotifications": {
@@ -132544,6 +137346,13 @@ index 0000000000000000000000000000000000000000..819b68693549f0837e9567b6018b1fa4
 +      "URL",
 +      "type",
 +      "attachmentWithIdentifier:URL:options:error:"
++    ],
++    "UNNotificationAttributedMessageContext": [
++      "contextWithSendMessageIntent:attributedContent:"
++    ],
++    "UNNotificationServiceExtension": [
++      "didReceiveNotificationRequest:withContentHandler:",
++      "serviceExtensionTimeWillExpire"
 +    ]
 +  },
 +  "AVFAudio": {

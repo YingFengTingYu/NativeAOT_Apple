@@ -32,6 +32,34 @@ class ReportTests(unittest.TestCase):
         result = classify('clang', self.row, None, 'draw', None, True, None)
         self.assertEqual(result, dict(state='unmapped', reason='macios-definition-needs-review'))
 
+    def test_scene_receipt_tracks_sources_and_both_binaries(self):
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        from sdk_report import FRAMEWORK, TARGETS, scene_exercised, SCENE_EXERCISES
+        with tempfile.TemporaryDirectory() as root:
+            obj, probe = Path(root) / 'obj', Path(root) / 'SceneProbe'
+            marker = next(iter(SCENE_EXERCISES))
+            log, dll = obj / 'scene.log', obj / 'Microsoft.visionOS.dll'
+            files = [log, dll, probe / 'Program.cs']
+            for rid in TARGETS:
+                folder = probe / 'bin/Release' / (FRAMEWORK + '-visionos') / rid
+                folder.mkdir(parents=True)
+                (folder / dll.name).write_text('original')
+                files.extend([folder / 'SceneProbe.dll', obj / 'SceneProbe' / rid / 'SceneProbe.app/SceneProbe'])
+            for path in files:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('original')
+            log.write_text('macios ' + marker + ' PASS')
+            digest = hashlib.sha256(b''.join(hashlib.sha256(p.read_bytes()).digest() for p in files))
+            (obj / 'scene.sha256').write_text(digest.hexdigest())
+            self.assertEqual(set(scene_exercised(obj)), set(SCENE_EXERCISES[marker]))
+            for path in files:
+                original = path.read_bytes()
+                path.write_text('modified')
+                self.assertEqual(scene_exercised(obj), {})
+                path.write_bytes(original)
+
     def test_field_receipt_rejects_substitutions(self):
         import hashlib
         digest = hashlib.sha256(b'{"Key": "Kit.Name"}').hexdigest()
