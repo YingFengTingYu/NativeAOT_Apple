@@ -1,4 +1,4 @@
-"""Exercise the SwiftUI toolbar or scrolling sample in an installed C# workload with XCUITest."""
+"""Exercise the UIKit template and SwiftUI interaction samples in an installed C# workload with XCUITest."""
 import argparse
 import json
 from pathlib import Path
@@ -14,10 +14,13 @@ HERE = Path(__file__).resolve().parent
 SIMCTL = ['xcrun', 'simctl']
 
 
-def write_test(root, identifier, minimum, scroll=False):
+FIXTURES = {'ToolbarGuide': 'ToolbarTests.swift.in', 'ScrollGuide': 'ScrollTests.swift.in',
+            'HelloVision': 'UIKitTests.swift.in'}
+
+
+def write_test(root, identifier, minimum, sample):
     # Only the test runner uses Xcode. The application under test comes from dotnet publish.
-    fixture = 'ScrollTests.swift.in' if scroll else 'ToolbarTests.swift.in'
-    code = (HERE / fixture).read_text()
+    code = (HERE / FIXTURES[sample]).read_text()
     (root / 'GuideTests.swift').write_text(code.replace('@IDENTIFIER@', identifier))
     objects = {}
 
@@ -54,20 +57,21 @@ def write_test(root, identifier, minimum, scroll=False):
                                                            objects=objects, rootObject=project)))
 
 
-def check(macios, device, screenshot, scroll=False):
+def check(macios, device, screenshot, name='ToolbarGuide'):
     sys.path.insert(0, str(macios.resolve() / 'visionos'))
     from build import FRAMEWORK, MINIMUM, TARGETS
     from probe import verify_bundle
 
     rid, = [name for name in TARGETS if 'simulator' in name]
-    name = 'ScrollGuide' if scroll else 'ToolbarGuide'
     identifier = 'org.nativeaot.toolbar.p' + uuid.uuid4().hex
     with tempfile.TemporaryDirectory(prefix='Toolbar test ') as work:
         root = Path(work)
-        write_test(root, identifier, MINIMUM, scroll)
+        write_test(root, identifier, MINIMUM, name)
         subprocess.run(['dotnet', 'new', 'visionos', '-n', name], cwd=root, check=True)
         project = root / name
-        (project / 'Program.cs').write_text(examples(README.read_text())[name])
+        # UIKit exercises the untouched installed template, including its C# event handler.
+        if name != 'HelloVision':
+            (project / 'Program.cs').write_text(examples(README.read_text())[name])
         output = root / 'out'
         subprocess.run(['dotnet', 'publish', '-c', 'Release', '-r', rid, '-p:ApplicationId=' + identifier,
                         '-p:NuGetAudit=false', '-o', output], cwd=project, check=True)
@@ -79,7 +83,7 @@ def check(macios, device, screenshot, scroll=False):
         subprocess.run([*xcode, 'build-for-testing'], cwd=root, check=True, timeout=180)
         subprocess.run([*SIMCTL, 'install', device, app], check=True, timeout=60)
         try:
-            test_guide(root, device, identifier, xcode, screenshot, scroll)
+            test_guide(root, device, identifier, xcode, screenshot, sample=name)
         finally:
             for suffix in ('', '.uitests.xctrunner'):
                 subprocess.run([*SIMCTL, 'uninstall', device, identifier + suffix], check=False, timeout=30)
@@ -104,7 +108,16 @@ def verify_scroll(text):
     return any('海松' not in ids and ('朱砂' in ids or '金茶' in ids) for ids in ranges[1:])
 
 
-def test_guide(root, device, identifier, xcode, screenshot, scroll):
+def verify_interaction(sample, runner, console):
+    if sample == 'HelloVision':
+        # The stock template only reports the counter via the native button label.
+        return 'UIKit C# template counter 0 -> 1 -> 2 PASS' in runner
+    if sample == 'ScrollGuide':
+        return 'Swiped spectrum' in runner and verify_scroll(console)
+    return sample == 'ToolbarGuide' and 'Tapped Archive' in runner and verify_press(console)
+
+
+def test_guide(root, device, identifier, xcode, screenshot, sample):
     console = root / 'app.log'
     with console.open('w') as log, subprocess.Popen(
             [*SIMCTL, 'launch', '--console', device, identifier], stdout=log, stderr=subprocess.STDOUT) as app:
@@ -112,14 +125,15 @@ def test_guide(root, device, identifier, xcode, screenshot, scroll):
             result = subprocess.run([*xcode, 'test-without-building'], cwd=root, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
             text = console.read_text(errors='replace')
-            marker = 'Swiped spectrum' if scroll else 'Tapped Archive'
-            verify = verify_scroll if scroll else verify_press
-            if (result.returncode or marker not in result.stdout or app.poll() is not None
-                    or 'Exception' in text or not verify(text)):
+            if (result.returncode or app.poll() is not None or 'Exception' in text
+                    or not verify_interaction(sample, result.stdout, text)):
                 raise RuntimeError(result.stdout + '\n' + text)
             if screenshot:
                 subprocess.run([*SIMCTL, 'io', device, 'screenshot', screenshot], check=True, timeout=30)
-            if scroll:
+            if sample == 'HelloVision':
+                print('UIKit C# template counter 0 -> 1 -> 2 PASS')
+                return
+            if sample == 'ScrollGuide':
                 print('SwiftUI scroll XCUITest swipe and visible ID changes PASS')
                 return
             print('SwiftUI toolbar XCUITest tap and single C# callback PASS')
@@ -138,6 +152,11 @@ if __name__ == '__main__':
     parser.add_argument('macios', type=Path)
     parser.add_argument('--device', required=True, help='UDID of a booted visionOS simulator')
     parser.add_argument('--screenshot', type=Path)
-    parser.add_argument('--scroll', action='store_true', help='Run ScrollGuide and verify visible IDs after a swipe')
+    sample = parser.add_mutually_exclusive_group()
+    sample.add_argument('--scroll', action='store_const', dest='name', const='ScrollGuide',
+                        help='Run ScrollGuide and verify visible IDs after a swipe')
+    sample.add_argument('--uikit', action='store_const', dest='name', const='HelloVision',
+                        help='Tap the unmodified UIKit template twice and verify both counter values')
+    parser.set_defaults(name='ToolbarGuide')
     args = parser.parse_args()
-    check(args.macios, args.device, args.screenshot, args.scroll)
+    check(args.macios, args.device, args.screenshot, args.name)

@@ -5,10 +5,26 @@ import unittest
 from zipfile import ZipFile
 
 from check_guides import archive_guides, configure_project, examples, guide_projects, verify_volume
-from check_toolbar import verify_press, verify_scroll
+from check_toolbar import verify_interaction, verify_press, verify_scroll, write_test
 
 
 class GuideTests(unittest.TestCase):
+    def test_uikit_counts_must_come_from_native_button_assertions(self):
+        marker = 'UIKit C# template counter 0 -> 1 -> 2 PASS'
+        self.assertTrue(verify_interaction('HelloVision', marker, ''))
+        self.assertFalse(verify_interaction('HelloVision', 'Tapped Archive', marker))
+        self.assertFalse(verify_interaction('ScrollGuide', marker, ''))
+        self.assertFalse(verify_interaction('ToolbarGuide', marker, ''))
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            write_test(root, 'org.example.counter', '1.0', 'HelloVision')
+            source = (root / 'GuideTests.swift').read_text()
+            self.assertIn('XCUIApplication(bundleIdentifier: "org.example.counter")', source)
+            self.assertEqual(2, source.count('.tap()'))
+            for label in ('Tap to count', 'Count 1', 'Count 2'):
+                self.assertIn(f'app.buttons["{label}"]', source)
+            self.assertLess(source.index('Count 2'), source.index(marker))
+
     def test_press_requires_a_full_cycle_and_exactly_one_action(self):
         idle = "Archive pressed=False\n"
         press = "Archive pressed=True\n"

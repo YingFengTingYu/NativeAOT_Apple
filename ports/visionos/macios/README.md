@@ -55,6 +55,12 @@ python3 ports/visionos/macios/check_guides.py ../macios-visionos --volumes "$VIS
 python3 ports/visionos/macios/check_toolbar.py ../macios-visionos --device "$VISION_SIM" --screenshot ToolbarGuide.png
 ```
 
+用 `--uikit` 检查 `dotnet new visionos` 生成的原始 C# 模板。测试只在发布命令中指定临时应用标识。XCUITest 连续点按原生按钮，确认按钮文字从 `Tap to count` 依次变为 `Count 1` 和 `Count 2`。
+
+```sh
+python3 ports/visionos/macios/check_toolbar.py ../macios-visionos --device "$VISION_SIM" --uikit --screenshot HelloVision.png
+```
+
 如需验证滚动列表，在同一台模拟器上单独运行色谱示例。XCUITest 向上滑动后，脚本检查 C# 收到的可见 ID 范围是否从顶部移向尾部。
 
 ```sh
