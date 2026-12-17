@@ -13,6 +13,12 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'CoreAudioTypes linear PCM constant': [
+        'c:@Ea@kAudioFormatLinearPCM@kAudioFormatLinearPCM',
+    ],
+    'UIKit empty selection constant': [
+        'c:@Ea@UISegmentedControlNoSegment@UISegmentedControlNoSegment',
+    ],
     'JavaScriptCore local array expression': [
         'c:objc(cs)JSContext(im)init',
         'c:objc(cs)JSContext(py)name',
