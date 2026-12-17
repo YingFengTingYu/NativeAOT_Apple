@@ -2,6 +2,12 @@
 # Only change a generic argument when it occurs in a supported role. In
 # particular a callback receiving two values must not lose its old value.
 CALLBACKS = {
+    'TriggerDragIDs': ('Func<string[]>', 'dragIDs'),
+    'TriggerReorder': ('Action<TextReorderChange>', 'reorder'),
+    'TriggerReorderGroup': ('Action<TextReorderChange>', 'reorderGroup'),
+    'TriggerDropConfiguration': ('Func<DropSession, DropConfiguration>', 'configureDrop'),
+    'TriggerSelectionMenu': ('Func<string[], View>', 'selectionMenu'),
+    'TriggerPrimary?': ('Action<string[]>?', 'selectionPrimary'),
     'TriggerDropPoint': ('Func<string[], global::CoreGraphics.CGPoint, bool>', 'dropAtPoint'),
     'TriggerDropTargeted': ('Action<bool>', 'dropTargeted'),
     'TriggerDropSession': ('Action<string[], DropSession>', 'dropInSession'),

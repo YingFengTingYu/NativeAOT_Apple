@@ -149,3 +149,51 @@ public func vsblabelat(_ list: UnsafeMutableRawPointer, _ index: Int) -> UnsafeM
         }
     }
 }
+
+private extension VSBTrigger {
+    func dragIDs() -> [String] {
+        guard let result = UnsafeMutableRawPointer(bitPattern: invoke(context, 18, nil, nil)) else { return [] }
+        return Unmanaged<VSBStorage<[String]>>.fromOpaque(result).takeRetainedValue().value
+    }
+
+    @available(visionOS @introduced(ReorderDifference)@, *)
+    func reorder(_ change: SwiftUI.ReorderDifference<String, SwiftUI.ReorderableSingleCollectionIdentifier>) {
+        sendMove(change.sources, to: change.destination, collection: nil)
+    }
+
+    @available(visionOS @introduced(ReorderDifference)@, *)
+    func reorderGroup(_ change: SwiftUI.ReorderDifference<String, String>) {
+        sendMove(change.sources, to: change.destination, collection: change.destination.collectionID)
+    }
+
+    @available(visionOS @introduced(ReorderDifference)@, *)
+    func sendMove<C>(_ sources: [String], to destination: SwiftUI.ReorderDifference<String, C>.Destination,
+                     collection: String?) {
+        // No sentinel strings. Empty identifiers are legal, even for a destination collection.
+        var fields = collection.map { [$0] } ?? []
+        switch destination.position {
+        case .before(let id): fields.append(id)
+        case .end: break
+        }
+        _ = invoke(context, collection == nil ? 19 : 20, vsbRetain(sources), vsbRetain(fields))
+    }
+
+    @available(visionOS @introduced(DropSession|DropConfiguration)@, *)
+    func configureDrop(_ session: SwiftUI.DropSession) -> SwiftUI.DropConfiguration {
+        guard let result = UnsafeMutableRawPointer(bitPattern: invoke(context, 21, vsbRetain(session), nil)) else {
+            return SwiftUI.DropConfiguration(operation: .cancel)
+        }
+        return Unmanaged<VSBStorage<SwiftUI.DropConfiguration>>.fromOpaque(result).takeRetainedValue().value
+    }
+
+    @MainActor func selectionMenu(_ ids: Set<String>) -> SwiftUI.AnyView {
+        guard let result = UnsafeMutableRawPointer(bitPattern: invoke(context, 22, vsbRetain(Array(ids)), nil)) else {
+            return SwiftUI.AnyView(SwiftUI.EmptyView())
+        }
+        return vsbTakeView(result)
+    }
+
+    func selectionPrimary(_ ids: Set<String>) {
+        _ = invoke(context, 23, vsbRetain(Array(ids)), nil)
+    }
+}

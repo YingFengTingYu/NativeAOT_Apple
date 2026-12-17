@@ -58,8 +58,8 @@ private final class VSBViewAction {
 
 // Retain the managed target for exactly as long as the modified view.
 // System callbacks can outlive their view and must capture the target weakly.
-private struct VSBActionLifetime<Content: SwiftUI.View>: SwiftUI.View {
-    let handler: VSBViewAction
+private struct VSBActionLifetime<Handler, Content: SwiftUI.View>: SwiftUI.View {
+    let handler: Handler
     let content: Content
     var body: some SwiftUI.View { content }
 }

@@ -52,7 +52,7 @@ def labels(row):
     if row.get('component_pair'):
         return ['_', '_']
     if row.get('drag_item') or row.get('transfer'):
-        return ['_', '_']
+        return ['_'] * len(row['parameters'])
     if row.get('preference'):
         return ['_'] * len(row['parameters'])
     if row.get('size_range'):
@@ -228,6 +228,17 @@ VIEW_QUERIES = {
     '() -> KeyPress.Result': ('Func<KeyPressResult>', 'key'),
     '(KeyPress) -> KeyPress.Result': ('Func<KeyPress, KeyPressResult>', 'press'),
 }
+# These recognizers can outlive the view when SwiftUI installs
+# a drag coordinator. Keep their managed target on the view.
+VIEW_LISTENERS = {
+    'View.onWorldRecenter(action:)': 'WorldRecenterPhase',
+    'View.onPencilDoubleTap(perform:)': 'PencilDoubleTapGestureValue',
+    'View.onPencilSqueeze(perform:)': 'PencilSqueezeGesturePhase',
+    'View.onDragSessionUpdated(_:)': 'DragSession',
+    'View.onDropSessionUpdated(_:)': 'DropSession',
+    'View.onContinuousHover(coordinateSpace:perform:)': 'HoverPhase',
+}
+
 VIEW_ACTIONS = {**{key: value[0] for key, value in VIEW_QUERIES.items()},
                 '(CGPoint) -> Void': 'Action<global::CoreGraphics.CGPoint>',
                 **{key: value[2] for key, value in SIZE_ACTIONS.items()},
@@ -347,6 +358,46 @@ def lower_text_transfer(row):
     if row['kind'] != 'method' or row['path'][0] != 'View' or row['result'] != 'some View':
         return row
     name, params, decl = row['name'], row['parameters'], row['declaration'].strip()
+    if name.startswith('View.reorderContainer('):
+        keyed, grouped = 'itemID:' in name, 'in:' in name
+        selector = ('View.reorderContainer(for:' + ('itemID:' if keyed else '') +
+                    ('in:' if grouped else '') + 'isEnabled:move:)')
+        generics = 'Item' + (', ItemID' if keyed else '') + (', CollectionID' if grouped else '')
+        item = 'ItemID' if keyed else 'Item.ID'
+        scope = 'CollectionID' if grouped else 'ReorderableSingleCollectionIdentifier'
+        move = f'(ReorderDifference<{item}, {scope}>) -> ()'
+        args = ['Item.Type'] + (['KeyPath<Item, ItemID>'] if keyed else [])
+        args += (['CollectionID.Type'] if grouped else []) + ['Bool', move]
+        key = 'itemID: KeyPath<Item, ItemID>, ' if keyed else ''
+        collection = 'in collectionID: CollectionID.Type, ' if grouped else ''
+        constraints = 'ItemID : Hashable, ItemID : Sendable' if keyed else 'Item : Identifiable'
+        if grouped:
+            constraints += ', CollectionID : Hashable, CollectionID : Sendable'
+        if not keyed:
+            constraints += ', Item.ID : Sendable'
+        expected = (f'nonisolated func reorderContainer<{generics}>(for item: Item.Type, {key}{collection}'
+                    f'isEnabled: Bool = true, move: @escaping {move}) -> some View where {constraints}')
+        if name != selector or decl != expected or params != args:
+            return row
+        member = 'ReorderText' + ('Collections' if grouped else 'Container') + ('ByText' if keyed else '')
+        return dict(row, parameters=['Bool', 'TriggerReorderGroup' if grouped else 'TriggerReorder'],
+                    generic=False, transfer=member, trigger=True, reorder_group=grouped, drag_keyed=keyed, owned_trigger=1)
+    if (name == 'View.dragContainerSelection(_:containerNamespace:)' and
+            params == ['() -> Array<ItemID>', 'Namespace.ID?'] and
+            decl == ('nonisolated func dragContainerSelection<ItemID>(_ selection: @autoclosure @escaping () -> Array<ItemID>, '
+                     'containerNamespace: Namespace.ID? = nil) -> some View where ItemID : Hashable, ItemID : Sendable')):
+        return dict(row, generic=False, transfer='DragContainerSelection', trigger=True,
+                    parameters=['TriggerDragIDs', 'Namespace.ID?'])
+    if (name == 'View.dropConfiguration(_:)' and params == ['(DropSession) -> DropConfiguration'] and
+            decl == 'nonisolated func dropConfiguration(_ configuration: @escaping (DropSession) -> DropConfiguration) -> some View'):
+        return dict(row, transfer='DropConfiguration', trigger=True, parameters=['TriggerDropConfiguration'], owned_trigger=0)
+    if (name == 'View.contextMenu(forSelectionType:menu:primaryAction:)' and
+            params == ['I.Type', '(Set<I>) -> M', '((Set<I>) -> Void)?'] and
+            decl == ('nonisolated func contextMenu<I, M>(forSelectionType itemType: I.Type = I.self, '
+                     '@ContentBuilder menu: @escaping (Set<I>) -> M, primaryAction: ((Set<I>) -> Void)? = nil) '
+                     '-> some View where I : Hashable, M : View')):
+        return dict(row, generic=False, transfer='ContextMenuForSelection', trigger=True,
+                    parameters=['TriggerSelectionMenu', 'TriggerPrimary?'])
     if name.startswith('View.dragContainer('):
         keyed = 'itemID:' in name
         if name != ('View.dragContainer(for:itemID:in:_:)' if keyed else 'View.dragContainer(for:in:_:)'):
@@ -380,17 +431,43 @@ def lower_text_transfer(row):
     if decl != expected or params != expected_args:
         return row
     return dict(row, generic=False, transfer='DropTextDestination', trigger=True, drop_session=session,
+                owned_trigger=1 if session else None,
                 parameters=['Bool', 'TriggerDropSession'] if session else ['TriggerDropPoint', 'TriggerDropTargeted'])
 
 
 def text_transfer_call(row, callee, expr):
-    if row.get('resolver'):
+    # SwiftUI can keep a drag coordinator after its hosting view has gone.
+    # Retain the delegate in the view and let late system callbacks expire.
+    if row.get('owned_trigger') is not None:
+        index = row['owned_trigger']
+        handler = expr[index]
+        method = triggers.CALLBACKS[row['parameters'][index]][1]
+        fallback = ' ?? SwiftUI.DropConfiguration(operation: .cancel)' if method == 'configureDrop' else ''
+        expr = list(expr)
+        args = '$0, $1' if method == 'dropInSession' else '$0'
+        expr[index] = f'{{ [weak handler] in handler?.{method}({args}){fallback} }}'
+    if 'reorder_group' in row:
+        key = r'itemID: \.text, ' if row['drag_keyed'] else ''
+        group = 'in: String.self, ' if row['reorder_group'] else ''
+        args = f'for: VSBTextDragItem.self, {key}{group}isEnabled: {expr[0]}, move: {expr[1]}'
+    elif row['transfer'] == 'DragContainerSelection':
+        # The autoclosure outlives P/Invoke. Capture the method, never its borrowed pointer.
+        return (f'let selection = {expr[0]}; return vsbRetain(SwiftUI.AnyView('
+                f'{callee}(selection(), containerNamespace: {expr[1]})))')
+    elif row['transfer'] == 'DropConfiguration':
+        args = expr[0]
+    elif row['transfer'] == 'ContextMenuForSelection':
+        args = f'forSelectionType: String.self, menu: {expr[0]}, primaryAction: {expr[1]}'
+    elif row.get('resolver'):
         key = r'itemID: \.text, ' if row['drag_keyed'] else ''
         args = f'for: VSBTextDragItem.self, {key}in: {expr[1]}, {expr[0]}.{row["resolver"]}'
     elif row['drop_session']:
         args = f'for: VSBTextDrop.self, isEnabled: {expr[0]}, action: {expr[1]}'
     else:
         args = f'for: VSBTextDrop.self, action: {expr[0]}, isTargeted: {expr[1]}'
+    if row.get('owned_trigger') is not None:
+        return (f'let handler = {handler}; return vsbRetain(SwiftUI.AnyView('
+                f'VSBActionLifetime(handler: handler, content: {callee}({args}))))')
     return f'vsbRetain(SwiftUI.AnyView({callee}({args})))'
 
 
@@ -425,12 +502,14 @@ def drag_item_call(row, callee, expr):
     scope = 'containerNamespace: ' + expr[1]
     if row['parameters'][0] == 'TextDragSource':
         # Capture the bound method, never the borrowed Swift storage pointer.
-        capture = 'let factory = ' + expr[0]
-        arguments = scope + ', factory'
+        capture = 'let handler = ' + expr[0]
+        arguments = scope + ', { [weak handler] in handler?.dragItem() }'
     else:
         capture = 'let value = ' + expr[0]
         arguments = 'item: value, ' + scope
     applied = f'{callee}(VSBTextDragItem.self, {keyed}{arguments})'
+    if row['parameters'][0] == 'TextDragSource':
+        applied = f'VSBActionLifetime(handler: handler, content: {applied})'
     return f'{capture}; return vsbRetain(SwiftUI.AnyView({applied}))'
 
 
@@ -1706,10 +1785,8 @@ class Emitter:
                     payloads = {p: fields for p in row['parameters'] if p not in VIEW_ACTIONS
                                 and (fields := payload_arguments(p)) and set(fields) <= types}
                     if payloads or any(p in VIEW_ACTIONS for p in row['parameters']):
-                        # The system can keep a recenter listener after the view is removed.
-                        view_owned = (row['name'] == 'View.onWorldRecenter(action:)' and
-                                      row['parameters'] == ['@MainActor (WorldRecenterPhase) -> Void'] and
-                                      bool(payloads))
+                        view_owned = (len(payloads) == 1 and row['parameters'][-1] in payloads and
+                                      payloads[row['parameters'][-1]] == [VIEW_LISTENERS.get(row['name'])])
                         row = dict(row, view_action=True, payloads=payloads, view_owned=view_owned)
             if row['result'] in ('Self', 'Self?') and owner in owners:
                 row = dict(row, result=row['result'].replace('Self', owner))
@@ -2298,14 +2375,21 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         call.append(variable + '.Handle')
                         swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
                         sw = f'vsbBorrow({sw}, VSBTrigger.self).value'
-                        if not row.get('resolver'):
-                            sw += '.dragItem'
                 elif row.get('trigger') and typ in triggers.CALLBACKS:
-                    steps.append(f'using var trigger{i} = ViewTrigger.Retain({variable});')
-                    call.append(f'trigger{i}')
-                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                    method = triggers.CALLBACKS[typ][1]
                     pinvoke_params.append(f'SwiftHandle {sw}')
-                    sw = f'vsbBorrow({sw}, VSBTrigger.self).value.{triggers.CALLBACKS[typ][1]}'
+                    if typ.endswith('?'):
+                        steps.append(f'using var trigger{i} = {variable} == null ? null : ViewTrigger.Retain({variable});')
+                        call.append(f'trigger{i} ?? SwiftHandle.Nil')
+                        swift_params.append(f'_ {sw}: UnsafeMutableRawPointer?')
+                        sw = f'{sw}.map {{ vsbBorrow($0, VSBTrigger.self).value.{method} }}'
+                    else:
+                        steps.append(f'using var trigger{i} = ViewTrigger.Retain({variable});')
+                        call.append(f'trigger{i}')
+                        swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                        sw = f'vsbBorrow({sw}, VSBTrigger.self).value'
+                        if row.get('owned_trigger') != i:
+                            sw += '.' + method
                 elif typ in row.get('payloads', {}):
                     steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     sw = payload_callback(row['payloads'][typ], i, variable, steps, view_owned=row['view_owned'])
@@ -2854,8 +2938,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 elif row.get('custom_mirror'):
                     code = f'vsbRetain({code} as Swift.Mirror)'
                 elif row.get('view_owned'):
-                    code = ('let handler = vsbBorrow(a0, VSBViewAction.self).value; '
-                            f'return vsbRetain(SwiftUI.AnyView(VSBActionLifetime(handler: handler, content: {code})))')
+                    index = len(row['parameters']) - 1
+                    capture = f'let handler = vsbBorrow(a{index}, VSBViewAction.self).value; '
+                    owned = f'VSBActionLifetime(handler: handler, content: {code})'
+                    code = capture + (ui.apply(owned, row['ui_args']) if row.get('ui_args') else
+                                      f'return vsbRetain(SwiftUI.AnyView({owned}))')
                 elif row.get('ui_args'):
                     code = ui.apply(code, row['ui_args'], base if kind == 'init' else None)
                 elif row.get('size_range'):

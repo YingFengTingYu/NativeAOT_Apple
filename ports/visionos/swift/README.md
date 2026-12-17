@@ -1055,6 +1055,20 @@ if (OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 27))
     using var child = view.Draggable("7", null);
     using var single = child.DragTextContainer(container, null);
     using var multiple = child.DragTextSelection(container, null);
+    string[] selected = ["7", "8"];
+    using var selection = multiple.DragContainerSelection(() => selected, null);
+    using var reorder = selection.ReorderTextCollections(true, change =>
+        Console.WriteLine($"{string.Join(",", change.Sources)} -> {change.CollectionId} / {change.BeforeId ?? "end"}"));
+    using var menu = reorder.ContextMenuForSelection(
+        ids => Text.CreateVerbatim(string.Join(", ", ids)),
+        ids => Console.WriteLine($"Open {ids.Length}"));
+    using var configured = menu.DropConfiguration(session =>
+    {
+        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", 26))
+            throw new PlatformNotSupportedException();
+        using var move = DropOperation.Move;
+        return DropConfiguration.CreateOperation(move);
+    });
     var items = container.ResolveSelection("7", "8");
     Console.WriteLine(items[1].Text);
 }
@@ -1065,6 +1079,10 @@ visionOS 27.0 起，拖动项和容器支持可选的 `NamespaceID`。默认用 
 `TextDragSource` 的工厂在系统请求时执行。返回 `null` 表示没有项目，返回空字符串表示有项目但文本为空。SwiftUI 持有工厂直到最后一个视图副本释放。可在主线程调用 `await source.LoadTextAsync()` 让系统的 `NSItemProvider` 读取当前快照，检查内容是否能往返。这个检查不触发界面上的拖动手势。
 
 `DragTextContainer` 请求一个标识符，`DragTextSelection` 一次请求选中的一组标识符。回调收到的数组保留顺序与重复项，并返回要传输的 `TextDragItem[]`。按文本匹配时使用 `DragTextContainerByText` 或 `DragTextSelectionByText`，让子视图提供对应的文本键。`ResolveItem` 和 `ResolveSelection` 通过同一原生回调读取结果。
+
+`DragContainerSelection` 在 SwiftUI 请求时读取当前标识符数组。单集合使用 `ReorderTextContainer`，跨集合使用 `ReorderTextCollections`，两者都有按文本匹配的 `ByText` 形式。回调中的 `TextReorderChange.Sources` 保留顺序，`BeforeId` 为 `null` 表示追加到末尾，单集合的 `CollectionId` 为 `null`。空字符串仍是有效标识符。应用负责在回调中更新数据源。
+
+`ContextMenuForSelection` 接收的是选中标识符集合，数组顺序没有保证。可传 `null` 省略主操作。菜单工厂每次返回新视图。`DropConfiguration` 回调只在调用期间借用 `DropSession`，返回的配置由桥接层接管并释放。若回调抛出异常，桥接层记录错误并取消放置。
 
 `DropTextDestination` 的落点回调接收字符串数组和 `CGPoint`，返回是否接受。第二个回调报告目标高亮状态。主线程上的 `await source.TryDropAsync(point, receive)` 可通过系统的 `NSItemProvider` 和 `Transferable` 导入文本并调用同一个落点回调，缺少项目时返回 `false`。visionOS 26.0 起，还可以传入启用开关和会话回调。仅在回调内使用 `DropSession`，如需稍后读取位置，请在回调中保存 `session.Location`。会话和高亮事件由系统拖放手势触发。
 

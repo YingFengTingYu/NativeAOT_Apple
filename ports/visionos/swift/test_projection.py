@@ -271,8 +271,8 @@ class TextDragTests(unittest.TestCase):
                 wrapper, = [s for s in emitter.swift if 'VSBTextDragItem.self,' in s]
                 capture, call = wrapper.split('return vsbRetain(')
                 self.assertNotIn('a0', call)
-                self.assertIn('let value = a0.map' if auto else 'VSBTrigger.self).value.dragItem', capture)
-                self.assertIn('item: value' if auto else ', factory)', call)
+                self.assertIn('let value = a0.map' if auto else 'let handler = vsbBorrow(a0, VSBTrigger.self).value', capture)
+                self.assertIn('item: value' if auto else '[weak handler] in handler?.dragItem()', call)
                 self.assertEqual(r'id: \.text' in call, keyed)
                 name = ('DraggableTextItem' if auto else 'DraggableTextSource') + ('ByText' if keyed else '')
                 self.assertIn(name + '(', chr(10).join(emitter.managed))
@@ -311,6 +311,69 @@ class TextDragTests(unittest.TestCase):
                 member = ('DragTextSelection' if multiple else 'DragTextContainer') + ('ByText' if keyed else '')
                 self.assertIn(member + '(TextDragContainer arg0, NamespaceID? arg1)', '\n'.join(emitter.managed))
 
+    def test_reorder_keys_and_collection_arity(self):
+        from emit import lower_text_transfer
+        for keyed in (False, True):
+            for grouped in (False, True):
+                name = 'reorderContainer(for:' + 'itemID:' * keyed + 'in:' * grouped + 'isEnabled:move:)'
+                ids = 'ItemID' if keyed else 'Item.ID'
+                scope = 'CollectionID' if grouped else 'ReorderableSingleCollectionIdentifier'
+                move = f'(ReorderDifference<{ids}, {scope}>) -> ()'
+                params = ['Item.Type'] + ['KeyPath<Item, ItemID>'] * keyed + ['CollectionID.Type'] * grouped + ['Bool', move]
+                generics = 'Item' + ', ItemID' * keyed + ', CollectionID' * grouped
+                key = 'itemID: KeyPath<Item, ItemID>, ' * keyed
+                collection = 'in collectionID: CollectionID.Type, ' * grouped
+                rules = ('ItemID : Hashable, ItemID : Sendable' if keyed else 'Item : Identifiable')
+                rules += ', CollectionID : Hashable, CollectionID : Sendable' * grouped + ', Item.ID : Sendable' * (not keyed)
+                decl = (f'nonisolated func reorderContainer<{generics}>(for item: Item.Type, {key}{collection}'
+                        f'isEnabled: Bool = true, move: @escaping {move}) -> some View where {rules}')
+                row = dict(item(['View', name], 'method', decl, 'some View', params, minimum='27.0.0'), generic=True)
+                for bad in (dict(row, declaration=decl.replace('Sendable', 'Codable')),
+                            dict(row, declaration=decl.replace('-> ()', '-> Bool')),
+                            dict(row, parameters=params[:-1]), dict(row, name='View.reorderContainer(for:move:)')):
+                    self.assertIs(lower_text_transfer(bad), bad)
+                emitter = Emitter('Bridge', set())
+                emitter.module('SwiftUI', [item(['AnyView'], 'struct', 'struct AnyView'), row],
+                               ['AnyView'], modifiers={'View': 'AnyView'})
+                call, = [s for s in emitter.swift if 'for: VSBTextDragItem.self' in s]
+                self.assertEqual(r'itemID: \.text' in call, keyed)
+                self.assertEqual('in: String.self' in call, grouped)
+                self.assertIn('VSBActionLifetime(handler: handler, content:', call)
+                self.assertIn('move: { [weak handler] in handler?.reorder', call)
+                self.assertEqual('handler?.reorderGroup' in call, grouped)
+                self.assertIn('bool arg0, Action<TextReorderChange> arg1', '\n'.join(emitter.managed))
+
+    def test_escaping_selection_and_nullable_primary_action(self):
+        from emit import lower_text_transfer
+        selection = item(['View', 'dragContainerSelection(_:containerNamespace:)'], 'method',
+                         'nonisolated func dragContainerSelection<ItemID>(_ selection: @autoclosure @escaping () -> Array<ItemID>, '
+                         'containerNamespace: Namespace.ID? = nil) -> some View where ItemID : Hashable, ItemID : Sendable',
+                         'some View', ['() -> Array<ItemID>', 'Namespace.ID?'], minimum='27.0.0')
+        menu = item(['View', 'contextMenu(forSelectionType:menu:primaryAction:)'], 'method',
+                    'nonisolated func contextMenu<I, M>(forSelectionType itemType: I.Type = I.self, '
+                    '@ContentBuilder menu: @escaping (Set<I>) -> M, primaryAction: ((Set<I>) -> Void)? = nil) '
+                    '-> some View where I : Hashable, M : View', 'some View',
+                    ['I.Type', '(Set<I>) -> M', '((Set<I>) -> Void)?'])
+        config = item(['View', 'dropConfiguration(_:)'], 'method',
+                      'nonisolated func dropConfiguration(_ configuration: @escaping (DropSession) -> DropConfiguration) -> some View',
+                      'some View', ['(DropSession) -> DropConfiguration'], minimum='27.0.0')
+        for row in (selection, menu, config):
+            row['generic'] = row is not config
+            for bad in (dict(row, declaration=row['declaration'].replace('@escaping ', '')),
+                        dict(row, parameters=row['parameters'][:-1])):
+                self.assertIs(lower_text_transfer(bad), bad)
+        emitter = Emitter('Bridge', set())
+        rows = [item(['AnyView'], 'struct', 'struct AnyView'), item(['Namespace'], 'struct', 'struct Namespace'),
+                item(['Namespace', 'ID'], 'struct', 'struct ID'), selection, menu, config]
+        emitter.module('SwiftUI', rows, ['AnyView', 'Namespace', 'Namespace.ID'], modifiers={'View': 'AnyView'})
+        swift = '\n'.join(emitter.swift)
+        self.assertIn('let selection = vsbBorrow(a0, VSBTrigger.self).value.dragIDs;', swift)
+        self.assertIn('(selection(), containerNamespace:', swift)
+        self.assertIn('primaryAction: a1.map { vsbBorrow($0, VSBTrigger.self).value.selectionPrimary }', swift)
+        self.assertIn('Func<string[], View> arg0, Action<string[]>? arg1', '\n'.join(emitter.managed))
+        self.assertIn('[weak handler] in handler?.configureDrop($0) ?? SwiftUI.DropConfiguration(operation: .cancel)', swift)
+        self.assertIn('Func<DropSession, DropConfiguration> arg0', '\n'.join(emitter.managed))
+
     def test_drop_point_decision_and_scoped_session_stay_distinct(self):
         from emit import lower_text_transfer
         for session in (False, True):
@@ -334,7 +397,7 @@ class TextDragTests(unittest.TestCase):
                            ['AnyView'], modifiers={'View': 'AnyView'})
             call, = [s for s in emitter.swift if 'for: VSBTextDrop.self' in s]
             self.assertEqual('.value.dropTargeted' in call, not session)
-            self.assertIn('.value.dropInSession' if session else '.value.dropAtPoint', call)
+            self.assertIn('[weak handler] in handler?.dropInSession($0, $1)' if session else '.value.dropAtPoint', call)
             self.assertIn('bool arg0, Action<string[], DropSession>' if session else
                           'Func<string[], global::CoreGraphics.CGPoint, bool> arg0, Action<bool>', '\n'.join(emitter.managed))
 
@@ -1492,6 +1555,25 @@ class ViewActionTests(unittest.TestCase):
             emitter.module('SwiftUI', rows, ['AnyView', 'ScrollGeometry'], modifiers={'View': 'AnyView'})
             self.assertEqual('for: ScrollGeometry.self, of: { $0 }, action:' in '\n'.join(emitter.swift),
                              signature == decl)
+
+    def test_hover_owns_the_listener_outside_the_opened_coordinate_space(self):
+        owner = dict(item(['LocalCoordinateSpace'], 'struct', 'struct LocalCoordinateSpace'),
+                     ui_protocols=['CoordinateSpaceProtocol'])
+        hover = item(['View', 'onContinuousHover(coordinateSpace:perform:)'], 'method',
+                     'nonisolated func onContinuousHover(coordinateSpace: some CoordinateSpaceProtocol = .local, '
+                     'perform action: @escaping (HoverPhase) -> Void) -> some View', 'some View',
+                     ['some CoordinateSpaceProtocol', '(HoverPhase) -> Void'])
+        rows = [owner, item(['CoordinateSpaceProtocol'], 'protocol', 'protocol CoordinateSpaceProtocol'),
+                item(['AnyView'], 'struct', 'struct AnyView'), item(['HoverPhase'], 'enum', 'enum HoverPhase'),
+                dict(hover, generic=True)]
+        emitter = Emitter('Bridge', set())
+        emitter.module('SwiftUI', rows, ['AnyView', 'LocalCoordinateSpace', 'HoverPhase'],
+                       modifiers={'View': 'AnyView'}, view_protocols=['CoordinateSpaceProtocol'])
+        call, = [s for s in emitter.swift if 'onContinuousHover' in s]
+        self.assertIn('let handler = vsbBorrow(a1, VSBViewAction.self).value; func apply', call)
+        self.assertIn('VSBActionLifetime(handler: handler, content:', call)
+        self.assertIn('[weak handler] (arg0: SwiftUI.HoverPhase) in handler?.forward(vsbRetain(arg0))', call)
+        self.assertIn('apply(vsbCoordinateSpaceProtocol(a0))', call)
 
     def test_recenter_listener_does_not_own_the_delegate_after_view_dismissal(self):
         rows = [item(['AnyView'], 'struct', 'struct AnyView'),
