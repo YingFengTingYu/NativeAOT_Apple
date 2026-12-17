@@ -1,7 +1,7 @@
 """Protect SDK denominators, module identity and the boundary of simulator evidence."""
 import unittest
 
-from sdk_report import classify, compare, fingerprint, match_key
+from sdk_report import classify, compare, field_exercised, fingerprint, match_key
 
 
 class ReportTests(unittest.TestCase):
@@ -12,6 +12,15 @@ class ReportTests(unittest.TestCase):
     def test_no_export_never_earns_a_test(self):
         result = classify('clang', self.row, None, 'draw', None, True, None)
         self.assertEqual(result, dict(state='unmapped', reason='macios-definition-needs-review'))
+
+    def test_field_receipt_rejects_substitutions(self):
+        import hashlib
+        digest = hashlib.sha256(b'{"Key": "Kit.Name"}').hexdigest()
+        line = f'macios linked string fields 1 {digest} PASS'
+        self.assertEqual(set(field_exercised({'Key': 'Kit.Name'}, line)), {'c:@Key'})
+        for replaced in [{'Key': 'Kit.Other'}, {'Other': 'Kit.Name'}]:
+            self.assertFalse(field_exercised(replaced, line))
+        self.assertFalse(field_exercised({'Key': 'Kit.Name'}, line[:-5]))
 
     def test_result_states(self):
         def state(proof=None, access=None):

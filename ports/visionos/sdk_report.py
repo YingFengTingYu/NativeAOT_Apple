@@ -96,6 +96,16 @@ WINDOW_EXERCISES = {
 }
 
 
+def field_exercised(members, contents):
+    # The executable emits a fingerprint only after reading every projected
+    # value. Changing even one property invalidates that batch's evidence.
+    digest = hashlib.sha256(json.dumps(members, sort_keys=True).encode()).hexdigest()
+    marker = f'linked string fields {len(members)} {digest}'
+    if 'macios ' + marker + ' PASS' not in contents:
+        return {}
+    return {'c:@' + symbol: marker for symbol in members}
+
+
 def window_exercised(obj):
     receipt = obj / 'hosting.sha256'
     if not receipt.is_file():
@@ -113,8 +123,12 @@ def window_exercised(obj):
     if digest.hexdigest() != receipt.read_text().strip():
         return {}
     contents = log.read_text(errors='replace')
-    return {key: marker for marker, ids in WINDOW_EXERCISES.items()
-            if 'macios ' + marker + ' PASS' in contents for key in ids}
+    exercised = {key: marker for marker, ids in WINDOW_EXERCISES.items()
+                 if 'macios ' + marker + ' PASS' in contents for key in ids}
+    fields = obj / 'field-members.json'
+    if fields.is_file():
+        exercised.update(field_exercised(read(fields), contents))
+    return exercised
 
 
 def reason(language, row, candidate, known):
