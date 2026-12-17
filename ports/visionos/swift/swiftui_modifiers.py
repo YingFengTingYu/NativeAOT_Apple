@@ -11,8 +11,10 @@ def append_modifiers(emitter, rows, stem, methods, managed_method=None):
     wrappers = dict(zip(pieces[::2], pieces[1::2]))
     if len(wrappers) != len(pieces[::2]):
         raise ValueError(f'Duplicate wrapper in {stem}')
+    base_index = len(emitter.swift)
     emitter.swift.append(base)
     managed = template.with_suffix('.cs.in').read_text()
+    managed_index = len(emitter.managed)
     emitter.managed.append(managed)
     for name, (signature, token, method, *extra) in methods.items():
         matches = [r for r in rows if r['kind'] == 'method' and r['name'] == name and
@@ -25,6 +27,10 @@ def append_modifiers(emitter, rows, stem, methods, managed_method=None):
         if body.count('public func ' + token + '(') != 1:
             raise ValueError('Invalid SwiftUI modifier wrapper ' + token)
         minimum = row['introduced'] if row['status'] == 'introduced-later' else None
+        # Support types use the same graph floor as their modifier. Managed helpers
+        # share its final guard, including any higher version resolved by swiftc.
+        base = base.replace('@available(visionOS @' + token + '@, *)',
+                            f'@available(visionOS {minimum}, *)' if minimum else '')
         entry = dict(module='SwiftUI', id=row['id'], name=name, status='swift-wrapper',
                      managed=f'SwiftBindings.SwiftUI.{owner}.{method}',
                      imports={'call': dict(method=token, entryPoint='@' + token + '@')})
@@ -39,5 +45,11 @@ def append_modifiers(emitter, rows, stem, methods, managed_method=None):
                        '/*available:' + token + '*/public ' + owner + ' ' + method + '('):
             if source.count(marker) != 1:
                 raise ValueError(f'Expected one {marker} in {stem}')
+        for marker in ('guard', 'available'):
+            managed = managed.replace(f'/*also-{marker}:{token}*/', f'/*{marker}:{token}*/')
+    if '@available(visionOS @' in base or '/*also-' in managed:
+        raise ValueError(f'Unresolved availability marker in {stem}')
+    emitter.swift[base_index] = base
+    emitter.managed[managed_index] = managed
     if wrappers:
         raise ValueError(f'Unmapped {stem} modifiers ' + ', '.join(wrappers))

@@ -93,11 +93,13 @@ public func vsbappendlabel(_ raw: UnsafeMutableRawPointer, _ bytes: UnsafeRawPoi
 // Binding(get:set:) alone would not redraw after a write made from C#.
 @MainActor private final class VSBObservedState<Value: Equatable>: ObservableObject {
     let changed: (Value) -> Void
+    let equal: (Value, Value) -> Bool
     @Published var value: Value {
-        didSet { if oldValue != value { changed(value) } }
+        didSet { if !equal(oldValue, value) { changed(value) } }
     }
 
-    init(_ value: Value, _ changed: @escaping (Value) -> Void) {
+    init(_ value: Value, equal: @escaping (Value, Value) -> Bool = (==), _ changed: @escaping (Value) -> Void) {
+        self.equal = equal
         self.value = value
         self.changed = changed
     }

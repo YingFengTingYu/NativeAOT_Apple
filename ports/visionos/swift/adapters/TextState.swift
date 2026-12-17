@@ -5,7 +5,11 @@ private typealias VSBStringState = VSBObservedState<String>
 @MainActor public func vsbnewtextstate(_ data: UnsafeRawPointer?, _ count: Int,
                                         _ callback: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer {
     let action = callback.map { vsbBorrow($0, VSBViewAction.self).value }
-    return vsbRetain(VSBStringState(vsbString(data, count)) { action?.changed($0) })
+    // Swift equality normalizes equivalent text. .NET strings and selections
+    // distinguish encodings with different UTF-16 offsets.
+    return vsbRetain(VSBStringState(vsbString(data, count), equal: { $0.utf8.elementsEqual($1.utf8) }) {
+        action?.changed($0)
+    })
 }
 
 @MainActor public func vsbreadtextstate(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
@@ -15,7 +19,7 @@ private typealias VSBStringState = VSBObservedState<String>
 @MainActor public func vsbwritetextstate(_ raw: UnsafeMutableRawPointer, _ data: UnsafeRawPointer?, _ count: Int) {
     let state = vsbBorrow(raw, VSBStringState.self).value
     let value = vsbString(data, count)
-    if state.value != value { state.value = value }
+    if !state.equal(state.value, value) { state.value = value }
 }
 
 @MainActor public func vsbnavstack(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {

@@ -1257,6 +1257,28 @@ Spatial 的平台结构体由同一个 Swift 模块提供。生成器先读取�
 
 例如，可把 `AffineTransform3D.CreateTranslation(offset)` 的结果同时传给 SwiftUI 的 `view.Transform3DEffect(move)` 和 RealityKit 的 `Transform.Create(move)`。带名称的三元轴参数使用 `SwiftBindings.Simd.Double3`。对 `BinaryFloatingPoint` 泛型构造函数暴露相反精度的输入，例如 `Point3D.CreateXYZFromFloat(x, y, z)` 和 `Point3DFloat.CreateXYZFromDouble(x, y, z)`。构造函数的审计检查编译器调用的实际 Swift 泛型标识符。
 
+## 从子视图读取布局值和容器值
+
+`view.LayoutValue(12.5)` 和 visionOS 2 起的 `view.ContainerValue(12.5)` 各自写入一个独立的可选数值键。只能传有限值。将返回的视图交给 `ReadLayoutValues(reader)` 或 `ReadContainerValues(reader)`，再把读取器返回的视图挂载到界面。布局读取器使用垂直栈，容器读取器遍历 SwiftUI 提供的直接子视图。
+
+`new SubviewValueReader()` 的 `Values` 在首次求值前为 `null`，之后返回按子视图顺序排列的独立快照。元素为 `null` 表示该子视图没有设置对应的键，零是有效值。不同的读取位置可分别创建读取器，用完后调用 `Dispose()`。
+
+## SwiftUI 搜索文本选区
+
+visionOS 26 起，在主线程用搜索框的同一个 `StringBinding` 创建 `SearchSelectionBinding`。将其传给搜索视图的 `SearchSelection` 修饰器。索引为 .NET 字符串的 UTF-16 偏移，必须落在 Swift 字符边界。
+
+```csharp
+using var query = new StringBinding("A🪸海");
+using var selection = new SearchSelectionBinding(query);
+selection.Value = [1..3];
+using var placement = SearchFieldPlacement.Automatic;
+using var searchable = view.Searchable(query, placement, "Search");
+using var selected = searchable.SearchSelection(selection);
+host.RootView = selected;
+```
+
+`Value = null` 清除选区，`Value = [^0..^0]` 将插入点移到文末。多个非空范围交给 Swift 的 `RangeSet` 排序和合并。无效写入保留原选区。文本内容或 Unicode 编码序列发生变化时会清除旧索引。读回的范围用从文本开头起算的位置表示。
+
 ## 读取二维和三维布局
 
 `GeometryReader.Create` 和 `GeometryReader3D.Create` 会在 SwiftUI 布局时调用 C#。代理只在回调期间有效。读取尺寸、边距或保留区域后，把所需的值复制出来。回调返回的新视图交给 SwiftUI，框架会释放托管包装对象。
