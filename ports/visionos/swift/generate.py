@@ -103,6 +103,15 @@ def generate(target, output, module, sources, frameworks, bridge):
             helpers = extension_members.extensions(emitter, target, rows, spec.get('extensionMembers', {}))
             types = discover_types(rows, spec)
             reserved = set(spec.get('adapters', {}))
+            protocols = spec.get('protocols')
+            if name == 'Symbols':
+                import symbol_effects
+                protocols = symbol_effects.factories(rows, types)
+            if spec.get('symbolEffects'):
+                import symbol_effects
+                if 'Symbols' not in frameworks:
+                    raise ValueError('SwiftUI symbol effects require the Symbols framework')
+                reserved.update(symbol_effects.SELECTORS)
             if spec.get('itemProviders'):
                 import item_providers
                 reserved.update(name for name, *_ in item_providers.DECLARATIONS.values())
@@ -121,10 +130,14 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('entityQueries'):
                 from reality_queries import QUERIES, append_queries
                 reserved.update(QUERIES)
-            emitter.module(name, rows, types, spec.get('protocols'), adapters=reserved,
+            emitter.module(name, rows, types, protocols, adapters=reserved,
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()))
             extension_members.separate(emitter, name, helpers)
+            if name == 'Symbols':
+                symbol_effects.append_protocols(emitter, rows, types, target)
+            if spec.get('symbolEffects'):
+                symbol_effects.append_modifiers(emitter, rows)
             if spec.get('adapters'):
                 from adapters import append
                 append(emitter, name, rows, spec['adapters'], types, spec.get('scenes'))

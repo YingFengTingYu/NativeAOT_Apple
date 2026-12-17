@@ -6,7 +6,8 @@ DIALOGS = ('View.alert(', 'View.confirmationDialog(')
 
 def modifier(name, status):
     return (status == 'swift-wrapper' and name.startswith((
-        'View.', 'Scene.', 'DynamicViewContent.reorderable(', 'DropSession.reorderDestination(',
+        'View.', 'Scene.', 'DynamicViewContent.reorderable(',
+        'ContentTransition.symbolEffect(', 'Transition.symbolEffect(', 'SymbolEffectTransition.init(', 'DropSession.reorderDestination(',
         'ScrollPosition.scrollTo(', 'ScrollPosition.viewID(type:)',
         'DropInfo.itemProviders(', 'DropInfo.hasItemsConforming('))
             and '(' in name and not name.startswith(SEARCH + DIALOGS))
@@ -19,6 +20,10 @@ def targets(symbol, name):
     if not symbol.startswith('s:'):
         raise ValueError('Not a Swift modifier ID: ' + symbol)
     expected = '$s' + symbol[2:]
+    if name == 'SymbolEffectTransition.init(effect:options:)':
+        if not symbol.endswith('fc'):
+            raise ValueError('Not a SymbolEffectTransition constructor: ' + symbol)
+        return {expected[:-1] + 'C'}
     aliases = {expected, expected.replace('14CoreFoundation7CGFloatV', '12CoreGraphics7CGFloatV')}
     if name == 'View.multilineTextAlignment(strategy:)':
         aliases.add(expected.replace('AA0E0V0F8StrategyV', 'AA0E0VAAE0F8StrategyV'))

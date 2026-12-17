@@ -154,6 +154,22 @@ await foreach (var update in updates.WithCancellation(token))
 
 `Text.Create("WindowTitle")` 使用 Swift 的 StringProtocol 重载，按普通字符串显示。若要读取应用资源表，用 `new LocalizedStringResource("WindowTitle", "SceneTitles", "en")`，并把结果传给 `Text.Create`、`NavigationTitle` 或其他接受资源的重载。省略表名或区域标识时由 Foundation 选择默认值。用 `Key` 读取键名，`Resolve()` 获取当前译文。视图持有独立的 Swift 值，用完资源包装器即可释放。`AccessibilityInputLabels(string[])` 保留顺序和重复项，拒绝空引用元素。
 
+## SF Symbols 动画和转场
+
+引入 `SwiftBindings.Symbols` 和 `SwiftBindings.SwiftUI`。持续效果接受 `bool isActive`，离散效果接受 `nint value`。SwiftUI 比较同一位置上前后两次提供的值，值变化时触发离散效果。
+
+```csharp
+using var image = Image.CreateSystemName("heart.fill");
+using var view = image.AsAnyView();
+using var pulse = PulseSymbolEffect.Pulse;
+using var speed = SymbolEffectOptions.CreateSpeed(1.25);
+using var active = view.SymbolEffect(pulse, isActive: true, options: speed);
+using var bounce = BounceSymbolEffect.Bounce;
+using var changed = active.SymbolEffect(bounce, value: 42);
+```
+
+省略 `options` 时传入 Swift 的默认配置。用 `SymbolEffectTransition.CreateSymbolEffect` 创建视图转场，用 `ContentTransition.CreateSymbolEffect` 创建内容转场。效果的四种适用范围分别对应四个 C# 接口，生成器用当前 SDK 的协议关系和 Swift 6 编译检查确定每种用法的最低系统版本。例如，visionOS 1 支持离散的 `BounceSymbolEffect`，作为持续效果使用时需要 visionOS 2。已释放的效果或选项不能再次传给修饰符。
+
 ## SwiftUI 协议参数
 
 `viewProtocols` 选择可传给 SwiftUI 的协议。生成器读取当前 SDK 中公开、无条件的遵循关系，按精确的 Self 类型匹配协议扩展中的静态工厂。C# 接口只接受 SDK 提供的原生实例。将它们传给修饰符后，可以释放参数，SwiftUI 会保留结果需要的值。多个约束相近的重载通过 `BackgroundInsettable`、`ContainerShapeRounded` 等名称区分。

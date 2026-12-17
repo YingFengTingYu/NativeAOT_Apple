@@ -1648,6 +1648,10 @@ class Emitter:
         primitives = scalar_aliases(rows, types) if selection is not None else {}
         if name == 'RealityKit' and selection is not None:
             primitives.update(concrete_aliases(rows, types))
+        # Swift permits identical static and instance selectors. Keep the original
+        # instance spelling and disambiguate factories before resolving C# overloads.
+        symbol_instances = {(r['name'], tuple(r['parameters'])) for r in rows
+                            if r['kind'] in ('method', 'property') and r['id'] in automatic} if name == 'Symbols' else set()
         self_aliases = {owner_name(r) for r in rows if r['kind'] == 'typealias' and r['status'] == 'available'
                         and r['declaration'].strip() == 'typealias Element = ' + owner_name(r)}
         by_owner = defaultdict(list)
@@ -1936,6 +1940,8 @@ class Emitter:
                 member += 'Editable'
             if row.get('dialog_error'):
                 member += row['dialog_error']
+            if row['kind'].startswith('type.') and (row['name'], tuple(row['parameters'])) in symbol_instances:
+                member = ('Create' if row['kind'] == 'type.method' else 'Default') + member
             if owner == 'ProgressiveImmersionStyle' and row['kind'] == 'type.method' and member == 'Progressive':
                 member = 'CreateProgressive'
             if owner == 'RotationAxis3D' and row['kind'] == 'type.property' and member in ('X', 'Y', 'Z'):

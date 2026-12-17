@@ -83,14 +83,19 @@ def inventory(graph, minimum):
                   if rel['kind'] == 'conformsTo' and not rel.get('swiftConstraints')
                   and (rel['target'] in component_ids or rel.get('targetFallback') in (
                        'RealityKit.Component', 'RealityFoundation.Component'))}
-    ui_protocols = {}
-    if graph.get('module', {}).get('name') in ('SwiftUI', 'SwiftUICore'):
+    ui_protocols, effect_protocols = {}, {}
+    framework = graph.get('module', {}).get('name')
+    if framework in ('SwiftUI', 'SwiftUICore', 'Symbols'):
         local = {s['identifier']['precise']: s['pathComponents'][0] for s in graph['symbols']
                  if s['kind']['identifier'] == 'swift.protocol' and len(s['pathComponents']) == 1}
         for edge in graph.get('relationships', []):
             if edge['kind'] != 'conformsTo' or edge.get('swiftConstraints'):
                 continue
             target = local.get(edge['target'])
+            if framework == 'Symbols':
+                if target:
+                    effect_protocols.setdefault(edge['source'], set()).add(target)
+                continue
             if not target:
                 module, _, name = edge.get('targetFallback', '').partition('.')
                 if module not in ('SwiftUI', 'SwiftUICore') or '.' in name:
@@ -135,6 +140,8 @@ def inventory(graph, minimum):
                          required_conformance=self_constraint(symbol, 'conformance'),
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
                          status=availability(symbol, minimum)))
+        if framework == 'Symbols':
+            rows[-1]['effect_protocols'] = sorted(effect_protocols.get(rows[-1]['id'], ()))
     owners = {r['path'][0]: r for r in rows if len(r['path']) == 1}
     for row in rows:
         parent = owners.get(row['path'][0])
