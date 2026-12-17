@@ -1493,10 +1493,10 @@ index 0000000000000000000000000000000000000000..7745ae5d0b337cd77b9fe343fc9436f1
 +}
 diff --git a/visionos/CompositorProbe/Draw.cs b/visionos/CompositorProbe/Draw.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..07a973d3bf55fec1ce5116270502640cbb8312c7
+index 0000000000000000000000000000000000000000..5c8bc867c87d9fb0b0d1430b8b573c69585b41c7
 --- /dev/null
 +++ b/visionos/CompositorProbe/Draw.cs
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,94 @@
 +using System.Numerics;
 +using SwiftBindings.CompositorServices;
 +
@@ -1520,6 +1520,11 @@ index 0000000000000000000000000000000000000000..07a973d3bf55fec1ce5116270502640c
 +        CheckResources (colors);
 +        CheckResources (depths);
 +        CheckResources (target.RasterizationRateMaps);
++        CheckResources (target.FlippedRasterizationRateMaps);
++        using var pose = target.DeviceAnchor;
++        target.DeviceAnchor = pose;
++        using var copied = target.DeviceAnchor;
++        if ((pose is null) != (copied is null)) throw new Exception ("Device anchor optionality lost");
 +        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
 +            CheckResources (target.TrackingAreasTextures);
 +            using var display = target.Target;
@@ -1547,6 +1552,11 @@ index 0000000000000000000000000000000000000000..07a973d3bf55fec1ce5116270502640c
 +        var timing = target.FrameTiming;
 +        using var deadline = timing.RenderingDeadline;
 +        using var time = timing.PresentationTime;
++        using var epoch = LayerRendererClockInstant.Epoch;
++        var offset = epoch.Duration (time);
++        using var restored = epoch.Advanced (offset);
++        if (!LayerRendererClockInstant.AreEqual (time, restored) || !double.IsFinite (offset.TotalSeconds))
++            throw new Exception ("Frame timestamp lost precision");
 +        using var input = timing.OptimalInputTime;
 +        if (LayerRendererClockInstant.LessThan (time, deadline) || LayerRendererClockInstant.LessThan (time, input))
 +            throw new Exception ("Timing after frame presentation");
@@ -9122,17 +9132,59 @@ index 0000000000000000000000000000000000000000..6425a68ef5dda81755682ce49316c770
 +}
 diff --git a/visionos/WindowProbe/Compositor.cs b/visionos/WindowProbe/Compositor.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..96a9ff2239738a08a23327c65cbcb076d5f5e7d9
+index 0000000000000000000000000000000000000000..ebb9ffc3f83c7910a0ef9ad2b462653d86e4a935
 --- /dev/null
 +++ b/visionos/WindowProbe/Compositor.cs
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,102 @@
++using SwiftBindings;
 +using SwiftBindings.CompositorServices;
 +
 +static class Compositor {
++    public static async Task WaitAsync () {
++        using var clock = LayerRendererClock.Create ();
++        using var epoch = LayerRendererClockInstant.Epoch;
++        await Task.Run (() => {
++            clock.Wait (epoch, default (SwiftDuration));
++            clock.Wait (epoch, null);
++            try { clock.Wait (epoch, new SwiftDuration (0, -1)); throw new Exception ("Accepted negative tolerance"); }
++            catch (ArgumentOutOfRangeException) { }
++        }).WaitAsync (TimeSpan.FromSeconds (5));
++        // The Swift task must retain its inputs after both managed wrappers are disposed.
++        var instant = clock.Now;
++        var pending = clock.SleepAsync (instant, new SwiftDuration (0, 123));
++        instant.Dispose ();
++        clock.Dispose ();
++        await pending.WaitAsync (TimeSpan.FromSeconds (5));
++        Console.WriteLine ("macios compositor sync wait and async sleep PASS");
++    }
++
 +    public static void Check () {
 +        using var clock = LayerRendererClock.Create ();
 +        using var epoch = LayerRendererClockInstant.Epoch;
 +        using var instant = clock.Now;
++        if (!SwiftBindings.CompositorServices.Functions.IsARKitAvailable || clock.MinimumResolution.IsNegative)
++            throw new Exception ("Invalid compositor capabilities or resolution");
++        using var running = LayerRendererStateValue.Running;
++        using var paused = LayerRendererStateValue.Paused;
++        using var ended = LayerRendererStateValue.Invalidated;
++        using var state = LayerRendererStateValue.CreateRawValue (running.RawValue);
++        if (new HashSet<uint> { running.RawValue, paused.RawValue, ended.RawValue }.Count != 3 ||
++            state?.RawValue != running.RawValue) throw new Exception ("Renderer state lost");
++        try { clock.Wait (epoch, null); throw new Exception ("Blocked the main thread"); }
++        catch (InvalidOperationException) { }
++        try { _ = new SwiftDuration (long.MaxValue, long.MaxValue); throw new Exception ("Accepted duration overflow"); }
++        catch (OverflowException) { }
++        var step = new SwiftDuration (1, 123);
++        if (new SwiftDuration (2, -999_999_999_999_999_877) != step ||
++            new SwiftDuration (-2, 999_999_999_999_999_877) != new SwiftDuration (-1, -123))
++            throw new Exception ("Duration normalization lost precision");
++        using var later = epoch.Advanced (step);
++        if (!LayerRendererClockInstant.GreaterThan (later, epoch) || LayerRendererClockInstant.GreaterThan (later, later) ||
++            !LayerRendererClockInstant.GreaterThanOrEqual (later, later) || LayerRendererClockInstant.GreaterThanOrEqual (epoch, later) ||
++            !LayerRendererClockInstant.LessThanOrEqual (epoch, later) || LayerRendererClockInstant.LessThanOrEqual (later, epoch) ||
++            epoch.Duration (later) != step || later.Duration (epoch) != new SwiftDuration (-1, -123) ||
++            epoch.Duration (epoch) != default || Math.Abs (step.TotalSeconds - 1) > 1e-12)
++            throw new Exception ("Clock instant comparison or attosecond precision lost");
 +        // The simulator may report the epoch for both reads, even in a pure Swift app.
 +        using var next = clock.Now;
 +        if (LayerRendererClockInstant.LessThan (instant, epoch) || LayerRendererClockInstant.LessThan (next, instant)
@@ -9166,6 +9218,14 @@ index 0000000000000000000000000000000000000000..96a9ff2239738a08a23327c65cbcb076
 +            using var value = LayerRendererDrawableTrackingAreaRenderValue.CreateRawValue (23);
 +            if (identifier.RawValue != 0x10000000aUL || value.RawValue != 23 || quality.RawValue != 0.75f)
 +                throw new Exception ("Tracking data or render quality lost");
++            using var first = new SwiftHasher ();
++            using var second = new SwiftHasher ();
++            using var third = new SwiftHasher ();
++            quality.HashInto (first);
++            identifier.HashInto (second);
++            value.HashInto (third);
++            if (quality.HashValue != first.GetCurrentHash () || identifier.HashValue != second.GetCurrentHash () ||
++                value.HashValue != third.GetCurrentHash ()) throw new Exception ("Swift newtype hash mismatch");
 +        }
 +        try { _ = default (LayerView).Transform; throw new Exception ("Missing layer view accepted"); }
 +        catch (InvalidOperationException) { }
@@ -12080,10 +12140,10 @@ index 0000000000000000000000000000000000000000..2ec8d2ba13470c236e7011034ab169f7
 +}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..fe8a534c830835465376a0c7d880fa25465dba02
+index 0000000000000000000000000000000000000000..7642ee9944db2df7a14e81a093373968eda0aec3
 --- /dev/null
 +++ b/visionos/WindowProbe/Hosting.cs
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,217 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -12280,6 +12340,7 @@ index 0000000000000000000000000000000000000000..fe8a534c830835465376a0c7d880fa25
 +                await MainThread.InvokeAsync (TrackedAnchors.Check);
 +                await MainThread.InvokeAsync (SceneAnchors.Check);
 +                await MainThread.InvokeAsync (Compositor.Check);
++                await Compositor.WaitAsync ();
 +            } finally {
 +                await MainThread.InvokeAsync (() => {
 +                    host.WillMoveToParentViewController (null);
@@ -17223,7 +17284,7 @@ index 0000000000000000000000000000000000000000..717188e5034d902249ac254632fb64d2
 +    build_generator()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..98ad2a6b0a4871fcf7b276a1a634a9682f5b938c
+index 0000000000000000000000000000000000000000..01606a549df8b06ff244cdf9e7bd38a022b129f9
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,663 @@
@@ -17609,7 +17670,7 @@ index 0000000000000000000000000000000000000000..98ad2a6b0a4871fcf7b276a1a634a968
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -17892,7 +17953,7 @@ index 0000000000000000000000000000000000000000..98ad2a6b0a4871fcf7b276a1a634a968
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8211c403c17da1abfa2b5cb6c954e7794a195135
+index 0000000000000000000000000000000000000000..ce498119265cb5150ed8eec4c7b69f2845f836ef
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,389 @@
@@ -18237,7 +18298,7 @@ index 0000000000000000000000000000000000000000..8211c403c17da1abfa2b5cb6c954e779
 +                run(app, identifier, device, ['installed SwiftUI ' + name.lower()], 'workload-' + name.lower())
 +            elif simulator and name == 'Hosted':
 +                markers = ['installed SwiftUI hosting', 'SwiftUI appearance callbacks and release', 'Unicode key filter', 'SwiftUI input callback retention and release',
-+                           'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation',
++                           'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'tracked ARKit anchor simulator guard', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation',
 +                           'SwiftUI secure decoder and factory release', 'SwiftUI synchronous content and factory release',
 +                           'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release',
 +                           'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit text meshes and skeleton arrays', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
@@ -27218,7 +27279,7 @@ index 0000000000000000000000000000000000000000..c363aea8e6738943c4c828d70550af0e
 +    (OBJ / 'enum-cases.json').write_text(json.dumps(constants, indent=2, sort_keys=True))
 diff --git a/visionos/host-baseline.json b/visionos/host-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..0b9e737a84e3d28457562a8cb689b49515e874c1
+index 0000000000000000000000000000000000000000..8a1510b1b26b4044105a9ec1f50c907dfa0ba768
 --- /dev/null
 +++ b/visionos/host-baseline.json
 @@ -0,0 +1,4888 @@
@@ -28155,7 +28216,7 @@ index 0000000000000000000000000000000000000000..0b9e737a84e3d28457562a8cb689b495
 +  },
 +  "CompositorServices.CP_ARKIT_AVAILABLE": {
 +    "visionos-arm64,visionossimulator-arm64": {
-+      "pending": [
++      "bound": [
 +        "CompositorServices:c:@macro@CP_ARKIT_AVAILABLE"
 +      ]
 +    }
@@ -28204,6 +28265,9 @@ index 0000000000000000000000000000000000000000..0b9e737a84e3d28457562a8cb689b495
 +        "CompositorServices:c:@E@cp_layer_renderer_layout@cp_layer_renderer_layout_dedicated",
 +        "CompositorServices:c:@E@cp_layer_renderer_layout@cp_layer_renderer_layout_layered",
 +        "CompositorServices:c:@E@cp_layer_renderer_layout@cp_layer_renderer_layout_shared",
++        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_invalidated",
++        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_paused",
++        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_running",
 +        "CompositorServices:c:@F@cp_drawable_get_depth_range",
 +        "CompositorServices:c:@F@cp_drawable_get_frame_timing",
 +        "CompositorServices:c:@F@cp_drawable_get_presentation_frame_index",
@@ -28215,6 +28279,7 @@ index 0000000000000000000000000000000000000000..0b9e737a84e3d28457562a8cb689b495
 +        "CompositorServices:c:@F@cp_view_texture_map_get_slice_index",
 +        "CompositorServices:c:@F@cp_view_texture_map_get_texture_index",
 +        "CompositorServices:c:@F@cp_view_texture_map_get_viewport",
++        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE12deviceAnchor5ARKit06DeviceF0VSgvp",
 +        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE13colorTexturesSaySo10MTLTexture_pGvp",
 +        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE13depthTexturesSaySo10MTLTexture_pGvp",
 +        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE17computeProjection10convention9viewIndexSo13simd_float4x4aSo0a16_axis_direction_G0V_SitF",
@@ -28231,6 +28296,7 @@ index 0000000000000000000000000000000000000000..0b9e737a84e3d28457562a8cb689b495
 +        "CompositorServices:s:So18cp_tracking_area_tV18CompositorServicesE11HoverEffectV9automaticAEvpZ",
 +        "CompositorServices:s:So19cp_render_quality_ta8rawValueABSf_tcfc",
 +        "CompositorServices:s:So19cp_render_quality_tayABSfcfc",
++        "CompositorServices:s:So23cp_layer_renderer_stateV8rawValueABSgs6UInt32V_tcfc",
 +        "CompositorServices:s:So24cp_layer_renderer_layoutV8rawValueABSgs6UInt32V_tcfc",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV16foveationEnabledAGvpZ",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV23SupportedLayoutsOptionsV27progressiveImmersionEnabledAGvpZ",
@@ -28239,13 +28305,21 @@ index 0000000000000000000000000000000000000000..0b9e737a84e3d28457562a8cb689b495
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV27progressiveImmersionEnabledAGvpZ",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValueAGs6UInt32V_tcfc",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE12CapabilitiesV28SupportedColorFormatsOptionsV8rawValues6UInt32Vvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV17minimumResolutions8DurationVvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV3nowAE7InstantVvp",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV4wait5until9toleranceyAE7InstantV_s8DurationVSgtF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV5sleep5until9toleranceyAE7InstantV_s8DurationVSgtYaKF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1goiySbAG_AGtFZ",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1loiySbAG_AGtFZ",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2eeoiySbAG_AGtFZ",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2geoiySbAG_AGtFZ",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2leoiySbAG_AGtFZ",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV4fromAGs7Decoder_p_tKcfc",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV4hash4intoys6HasherVz_tF",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV5epochAGvpZ",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV6encode2toys7Encoder_p_tKF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8advanced2byAGs8DurationV_tF",
++        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8duration2tos8DurationVAG_tF",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV9hashValueSivp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockVAEycfc",
 +        "CompositorServices:s:So27cp_tracking_area_identifiera18CompositorServicesE7invalidABvpZ",
@@ -28253,12 +28327,15 @@ index 0000000000000000000000000000000000000000..0b9e737a84e3d28457562a8cb689b495
 +        "CompositorServices:s:So27cp_tracking_area_identifierayABs6UInt64Vcfc",
 +        "CompositorServices:s:So29cp_tracking_area_render_valuea18CompositorServicesE7invalidABvpZ",
 +        "CompositorServices:s:So29cp_tracking_area_render_valuea8rawValueABs6UInt16V_tcfc",
-+        "CompositorServices:s:So29cp_tracking_area_render_valueayABs6UInt16Vcfc"
++        "CompositorServices:s:So29cp_tracking_area_render_valueayABs6UInt16Vcfc",
++        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE04hashE0Sivp::SYNTHESIZED::c:@T@cp_render_quality_t",
++        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE04hashE0Sivp::SYNTHESIZED::c:@T@cp_tracking_area_identifier",
++        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE04hashE0Sivp::SYNTHESIZED::c:@T@cp_tracking_area_render_value",
++        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@cp_render_quality_t",
++        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@cp_tracking_area_identifier",
++        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@cp_tracking_area_render_value"
 +      ],
 +      "pending": [
-+        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_invalidated",
-+        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_paused",
-+        "CompositorServices:c:@E@cp_layer_renderer_state@cp_layer_renderer_state_running",
 +        "CompositorServices:c:@F@cp_drawable_add_render_context",
 +        "CompositorServices:c:@F@cp_drawable_add_tracking_area",
 +        "CompositorServices:c:@F@cp_drawable_encode_present",
@@ -28282,13 +28359,11 @@ index 0000000000000000000000000000000000000000..0b9e737a84e3d28457562a8cb689b495
 +        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE39binocularFrustumMatrixForDrawableTarget08drawableJ010convention16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0Vs5SIMD4VySfGs5SIMD2VySfGtF",
 +        "CompositorServices:s:So10cp_frame_tV18CompositorServicesE39monocularFrustumMatrixForDrawableTarget08drawableJ010convention9viewIndex16increaseTangents10depthRangeSo13simd_float4x4aSo0a1_K7_targetV_So0a16_axis_direction_L0VSis5SIMD4VySfGs5SIMD2VySfGtF",
 +        "CompositorServices:s:So10cp_frame_tVABycfc",
-+        "CompositorServices:s:So13cp_drawable_tV18CompositorServicesE12deviceAnchor5ARKit06DeviceF0VSgvp",
 +        "CompositorServices:s:So13cp_drawable_tVABycfc",
 +        "CompositorServices:s:So17cp_frame_timing_tVABycfc",
 +        "CompositorServices:s:So18cp_tracking_area_tV18CompositorServicesE14addHoverEffectyyAbCE0gH0VF",
 +        "CompositorServices:s:So18cp_tracking_area_tVABycfc",
 +        "CompositorServices:s:So21cp_view_texture_map_tVABycfc",
-+        "CompositorServices:s:So23cp_layer_renderer_stateV8rawValueABSgs6UInt32V_tcfc",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV13configurationAebCE13ConfigurationV_tKcfc",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV17textureTopologiesSaySo0c1_I11_topology_tVGvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE10PropertiesV21trackingAreasMaxValueSo0c1_I18_area_render_valueavp",
@@ -28317,23 +28392,9 @@ index 0000000000000000000000000000000000000000..0b9e737a84e3d28457562a8cb689b495
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13ConfigurationV6layoutSo0c1_d1_e1_I0Vvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE13configurationAbCE13ConfigurationVvp",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE14queryNextFrameSo0C8_frame_tVSgyF",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV17minimumResolutions8DurationVvp",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV4wait5until9toleranceyAE7InstantV_s8DurationVSgtF",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV5sleep5until9toleranceyAE7InstantV_s8DurationVSgtYaKF",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV1goiySbAG_AGtFZ",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2geoiySbAG_AGtFZ",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV2leoiySbAG_AGtFZ",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8advanced2byAGs8DurationV_tF",
-+        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC18CompositorServicesE5ClockV7InstantV8duration2tos8DurationVAG_tF",
 +        "CompositorServices:s:So27CP_OBJECT_cp_layer_rendererC27_CompositorServices_SwiftUIE14onSpatialEventyy0hI00kL10CollectionVcvp",
 +        "CompositorServices:s:So28cp_drawable_render_context_tVABycfc",
-+        "CompositorServices:s:So9cp_view_tVABycfc",
-+        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE04hashE0Sivp::SYNTHESIZED::c:@T@cp_render_quality_t",
-+        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE04hashE0Sivp::SYNTHESIZED::c:@T@cp_tracking_area_identifier",
-+        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE04hashE0Sivp::SYNTHESIZED::c:@T@cp_tracking_area_render_value",
-+        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@cp_render_quality_t",
-+        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@cp_tracking_area_identifier",
-+        "CompositorServices:s:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@cp_tracking_area_render_value"
++        "CompositorServices:s:So9cp_view_tVABycfc"
 +      ]
 +    }
 +  },
@@ -32416,13 +32477,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..c3e33b55749fbccde45a96d8f20d45f7cd267518
+index 0000000000000000000000000000000000000000..942cfcc4b2b1b770d6784ab40643fd1d477501e6
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 91
++  "packRevision": 92
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
