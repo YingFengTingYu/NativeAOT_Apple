@@ -209,6 +209,37 @@ def exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'Spatial double angle functions': [
+        's:7Spatial3cosySdSo7SPAngleaF',
+        's:7Spatial3sinySdSo7SPAngleaF',
+        's:7Spatial3tanySdSo7SPAngleaF',
+        's:7Spatial4coshySdSo7SPAngleaF',
+        's:7Spatial4sinhySdSo7SPAngleaF',
+        's:7Spatial4tanhySdSo7SPAngleaF',
+    ],
+    'Spatial float angle functions': [
+        's:7Spatial3cosySfSo12SPAngleFloataF',
+        's:7Spatial3sinySfSo12SPAngleFloataF',
+        's:7Spatial3tanySfSo12SPAngleFloataF',
+        's:7Spatial4coshySfSo12SPAngleFloataF',
+        's:7Spatial4sinhySfSo12SPAngleFloataF',
+        's:7Spatial4tanhySfSo12SPAngleFloataF',
+    ],
+    'SwiftUI four gradient host sizes': [
+        's:7SwiftUI14LinearGradientV6colors10startPoint03endG0ACSayAA5ColorVG_AA04UnitG0VAKtcfc',
+        's:7SwiftUI14RadialGradientV6colors6center11startRadius03endH0ACSayAA5ColorVG_AA9UnitPointV14CoreFoundation7CGFloatVAOtcfc',
+        's:7SwiftUI15AngularGradientV6colors6center5angleACSayAA5ColorVG_AA9UnitPointVAA5AngleVtcfc',
+        's:7SwiftUI18EllipticalGradientV6colors6center19startRadiusFraction03endhI0ACSayAA5ColorVG_AA9UnitPointV14CoreFoundation7CGFloatVAOtcfc',
+    ],
+    'SwiftUI mesh gradient copy and writeback': [
+        's:7SwiftUI12MeshGradientV13smoothsColorsSbvp',
+        's:7SwiftUI12MeshGradientV5width6height6points6colors10background13smoothsColors10colorSpaceACSi_SiSays5SIMD2VySfGGSayAA5ColorVGAPSbAA0D0V0oM0Vtcfc',
+        's:7SwiftUI12MeshGradientV5widthSivp',
+        's:7SwiftUI12MeshGradientV6heightSivp',
+        's:7SwiftUI12MeshGradientV9LocationsO2eeoiySbAE_AEtFZ',
+        's:7SwiftUI12MeshGradientV9LocationsO6pointsyAESays5SIMD2VySfGGcAEmF',
+        's:7SwiftUI12MeshGradientV9locationsAC9LocationsOvp',
+    ],
     'SwiftUI document button source constructors': [
         's:7SwiftUI17NewDocumentButtonVA2A4TextVRszrlE_11contentType07prepareD3URLACyAEGqd___07UniformH11Identifiers6UTTypeV10Foundation0J0VSgyYaKctcSyRd__lufc',
         's:7SwiftUI17NewDocumentButtonVA2A4TextVRszrlE_11contentType6sourceACyAEGqd___07UniformH11Identifiers6UTTypeVSgAA0D14CreationSourceVtcSyRd__lufc',

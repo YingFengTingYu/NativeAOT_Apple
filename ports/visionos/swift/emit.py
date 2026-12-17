@@ -1677,7 +1677,11 @@ class Emitter:
                 if row['name'] in (adapters or {}):
                     continue
                 parent = owner_name(row)
-                if (parent in types or (name == 'CompositorServices' and row['id'] == 'c:@macro@CP_ARKIT_AVAILABLE'
+                if (name == 'Spatial' and row['kind'] == 'func' and parent == 'Functions' and
+                        row['parameters'] in (['Angle2D'], ['Angle2DFloat']) and
+                        row['result'] == ('Double' if row['parameters'] == ['Angle2D'] else 'Float')):
+                    automatic.add(row['id'])
+                elif (parent in types or (name == 'CompositorServices' and row['id'] == 'c:@macro@CP_ARKIT_AVAILABLE'
                         and row['declaration'] == 'var CP_ARKIT_AVAILABLE: Bool { get }')):
                     automatic.add(row['id'])
                 elif (parent in view_protocols and row['kind'] in ('type.property', 'type.method')
