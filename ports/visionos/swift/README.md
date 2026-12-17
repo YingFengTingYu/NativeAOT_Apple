@@ -1369,6 +1369,16 @@ Swift UUID 数组对应 `Guid[]`，按大端序逐个传递 16 字节。SIMD 数
 
 Swift 在设置修饰器时保留文件地址和内容类型，调用结束后可以释放参数。回调交出的 URL 和错误按 Foundation 对象管理。读取文档提供者交出的安全作用域 URL 时，调用 `StartAccessingSecurityScopedResource()`，对成功的访问在 `finally` 中调用 `StopAccessingSecurityScopedResource()`，再释放 URL。窗口销毁时 SwiftUI 释放被捕获的回调。
 
+### 文档菜单、文件过滤和消息订阅
+
+visionOS 2.1 起，调用 `AnyView.DocumentBrowserContextMenu(menu)` 或 `SceneConfiguration.DocumentBrowserContextMenu(menu)` 可以安装 `DocumentBrowserMenu`。菜单工厂在主线程接收 `NSUrl[]?`，保留系统提供的顺序，并区分 `null` 与空数组。每次返回一个新视图，桥接层负责导出和释放。工厂抛出的异常写入标准错误并返回空视图。可用 `menu.Preview(selection)` 在应用内检查相同的回调，预览不会打开系统文件浏览器。
+
+`FileUrlPredicate.Extensions("txt", "md")` 精确匹配路径扩展名，区分大小写，参数不带点。`FileUrlPredicate.Locations(url)` 使用 Foundation URL 相等性。可用 `Evaluate(url)` 预检，再将同一个谓词传给 `AnyView.FileDialogUrlEnabled`。当前提供这两种谓词构造方式。
+
+在主线程用 `AnyView.OnReceive(publisher, receive)` 订阅 `TextPublisher`。它将字符串交给 Combine 的 `PassthroughSubject<String, Never>`，只接收订阅建立后的消息。`Complete()` 结束发送。视图卸载后 SwiftUI 取消订阅，并在释放视图时释放托管回调。使用 `Dispose()` 释放发送端持有的引用。
+
+visionOS 27 起可为子视图的异步图片设置 `AnyView.AsyncImageUrlSession(session)`。`new ImageUrlSession(TimeSpan.FromSeconds(10))` 创建临时会话，传入 `ephemeral: false` 选用默认配置。请求超时时间必须大于零。模拟器回归检查会话配置和挂载，不依赖外部网络。
+
 ### 导出纯文本文档
 
 `NavigationTextDocument` 可以只指定正文，也可以加上预览标题。用 `WithImage`、`WithIcon` 或 `WithImageAndIcon` 变体指定分享预览里的图像和图标。它们分别对应不同的 `SharePreview` 泛型签名。

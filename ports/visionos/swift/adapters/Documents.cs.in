@@ -1,0 +1,127 @@
+namespace SwiftBindings.SwiftUI
+{
+    public sealed class DocumentBrowserMenu : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+
+        [DllImport("__Internal", EntryPoint = "@vsbpreviewdocuments@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbpreviewdocuments(SwiftHandle menu, SwiftHandle selection);
+
+        /// <summary>The factory receives null or a URL snapshot and transfers its new view to SwiftUI.</summary>
+        public DocumentBrowserMenu(Func<SwiftFoundationUrl[]?, View> create)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            Handle = PresentationFactory.RetainFactory(create, raw => create(raw == 0 ? null :
+                SwiftHandle.Unpack(raw, global::Foundation.SwiftFoundation.AdoptUrl, ownsItems: false)));
+        }
+
+        public AnyView Preview(SwiftFoundationUrl[]? selection)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            using var list = selection == null ? null : SwiftHandle.Pack(selection,
+                static url => global::Foundation.SwiftFoundation.Borrow(url));
+            return new AnyView(vsbpreviewdocuments(Handle, list ?? SwiftHandle.Nil));
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    public sealed class FileUrlPredicate : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        private FileUrlPredicate(nint retained) => Handle = new SwiftHandle(retained);
+
+        [DllImport("__Internal", EntryPoint = "@vsbfileextensions@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbfileextensions(SwiftHandle extensions);
+        [DllImport("__Internal", EntryPoint = "@vsbfilelocations@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbfilelocations(SwiftHandle locations);
+        [DllImport("__Internal", EntryPoint = "@vsbevaluatefile@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte vsbevaluatefile(SwiftHandle filter, global::Foundation.ObjCHandle url);
+
+        /// <summary>Match URL path extensions exactly, without leading dots.</summary>
+        public static FileUrlPredicate Extensions(params string[] extensions)
+        {
+            using var list = StringLabels.Pack(extensions);
+            return new FileUrlPredicate(vsbfileextensions(list));
+        }
+
+        public static FileUrlPredicate Locations(params SwiftFoundationUrl[] locations)
+        {
+            using var list = SwiftHandle.Pack(locations, static url => global::Foundation.SwiftFoundation.Borrow(url));
+            return new FileUrlPredicate(vsbfilelocations(list));
+        }
+
+        public bool Evaluate(SwiftFoundationUrl url)
+        {
+            ArgumentNullException.ThrowIfNull(url);
+            return vsbevaluatefile(Handle, global::Foundation.SwiftFoundation.Borrow(url)) switch
+            {
+                0 => false,
+                1 => true,
+                _ => throw new InvalidOperationException("Foundation could not evaluate the URL predicate.")
+            };
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    /// <summary>A main-thread Combine passthrough subject. Subscribers receive only future strings.</summary>
+    public sealed class TextPublisher : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+
+        [DllImport("__Internal", EntryPoint = "@vsbnewpublisher@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbnewpublisher();
+        [DllImport("__Internal", EntryPoint = "@vsbpublishtext@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern void vsbpublishtext(SwiftHandle publisher, [In] byte[] bytes, nint count);
+
+        public TextPublisher()
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            Handle = new SwiftHandle(vsbnewpublisher());
+        }
+
+        public void Send(string value)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            byte[] data = Encoding.UTF8.GetBytes(value);
+            vsbpublishtext(Handle, data, data.Length);
+        }
+
+        public void Complete()
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            vsbpublishtext(Handle, [], -1);
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    /// <summary>A URLSession for AsyncImage with an ephemeral or default configuration.</summary>
+    public sealed class ImageUrlSession : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+
+        [DllImport("__Internal", EntryPoint = "@vsbimagesession@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbimagesession(byte ephemeral, double timeout);
+        [DllImport("__Internal", EntryPoint = "@vsbimagetimeout@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern double vsbimagetimeout(SwiftHandle session);
+
+        public ImageUrlSession(TimeSpan requestTimeout, bool ephemeral = true)
+        {
+            if (requestTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(requestTimeout));
+            Handle = new SwiftHandle(vsbimagesession(ephemeral ? (byte)1 : (byte)0, requestTimeout.TotalSeconds));
+        }
+
+        public TimeSpan RequestTimeout => TimeSpan.FromSeconds(vsbimagetimeout(Handle));
+        public void Dispose() => Handle.Dispose();
+    }
+}
