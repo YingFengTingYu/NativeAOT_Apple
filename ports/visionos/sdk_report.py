@@ -607,6 +607,30 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'scanner widths, XML errors, drawing bounds and converted measurements': [
+        'c:objc(cs)NSMeasurement(im)canBeConvertedToUnit:',
+        'c:objc(cs)NSMeasurement(im)initWithDoubleValue:unit:',
+        'c:objc(cs)NSMeasurement(im)measurementByConvertingToUnit:',
+        'c:objc(cs)NSMeasurement(py)doubleValue',
+        'c:objc(cs)NSScanner(cm)scannerWithString:',
+        'c:objc(cs)NSScanner(im)initWithString:',
+        'c:objc(cs)NSScanner(im)scanDouble:',
+        'c:objc(cs)NSScanner(im)scanHexInt:',
+        'c:objc(cs)NSScanner(im)scanInt:',
+        'c:objc(cs)NSScanner(im)scanLongLong:',
+        'c:objc(cs)NSScanner(im)scanString:intoString:',
+        'c:objc(cs)NSScanner(im)scanUpToString:intoString:',
+        'c:objc(cs)NSScanner(py)atEnd',
+        'c:objc(cs)NSScanner(py)caseSensitive',
+        'c:objc(cs)NSScanner(py)scanLocation',
+        'c:objc(cs)NSStringDrawingContext(py)minimumScaleFactor',
+        'c:objc(cs)NSStringDrawingContext(py)totalBounds',
+        'c:objc(cs)NSXMLParser(im)initWithData:',
+        'c:objc(cs)NSXMLParser(im)parse',
+        'c:objc(cs)NSXMLParser(py)parserError',
+        'c:objc(cs)NSXMLParser(py)shouldProcessNamespaces',
+        'c:objc(cs)NSXMLParser(py)shouldResolveExternalEntities',
+    ],
     'Core Media clocks, sample state and calibrated color spaces': [
         'c:@F@CGColorSpaceCreateCalibratedGray',
         'c:@F@CGColorSpaceCreateCalibratedRGB',

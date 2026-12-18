@@ -9944,10 +9944,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e05b1fadf36f91341df96ddbba29a06f6b4eba2e
+index 0000000000000000000000000000000000000000..c1def4f5194c225942dd7c7a24d4a86da97641ec
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2677 @@
+@@ -0,0 +1,2701 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10321,6 +10321,27 @@ index 0000000000000000000000000000000000000000..e05b1fadf36f91341df96ddbba29a06f
 +        root = root.ReplaceNodes (named, (n, _) => aliases [n.Identifier.Text].WithTriviaFrom (n));
 +    }
 +    var interfaces = root.DescendantNodes ().OfType<InterfaceDeclarationSyntax> ().ToList ();
++    if (framework == "Foundation") {
++        foreach (var owner in new [] { "NSScanner", "NSXMLParser" }) {
++            if (interfaces.Any (i => i.Identifier.Text == owner) || types[owner].Length == 0 ||
++                !types[owner].All (s => paired.ContainsKey ($"Foundation.{owner}.{s}")))
++                throw new InvalidOperationException ("Review paired Foundation owner " + owner);
++            interfaces.Add ((InterfaceDeclarationSyntax) ParseMemberDeclaration (
++                $"[BaseType (typeof (NSObject)), DisableDefaultCtor] interface {owner} {{ }}")!);
++        }
++        // NSMeasurement constrains its generic parameter to NSUnit. Expose
++        // the Objective-C base type for cross-unit operations.
++        var measurement = interfaces.Single (i => i.Identifier.Text == "NSMeasurement");
++        var trimmedMeasurement = measurement.WithTypeParameterList (null).WithConstraintClauses (default)
++            .WithBaseList (null);
++        interfaces [interfaces.IndexOf (measurement)] = trimmedMeasurement.ReplaceNodes (
++            trimmedMeasurement.DescendantNodes ().OfType<GenericNameSyntax> ()
++                .Where (n => n.ToString () == "NSMeasurement<UnitType>"),
++            (n, _) => IdentifierName ("NSMeasurement"));
++    }
++    if (framework == "UIKit")
++        interfaces.Add (Read ("foundation").DescendantNodes ().OfType<InterfaceDeclarationSyntax> ()
++            .Single (i => i.Identifier.Text == "NSStringDrawingContext"));
 +    if (framework == "Foundation" && types.ContainsKey ("NSOrderedCollectionChange")) {
 +        // macios issue 15577 leaves both ordered change definitions behind
 +        // #if false. Parse only the two concrete definitions, never the other
@@ -11585,6 +11606,9 @@ index 0000000000000000000000000000000000000000..e05b1fadf36f91341df96ddbba29a06f
 +        if (framework == "MetalPerformanceShadersGraph" &&
 +            nativeName is "MPSGraphDevice" or "MPSGraphTensorData" or "MPSGraphOperation" or "MPSGraphTensor" or "MPSGraphExecutable" &&
 +            !Attributes (projection).Any (a => a.Name.ToString () == "DisableDefaultCtor"))
++            projection = projection.AddAttributeLists (AttributeList (SingletonSeparatedList (
++                Attribute (IdentifierName ("DisableDefaultCtor")))));
++        if (nativeName == "NSValueTransformer")
 +            projection = projection.AddAttributeLists (AttributeList (SingletonSeparatedList (
 +                Attribute (IdentifierName ("DisableDefaultCtor")))));
 +        // The public MetalFX umbrella exposes +new on this descriptor
@@ -19313,6 +19337,49 @@ index 0000000000000000000000000000000000000000..2bec263f544986fc98a4fdd83b36273f
 +        Console.WriteLine ("macios SwiftUI focused values and release PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/FoundationReaders.cs b/visionos/WindowProbe/FoundationReaders.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9269d700df3b4da6d2ed0a29a1509796332a0606
+--- /dev/null
++++ b/visionos/WindowProbe/FoundationReaders.cs
+@@ -0,0 +1,37 @@
++using Foundation;
++using UIKit;
++
++static class FoundationReaders {
++    internal static void Check () {
++        using var scan = new NSScanner ("风🌧: -7 2.5 0xFEDCBA98 9000000000");
++        scan.CaseSensitive = true;
++        if (!scan.ScanUpToStringIntoString (":", out var prefix) || prefix?.ToString () != "风🌧" ||
++            scan.ScanLocation != 3) throw new Exception ("Scanned prefix");
++        prefix.Dispose ();
++        if (!scan.ScanStringIntoString (":", out var colon) || colon?.ToString () != ":")
++            throw new Exception ("Scanned delimiter");
++        colon.Dispose ();
++        if (!scan.ScanInt (out int first) || first != -7 || !scan.ScanDouble (out var second) ||
++            second != 2.5 || !scan.ScanHexInt (out uint third) || third != 0xFEDCBA98 ||
++            !scan.ScanLongLong (out long last) || last != 9000000000 || !scan.AtEnd)
++            throw new Exception ("Scanned scalar ABI");
++        using var empty = NSScanner.CreateScannerWithString ("");
++        if (empty == null || empty.ScanStringIntoString ("!", out var missing) || missing != null)
++            throw new Exception ("Expected nil scan output");
++
++        using var data = NSData.FromArray ("<a xmlns='urn:wind'>雨</a>"u8.ToArray ());
++        using var parser = new NSXMLParser (data) { ShouldProcessNamespaces = true, ShouldResolveExternalEntities = false };
++        if (!parser.Parse () || parser.ParserError != null) throw new Exception ("Expected XML success");
++        using var bad = NSData.FromArray ("<a></b>"u8.ToArray ());
++        using var broken = new NSXMLParser (bad);
++        if (broken.Parse () || broken.ParserError == null) throw new Exception ("Missing XML failure");
++
++        using var length = new NSMeasurement (1.25, NSUnitLength.Meters);
++        if (!length.CanBeConvertedTo (NSUnitLength.Centimeters)) throw new Exception ("Unit mismatch");
++        using var cm = length.GetMeasurementByConverting (NSUnitLength.Centimeters);
++        if (Math.Abs (cm.DoubleValue - 125) > 0.00001) throw new Exception ("Incorrect centimeters");
++        using var draw = new NSStringDrawingContext { MinimumScaleFactor = 0.75f };
++        if (draw.MinimumScaleFactor != 0.75f || draw.TotalBounds.Width != 0) throw new Exception ("Drawing context");
++        Console.WriteLine ("macios scanner widths, XML errors, drawing bounds and converted measurements PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/FoundationValues.cs b/visionos/WindowProbe/FoundationValues.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..736b38bea48a09c3baf4a816bb222b1f3025b786
@@ -26410,10 +26477,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e7179625241627852ea17d9618713025332f6dcb
+index 0000000000000000000000000000000000000000..13d5b9b0898c94b792daa96b6df4c37840fc2426
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1813 @@
+@@ -0,0 +1,1814 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -26705,6 +26772,7 @@ index 0000000000000000000000000000000000000000..e7179625241627852ea17d9618713025
 +    OutputParameters.Check ();
 +    CaptureGuards.Check ();
 +    MediaTiming.Check ();
++    FoundationReaders.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -34383,7 +34451,7 @@ index 0000000000000000000000000000000000000000..564d6bed10a1877d555b4f3b95740861
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..14ab8f8a70d32c07208b40fffff023bbce087692
+index 0000000000000000000000000000000000000000..19a30de307c14988267edd62050e45a67a44aab7
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -34780,7 +34848,7 @@ index 0000000000000000000000000000000000000000..14ab8f8a70d32c07208b40fffff023bb
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'Metal resource IDs and buffer range ABI', 'Swift typed throws, file metadata, color matching and error recovery', 'UIKit colors, UTF-16 line bounds and Foundation scalar outputs', 'ScreenCaptureKit simulator guards and Core Media native ownership', 'Core Media clocks, sample state and calibrated color spaces', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'Metal resource IDs and buffer range ABI', 'Swift typed throws, file metadata, color matching and error recovery', 'UIKit colors, UTF-16 line bounds and Foundation scalar outputs', 'ScreenCaptureKit simulator guards and Core Media native ownership', 'Core Media clocks, sample state and calibrated color spaces', 'scanner widths, XML errors, drawing bounds and converted measurements', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -38588,10 +38656,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..d4fef8814ae776791b3c88d4afa8415c56c46f74
+index 0000000000000000000000000000000000000000..28e06c1808e19eb330b5568d46dc11529d5b031a
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,228434 @@
+@@ -0,0 +1,228613 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -218222,6 +218290,30 @@ index 0000000000000000000000000000000000000000..d4fef8814ae776791b3c88d4afa8415c
 +    "Foundation.NSMassFormatter.get_UnitStyle",
 +    "Foundation.NSMassFormatter.set_UnitStyle"
 +  ],
++  "c:objc(cs)NSMeasurement": [
++    "Foundation.NSMeasurement"
++  ],
++  "c:objc(cs)NSMeasurement(im)canBeConvertedToUnit:": [
++    "Foundation.NSMeasurement.CanBeConvertedTo"
++  ],
++  "c:objc(cs)NSMeasurement(im)initWithDoubleValue:unit:": [
++    "Foundation.NSMeasurement..ctor"
++  ],
++  "c:objc(cs)NSMeasurement(im)measurementByAddingMeasurement:": [
++    "Foundation.NSMeasurement.GetMeasurementByAdding"
++  ],
++  "c:objc(cs)NSMeasurement(im)measurementByConvertingToUnit:": [
++    "Foundation.NSMeasurement.GetMeasurementByConverting"
++  ],
++  "c:objc(cs)NSMeasurement(im)measurementBySubtractingMeasurement:": [
++    "Foundation.NSMeasurement.GetMeasurementBySubtracting"
++  ],
++  "c:objc(cs)NSMeasurement(py)doubleValue": [
++    "Foundation.NSMeasurement.get_DoubleValue"
++  ],
++  "c:objc(cs)NSMeasurement(py)unit": [
++    "Foundation.NSMeasurement.get_Unit"
++  ],
 +  "c:objc(cs)NSMeasurementFormatter": [
 +    "Foundation.NSMeasurementFormatter"
 +  ],
@@ -221062,6 +221154,75 @@ index 0000000000000000000000000000000000000000..d4fef8814ae776791b3c88d4afa8415c
 +  "c:objc(cs)NSSaveChangesRequest(py)updatedObjects": [
 +    "CoreData.NSSaveChangesRequest.get_UpdatedObjects"
 +  ],
++  "c:objc(cs)NSScanner": [
++    "Foundation.NSScanner"
++  ],
++  "c:objc(cs)NSScanner(cm)scannerWithString:": [
++    "Foundation.NSScanner.CreateScannerWithString"
++  ],
++  "c:objc(cs)NSScanner(im)initWithString:": [
++    "Foundation.NSScanner..ctor"
++  ],
++  "c:objc(cs)NSScanner(im)scanCharactersFromSet:intoString:": [
++    "Foundation.NSScanner.ScanCharactersFromSetIntoString"
++  ],
++  "c:objc(cs)NSScanner(im)scanDouble:": [
++    "Foundation.NSScanner.ScanDouble"
++  ],
++  "c:objc(cs)NSScanner(im)scanFloat:": [
++    "Foundation.NSScanner.ScanFloat"
++  ],
++  "c:objc(cs)NSScanner(im)scanHexDouble:": [
++    "Foundation.NSScanner.ScanHexDouble"
++  ],
++  "c:objc(cs)NSScanner(im)scanHexFloat:": [
++    "Foundation.NSScanner.ScanHexFloat"
++  ],
++  "c:objc(cs)NSScanner(im)scanHexInt:": [
++    "Foundation.NSScanner.ScanHexInt"
++  ],
++  "c:objc(cs)NSScanner(im)scanHexLongLong:": [
++    "Foundation.NSScanner.ScanHexLongLong"
++  ],
++  "c:objc(cs)NSScanner(im)scanInt:": [
++    "Foundation.NSScanner.ScanInt"
++  ],
++  "c:objc(cs)NSScanner(im)scanInteger:": [
++    "Foundation.NSScanner.ScanInteger"
++  ],
++  "c:objc(cs)NSScanner(im)scanLongLong:": [
++    "Foundation.NSScanner.ScanLongLong"
++  ],
++  "c:objc(cs)NSScanner(im)scanString:intoString:": [
++    "Foundation.NSScanner.ScanStringIntoString"
++  ],
++  "c:objc(cs)NSScanner(im)scanUnsignedLongLong:": [
++    "Foundation.NSScanner.ScanUnsignedLongLong"
++  ],
++  "c:objc(cs)NSScanner(im)scanUpToCharactersFromSet:intoString:": [
++    "Foundation.NSScanner.ScanUpToCharactersFromSetIntoString"
++  ],
++  "c:objc(cs)NSScanner(im)scanUpToString:intoString:": [
++    "Foundation.NSScanner.ScanUpToStringIntoString"
++  ],
++  "c:objc(cs)NSScanner(py)atEnd": [
++    "Foundation.NSScanner.get_AtEnd"
++  ],
++  "c:objc(cs)NSScanner(py)caseSensitive": [
++    "Foundation.NSScanner.get_CaseSensitive",
++    "Foundation.NSScanner.set_CaseSensitive"
++  ],
++  "c:objc(cs)NSScanner(py)charactersToBeSkipped": [
++    "Foundation.NSScanner.get_CharactersToBeSkipped",
++    "Foundation.NSScanner.set_CharactersToBeSkipped"
++  ],
++  "c:objc(cs)NSScanner(py)scanLocation": [
++    "Foundation.NSScanner.get_ScanLocation",
++    "Foundation.NSScanner.set_ScanLocation"
++  ],
++  "c:objc(cs)NSScanner(py)string": [
++    "Foundation.NSScanner.get_String"
++  ],
 +  "c:objc(cs)NSSet": [
 +    "Foundation.NSSet"
 +  ],
@@ -221517,6 +221678,19 @@ index 0000000000000000000000000000000000000000..d4fef8814ae776791b3c88d4afa8415c
 +  ],
 +  "c:objc(cs)NSString(py)uppercaseString": [
 +    "Foundation.NSString.get_UppercaseString"
++  ],
++  "c:objc(cs)NSStringDrawingContext": [
++    "UIKit.NSStringDrawingContext"
++  ],
++  "c:objc(cs)NSStringDrawingContext(py)actualScaleFactor": [
++    "UIKit.NSStringDrawingContext.get_ActualScaleFactor"
++  ],
++  "c:objc(cs)NSStringDrawingContext(py)minimumScaleFactor": [
++    "UIKit.NSStringDrawingContext.get_MinimumScaleFactor",
++    "UIKit.NSStringDrawingContext.set_MinimumScaleFactor"
++  ],
++  "c:objc(cs)NSStringDrawingContext(py)totalBounds": [
++    "UIKit.NSStringDrawingContext.get_TotalBounds"
 +  ],
 +  "c:objc(cs)NSSymbolAppearEffect": [
 +    "Symbols.NSSymbolAppearEffect"
@@ -225241,6 +225415,79 @@ index 0000000000000000000000000000000000000000..d4fef8814ae776791b3c88d4afa8415c
 +  ],
 +  "c:objc(cs)NSValue(py)rangeValue": [
 +    "Foundation.NSValue.get_RangeValue"
++  ],
++  "c:objc(cs)NSValueTransformer": [
++    "Foundation.NSValueTransformer"
++  ],
++  "c:objc(cs)NSValueTransformer(cm)allowsReverseTransformation": [
++    "Foundation.NSValueTransformer.get_AllowsReverseTransformation"
++  ],
++  "c:objc(cs)NSValueTransformer(cm)setValueTransformer:forName:": [
++    "Foundation.NSValueTransformer.SetValueTransformer"
++  ],
++  "c:objc(cs)NSValueTransformer(cm)transformedValueClass": [
++    "Foundation.NSValueTransformer.get_TransformedValueClass"
++  ],
++  "c:objc(cs)NSValueTransformer(cm)valueTransformerForName:": [
++    "Foundation.NSValueTransformer.GetValueTransformer"
++  ],
++  "c:objc(cs)NSValueTransformer(cm)valueTransformerNames": [
++    "Foundation.NSValueTransformer.get_ValueTransformerNames"
++  ],
++  "c:objc(cs)NSValueTransformer(im)reverseTransformedValue:": [
++    "Foundation.NSValueTransformer.ReverseTransformedValue"
++  ],
++  "c:objc(cs)NSValueTransformer(im)transformedValue:": [
++    "Foundation.NSValueTransformer.TransformedValue"
++  ],
++  "c:objc(cs)NSXMLParser": [
++    "Foundation.NSXMLParser"
++  ],
++  "c:objc(cs)NSXMLParser(im)abortParsing": [
++    "Foundation.NSXMLParser.AbortParsing"
++  ],
++  "c:objc(cs)NSXMLParser(im)initWithContentsOfURL:": [
++    "Foundation.NSXMLParser..ctor"
++  ],
++  "c:objc(cs)NSXMLParser(im)initWithData:": [
++    "Foundation.NSXMLParser..ctor"
++  ],
++  "c:objc(cs)NSXMLParser(im)initWithStream:": [
++    "Foundation.NSXMLParser..ctor"
++  ],
++  "c:objc(cs)NSXMLParser(im)parse": [
++    "Foundation.NSXMLParser.Parse"
++  ],
++  "c:objc(cs)NSXMLParser(py)columnNumber": [
++    "Foundation.NSXMLParser.get_ColumnNumber"
++  ],
++  "c:objc(cs)NSXMLParser(py)externalEntityResolvingPolicy": [
++    "Foundation.NSXMLParser.get_ExternalEntityResolvingPolicy",
++    "Foundation.NSXMLParser.set_ExternalEntityResolvingPolicy"
++  ],
++  "c:objc(cs)NSXMLParser(py)lineNumber": [
++    "Foundation.NSXMLParser.get_LineNumber"
++  ],
++  "c:objc(cs)NSXMLParser(py)parserError": [
++    "Foundation.NSXMLParser.get_ParserError"
++  ],
++  "c:objc(cs)NSXMLParser(py)publicID": [
++    "Foundation.NSXMLParser.get_PublicID"
++  ],
++  "c:objc(cs)NSXMLParser(py)shouldProcessNamespaces": [
++    "Foundation.NSXMLParser.get_ShouldProcessNamespaces",
++    "Foundation.NSXMLParser.set_ShouldProcessNamespaces"
++  ],
++  "c:objc(cs)NSXMLParser(py)shouldReportNamespacePrefixes": [
++    "Foundation.NSXMLParser.get_ShouldReportNamespacePrefixes",
++    "Foundation.NSXMLParser.set_ShouldReportNamespacePrefixes"
++  ],
++  "c:objc(cs)NSXMLParser(py)shouldResolveExternalEntities": [
++    "Foundation.NSXMLParser.get_ShouldResolveExternalEntities",
++    "Foundation.NSXMLParser.set_ShouldResolveExternalEntities"
++  ],
++  "c:objc(cs)NSXMLParser(py)systemID": [
++    "Foundation.NSXMLParser.get_SystemID"
 +  ],
 +  "c:objc(cs)OSLogEntry": [
 +    "OSLog.OSLogEntry"
@@ -274264,20 +274511,20 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e30265d8c09af42cb8db16ae3fd9aa0cf32ed950
+index 0000000000000000000000000000000000000000..7d09ac4fd9037c0c8ad02ee9596db046d4bc343e
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 278
++  "packRevision": 280
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..8c4fbf85586f1441c673a271edfba058ea553d3a
+index 0000000000000000000000000000000000000000..b3ddf01da36b4a33f7874e4950aaa01457a6f3fc
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,39252 @@
+@@ -0,0 +1,39314 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -277089,6 +277336,63 @@ index 0000000000000000000000000000000000000000..8c4fbf85586f1441c673a271edfba058
 +    ],
 +    "NSFileProviderService": [
 +      "name"
++    ],
++    "NSScanner": [
++      "atEnd",
++      "caseSensitive",
++      "charactersToBeSkipped",
++      "initWithString:",
++      "scanCharactersFromSet:intoString:",
++      "scanDouble:",
++      "scanFloat:",
++      "scanHexDouble:",
++      "scanHexFloat:",
++      "scanHexInt:",
++      "scanHexLongLong:",
++      "scanInt:",
++      "scanInteger:",
++      "scanLocation",
++      "scanLongLong:",
++      "scanString:intoString:",
++      "scanUnsignedLongLong:",
++      "scanUpToCharactersFromSet:intoString:",
++      "scanUpToString:intoString:",
++      "scannerWithString:",
++      "string"
++    ],
++    "NSXMLParser": [
++      "abortParsing",
++      "columnNumber",
++      "externalEntityResolvingPolicy",
++      "initWithContentsOfURL:",
++      "initWithData:",
++      "initWithStream:",
++      "lineNumber",
++      "parse",
++      "parserError",
++      "publicID",
++      "shouldProcessNamespaces",
++      "shouldReportNamespacePrefixes",
++      "shouldResolveExternalEntities",
++      "systemID"
++    ],
++    "NSMeasurement": [
++      "canBeConvertedToUnit:",
++      "doubleValue",
++      "initWithDoubleValue:unit:",
++      "measurementByAddingMeasurement:",
++      "measurementByConvertingToUnit:",
++      "measurementBySubtractingMeasurement:",
++      "unit"
++    ],
++    "NSValueTransformer": [
++      "allowsReverseTransformation",
++      "reverseTransformedValue:",
++      "setValueTransformer:forName:",
++      "transformedValue:",
++      "transformedValueClass",
++      "valueTransformerForName:",
++      "valueTransformerNames"
 +    ]
 +  },
 +  "UIKit": {
@@ -282355,6 +282659,11 @@ index 0000000000000000000000000000000000000000..8c4fbf85586f1441c673a271edfba058
 +    ],
 +    "UIWindowSceneActivationInteraction": [
 +      "initWithConfigurationProvider:errorHandler:"
++    ],
++    "NSStringDrawingContext": [
++      "actualScaleFactor",
++      "minimumScaleFactor",
++      "totalBounds"
 +    ]
 +  },
 +  "QuartzCore": {
@@ -318487,10 +318796,10 @@ index 0000000000000000000000000000000000000000..58af5beb61691a1b97962054180f9666
 +}
 diff --git a/visionos/paired-definitions.json b/visionos/paired-definitions.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..274d381e77ace9cf020ffc97797d0f7a0df56e52
+index 0000000000000000000000000000000000000000..1d3335db92785c53b4e289c5a58df19c0e3f87a0
 --- /dev/null
 +++ b/visionos/paired-definitions.json
-@@ -0,0 +1,3024 @@
+@@ -0,0 +1,3105 @@
 +{
 +  "members": [
 +    "AVFoundation.AVAsset.duration",
@@ -319436,6 +319745,27 @@ index 0000000000000000000000000000000000000000..274d381e77ace9cf020ffc97797d0f7a
 +    "Foundation.NSRunLoop.performInModes:block:",
 +    "Foundation.NSRunLoop.performSelector:target:argument:order:modes:",
 +    "Foundation.NSRunLoop.removePort:forMode:",
++    "Foundation.NSScanner.atEnd",
++    "Foundation.NSScanner.caseSensitive",
++    "Foundation.NSScanner.charactersToBeSkipped",
++    "Foundation.NSScanner.initWithString:",
++    "Foundation.NSScanner.scanCharactersFromSet:intoString:",
++    "Foundation.NSScanner.scanDouble:",
++    "Foundation.NSScanner.scanFloat:",
++    "Foundation.NSScanner.scanHexDouble:",
++    "Foundation.NSScanner.scanHexFloat:",
++    "Foundation.NSScanner.scanHexInt:",
++    "Foundation.NSScanner.scanHexLongLong:",
++    "Foundation.NSScanner.scanInt:",
++    "Foundation.NSScanner.scanInteger:",
++    "Foundation.NSScanner.scanLocation",
++    "Foundation.NSScanner.scanLongLong:",
++    "Foundation.NSScanner.scanString:intoString:",
++    "Foundation.NSScanner.scanUnsignedLongLong:",
++    "Foundation.NSScanner.scanUpToCharactersFromSet:intoString:",
++    "Foundation.NSScanner.scanUpToString:intoString:",
++    "Foundation.NSScanner.scannerWithString:",
++    "Foundation.NSScanner.string",
 +    "Foundation.NSSet.filteredSetUsingPredicate:",
 +    "Foundation.NSSet.initWithCoder:",
 +    "Foundation.NSSet.initWithSet:copyItems:",
@@ -319548,6 +319878,20 @@ index 0000000000000000000000000000000000000000..274d381e77ace9cf020ffc97797d0f7a
 +    "Foundation.NSUbiquitousKeyValueStore.setDouble:forKey:",
 +    "Foundation.NSUbiquitousKeyValueStore.setString:forKey:",
 +    "Foundation.NSValue.initWithCoder:",
++    "Foundation.NSXMLParser.abortParsing",
++    "Foundation.NSXMLParser.columnNumber",
++    "Foundation.NSXMLParser.externalEntityResolvingPolicy",
++    "Foundation.NSXMLParser.initWithContentsOfURL:",
++    "Foundation.NSXMLParser.initWithData:",
++    "Foundation.NSXMLParser.initWithStream:",
++    "Foundation.NSXMLParser.lineNumber",
++    "Foundation.NSXMLParser.parse",
++    "Foundation.NSXMLParser.parserError",
++    "Foundation.NSXMLParser.publicID",
++    "Foundation.NSXMLParser.shouldProcessNamespaces",
++    "Foundation.NSXMLParser.shouldReportNamespacePrefixes",
++    "Foundation.NSXMLParser.shouldResolveExternalEntities",
++    "Foundation.NSXMLParser.systemID",
 +    "GameKit.GKAccessPoint.triggerAccessPointWithAchievementID:handler:",
 +    "GameKit.GKAccessPoint.triggerAccessPointWithHandler:",
 +    "GameKit.GKAccessPoint.triggerAccessPointWithLeaderboardID:playerScope:timeScope:handler:",
@@ -320916,6 +321260,7 @@ index 0000000000000000000000000000000000000000..274d381e77ace9cf020ffc97797d0f7a
 +    "NSFormattingContext": "NSFormattingContext",
 +    "NSISO8601DateFormatOptions": "NSISO8601DateFormatOptions",
 +    "NSIndexSet *": "NSIndexSet",
++    "NSInputStream *": "NSInputStream",
 +    "NSLayoutManager *": "NSLayoutManager",
 +    "NSLineBreakMode": "NSLineBreakMode",
 +    "NSLocale *": "NSLocale",
@@ -320942,6 +321287,7 @@ index 0000000000000000000000000000000000000000..274d381e77ace9cf020ffc97797d0f7a
 +    "NSProgress *": "NSProgress",
 +    "NSRegularExpression *": "NSRegularExpression",
 +    "NSRunLoop *": "NSRunLoop",
++    "NSScanner *": "NSScanner",
 +    "NSSet *": "NSSet",
 +    "NSSet<id> *": "NSSet",
 +    "NSSortDescriptor *": "NSSortDescriptor",
@@ -320963,6 +321309,7 @@ index 0000000000000000000000000000000000000000..274d381e77ace9cf020ffc97797d0f7a
 +    "NSUUID *": "NSUuid",
 +    "NSUserActivity *": "NSUserActivity",
 +    "NSWritingDirection": "NSWritingDirection",
++    "NSXMLParser *": "NSXMLParser",
 +    "OSType": "uint",
 +    "PDFAccessPermissions": "PDFAccessPermissions",
 +    "PDFBorderStyle": "PDFBorderStyle",
@@ -321281,6 +321628,7 @@ index 0000000000000000000000000000000000000000..274d381e77ace9cf020ffc97797d0f7a
 +    "NSSearchPathDomainMask": "NSSearchPathDomainMask",
 +    "NSTextListMarkerFormat": "NSString",
 +    "NSURLRequestCachePolicy": "NSURLRequestCachePolicy",
++    "NSXMLParserExternalEntityResolvingPolicy": "NSXMLParserExternalEntityResolvingPolicy",
 +    "PDFAnnotationKey": "NSString",
 +    "PHASERenderingMode": "PHASERenderingMode",
 +    "PHASEUpdateMode": "PHASEUpdateMode",
@@ -321438,6 +321786,48 @@ index 0000000000000000000000000000000000000000..274d381e77ace9cf020ffc97797d0f7a
 +    "Foundation.NSFileManager.fileExistsAtPath:isDirectory:": {
 +      "1": "BOOL *"
 +    },
++    "Foundation.NSScanner.scanCharactersFromSet:intoString:": {
++      "1": "NSString **"
++    },
++    "Foundation.NSScanner.scanDouble:": {
++      "0": "double *"
++    },
++    "Foundation.NSScanner.scanFloat:": {
++      "0": "float *"
++    },
++    "Foundation.NSScanner.scanHexDouble:": {
++      "0": "double *"
++    },
++    "Foundation.NSScanner.scanHexFloat:": {
++      "0": "float *"
++    },
++    "Foundation.NSScanner.scanHexInt:": {
++      "0": "unsigned int *"
++    },
++    "Foundation.NSScanner.scanHexLongLong:": {
++      "0": "unsigned long long *"
++    },
++    "Foundation.NSScanner.scanInt:": {
++      "0": "int *"
++    },
++    "Foundation.NSScanner.scanInteger:": {
++      "0": "NSInteger *"
++    },
++    "Foundation.NSScanner.scanLongLong:": {
++      "0": "long long *"
++    },
++    "Foundation.NSScanner.scanString:intoString:": {
++      "1": "NSString **"
++    },
++    "Foundation.NSScanner.scanUnsignedLongLong:": {
++      "0": "unsigned long long *"
++    },
++    "Foundation.NSScanner.scanUpToCharactersFromSet:intoString:": {
++      "1": "NSString **"
++    },
++    "Foundation.NSScanner.scanUpToString:intoString:": {
++      "1": "NSString **"
++    },
 +    "Foundation.NSString.getLineStart:end:contentsEnd:forRange:": {
 +      "0": "NSUInteger *",
 +      "1": "NSUInteger *",
@@ -321517,10 +321907,10 @@ index 0000000000000000000000000000000000000000..274d381e77ace9cf020ffc97797d0f7a
 +}
 diff --git a/visionos/paired_definitions.py b/visionos/paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..43404d15e5404a6d7342bf91ff9e1074bdea1a36
+index 0000000000000000000000000000000000000000..68bb3498d4d1e60b906538795af83631cc12843a
 --- /dev/null
 +++ b/visionos/paired_definitions.py
-@@ -0,0 +1,390 @@
+@@ -0,0 +1,418 @@
 +"""Generate bgen inputs for concrete owners with matching declarations in both SDKs."""
 +from collections import Counter
 +import json
@@ -321640,7 +322030,9 @@ index 0000000000000000000000000000000000000000..43404d15e5404a6d7342bf91ff9e1074
 +# A pointer spelling alone cannot distinguish a scalar output from a
 +# caller-supplied buffer. Only reviewed argument positions get out storage.
 +OUTPUTS = {'CGFloat *': 'nfloat', 'NSUInteger *': 'nuint', 'NSInteger *': 'nint',
-+           'BOOL *': 'bool', 'NSRangePointer': 'NSRange', 'CGRect *': 'CGRect'}
++           'BOOL *': 'bool', 'NSRangePointer': 'NSRange', 'CGRect *': 'CGRect',
++           'double *': 'double', 'float *': 'float', 'int *': 'int', 'long long *': 'long',
++           'unsigned int *': 'uint', 'unsigned long long *': 'ulong'}
 +
 +
 +def binding(row, types, outputs=None):
@@ -321669,6 +322061,9 @@ index 0000000000000000000000000000000000000000..43404d15e5404a6d7342bf91ff9e1074
 +            return None
 +        readonly = 'readonly' in flags
 +        expected = [name] if readonly else [name, 'set' + title(name) + ':']
++        if (row['name'] == 'NSScanner.atEnd' and row['selectors'] == ['isAtEnd']
++                and managed == 'bool' and readonly):
++            return prefix + '[Export ("isAtEnd")] bool AtEnd { get; }'
 +        if row['selectors'] != expected:
 +            return None
 +        access = 'get;' if readonly else 'get; set;'
@@ -321716,9 +322111,15 @@ index 0000000000000000000000000000000000000000..43404d15e5404a6d7342bf91ff9e1074
 +            managed = types.get(arg[2]) or completion(arg[2])
 +            index = str(len(args))
 +            if index in pending:
-+                if pending.pop(index) != arg[2] or arg[2] not in OUTPUTS:
++                if pending.pop(index) != arg[2]:
 +                    raise ValueError('Review output parameter ' + row['name'] + ' at ' + index)
-+                managed = 'out ' + OUTPUTS[arg[2]]
++                if (arg[2] == 'NSString **' and owner == 'NSScanner' and row.get('framework') == 'Foundation'
++                        and arg.end() == len(text) and match[2] == 'BOOL'):
++                    managed = '[NullAllowed] out NSString'
++                elif arg[2] in OUTPUTS:
++                    managed = 'out ' + OUTPUTS[arg[2]]
++                else:
++                    raise ValueError('Unsupported output parameter ' + row['name'] + ' at ' + index)
 +            if not managed and arg[2] != 'NSError **':
 +                return None
 +            if arg[2] == 'NSError **':
@@ -321873,11 +322274,28 @@ index 0000000000000000000000000000000000000000..43404d15e5404a6d7342bf91ff9e1074
 +        print(rid, 'macios UIInteraction conformances', len(peers))
 +
 +
++def check_owners(tables, spec, selection):
++    # These owners have no upstream definition. Require identical concrete
++    # superclasses, explicit initializers and a checked entry for every member.
++    for owner in ('NSScanner', 'NSXMLParser'):
++        key = 'Foundation.' + owner + '.'
++        members = selection['Foundation'][owner]
++        for table in tables:
++            rows = [r for r in table['symbols'] if r['framework'] == 'Foundation' and r['name'] == owner]
++            if (len(rows) != 1 or rows[0]['kind'] != 'class' or rows[0]['status'] != 'available'
++                    or rows[0]['declaration'] != '@interface ' + owner + ' : NSObject'):
++                raise ValueError('Check paired base class for ' + owner)
++        if not any(name.startswith('initWith') for name in members) or any(
++                key + name not in spec['members'] for name in members):
++            raise ValueError('Incomplete paired definition for ' + owner)
++
++
 +def prepare():
 +    spec = json.loads((HERE / 'paired-definitions.json').read_text())
 +    selection = json.loads((HERE / 'members.json').read_text())
 +    types = {**VALUES, **NATIVE_PEERS, **spec['types']}
 +    tables = json.loads((OBJ / 'headers-index.json').read_text())
++    check_owners(tables.values(), spec, selection)
 +    from string_aliases import paired
 +    checked = checked_types(spec['checkedTypes'], paired(tables), json.loads((OBJ / 'enum-surface.json').read_text()))
 +    if checked.keys() & types.keys():
@@ -327067,10 +327485,10 @@ index 0000000000000000000000000000000000000000..e46817e5f869b90e8931f9bbec050030
 +                verify_callback({name: (sd, abi)}, text)
 diff --git a/visionos/test_paired_definitions.py b/visionos/test_paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a251bd912203604fcf722f3b11d17834a619ce6e
+index 0000000000000000000000000000000000000000..e309ecd73fda717f4878e45645aeda66d76d8b46
 --- /dev/null
 +++ b/visionos/test_paired_definitions.py
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,268 @@
 +import unittest
 +
 +from paired_definitions import binding, call_site, common, VALUES
@@ -327084,6 +327502,33 @@ index 0000000000000000000000000000000000000000..a251bd912203604fcf722f3b11d17834
 +
 +
 +class PairedTests(unittest.TestCase):
++    def test_checked_native_owner_requires_paired_superclass_and_initializer(self):
++        from paired_definitions import check_owners
++        names = ('NSScanner', 'NSXMLParser')
++        owners = [dict(name=n, framework='Foundation', status='available', kind='class',
++                       declaration='@interface ' + n + ' : NSObject') for n in names]
++        table = dict(symbols=owners)
++        selection = dict(Foundation={n: ['initWithString:'] for n in names})
++        spec = dict(members=['Foundation.' + n + '.initWithString:' for n in names])
++        check_owners([table, table], spec, selection)
++        with self.assertRaises(ValueError):
++            check_owners([table, dict(symbols=[dict(owners[0], declaration='@interface NSScanner : NSProxy'),
++                                                owners[1]])], spec, selection)
++        with self.assertRaises(ValueError):
++            check_owners([table, table], dict(members=[]), selection)
++
++    def test_object_out_requires_reviewed_scanner_signature(self):
++        row = dict(name='NSScanner.scanString:intoString:', kind='method', framework='Foundation',
++                   declaration='- (BOOL) scanString:(NSString *) string intoString:(NSString **) result;')
++        types = {**VALUES, 'NSString *': 'string'}
++        outputs = {'1': 'NSString **'}
++        self.assertIsNone(binding(row, types))
++        self.assertIn('[NullAllowed] out NSString result', binding(row, types, outputs))
++        with self.assertRaises(ValueError):
++            binding(dict(row, framework='Other'), types, outputs)
++        with self.assertRaises(ValueError):
++            binding(dict(row, name='NSProxy.scanString:intoString:'), types, outputs)
++
 +    def test_scalar_pointers_require_exact_reviewed_positions(self):
 +        row = dict(kind='method', name='Color.getWhite:alpha:',
 +                   declaration='- (BOOL) getWhite:(CGFloat *) white alpha:(CGFloat *) alpha;')
