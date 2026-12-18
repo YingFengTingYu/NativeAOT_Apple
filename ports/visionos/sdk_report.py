@@ -588,6 +588,11 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'UIKit prepared bitmap and thumbnail, WebKit identifier array': [
+        'c:objc(cs)UIImage(im)prepareForDisplayWithCompletionHandler:',
+        'c:objc(cs)UIImage(im)prepareThumbnailOfSize:completionHandler:',
+        'c:objc(cs)WKContentRuleListStore(im)getAvailableContentRuleListIdentifiers:',
+    ],
     'WebKit rule success and errors, AVFoundation track array and result block release': [
         'c:objc(cs)AVMutableComposition(im)loadTracksWithMediaType:completionHandler:',
         'c:objc(cs)WKContentRuleListStore(im)compileContentRuleListForIdentifier:encodedContentRuleList:completionHandler:',

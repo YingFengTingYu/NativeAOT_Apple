@@ -9868,10 +9868,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..10981bd8f85f2962c10863e40844819eda17a3f2
+index 0000000000000000000000000000000000000000..4c10520e8d7f380d942ffe85442b70b9a88e229f
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2499 @@
+@@ -0,0 +1,2501 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10048,7 +10048,7 @@ index 0000000000000000000000000000000000000000..10981bd8f85f2962c10863e40844819e
 +            "ErrorCompletionHandler" => "Action<NSError>",
 +            "ResultCompletionHandler" => "Action<bool,NSError>",
 +            var name when pairedCallbacks.TryGetValue (name, out var resultType) =>
-+                "Action<" + resultType.Split ('.').Last () + ",NSError>",
++                "Action<" + resultType.Split ('.').Last () + (name.EndsWith ("ReplyHandler", StringComparison.Ordinal) ? ">" : ",NSError>"),
 +            _ => null
 +        };
 +        if (callback == null) {
@@ -10363,8 +10363,10 @@ index 0000000000000000000000000000000000000000..10981bd8f85f2962c10863e40844819e
 +        foreach (var callback in root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ())
 +            api.WriteLine (ActiveSyntax (callback).NormalizeWhitespace ().ToFullString ());
 +    if (framework == "Foundation") {
-+        foreach (var (handler, resultType) in pairedCallbacks)
-+            api.WriteLine ($"delegate void {handler} ([NullAllowed] global::{resultType} result, [NullAllowed] NSError error);");
++        foreach (var (handler, resultType) in pairedCallbacks) {
++            var errorArg = handler.EndsWith ("ReplyHandler", StringComparison.Ordinal) ? "" : ", [NullAllowed] NSError error";
++            api.WriteLine ($"delegate void {handler} ([NullAllowed] global::{resultType} result{errorArg});");
++        }
 +        api.WriteLine ("delegate void ErrorCompletionHandler ([NullAllowed] NSError error);");
 +        api.WriteLine ("delegate void ResultCompletionHandler (bool success, [NullAllowed] NSError error);");
 +        var callbacks = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ();
@@ -23243,6 +23245,57 @@ index 0000000000000000000000000000000000000000..f02a80bd69c6bdb5e2e1f065dfae6bab
 +        Console.WriteLine ("macios MediaPlayer snapshots, SceneKit nullable filters and disposed array guards PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/PeerReplies.cs b/visionos/WindowProbe/PeerReplies.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..72e228aff7e46a72795041bdf866a33b5c02d502
+--- /dev/null
++++ b/visionos/WindowProbe/PeerReplies.cs
+@@ -0,0 +1,45 @@
++using CoreGraphics;
++using Foundation;
++using UIKit;
++using WebKit;
++
++static class PeerReplies {
++    internal static async Task Check () {
++        try {
++            using var data = new NSData ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", NSDataBase64DecodingOptions.None);
++            using var image = UIImage.LoadFromData (data) ?? throw new Exception ("PNG decode failed");
++            var display = new TaskCompletionSource<UIImage?> (TaskCreationOptions.RunContinuationsAsynchronously);
++            var thumbnail = new TaskCompletionSource<UIImage?> (TaskCreationOptions.RunContinuationsAsynchronously);
++            image.PrepareForDisplay (result => display.TrySetResult (result));
++            image.PrepareThumbnail (new CGSize (1, 1), result => thumbnail.TrySetResult (result));
++
++            string id = Guid.NewGuid ().ToString ("N");
++            const string rules = "[{\"trigger\":{\"url-filter\":\"reply-test\"},\"action\":{\"type\":\"block\"}}]";
++            var compiled = new TaskCompletionSource<bool> (TaskCreationOptions.RunContinuationsAsynchronously);
++            WKContentRuleListStore.DefaultStore.CompileContentRuleList (id, rules,
++                (list, error) => compiled.TrySetResult (list?.Identifier == id && error == null));
++            if (!await compiled.Task) throw new Exception ("Rule compilation failed");
++            var found = new TaskCompletionSource<bool> (TaskCreationOptions.RunContinuationsAsynchronously);
++            var removed = new TaskCompletionSource<bool> (TaskCreationOptions.RunContinuationsAsynchronously);
++            try {
++                await MainThread.InvokeAsync (() => WKContentRuleListStore.DefaultStore.GetAvailableContentRuleListIdentifiers (
++                    ids => found.TrySetResult (ids != null && Array.Exists (ids, value => value.ToString () == id))));
++                if (!await found.Task) throw new Exception ("Missing rule identifier");
++            } finally {
++                await MainThread.InvokeAsync (() => WKContentRuleListStore.DefaultStore.RemoveContentRuleList (
++                    id, error => removed.TrySetResult (error == null)));
++                if (!await removed.Task) throw new Exception ("Rule cleanup failed");
++            }
++            using var prepared = await display.Task ?? throw new Exception ("Missing prepared bitmap");
++            using var small = await thumbnail.Task ?? throw new Exception ("Missing thumbnail");
++            await MainThread.InvokeAsync (() => {
++                if (prepared.Size.Width != 1 || prepared.Size.Height != 1 || small.Size.Width != 1 || small.Size.Height != 1)
++                    throw new Exception ("Unexpected bitmap dimensions");
++            });
++            Console.WriteLine ("macios UIKit prepared bitmap and thumbnail, WebKit identifier array PASS");
++        } catch (Exception e) {
++            Console.WriteLine ("macios reply failure " + e);
++            Environment.Exit (1);
++        }
++    }
++}
 diff --git a/visionos/WindowProbe/PixelProbe.cs b/visionos/WindowProbe/PixelProbe.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874624aa268
@@ -25394,10 +25447,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..131cc4762ac2490f829234617a103c3130a0ea8e
+index 0000000000000000000000000000000000000000..ac0d47af72ce5243e9589e9006b34a2e00c30006
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1787 @@
+@@ -0,0 +1,1788 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -25543,6 +25596,7 @@ index 0000000000000000000000000000000000000000..131cc4762ac2490f829234617a103c31
 +    PairedErrors.Check ();
 +    _ = PairedCompletions.Check ();
 +    _ = ObjectCompletions.Check ();
++    _ = PeerReplies.Check ();
 +    _ = StoreValues.Check ();
 +    FrameworkValues.Check ();
 +    DeviceValues.Check ();
@@ -32234,10 +32288,10 @@ index 0000000000000000000000000000000000000000..04f93bee7601b134cb3f6da4a61bc8a6
 +}
 diff --git a/visionos/block_types.py b/visionos/block_types.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..dd024aac82b088e9d74562fab07c81029630c673
+index 0000000000000000000000000000000000000000..fd97a3e62e9f3688df5c0b2bfc44071fcdbd5652
 --- /dev/null
 +++ b/visionos/block_types.py
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,204 @@
 +"""Pair public SDK block typedefs with the reviewed macios/bgen NativeAOT trampolines."""
 +from collections import Counter
 +import json
@@ -32369,13 +32423,15 @@ index 0000000000000000000000000000000000000000..dd024aac82b088e9d74562fab07c8102
 +        if len(found) != 1:
 +            raise ValueError('Missing or ambiguous result block ' + name)
 +        callback, (trampoline, shape) = found[0]
-+        if shape != dict(callback=callback, returns='void', encoding='v@?@@',
-+                         parameters=['IntPtr', 'NativeHandle', 'NativeHandle']):
++        arity = 1 if name.endswith('ReplyHandler') else 2
++        if shape != dict(callback=callback, returns='void', encoding='v@?' + '@' * arity,
++                         parameters=['IntPtr'] + ['NativeHandle'] * arity):
 +            raise ValueError('Unexpected object/error block ABI for ' + name)
 +        body = source.partition('static internal class ' + trampoline + ' {')[2].partition('} /* class')[0]
 +        method = 'CFArray.ArrayFromHandle' if result.endswith('[]') else 'Runtime.GetNSObject'
 +        managed = result.removesuffix('[]')
-+        expected = {f'del({method}<{t}>(result)!,Runtime.GetNSObject<NSError>(error)!);'
++        error = ',Runtime.GetNSObject<NSError>(error)!' if arity == 2 else ''
++        expected = {f'del({method}<{t}>(result)!{error});'
 +                    for t in (managed, managed.rsplit('.', 1)[1])}
 +        if not any(text in body.replace('global::', '').replace(' ', '') for text in expected):
 +            raise ValueError('Wrong result conversion for ' + name)
@@ -32762,7 +32818,7 @@ index 0000000000000000000000000000000000000000..09dbd86ec8f1149da74a11e1cec53e0a
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d2055365b7c5ffb58d59b025df4986bdbf02b4c5
+index 0000000000000000000000000000000000000000..a653b767d3a7dfdab6814ddf2be375ee70dae930
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -33159,7 +33215,7 @@ index 0000000000000000000000000000000000000000..d2055365b7c5ffb58d59b025df4986bd
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -36416,10 +36472,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8fd078b3a
+index 0000000000000000000000000000000000000000..31c7f82aefae1f301cfa78ffcf3d7d54fe074243
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,224751 @@
+@@ -0,0 +1,224919 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -134438,6 +134494,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)ASCredentialIdentityStore(cpy)sharedStore": [
 +    "AuthenticationServices.ASCredentialIdentityStore.get_SharedStore"
 +  ],
++  "c:objc(cs)ASCredentialIdentityStore(im)getCredentialIdentityStoreStateWithCompletion:": [
++    "AuthenticationServices.ASCredentialIdentityStore.GetCredentialIdentityStoreStateWithCompletion"
++  ],
 +  "c:objc(cs)ASCredentialIdentityStore(im)removeAllCredentialIdentitiesWithCompletion:": [
 +    "AuthenticationServices.ASCredentialIdentityStore.RemoveAllCredentialIdentities"
 +  ],
@@ -135594,6 +135653,12 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)AVAssetExportSession(im)cancelExport": [
 +    "AVFoundation.AVAssetExportSession.CancelExport"
 +  ],
++  "c:objc(cs)AVAssetExportSession(im)configureForResumableExportWithCompletionHandler:": [
++    "AVFoundation.AVAssetExportSession.ConfigureForResumableExport"
++  ],
++  "c:objc(cs)AVAssetExportSession(im)determineCompatibleFileTypesWithCompletionHandler:": [
++    "AVFoundation.AVAssetExportSession.DetermineCompatibleFileTypesWithCompletionHandler"
++  ],
 +  "c:objc(cs)AVAssetExportSession(im)exportAsynchronouslyWithCompletionHandler:": [
 +    "AVFoundation.AVAssetExportSession.ExportAsynchronously"
 +  ],
@@ -135736,6 +135801,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)AVAssetPlaybackAssistant(cm)assetPlaybackAssistantWithAsset:": [
 +    "AVFoundation.AVAssetPlaybackAssistant.Create"
++  ],
++  "c:objc(cs)AVAssetPlaybackAssistant(im)loadPlaybackConfigurationOptionsWithCompletionHandler:": [
++    "AVFoundation.AVAssetPlaybackAssistant.LoadPlaybackConfigurationOptionsWithCompletionHandler"
 +  ],
 +  "c:objc(cs)AVAssetReader": [
 +    "AVFoundation.AVAssetReader"
@@ -136539,6 +136607,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)AVAssetWritingPlanner(im)initWithDirectoryForTemporaryFiles:": [
 +    "AVFoundation.AVAssetWritingPlanner..ctor"
++  ],
++  "c:objc(cs)AVAssetWritingPlanner(im)planTrack:withSegmentsGeneratedBy:": [
++    "AVFoundation.AVAssetWritingPlanner.PlanTrackWithSegmentsGeneratedBy"
 +  ],
 +  "c:objc(cs)AVAssetWritingPlanner(py)progress": [
 +    "AVFoundation.AVAssetWritingPlanner.get_Progress"
@@ -140298,6 +140369,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)AVMutableVideoComposition(cm)videoCompositionWithPropertiesOfAsset:completionHandler:": [
 +    "AVFoundation.AVMutableVideoComposition.VideoCompositionWithPropertiesOfAssetCompletionHandler"
 +  ],
++  "c:objc(cs)AVMutableVideoComposition(cm)videoCompositionWithPropertiesOfAsset:prototypeInstruction:completionHandler:": [
++    "AVFoundation.AVMutableVideoComposition.VideoCompositionWithPropertiesOfAssetPrototypeInstructionCompletionHandler"
++  ],
 +  "c:objc(cs)AVMutableVideoComposition(py)animationTool": [
 +    "AVFoundation.AVMutableVideoComposition.get_AnimationTool",
 +    "AVFoundation.AVMutableVideoComposition.set_AnimationTool"
@@ -140951,6 +141025,12 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)AVPlayerItem(im)currentTime": [
 +    "AVFoundation.AVPlayerItem.CurrentTime"
++  ],
++  "c:objc(cs)AVPlayerItem(im)fetchAccessLogWithCompletionHandler:": [
++    "AVFoundation.AVPlayerItem.FetchAccessLog"
++  ],
++  "c:objc(cs)AVPlayerItem(im)fetchErrorLogWithCompletionHandler:": [
++    "AVFoundation.AVPlayerItem.FetchErrorLog"
 +  ],
 +  "c:objc(cs)AVPlayerItem(im)initWithAsset:": [
 +    "AVFoundation.AVPlayerItem..ctor"
@@ -141827,6 +141907,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)AVSampleBufferVideoRenderer(im)flushWithRemovalOfDisplayedImage:completionHandler:": [
 +    "AVFoundation.AVSampleBufferVideoRenderer.FlushWithRemovalOfDisplayedImage"
 +  ],
++  "c:objc(cs)AVSampleBufferVideoRenderer(im)loadVideoPerformanceMetricsWithCompletionHandler:": [
++    "AVFoundation.AVSampleBufferVideoRenderer.LoadVideoPerformanceMetricsWithCompletionHandler"
++  ],
 +  "c:objc(cs)AVSampleBufferVideoRenderer(im)resetUpcomingSampleBufferPresentationTimeExpectations": [
 +    "AVFoundation.AVSampleBufferVideoRenderer.ResetUpcomingSampleBufferPresentationTimeExpectations"
 +  ],
@@ -142248,6 +142331,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)AVURLAsset(cpy)audiovisualContentTypes": [
 +    "AVFoundation.AVUrlAsset.get_AudiovisualContentTypes"
++  ],
++  "c:objc(cs)AVURLAsset(im)findCompatibleTrackForCompositionTrack:completionHandler:": [
++    "AVFoundation.AVUrlAsset.FindCompatibleTrack"
 +  ],
 +  "c:objc(cs)AVURLAsset(im)initWithURL:options:": [
 +    "AVFoundation.AVUrlAsset..ctor"
@@ -142737,6 +142823,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)BAAssetPackManager(im)fileDescriptorForPath:searchingInAssetPackWithIdentifier:error:": [
 +    "BackgroundAssets.BAAssetPackManager.GetFileDescriptor"
++  ],
++  "c:objc(cs)BAAssetPackManager(im)getLocallyAvailableLanguagesWithCompletionHandler:": [
++    "BackgroundAssets.BAAssetPackManager.GetLocallyAvailableLanguagesWithCompletionHandler"
 +  ],
 +  "c:objc(cs)BAAssetPackManager(im)getManifestWithCompletionHandler:": [
 +    "BackgroundAssets.BAAssetPackManager.GetManifestWithCompletionHandler"
@@ -146737,6 +146826,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)CKContainer(cm)defaultContainer": [
 +    "CloudKit.CKContainer.get_DefaultContainer"
 +  ],
++  "c:objc(cs)CKContainer(im)acceptShareMetadata:completionHandler:": [
++    "CloudKit.CKContainer.AcceptShareMetadata"
++  ],
 +  "c:objc(cs)CKContainer(im)databaseWithDatabaseScope:": [
 +    "CloudKit.CKContainer.GetDatabase"
 +  ],
@@ -146751,6 +146843,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)CKContainer(im)fetchShareParticipantWithPhoneNumber:completionHandler:": [
 +    "CloudKit.CKContainer.FetchShareParticipantWithPhoneNumber"
++  ],
++  "c:objc(cs)CKContainer(im)fetchShareParticipantWithUserRecordID:completionHandler:": [
++    "CloudKit.CKContainer.FetchShareParticipant"
 +  ],
 +  "c:objc(cs)CKContainer(im)fetchUserRecordIDWithCompletionHandler:": [
 +    "CloudKit.CKContainer.FetchUserRecordId"
@@ -146770,11 +146865,35 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)CKDatabase": [
 +    "CloudKit.CKDatabase"
 +  ],
++  "c:objc(cs)CKDatabase(im)deleteRecordWithID:completionHandler:": [
++    "CloudKit.CKDatabase.DeleteRecord"
++  ],
++  "c:objc(cs)CKDatabase(im)deleteRecordZoneWithID:completionHandler:": [
++    "CloudKit.CKDatabase.DeleteRecordZone"
++  ],
 +  "c:objc(cs)CKDatabase(im)fetchAllRecordZonesWithCompletionHandler:": [
 +    "CloudKit.CKDatabase.FetchAllRecordZones"
 +  ],
 +  "c:objc(cs)CKDatabase(im)fetchAllSubscriptionsWithCompletionHandler:": [
 +    "CloudKit.CKDatabase.FetchAllSubscriptions"
++  ],
++  "c:objc(cs)CKDatabase(im)fetchRecordWithID:completionHandler:": [
++    "CloudKit.CKDatabase.FetchRecord"
++  ],
++  "c:objc(cs)CKDatabase(im)fetchRecordZoneWithID:completionHandler:": [
++    "CloudKit.CKDatabase.FetchRecordZone"
++  ],
++  "c:objc(cs)CKDatabase(im)performQuery:inZoneWithID:completionHandler:": [
++    "CloudKit.CKDatabase.PerformQuery"
++  ],
++  "c:objc(cs)CKDatabase(im)saveRecord:completionHandler:": [
++    "CloudKit.CKDatabase.SaveRecord"
++  ],
++  "c:objc(cs)CKDatabase(im)saveRecordZone:completionHandler:": [
++    "CloudKit.CKDatabase.SaveRecordZone"
++  ],
++  "c:objc(cs)CKDatabase(im)saveSubscription:completionHandler:": [
++    "CloudKit.CKDatabase.SaveSubscription"
 +  ],
 +  "c:objc(cs)CKDatabase(py)databaseScope": [
 +    "CloudKit.CKDatabase.get_DatabaseScope"
@@ -152304,6 +152423,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)GKLocalPlayer(im)presentFriendRequestCreatorFromViewController:error:": [
 +    "GameKit.GKLocalPlayer.PresentFriendRequestCreator"
 +  ],
++  "c:objc(cs)GKLocalPlayer(im)resolveConflictingSavedGames:withData:completionHandler:": [
++    "GameKit.GKLocalPlayer.ResolveConflictingSavedGames"
++  ],
 +  "c:objc(cs)GKLocalPlayer(im)saveGameData:withName:completionHandler:": [
 +    "GameKit.GKLocalPlayer.SaveGameData"
 +  ],
@@ -152327,6 +152449,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)GKMatch": [
 +    "GameKit.GKMatch"
++  ],
++  "c:objc(cs)GKMatch(im)chooseBestHostingPlayerWithCompletionHandler:": [
++    "GameKit.GKMatch.ChooseBestHostingPlayer"
 +  ],
 +  "c:objc(cs)GKMatch(im)disconnect": [
 +    "GameKit.GKMatch.Disconnect"
@@ -152420,6 +152545,12 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)GKMatchmaker(im)finishMatchmakingForMatch:": [
 +    "GameKit.GKMatchmaker.FinishMatchmaking"
++  ],
++  "c:objc(cs)GKMatchmaker(im)matchForInvite:completionHandler:": [
++    "GameKit.GKMatchmaker.Match"
++  ],
++  "c:objc(cs)GKMatchmaker(im)startGroupActivityWithPlayerHandler:": [
++    "GameKit.GKMatchmaker.StartGroupActivityWithPlayerHandler"
 +  ],
 +  "c:objc(cs)GKMatchmaker(im)stopBrowsingForNearbyPlayers": [
 +    "GameKit.GKMatchmaker.StopBrowsingForNearbyPlayers"
@@ -160888,6 +161019,12 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)MLComputePlan": [
 +    "CoreML.MLComputePlan"
 +  ],
++  "c:objc(cs)MLComputePlan(cm)loadContentsOfURL:configuration:completionHandler:": [
++    "CoreML.MLComputePlan.Load"
++  ],
++  "c:objc(cs)MLComputePlan(cm)loadModelAsset:configuration:completionHandler:": [
++    "CoreML.MLComputePlan.Load"
++  ],
 +  "c:objc(cs)MLComputePlan(im)estimatedCostOfMLProgramOperation:": [
 +    "CoreML.MLComputePlan.GetEstimatedCost"
 +  ],
@@ -161071,6 +161208,12 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)MLModel(cm)compileModelAtURL:completionHandler:": [
 +    "CoreML.MLModel.CompileModel"
 +  ],
++  "c:objc(cs)MLModel(cm)loadContentsOfURL:configuration:completionHandler:": [
++    "CoreML.MLModel.LoadContents"
++  ],
++  "c:objc(cs)MLModel(cm)loadModelAsset:configuration:completionHandler:": [
++    "CoreML.MLModel.Load"
++  ],
 +  "c:objc(cs)MLModel(cm)modelWithContentsOfURL:configuration:error:": [
 +    "CoreML.MLModel.Create"
 +  ],
@@ -161165,6 +161308,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +    "CoreML.MLModelStructure"
 +  ],
 +  "c:objc(cs)MLModelStructure(cm)loadContentsOfURL:completionHandler:": [
++    "CoreML.MLModelStructure.Load"
++  ],
++  "c:objc(cs)MLModelStructure(cm)loadModelAsset:completionHandler:": [
 +    "CoreML.MLModelStructure.Load"
 +  ],
 +  "c:objc(cs)MLModelStructure(py)neuralNetwork": [
@@ -207688,6 +207834,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)NEHotspotConfigurationManager(im)applyConfiguration:completionHandler:": [
 +    "NetworkExtension.NEHotspotConfigurationManager.ApplyConfiguration"
 +  ],
++  "c:objc(cs)NEHotspotConfigurationManager(im)getConfiguredSSIDsWithCompletionHandler:": [
++    "NetworkExtension.NEHotspotConfigurationManager.GetConfiguredSSIDsWithCompletionHandler"
++  ],
 +  "c:objc(cs)NEHotspotConfigurationManager(im)removeConfigurationForHS20DomainName:": [
 +    "NetworkExtension.NEHotspotConfigurationManager.RemoveConfigurationForHS20DomainName"
 +  ],
@@ -207783,6 +207932,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)NEHotspotNetwork": [
 +    "NetworkExtension.NEHotspotNetwork"
++  ],
++  "c:objc(cs)NEHotspotNetwork(cm)fetchCurrentWithCompletionHandler:": [
++    "NetworkExtension.NEHotspotNetwork.FetchCurrent"
 +  ],
 +  "c:objc(cs)NEHotspotNetwork(im)setConfidence:": [
 +    "NetworkExtension.NEHotspotNetwork.SetConfidence"
@@ -207909,6 +208061,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)NEPacketTunnelFlow": [
 +    "NetworkExtension.NEPacketTunnelFlow"
++  ],
++  "c:objc(cs)NEPacketTunnelFlow(im)readPacketObjectsWithCompletionHandler:": [
++    "NetworkExtension.NEPacketTunnelFlow.ReadPacketObjects"
 +  ],
 +  "c:objc(cs)NEPacketTunnelFlow(im)writePacketObjects:": [
 +    "NetworkExtension.NEPacketTunnelFlow.WritePacketObjects"
@@ -208153,6 +208308,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)NETunnelProvider": [
 +    "NetworkExtension.NETunnelProvider"
++  ],
++  "c:objc(cs)NETunnelProvider(im)handleAppMessage:completionHandler:": [
++    "NetworkExtension.NETunnelProvider.HandleAppMessage"
 +  ],
 +  "c:objc(cs)NETunnelProvider(im)setTunnelNetworkSettings:completionHandler:": [
 +    "NetworkExtension.NETunnelProvider.SetTunnelNetworkSettings"
@@ -215436,6 +215594,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)NSPersistentCloudKitContainer": [
 +    "CoreData.NSPersistentCloudKitContainer"
 +  ],
++  "c:objc(cs)NSPersistentCloudKitContainer(im)acceptShareInvitationsFromMetadata:intoPersistentStore:completion:": [
++    "CoreData.NSPersistentCloudKitContainer.AcceptShareInvitationsFromMetadataIntoPersistentStoreCompletion"
++  ],
 +  "c:objc(cs)NSPersistentCloudKitContainer(im)canDeleteRecordForManagedObjectWithID:": [
 +    "CoreData.NSPersistentCloudKitContainer.CanDeleteRecord"
 +  ],
@@ -215445,11 +215606,20 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)NSPersistentCloudKitContainer(im)canUpdateRecordForManagedObjectWithID:": [
 +    "CoreData.NSPersistentCloudKitContainer.CanUpdateRecord"
 +  ],
++  "c:objc(cs)NSPersistentCloudKitContainer(im)fetchParticipantsMatchingLookupInfos:intoPersistentStore:completion:": [
++    "CoreData.NSPersistentCloudKitContainer.FetchParticipantsMatchingLookupInfosIntoPersistentStoreCompletion"
++  ],
 +  "c:objc(cs)NSPersistentCloudKitContainer(im)fetchSharesInPersistentStore:error:": [
 +    "CoreData.NSPersistentCloudKitContainer.FetchSharesInPersistentStore"
 +  ],
 +  "c:objc(cs)NSPersistentCloudKitContainer(im)initializeCloudKitSchemaWithOptions:error:": [
 +    "CoreData.NSPersistentCloudKitContainer.Initialize"
++  ],
++  "c:objc(cs)NSPersistentCloudKitContainer(im)persistUpdatedShare:inPersistentStore:completion:": [
++    "CoreData.NSPersistentCloudKitContainer.PersistUpdatedShareInPersistentStoreCompletion"
++  ],
++  "c:objc(cs)NSPersistentCloudKitContainer(im)purgeObjectsAndRecordsInZoneWithID:inPersistentStore:completion:": [
++    "CoreData.NSPersistentCloudKitContainer.PurgeObjectsAndRecordsInZoneWithIDInPersistentStoreCompletion"
 +  ],
 +  "c:objc(cs)NSPersistentCloudKitContainer(im)recordForManagedObjectID:": [
 +    "CoreData.NSPersistentCloudKitContainer.GetRecord"
@@ -215536,6 +215706,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)NSPersistentContainer(im)newBackgroundContext": [
 +    "CoreData.NSPersistentContainer.get_NewBackgroundContext"
++  ],
++  "c:objc(cs)NSPersistentContainer(im)performBackgroundTask:": [
++    "CoreData.NSPersistentContainer.PerformBackgroundTask"
 +  ],
 +  "c:objc(cs)NSPersistentContainer(py)managedObjectModel": [
 +    "CoreData.NSPersistentContainer.get_ManagedObjectModel"
@@ -215648,6 +215821,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)NSPersistentStoreCoordinator(im)URLForPersistentStore:": [
 +    "CoreData.NSPersistentStoreCoordinator.UrlForPersistentStore"
++  ],
++  "c:objc(cs)NSPersistentStoreCoordinator(im)addPersistentStoreWithDescription:completionHandler:": [
++    "CoreData.NSPersistentStoreCoordinator.AddPersistentStore"
 +  ],
 +  "c:objc(cs)NSPersistentStoreCoordinator(im)addPersistentStoreWithType:configuration:URL:options:error:": [
 +    "CoreData.NSPersistentStoreCoordinator.AddPersistentStore"
@@ -219368,6 +219544,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)NSURLSessionUploadTask": [
 +    "Foundation.NSUrlSessionUploadTask"
 +  ],
++  "c:objc(cs)NSURLSessionUploadTask(im)cancelByProducingResumeData:": [
++    "Foundation.NSUrlSessionUploadTask.CancelByProducingResumeData"
++  ],
 +  "c:objc(cs)NSURLSessionWebSocketMessage": [
 +    "Foundation.NSUrlSessionWebSocketMessage"
 +  ],
@@ -222684,6 +222863,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)PKAddIdentityDocumentConfiguration": [
 +    "PassKit.PKAddIdentityDocumentConfiguration"
 +  ],
++  "c:objc(cs)PKAddIdentityDocumentConfiguration(cm)configurationForMetadata:completion:": [
++    "PassKit.PKAddIdentityDocumentConfiguration.ConfigurationForMetadataCompletion"
++  ],
 +  "c:objc(cs)PKAddIdentityDocumentConfiguration(py)metadata": [
 +    "PassKit.PKAddIdentityDocumentConfiguration.get_Metadata"
 +  ],
@@ -223199,6 +223381,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)PKIdentityAuthorizationController(im)cancelRequest": [
 +    "PassKit.PKIdentityAuthorizationController.CancelRequest"
++  ],
++  "c:objc(cs)PKIdentityAuthorizationController(im)requestDocument:completion:": [
++    "PassKit.PKIdentityAuthorizationController.RequestDocumentCompletion"
 +  ],
 +  "c:objc(cs)PKIdentityButton": [
 +    "PassKit.PKIdentityButton"
@@ -230399,6 +230584,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)SWHighlightCenter(im)getHighlightForURL:completionHandler:": [
 +    "SharedWithYou.SWHighlightCenter.GetHighlight"
 +  ],
++  "c:objc(cs)SWHighlightCenter(im)getSignedIdentityProofForCollaborationHighlight:usingData:completionHandler:": [
++    "SharedWithYou.SWHighlightCenter.GetSignedIdentityProof"
++  ],
 +  "c:objc(cs)SWHighlightCenter(py)delegate": [
 +    "SharedWithYou.SWHighlightCenter.get_WeakDelegate",
 +    "SharedWithYou.SWHighlightCenter.set_WeakDelegate"
@@ -230678,6 +230866,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)TKSmartCardSlotManager(cpy)defaultManager": [
 +    "CryptoTokenKit.TKSmartCardSlotManager.get_DefaultManager"
++  ],
++  "c:objc(cs)TKSmartCardSlotManager(im)getSlotWithName:reply:": [
++    "CryptoTokenKit.TKSmartCardSlotManager.GetSlotWithNameReply"
 +  ],
 +  "c:objc(cs)TKSmartCardSlotManager(im)slotNamed:": [
 +    "CryptoTokenKit.TKSmartCardSlotManager.GetSlot"
@@ -230993,6 +231184,12 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)TKTokenWatcher": [
 +    "CryptoTokenKit.TKTokenWatcher"
++  ],
++  "c:objc(cs)TKTokenWatcher(im)addRemovalHandler:forTokenID:": [
++    "CryptoTokenKit.TKTokenWatcher.AddRemovalHandlerForTokenID"
++  ],
++  "c:objc(cs)TKTokenWatcher(im)setInsertionHandler:": [
++    "CryptoTokenKit.TKTokenWatcher.SetInsertionHandler"
 +  ],
 +  "c:objc(cs)TKTokenWatcher(im)tokenInfoForTokenID:": [
 +    "CryptoTokenKit.TKTokenWatcher.GetTokenInfo"
@@ -236369,6 +236566,12 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)UIImage(im)initWithData:scale:": [
 +    "UIKit.UIImage..ctor"
 +  ],
++  "c:objc(cs)UIImage(im)prepareForDisplayWithCompletionHandler:": [
++    "UIKit.UIImage.PrepareForDisplay"
++  ],
++  "c:objc(cs)UIImage(im)prepareThumbnailOfSize:completionHandler:": [
++    "UIKit.UIImage.PrepareThumbnail"
++  ],
 +  "c:objc(cs)UIImage(im)resizableImageWithCapInsets:": [
 +    "UIKit.UIImage.CreateResizableImage"
 +  ],
@@ -236510,8 +236713,14 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)UIImageReader(im)imageWithContentsOfFileURL:": [
 +    "UIKit.UIImageReader.GetImage"
 +  ],
++  "c:objc(cs)UIImageReader(im)imageWithContentsOfFileURL:completion:": [
++    "UIKit.UIImageReader.ImageWithContentsOfFileURLCompletion"
++  ],
 +  "c:objc(cs)UIImageReader(im)imageWithData:": [
 +    "UIKit.UIImageReader.GetImage"
++  ],
++  "c:objc(cs)UIImageReader(im)imageWithData:completion:": [
++    "UIKit.UIImageReader.ImageWithDataCompletion"
 +  ],
 +  "c:objc(cs)UIImageReader(py)configuration": [
 +    "UIKit.UIImageReader.get_Configuration"
@@ -236731,6 +236940,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)UIInputViewController(im)handleInputModeListFromView:withEvent:": [
 +    "UIKit.UIInputViewController.HandleInputModeList"
++  ],
++  "c:objc(cs)UIInputViewController(im)requestSupplementaryLexiconWithCompletion:": [
++    "UIKit.UIInputViewController.RequestSupplementaryLexiconWithCompletion"
 +  ],
 +  "c:objc(cs)UIInputViewController(py)hasDictationKey": [
 +    "UIKit.UIInputViewController.get_HasDictationKey",
@@ -242202,6 +242414,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)UITextChecker(im)rangeOfMisspelledWordInString:range:startingAt:wrap:language:": [
 +    "UIKit.UITextChecker.RangeOfMisspelledWordInString"
 +  ],
++  "c:objc(cs)UITextChecker(im)requestGrammarCheckingOfString:range:waitForAllResults:completionHandler:": [
++    "UIKit.UITextChecker.RequestGrammarCheckingOfStringRangeWaitForAllResultsCompletionHandler"
++  ],
 +  "c:objc(cs)UITextChecker(py)ignoredWords": [
 +    "UIKit.UITextChecker.get_IgnoredWords",
 +    "UIKit.UITextChecker.set_IgnoredWords"
@@ -246086,6 +246301,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  "c:objc(cs)WKContentRuleListStore(im)compileContentRuleListForIdentifier:encodedContentRuleList:completionHandler:": [
 +    "WebKit.WKContentRuleListStore.CompileContentRuleList"
 +  ],
++  "c:objc(cs)WKContentRuleListStore(im)getAvailableContentRuleListIdentifiers:": [
++    "WebKit.WKContentRuleListStore.GetAvailableContentRuleListIdentifiers"
++  ],
 +  "c:objc(cs)WKContentRuleListStore(im)lookUpContentRuleListForIdentifier:completionHandler:": [
 +    "WebKit.WKContentRuleListStore.LookUpContentRuleList"
 +  ],
@@ -246255,6 +246473,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)WKJSHandle": [
 +    "WebKit.WKJSHandle"
++  ],
++  "c:objc(cs)WKJSHandle(im)getWindowProxyFrameWithCompletionHandler:": [
++    "WebKit.WKJSHandle.GetWindowProxyFrameWithCompletionHandler"
 +  ],
 +  "c:objc(cs)WKJSHandle(py)contentWorld": [
 +    "WebKit.WKJSHandle.get_ContentWorld"
@@ -247440,6 +247661,9 @@ index 0000000000000000000000000000000000000000..daffdf7c45ab21ddfe6e550986957be8
 +  ],
 +  "c:objc(cs)WKWebsiteDataStore(cm)defaultDataStore": [
 +    "WebKit.WKWebsiteDataStore.get_DefaultDataStore"
++  ],
++  "c:objc(cs)WKWebsiteDataStore(cm)fetchAllDataStoreIdentifiers:": [
++    "WebKit.WKWebsiteDataStore.FetchAllDataStoreIdentifiers"
 +  ],
 +  "c:objc(cs)WKWebsiteDataStore(cm)nonPersistentDataStore": [
 +    "WebKit.WKWebsiteDataStore.get_NonPersistentDataStore"
@@ -268283,20 +268507,20 @@ index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..b680ae53485efd06e8ab9d6e99b92f4ec88debbf
+index 0000000000000000000000000000000000000000..85ee21c93053950334791acfd2482d539cd646de
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 249
++  "packRevision": 250
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317ba6bcab1
+index 0000000000000000000000000000000000000000..93c4fa96cccdd1231400f14dbcf5a510e50f003e
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,38770 @@
+@@ -0,0 +1,38827 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -270997,7 +271221,9 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "sendPingWithPongReceiveHandler:"
 +    ],
 +    "NSURLSessionDataTask": [],
-+    "NSURLSessionUploadTask": [],
++    "NSURLSessionUploadTask": [
++      "cancelByProducingResumeData:"
++    ],
 +    "NSOrderedCollectionChange": [
 +      "changeWithObject:type:index:",
 +      "changeWithObject:type:index:associatedIndex:",
@@ -272135,7 +272361,9 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "initWithCIImage:",
 +      "initWithCIImage:scale:orientation:",
 +      "drawAtPoint:blendMode:alpha:",
-+      "drawInRect:blendMode:alpha:"
++      "drawInRect:blendMode:alpha:",
++      "prepareForDisplayWithCompletionHandler:",
++      "prepareThumbnailOfSize:completionHandler:"
 +    ],
 +    "UIPrintFormatter": [
 +      "drawInRect:forPageAtIndex:",
@@ -272218,7 +272446,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "needsInputModeSwitchKey",
 +      "primaryLanguage",
 +      "inputView",
-+      "textDocumentProxy"
++      "textDocumentProxy",
++      "requestSupplementaryLexiconWithCompletion:"
 +    ],
 +    "UIEventAttribution": [
 +      "sourceIdentifier",
@@ -274139,7 +274368,9 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "readerWithConfiguration:",
 +      "configuration",
 +      "imageWithContentsOfFileURL:",
-+      "imageWithData:"
++      "imageWithData:",
++      "imageWithContentsOfFileURL:completion:",
++      "imageWithData:completion:"
 +    ],
 +    "UIImageReaderConfiguration": [
 +      "prefersHighDynamicRange",
@@ -275220,7 +275451,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "unlearnWord:",
 +      "hasLearnedWord:",
 +      "availableLanguages",
-+      "ignoreGrammarRange:inSentence:"
++      "ignoreGrammarRange:inSentence:",
++      "requestGrammarCheckingOfString:range:waitForAllResults:completionHandler:"
 +    ],
 +    "UITextCursorDropPositionAnimator": [
 +      "textInput",
@@ -276701,7 +276933,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "httpCookieStore",
 +      "identifier",
 +      "removeDataStoreForIdentifier:completionHandler:",
-+      "restoreData:completionHandler:"
++      "restoreData:completionHandler:",
++      "fetchAllDataStoreIdentifiers:"
 +    ],
 +    "WKPreferences": [
 +      "minimumFontSize",
@@ -276885,11 +277118,13 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "storeWithURL:",
 +      "removeContentRuleListForIdentifier:completionHandler:",
 +      "compileContentRuleListForIdentifier:encodedContentRuleList:completionHandler:",
-+      "lookUpContentRuleListForIdentifier:completionHandler:"
++      "lookUpContentRuleListForIdentifier:completionHandler:",
++      "getAvailableContentRuleListIdentifiers:"
 +    ],
 +    "WKJSHandle": [
 +      "sourceFrame",
-+      "contentWorld"
++      "contentWorld",
++      "getWindowProxyFrameWithCompletionHandler:"
 +    ],
 +    "WKScriptMessage": [
 +      "body",
@@ -277930,12 +278165,22 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "fetchShareMetadataWithURL:completionHandler:",
 +      "fetchShareParticipantWithEmailAddress:completionHandler:",
 +      "fetchShareParticipantWithPhoneNumber:completionHandler:",
-+      "fetchUserRecordIDWithCompletionHandler:"
++      "fetchUserRecordIDWithCompletionHandler:",
++      "acceptShareMetadata:completionHandler:",
++      "fetchShareParticipantWithUserRecordID:completionHandler:"
 +    ],
 +    "CKDatabase": [
 +      "databaseScope",
 +      "fetchAllRecordZonesWithCompletionHandler:",
-+      "fetchAllSubscriptionsWithCompletionHandler:"
++      "fetchAllSubscriptionsWithCompletionHandler:",
++      "deleteRecordWithID:completionHandler:",
++      "deleteRecordZoneWithID:completionHandler:",
++      "fetchRecordWithID:completionHandler:",
++      "fetchRecordZoneWithID:completionHandler:",
++      "performQuery:inZoneWithID:completionHandler:",
++      "saveRecord:completionHandler:",
++      "saveRecordZone:completionHandler:",
++      "saveSubscription:completionHandler:"
 +    ],
 +    "CKFetchRecordZoneChangesConfiguration": [
 +      "resultsLimit",
@@ -280349,7 +280594,9 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "customVideoCompositor",
 +      "timeRange",
 +      "exportAsynchronouslyWithCompletionHandler:",
-+      "determineCompatibilityOfExportPreset:withAsset:outputFileType:completionHandler:"
++      "determineCompatibilityOfExportPreset:withAsset:outputFileType:completionHandler:",
++      "configureForResumableExportWithCompletionHandler:",
++      "determineCompatibleFileTypesWithCompletionHandler:"
 +    ],
 +    "AVAssetExportSessionResumptionState": [
 +      "resumptionConfigured",
@@ -280371,7 +280618,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "dynamicRangePolicy"
 +    ],
 +    "AVAssetPlaybackAssistant": [
-+      "assetPlaybackAssistantWithAsset:"
++      "assetPlaybackAssistantWithAsset:",
++      "loadPlaybackConfigurationOptionsWithCompletionHandler:"
 +    ],
 +    "AVAssetReader": [
 +      "asset",
@@ -280624,7 +280872,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "initWithDirectoryForTemporaryFiles:",
 +      "progress",
 +      "segmentBoundaryRecommendationsForVideoAVAssetTrack:minimumSegmentDuration:minimumSegmentFrameCount:",
-+      "executePlanWithCompletionHandler:"
++      "executePlanWithCompletionHandler:",
++      "planTrack:withSegmentsGeneratedBy:"
 +    ],
 +    "AVAssetWritingPlannerProgress": [
 +      "progressForTrack:",
@@ -281105,7 +281354,9 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "seekToDate:completionHandler:",
 +      "seekToTime:completionHandler:",
 +      "seekToTime:toleranceBefore:toleranceAfter:completionHandler:",
-+      "videoApertureMode"
++      "videoApertureMode",
++      "fetchAccessLogWithCompletionHandler:",
++      "fetchErrorLogWithCompletionHandler:"
 +    ],
 +    "AVPlayerItemAccessLog": [
 +      "events",
@@ -281288,7 +281539,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "hasSufficientMediaDataForReliablePlaybackStart",
 +      "stopRequestingMediaData",
 +      "recommendedPixelBufferAttributes",
-+      "flushWithRemovalOfDisplayedImage:completionHandler:"
++      "flushWithRemovalOfDisplayedImage:completionHandler:",
++      "loadVideoPerformanceMetricsWithCompletionHandler:"
 +    ],
 +    "AVSampleCursor": [
 +      "stepInDecodeOrderByCount:",
@@ -281637,7 +281889,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "outputBufferDescription",
 +      "frameDuration",
 +      "sourceSampleDataTrackIDs",
-+      "videoCompositionWithPropertiesOfAsset:completionHandler:"
++      "videoCompositionWithPropertiesOfAsset:completionHandler:",
++      "videoCompositionWithPropertiesOfAsset:prototypeInstruction:completionHandler:"
 +    ],
 +    "AVMutableVideoCompositionInstruction": [
 +      "enablePostProcessing",
@@ -281862,7 +282115,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "resourceLoader",
 +      "variants",
 +      "mayRequireContentKeysForMediaDataProcessing",
-+      "URLAssetWithURL:options:"
++      "URLAssetWithURL:options:",
++      "findCompatibleTrackForCompositionTrack:completionHandler:"
 +    ],
 +    "AVPlannedVideoSegmentConfiguration": [
 +      "frameCount",
@@ -283654,7 +283908,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "initWithName:",
 +      "initWithName:managedObjectModel:",
 +      "newBackgroundContext",
-+      "loadPersistentStoresWithCompletionHandler:"
++      "loadPersistentStoresWithCompletionHandler:",
++      "performBackgroundTask:"
 +    ],
 +    "NSPersistentStore": [
 +      "migrationManagerClass",
@@ -283699,7 +283954,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "metadataForPersistentStoreOfType:URL:options:error:",
 +      "setMetadata:forPersistentStoreOfType:URL:options:error:",
 +      "performBlock:",
-+      "performBlockAndWait:"
++      "performBlockAndWait:",
++      "addPersistentStoreWithDescription:completionHandler:"
 +    ],
 +    "NSPersistentStoreDescription": [
 +      "persistentStoreDescriptionWithURL:",
@@ -283858,7 +284114,11 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "canUpdateRecordForManagedObjectWithID:",
 +      "canDeleteRecordForManagedObjectWithID:",
 +      "canModifyManagedObjectsInStore:",
-+      "fetchSharesInPersistentStore:error:"
++      "fetchSharesInPersistentStore:error:",
++      "acceptShareInvitationsFromMetadata:intoPersistentStore:completion:",
++      "fetchParticipantsMatchingLookupInfos:intoPersistentStore:completion:",
++      "persistUpdatedShare:inPersistentStore:completion:",
++      "purgeObjectsAndRecordsInZoneWithID:inPersistentStore:completion:"
 +    ],
 +    "NSPersistentCloudKitContainerEventRequest": [
 +      "resultType",
@@ -284577,7 +284837,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +    ],
 +    "ASCredentialIdentityStore": [
 +      "sharedStore",
-+      "removeAllCredentialIdentitiesWithCompletion:"
++      "removeAllCredentialIdentitiesWithCompletion:",
++      "getCredentialIdentityStoreStateWithCompletion:"
 +    ],
 +    "ASCredentialIdentityStoreState": [
 +      "enabled",
@@ -284901,7 +285162,9 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +    ],
 +    "MLComputePlan": [
 +      "estimatedCostOfMLProgramOperation:",
-+      "modelStructure"
++      "modelStructure",
++      "loadContentsOfURL:configuration:completionHandler:",
++      "loadModelAsset:configuration:completionHandler:"
 +    ],
 +    "MLComputePlanCost": [
 +      "weight"
@@ -284975,7 +285238,9 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "predictionsFromBatch:error:",
 +      "predictionsFromBatch:options:error:",
 +      "parameterValueForKey:error:",
-+      "compileModelAtURL:completionHandler:"
++      "compileModelAtURL:completionHandler:",
++      "loadContentsOfURL:configuration:completionHandler:",
++      "loadModelAsset:configuration:completionHandler:"
 +    ],
 +    "MLModelAsset": [
 +      "modelAssetWithSpecificationData:error:",
@@ -285002,7 +285267,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +    "MLModelStructure": [
 +      "neuralNetwork",
 +      "pipeline",
-+      "loadContentsOfURL:completionHandler:"
++      "loadContentsOfURL:completionHandler:",
++      "loadModelAsset:completionHandler:"
 +    ],
 +    "MLModelStructureNeuralNetwork": [
 +      "layers"
@@ -285640,7 +285906,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "disconnect",
 +      "players",
 +      "sendData:toPlayers:dataMode:error:",
-+      "rematchWithCompletionHandler:"
++      "rematchWithCompletionHandler:",
++      "chooseBestHostingPlayerWithCompletionHandler:"
 +    ],
 +    "GKMatchRequest": [
 +      "minPlayers",
@@ -285666,7 +285933,9 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "addPlayersToMatch:matchRequest:completionHandler:",
 +      "findMatchForRequest:withCompletionHandler:",
 +      "findMatchedPlayers:withCompletionHandler:",
-+      "findPlayersForHostedRequest:withCompletionHandler:"
++      "findPlayersForHostedRequest:withCompletionHandler:",
++      "matchForInvite:completionHandler:",
++      "startGroupActivityWithPlayerHandler:"
 +    ],
 +    "GKMatchmakerViewController": [
 +      "matchmakerDelegate",
@@ -285777,7 +286046,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "loadFriends:",
 +      "loadFriendsWithIdentifiers:completionHandler:",
 +      "loadRecentPlayersWithCompletionHandler:",
-+      "saveGameData:withName:completionHandler:"
++      "saveGameData:withName:completionHandler:",
++      "resolveConflictingSavedGames:withData:completionHandler:"
 +    ]
 +  },
 +  "GameplayKit": {
@@ -288475,7 +288745,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "ensureLocalAvailabilityOfAssetPack:requireLatestVersion:completionHandler:",
 +      "reconcilePreferredLanguagesWithCompletionHandler:",
 +      "removeAssetPackWithIdentifier:completionHandler:",
-+      "getManifestWithCompletionHandler:"
++      "getManifestWithCompletionHandler:",
++      "getLocallyAvailableLanguagesWithCompletionHandler:"
 +    ],
 +    "BAAssetPackManifest": [
 +      "assetPacks",
@@ -288653,7 +288924,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +    "TKSmartCardSlotManager": [
 +      "defaultManager",
 +      "slotNames",
-+      "slotNamed:"
++      "slotNamed:",
++      "getSlotWithName:reply:"
 +    ],
 +    "TKSmartCardSlotNFCSession": [
 +      "slotName",
@@ -288732,7 +289004,9 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +    ],
 +    "TKTokenWatcher": [
 +      "tokenIDs",
-+      "tokenInfoForTokenID:"
++      "tokenInfoForTokenID:",
++      "addRemovalHandler:forTokenID:",
++      "setInsertionHandler:"
 +    ],
 +    "TKTokenWatcherTokenInfo": [
 +      "tokenID",
@@ -290444,7 +290718,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "sharedManager",
 +      "removeConfigurationForSSID:",
 +      "removeConfigurationForHS20DomainName:",
-+      "applyConfiguration:completionHandler:"
++      "applyConfiguration:completionHandler:",
++      "getConfiguredSSIDsWithCompletionHandler:"
 +    ],
 +    "NEHotspotEAPSettings": [
 +      "username",
@@ -290485,7 +290760,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "chosenHelper",
 +      "setConfidence:",
 +      "setPassword:",
-+      "securityType"
++      "securityType",
++      "fetchCurrentWithCompletionHandler:"
 +    ],
 +    "NEIPv4Route": [
 +      "initWithDestinationAddress:subnetMask:",
@@ -290523,7 +290799,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +    ],
 +    "NEPacketTunnelFlow": [
 +      "writePackets:withProtocols:",
-+      "writePacketObjects:"
++      "writePacketObjects:",
++      "readPacketObjectsWithCompletionHandler:"
 +    ],
 +    "NEPrivateLTENetwork": [
 +      "mobileCountryCode",
@@ -290682,7 +290959,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "appRules",
 +      "routingMethod",
 +      "reasserting",
-+      "setTunnelNetworkSettings:completionHandler:"
++      "setTunnelNetworkSettings:completionHandler:",
++      "handleAppMessage:completionHandler:"
 +    ],
 +    "NETunnelProviderManager": [
 +      "copyAppRules",
@@ -291159,7 +291437,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "initWithDescriptors:"
 +    ],
 +    "PKIdentityAuthorizationController": [
-+      "cancelRequest"
++      "cancelRequest",
++      "requestDocument:completion:"
 +    ],
 +    "PKIdentityButton": [
 +      "initWithLabel:style:",
@@ -291437,7 +291716,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "productPlanIdentifier"
 +    ],
 +    "PKAddIdentityDocumentConfiguration": [
-+      "metadata"
++      "metadata",
++      "configurationForMetadata:completion:"
 +    ],
 +    "PKAddIdentityDocumentMetadata": [
 +      "initWithProvisioningCredentialIdentifier:sharingInstanceIdentifier:cardTemplateIdentifier:issuingCountryCode:documentType:preview:",
@@ -292365,7 +292645,8 @@ index 0000000000000000000000000000000000000000..260a3bf1038181c96eb08664ba6c9317
 +      "collaborationHighlightForIdentifier:error:",
 +      "clearNoticesForHighlight:",
 +      "getCollaborationHighlightForURL:completionHandler:",
-+      "getHighlightForURL:completionHandler:"
++      "getHighlightForURL:completionHandler:",
++      "getSignedIdentityProofForCollaborationHighlight:usingData:completionHandler:"
 +    ],
 +    "SWHighlightChangeEvent": [
 +      "changeEventTrigger",
@@ -311895,10 +312176,10 @@ index 0000000000000000000000000000000000000000..d31de18df36333cff54a460f7b14c88c
 +}
 diff --git a/visionos/paired-definitions.json b/visionos/paired-definitions.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d71be6cb66
+index 0000000000000000000000000000000000000000..580f8fb7f28130575bb471a94ca952f9ae902bf3
 --- /dev/null
 +++ b/visionos/paired-definitions.json
-@@ -0,0 +1,2399 @@
+@@ -0,0 +1,2499 @@
 +{
 +  "members": [
 +    "AVFoundation.AVAsset.duration",
@@ -311911,13 +312192,16 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "AVFoundation.AVAsset.overallDurationHint",
 +    "AVFoundation.AVAssetDownloadConfiguration.downloadConfigurationWithAsset:title:",
 +    "AVFoundation.AVAssetDownloadStorageManagementPolicy.priority",
++    "AVFoundation.AVAssetExportSession.configureForResumableExportWithCompletionHandler:",
 +    "AVFoundation.AVAssetExportSession.determineCompatibilityOfExportPreset:withAsset:outputFileType:completionHandler:",
++    "AVFoundation.AVAssetExportSession.determineCompatibleFileTypesWithCompletionHandler:",
 +    "AVFoundation.AVAssetExportSession.exportAsynchronouslyWithCompletionHandler:",
 +    "AVFoundation.AVAssetExportSession.timeRange",
 +    "AVFoundation.AVAssetExportSessionResumptionState.configurationFailureReason",
 +    "AVFoundation.AVAssetImageGenerator.dynamicRangePolicy",
 +    "AVFoundation.AVAssetImageGenerator.requestedTimeToleranceAfter",
 +    "AVFoundation.AVAssetImageGenerator.requestedTimeToleranceBefore",
++    "AVFoundation.AVAssetPlaybackAssistant.loadPlaybackConfigurationOptionsWithCompletionHandler:",
 +    "AVFoundation.AVAssetReader.timeRange",
 +    "AVFoundation.AVAssetReaderAudioMixOutput.assetReaderAudioMixOutputWithAudioTracks:audioSettings:",
 +    "AVFoundation.AVAssetReaderAudioMixOutput.audioSettings",
@@ -311951,6 +312235,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "AVFoundation.AVAssetWriterInputTaggedPixelBufferGroupAdaptor.initWithAssetWriterInput:sourcePixelBufferAttributes:",
 +    "AVFoundation.AVAssetWriterInputTaggedPixelBufferGroupAdaptor.sourcePixelBufferAttributes",
 +    "AVFoundation.AVAssetWritingPlanner.executePlanWithCompletionHandler:",
++    "AVFoundation.AVAssetWritingPlanner.planTrack:withSegmentsGeneratedBy:",
 +    "AVFoundation.AVAssetWritingPlanner.segmentBoundaryRecommendationsForVideoAVAssetTrack:minimumSegmentDuration:minimumSegmentFrameCount:",
 +    "AVFoundation.AVAsynchronousCIImageFilteringRequest.compositionTime",
 +    "AVFoundation.AVAsynchronousVideoCompositionRequest.compositionTime",
@@ -312064,6 +312349,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "AVFoundation.AVMutableVideoComposition.frameDuration",
 +    "AVFoundation.AVMutableVideoComposition.sourceSampleDataTrackIDs",
 +    "AVFoundation.AVMutableVideoComposition.videoCompositionWithPropertiesOfAsset:completionHandler:",
++    "AVFoundation.AVMutableVideoComposition.videoCompositionWithPropertiesOfAsset:prototypeInstruction:completionHandler:",
 +    "AVFoundation.AVMutableVideoCompositionInstruction.requiredSourceSampleDataTrackIDs",
 +    "AVFoundation.AVMutableVideoCompositionInstruction.timeRange",
 +    "AVFoundation.AVMutableVideoCompositionLayerInstruction.setCropRectangle:atTime:",
@@ -312102,6 +312388,8 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "AVFoundation.AVPlayerItem.configuredTimeOffsetFromLive",
 +    "AVFoundation.AVPlayerItem.currentTime",
 +    "AVFoundation.AVPlayerItem.duration",
++    "AVFoundation.AVPlayerItem.fetchAccessLogWithCompletionHandler:",
++    "AVFoundation.AVPlayerItem.fetchErrorLogWithCompletionHandler:",
 +    "AVFoundation.AVPlayerItem.forwardPlaybackEndTime",
 +    "AVFoundation.AVPlayerItem.initWithAsset:automaticallyLoadedAssetKeys:",
 +    "AVFoundation.AVPlayerItem.recommendedTimeOffsetFromLive",
@@ -312147,6 +312435,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "AVFoundation.AVSampleBufferVideoRenderer.flush",
 +    "AVFoundation.AVSampleBufferVideoRenderer.flushWithRemovalOfDisplayedImage:completionHandler:",
 +    "AVFoundation.AVSampleBufferVideoRenderer.hasSufficientMediaDataForReliablePlaybackStart",
++    "AVFoundation.AVSampleBufferVideoRenderer.loadVideoPerformanceMetricsWithCompletionHandler:",
 +    "AVFoundation.AVSampleBufferVideoRenderer.recommendedPixelBufferAttributes",
 +    "AVFoundation.AVSampleBufferVideoRenderer.stopRequestingMediaData",
 +    "AVFoundation.AVSampleCursor.currentChunkInfo",
@@ -312168,6 +312457,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "AVFoundation.AVTimedMetadataGroup.initWithItems:timeRange:",
 +    "AVFoundation.AVTimedMetadataGroup.timeRange",
 +    "AVFoundation.AVURLAsset.URLAssetWithURL:options:",
++    "AVFoundation.AVURLAsset.findCompatibleTrackForCompositionTrack:completionHandler:",
 +    "AVFoundation.AVURLAsset.mayRequireContentKeysForMediaDataProcessing",
 +    "AVFoundation.AVVideoComposition.frameDuration",
 +    "AVFoundation.AVVideoComposition.sourceSampleDataTrackIDs",
@@ -312207,6 +312497,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationResult.initWithHTTPAuthorizationHeaders:",
 +    "AuthenticationServices.ASAuthorizationSingleSignOnCredential.authorizedScopes",
 +    "AuthenticationServices.ASAuthorizationSingleSignOnProvider.createRequest",
++    "AuthenticationServices.ASCredentialIdentityStore.getCredentialIdentityStoreStateWithCompletion:",
 +    "AuthenticationServices.ASCredentialIdentityStore.removeAllCredentialIdentitiesWithCompletion:",
 +    "AuthenticationServices.ASCredentialProviderExtensionContext.completeAssertionRequestWithSelectedPasskeyCredential:completionHandler:",
 +    "AuthenticationServices.ASCredentialProviderExtensionContext.completeGeneratePasswordRequestWithResults:completionHandler:",
@@ -312218,6 +312509,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "AuthenticationServices.ASSavePasswordRequest.passwordKind",
 +    "BackgroundAssets.BAAssetPackManager.ensureLocalAvailabilityOfAssetPack:completionHandler:",
 +    "BackgroundAssets.BAAssetPackManager.ensureLocalAvailabilityOfAssetPack:requireLatestVersion:completionHandler:",
++    "BackgroundAssets.BAAssetPackManager.getLocallyAvailableLanguagesWithCompletionHandler:",
 +    "BackgroundAssets.BAAssetPackManager.getManifestWithCompletionHandler:",
 +    "BackgroundAssets.BAAssetPackManager.reconcilePreferredLanguagesWithCompletionHandler:",
 +    "BackgroundAssets.BAAssetPackManager.removeAssetPackWithIdentifier:completionHandler:",
@@ -312241,13 +312533,23 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "ClassKit.CLSDataStore.contextsMatchingPredicate:completion:",
 +    "ClassKit.CLSDataStore.fetchActivityForURL:completion:",
 +    "ClassKit.CLSDataStore.saveWithCompletion:",
++    "CloudKit.CKContainer.acceptShareMetadata:completionHandler:",
 +    "CloudKit.CKContainer.fetchAllLongLivedOperationIDsWithCompletionHandler:",
 +    "CloudKit.CKContainer.fetchShareMetadataWithURL:completionHandler:",
 +    "CloudKit.CKContainer.fetchShareParticipantWithEmailAddress:completionHandler:",
 +    "CloudKit.CKContainer.fetchShareParticipantWithPhoneNumber:completionHandler:",
++    "CloudKit.CKContainer.fetchShareParticipantWithUserRecordID:completionHandler:",
 +    "CloudKit.CKContainer.fetchUserRecordIDWithCompletionHandler:",
++    "CloudKit.CKDatabase.deleteRecordWithID:completionHandler:",
++    "CloudKit.CKDatabase.deleteRecordZoneWithID:completionHandler:",
 +    "CloudKit.CKDatabase.fetchAllRecordZonesWithCompletionHandler:",
 +    "CloudKit.CKDatabase.fetchAllSubscriptionsWithCompletionHandler:",
++    "CloudKit.CKDatabase.fetchRecordWithID:completionHandler:",
++    "CloudKit.CKDatabase.fetchRecordZoneWithID:completionHandler:",
++    "CloudKit.CKDatabase.performQuery:inZoneWithID:completionHandler:",
++    "CloudKit.CKDatabase.saveRecord:completionHandler:",
++    "CloudKit.CKDatabase.saveRecordZone:completionHandler:",
++    "CloudKit.CKDatabase.saveSubscription:completionHandler:",
 +    "CloudKit.CKDatabaseSubscription.initWithCoder:",
 +    "CloudKit.CKOperationGroup.initWithCoder:",
 +    "CloudKit.CKQuery.initWithCoder:",
@@ -312287,7 +312589,13 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "CoreData.NSManagedObjectContext.performBlock:",
 +    "CoreData.NSManagedObjectContext.performBlockAndWait:",
 +    "CoreData.NSManagedObjectModel.checksumsForVersionedModelAtURL:error:",
++    "CoreData.NSPersistentCloudKitContainer.acceptShareInvitationsFromMetadata:intoPersistentStore:completion:",
++    "CoreData.NSPersistentCloudKitContainer.fetchParticipantsMatchingLookupInfos:intoPersistentStore:completion:",
++    "CoreData.NSPersistentCloudKitContainer.persistUpdatedShare:inPersistentStore:completion:",
++    "CoreData.NSPersistentCloudKitContainer.purgeObjectsAndRecordsInZoneWithID:inPersistentStore:completion:",
 +    "CoreData.NSPersistentContainer.loadPersistentStoresWithCompletionHandler:",
++    "CoreData.NSPersistentContainer.performBackgroundTask:",
++    "CoreData.NSPersistentStoreCoordinator.addPersistentStoreWithDescription:completionHandler:",
 +    "CoreData.NSPersistentStoreCoordinator.metadataForPersistentStoreOfType:URL:options:error:",
 +    "CoreData.NSPersistentStoreCoordinator.performBlock:",
 +    "CoreData.NSPersistentStoreCoordinator.performBlockAndWait:",
@@ -312354,14 +312662,19 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "CoreMIDI.MIDIUMPFunctionBlock.MIDI1Info",
 +    "CoreMIDI.MIDIUMPFunctionBlock.UIHint",
 +    "CoreMIDI.MIDIUMPFunctionBlock.direction",
++    "CoreML.MLComputePlan.loadContentsOfURL:configuration:completionHandler:",
++    "CoreML.MLComputePlan.loadModelAsset:configuration:completionHandler:",
 +    "CoreML.MLFeatureValue.featureValueWithImageAtURL:orientation:pixelsWide:pixelsHigh:pixelFormatType:options:error:",
 +    "CoreML.MLFeatureValue.featureValueWithImageAtURL:pixelsWide:pixelsHigh:pixelFormatType:options:error:",
 +    "CoreML.MLModel.compileModelAtURL:completionHandler:",
++    "CoreML.MLModel.loadContentsOfURL:configuration:completionHandler:",
++    "CoreML.MLModel.loadModelAsset:configuration:completionHandler:",
 +    "CoreML.MLModelAsset.functionNamesWithCompletionHandler:",
 +    "CoreML.MLModelAsset.modelDescriptionOfFunctionNamed:completionHandler:",
 +    "CoreML.MLModelAsset.modelDescriptionWithCompletionHandler:",
 +    "CoreML.MLModelDescription.metadata",
 +    "CoreML.MLModelStructure.loadContentsOfURL:completionHandler:",
++    "CoreML.MLModelStructure.loadModelAsset:completionHandler:",
 +    "CoreML.MLMultiArray.objectForKeyedSubscript:",
 +    "CoreML.MLMultiArray.setObject:forKeyedSubscript:",
 +    "CoreML.MLMultiArray.shape",
@@ -312394,9 +312707,12 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "CryptoTokenKit.TKSmartCardPINFormat.PINJustification",
 +    "CryptoTokenKit.TKSmartCardPINFormat.charset",
 +    "CryptoTokenKit.TKSmartCardPINFormat.encoding",
++    "CryptoTokenKit.TKSmartCardSlotManager.getSlotWithName:reply:",
 +    "CryptoTokenKit.TKSmartCardUserInteraction.runWithReply:",
 +    "CryptoTokenKit.TKSmartCardUserInteractionForPINOperation.PINCompletion",
 +    "CryptoTokenKit.TKTokenKeychainItem.constraints",
++    "CryptoTokenKit.TKTokenWatcher.addRemovalHandler:forTokenID:",
++    "CryptoTokenKit.TKTokenWatcher.setInsertionHandler:",
 +    "DeviceCheck.DCAppAttestService.attestKey:clientDataHash:completionHandler:",
 +    "DeviceCheck.DCAppAttestService.generateAssertion:clientDataHash:completionHandler:",
 +    "DeviceCheck.DCAppAttestService.generateKeyWithCompletionHandler:",
@@ -312733,6 +313049,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "Foundation.NSURLSessionConfiguration.TLSMaximumSupportedProtocolVersion",
 +    "Foundation.NSURLSessionConfiguration.TLSMinimumSupportedProtocolVersion",
 +    "Foundation.NSURLSessionTask.progress",
++    "Foundation.NSURLSessionUploadTask.cancelByProducingResumeData:",
 +    "Foundation.NSUUID.UUID",
 +    "Foundation.NSUbiquitousKeyValueStore.dictionaryRepresentation",
 +    "Foundation.NSUbiquitousKeyValueStore.setBool:forKey:",
@@ -312782,12 +313099,16 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "GameKit.GKLocalPlayer.loadFriends:",
 +    "GameKit.GKLocalPlayer.loadFriendsWithIdentifiers:completionHandler:",
 +    "GameKit.GKLocalPlayer.loadRecentPlayersWithCompletionHandler:",
++    "GameKit.GKLocalPlayer.resolveConflictingSavedGames:withData:completionHandler:",
 +    "GameKit.GKLocalPlayer.saveGameData:withName:completionHandler:",
++    "GameKit.GKMatch.chooseBestHostingPlayerWithCompletionHandler:",
 +    "GameKit.GKMatch.rematchWithCompletionHandler:",
 +    "GameKit.GKMatchmaker.addPlayersToMatch:matchRequest:completionHandler:",
 +    "GameKit.GKMatchmaker.findMatchForRequest:withCompletionHandler:",
 +    "GameKit.GKMatchmaker.findMatchedPlayers:withCompletionHandler:",
 +    "GameKit.GKMatchmaker.findPlayersForHostedRequest:withCompletionHandler:",
++    "GameKit.GKMatchmaker.matchForInvite:completionHandler:",
++    "GameKit.GKMatchmaker.startGroupActivityWithPlayerHandler:",
 +    "GameKit.GKSavedGame.loadDataWithCompletionHandler:",
 +    "GameKit.GKTurnBasedExchange.cancelWithLocalizableMessageKey:arguments:completionHandler:",
 +    "GameKit.GKTurnBasedExchange.replyWithLocalizableMessageKey:arguments:data:completionHandler:",
@@ -313147,9 +313468,12 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "NetworkExtension.NEHotspotConfiguration.initWithSSIDPrefix:",
 +    "NetworkExtension.NEHotspotConfiguration.initWithSSIDPrefix:passphrase:isWEP:",
 +    "NetworkExtension.NEHotspotConfigurationManager.applyConfiguration:completionHandler:",
++    "NetworkExtension.NEHotspotConfigurationManager.getConfiguredSSIDsWithCompletionHandler:",
 +    "NetworkExtension.NEHotspotEAPSettings.preferredTLSVersion",
 +    "NetworkExtension.NEHotspotEAPSettings.supportedEAPTypes",
 +    "NetworkExtension.NEHotspotEAPSettings.ttlsInnerAuthenticationType",
++    "NetworkExtension.NEHotspotNetwork.fetchCurrentWithCompletionHandler:",
++    "NetworkExtension.NEPacketTunnelFlow.readPacketObjectsWithCompletionHandler:",
 +    "NetworkExtension.NEPacketTunnelProvider.startTunnelWithOptions:completionHandler:",
 +    "NetworkExtension.NEPacketTunnelProvider.stopTunnelWithReason:completionHandler:",
 +    "NetworkExtension.NEProvider.sleepWithCompletionHandler:",
@@ -313158,6 +313482,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "NetworkExtension.NERelayManager.loadFromPreferencesWithCompletionHandler:",
 +    "NetworkExtension.NERelayManager.removeFromPreferencesWithCompletionHandler:",
 +    "NetworkExtension.NERelayManager.saveToPreferencesWithCompletionHandler:",
++    "NetworkExtension.NETunnelProvider.handleAppMessage:completionHandler:",
 +    "NetworkExtension.NETunnelProvider.setTunnelNetworkSettings:completionHandler:",
 +    "NetworkExtension.NETunnelProviderManager.loadAllFromPreferencesWithCompletionHandler:",
 +    "NetworkExtension.NETunnelProviderSession.startTunnelWithOptions:andReturnError:",
@@ -313230,6 +313555,8 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "PHASE.PHASESoundAsset.type",
 +    "PHASE.PHASESoundEvent.prepareState",
 +    "PHASE.PHASESoundEvent.renderingState",
++    "PassKit.PKAddIdentityDocumentConfiguration.configurationForMetadata:completion:",
++    "PassKit.PKIdentityAuthorizationController.requestDocument:completion:",
 +    "PassKit.PKJapanIndividualNumberCardMetadata.initWithProvisioningCredentialIdentifier:sharingInstanceIdentifier:cardConfigurationIdentifier:preview:",
 +    "PassKit.PKJapanIndividualNumberCardMetadata.initWithProvisioningCredentialIdentifier:sharingInstanceIdentifier:cardTemplateIdentifier:preview:",
 +    "PassKit.PKPaymentAuthorizationController.dismissWithCompletion:",
@@ -313340,6 +313667,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "SharedWithYou.SWCollaborationView.dismissPopover:",
 +    "SharedWithYou.SWHighlightCenter.getCollaborationHighlightForURL:completionHandler:",
 +    "SharedWithYou.SWHighlightCenter.getHighlightForURL:completionHandler:",
++    "SharedWithYou.SWHighlightCenter.getSignedIdentityProofForCollaborationHighlight:usingData:completionHandler:",
 +    "SharedWithYou.SWHighlightChangeEvent.highlightURL",
 +    "SharedWithYouCore.SWCollaborationMetadata.initWithCollaborationIdentifier:",
 +    "SharedWithYouCore.SWCollaborationMetadata.initWithLocalIdentifier:",
@@ -313493,9 +313821,14 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "UIKit.UIGraphicsRendererFormat.defaultFormat",
 +    "UIKit.UIImage.drawAtPoint:blendMode:alpha:",
 +    "UIKit.UIImage.drawInRect:blendMode:alpha:",
++    "UIKit.UIImage.prepareForDisplayWithCompletionHandler:",
++    "UIKit.UIImage.prepareThumbnailOfSize:completionHandler:",
 +    "UIKit.UIImageAsset.initWithCoder:",
++    "UIKit.UIImageReader.imageWithContentsOfFileURL:completion:",
++    "UIKit.UIImageReader.imageWithData:completion:",
 +    "UIKit.UIImageView.tintColor",
 +    "UIKit.UIInputView.initWithCoder:",
++    "UIKit.UIInputViewController.requestSupplementaryLexiconWithCompletion:",
 +    "UIKit.UIInterpolatingMotionEffect.initWithCoder:",
 +    "UIKit.UIKeyCommand.initWithCoder:",
 +    "UIKit.UILabel.lineBreakMode",
@@ -313591,6 +313924,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "UIKit.UITableViewController.initWithCoder:",
 +    "UIKit.UITableViewController.initWithNibName:bundle:",
 +    "UIKit.UITableViewHeaderFooterView.initWithCoder:",
++    "UIKit.UITextChecker.requestGrammarCheckingOfString:range:waitForAllResults:completionHandler:",
 +    "UIKit.UITextCursorDropPositionAnimator.animateAlongsideChanges:completion:",
 +    "UIKit.UITextFormattingViewControllerChangeValue.changeType",
 +    "UIKit.UITextFormattingViewControllerChangeValue.highlight",
@@ -313633,8 +313967,10 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "WatchConnectivity.WCSessionFile.metadata",
 +    "WatchConnectivity.WCSessionUserInfoTransfer.userInfo",
 +    "WebKit.WKContentRuleListStore.compileContentRuleListForIdentifier:encodedContentRuleList:completionHandler:",
++    "WebKit.WKContentRuleListStore.getAvailableContentRuleListIdentifiers:",
 +    "WebKit.WKContentRuleListStore.lookUpContentRuleListForIdentifier:completionHandler:",
 +    "WebKit.WKContentRuleListStore.removeContentRuleListForIdentifier:completionHandler:",
++    "WebKit.WKJSHandle.getWindowProxyFrameWithCompletionHandler:",
 +    "WebKit.WKPreferences.isLookToScrollEnabled",
 +    "WebKit.WKWebExtension.extensionWithAppExtensionBundle:completionHandler:",
 +    "WebKit.WKWebExtension.extensionWithResourceBaseURL:completionHandler:",
@@ -313647,6 +313983,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "WebKit.WKWebExtensionContext.performCommandForKeyCommand:",
 +    "WebKit.WKWebExtensionMessagePort.sendMessage:completionHandler:",
 +    "WebKit.WKWebpagePreferences.preferredHTTPSNavigationPolicy",
++    "WebKit.WKWebsiteDataStore.fetchAllDataStoreIdentifiers:",
 +    "WebKit.WKWebsiteDataStore.removeDataStoreForIdentifier:completionHandler:",
 +    "WebKit.WKWebsiteDataStore.restoreData:completionHandler:"
 +  ],
@@ -313666,12 +314003,14 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "AVAssetReaderTrackOutput *": "AVAssetReaderTrackOutput",
 +    "AVAssetReaderVideoCompositionOutput *": "AVAssetReaderVideoCompositionOutput",
 +    "AVAssetTrack *": "AVAssetTrack",
++    "AVAssetTrackPlan *": "AVFoundation.AVAssetTrackPlan",
 +    "AVAssetTrackSegment *": "AVAssetTrackSegment",
 +    "AVAssetWriterInput *": "AVAssetWriterInput",
 +    "AVAssetWriterInputTaggedPixelBufferGroupAdaptor *": "AVAssetWriterInputTaggedPixelBufferGroupAdaptor",
 +    "AVAudioPCMBuffer *": "AVAudioPcmBuffer",
 +    "AVAudioTime *": "AVAudioTime",
 +    "AVCaptureDevice *": "AVCaptureDevice",
++    "AVCompositionTrack *": "AVFoundation.AVCompositionTrack",
 +    "AVCompositionTrackSegment *": "AVCompositionTrackSegment",
 +    "AVContentKeyResponse *": "AVContentKeyResponse",
 +    "AVContentKeySpecifier *": "AVContentKeySpecifier",
@@ -313699,6 +314038,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "AVSampleCursorSyncInfo": "AVSampleCursorSyncInfo",
 +    "AVTextStyleRule *": "AVTextStyleRule",
 +    "AVURLAsset *": "AVUrlAsset",
++    "AVVideoCompositionInstruction *": "AVFoundation.AVVideoCompositionInstruction",
 +    "BAAssetPack *": "BackgroundAssets.BAAssetPack",
 +    "CASpatialAudioExperience *": "CASpatialAudioExperience",
 +    "CBCentral *": "CBCentral",
@@ -313726,6 +314066,14 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "CIRenderDestination *": "CoreImage.CIRenderDestination",
 +    "CIRenderTask *": "CoreImage.CIRenderTask",
 +    "CISampler *": "CISampler",
++    "CKQuery *": "CloudKit.CKQuery",
++    "CKRecord *": "CloudKit.CKRecord",
++    "CKRecordID *": "CloudKit.CKRecordID",
++    "CKRecordZone *": "CloudKit.CKRecordZone",
++    "CKRecordZoneID *": "CloudKit.CKRecordZoneID",
++    "CKShare *": "CloudKit.CKShare",
++    "CKShareMetadata *": "CloudKit.CKShareMetadata",
++    "CKSubscription *": "CloudKit.CKSubscription",
 +    "CKSyncEngineFetchChangesOptions *": "CloudKit.CKSyncEngineFetchChangesOptions",
 +    "CKSyncEngineSendChangesOptions *": "CloudKit.CKSyncEngineSendChangesOptions",
 +    "CLAuthorizationStatus": "CLAuthorizationStatus",
@@ -313744,6 +314092,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "CXTransaction *": "CXTransaction",
 +    "GKBehavior *": "GKBehavior",
 +    "GKGoal *": "GKGoal",
++    "GKInvite *": "GameKit.GKInvite",
 +    "GKMatch *": "GameKit.GKMatch",
 +    "GKMatchRequest *": "GameKit.GKMatchRequest",
 +    "GKPlayer *": "GameKit.GKPlayer",
@@ -313770,6 +314119,8 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "MKMapView *": "MKMapView",
 +    "MKTileOverlayPath": "MKTileOverlayPath",
 +    "MLFeatureValue *": "CoreML.MLFeatureValue",
++    "MLModelAsset *": "CoreML.MLModelAsset",
++    "MLModelConfiguration *": "CoreML.MLModelConfiguration",
 +    "MPSGraphCompilationDescriptor *": "MPSGraphCompilationDescriptor",
 +    "MPSMatrix *": "MPSMatrix",
 +    "MPSMatrixCopyDescriptor *": "MPSMatrixCopyDescriptor",
@@ -313812,11 +314163,14 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "NSArray<CIFilter *> *": "CIFilter[]",
 +    "NSArray<CIImage *> *": "CoreImage.CIImage[]",
 +    "NSArray<CIVector *> *": "CIVector[]",
++    "NSArray<CKShareMetadata *> *": "CloudKit.CKShareMetadata[]",
++    "NSArray<CKUserIdentityLookupInfo *> *": "CloudKit.CKUserIdentityLookupInfo[]",
 +    "NSArray<CMAccelerometerData *> *": "CMAccelerometerData[]",
 +    "NSArray<CSSearchableItem *> *": "CoreSpotlight.CSSearchableItem[]",
 +    "NSArray<CXAction *> *": "CXAction[]",
 +    "NSArray<GKAchievement *> *": "GameKit.GKAchievement[]",
 +    "NSArray<GKLeaderboardScore *> *": "GameKit.GKLeaderboardScore[]",
++    "NSArray<GKSavedGame *> *": "GameKit.GKSavedGame[]",
 +    "NSArray<GKTurnBasedExchange *> *": "GameKit.GKTurnBasedExchange[]",
 +    "NSArray<GKTurnBasedParticipant *> *": "GameKit.GKTurnBasedParticipant[]",
 +    "NSArray<HKWorkoutEvent *> *": "HealthKit.HKWorkoutEvent[]",
@@ -313900,6 +314254,8 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "NSOrderedSet *": "NSOrderedSet",
 +    "NSOrthography *": "NSOrthography",
 +    "NSOutputStream *": "NSOutputStream",
++    "NSPersistentStore *": "CoreData.NSPersistentStore",
++    "NSPersistentStoreDescription *": "CoreData.NSPersistentStoreDescription",
 +    "NSPort *": "NSPort",
 +    "NSPredicate *": "NSPredicate",
 +    "NSPredicateOperatorType": "NSPredicateOperatorType",
@@ -313954,6 +314310,8 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "PHContentEditingOutput *": "Photos.PHContentEditingOutput",
 +    "PKAddPassMetadataPreview *": "PKAddPassMetadataPreview",
 +    "PKDrawing *": "PKDrawing",
++    "PKIdentityDocumentMetadata *": "PassKit.PKIdentityDocumentMetadata",
++    "PKIdentityRequest *": "PassKit.PKIdentityRequest",
 +    "PKInk *": "PKInk",
 +    "PKShareablePassMetadataPreview *": "PKShareablePassMetadataPreview",
 +    "PKStrokePath *": "PKStrokePath",
@@ -313974,6 +314332,7 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "SHMediaItem *": "SHMediaItem",
 +    "SKAction *": "SpriteKit.SKAction",
 +    "SKNode *": "SKNode",
++    "SWCollaborationHighlight *": "SharedWithYou.SWCollaborationHighlight",
 +    "TKSmartCardPINCharset": "TKSmartCardPINCharset",
 +    "TKSmartCardPINCompletion": "TKSmartCardPINCompletion",
 +    "TKSmartCardPINEncoding": "TKSmartCardPINEncoding",
@@ -314230,6 +314589,8 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +  },
 +  "completionPeers": {
 +    "ASAuthorizationAppleIDCredential": "AuthenticationServices.ASAuthorizationAppleIdCredential",
++    "ASCredentialIdentityStoreState": "AuthenticationServices.ASCredentialIdentityStoreState",
++    "AVAssetExportSessionResumptionState": "AVFoundation.AVAssetExportSessionResumptionState",
 +    "AVAssetTrack": "AVFoundation.AVAssetTrack",
 +    "AVAssetTrackSegment": "AVFoundation.AVAssetTrackSegment",
 +    "AVComposition": "AVFoundation.AVComposition",
@@ -314239,12 +314600,19 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "AVMutableCompositionTrack": "AVFoundation.AVMutableCompositionTrack",
 +    "AVMutableMovieTrack": "AVFoundation.AVMutableMovieTrack",
 +    "AVMutableVideoComposition": "AVFoundation.AVMutableVideoComposition",
++    "AVPlannedSegmentWritingRequest": "AVFoundation.AVPlannedSegmentWritingRequest",
++    "AVPlayerItemAccessLog": "AVFoundation.AVPlayerItemAccessLog",
++    "AVPlayerItemErrorLog": "AVFoundation.AVPlayerItemErrorLog",
 +    "AVTimedMetadataGroup": "AVFoundation.AVTimedMetadataGroup",
 +    "AVVideoComposition": "AVFoundation.AVVideoComposition",
++    "AVVideoPerformanceMetrics": "AVFoundation.AVVideoPerformanceMetrics",
 +    "BAAssetPackManifest": "BackgroundAssets.BAAssetPackManifest",
 +    "BADownload": "BackgroundAssets.BADownload",
++    "CKRecord": "CloudKit.CKRecord",
 +    "CKRecordID": "CloudKit.CKRecordID",
 +    "CKRecordZone": "CloudKit.CKRecordZone",
++    "CKRecordZoneID": "CloudKit.CKRecordZoneID",
++    "CKShare": "CloudKit.CKShare",
 +    "CKShareMetadata": "CloudKit.CKShareMetadata",
 +    "CKShareParticipant": "CloudKit.CKShareParticipant",
 +    "CKSubscription": "CloudKit.CKSubscription",
@@ -314274,36 +314642,49 @@ index 0000000000000000000000000000000000000000..63f21565a39ce770dd642545576fd8d7
 +    "LPLinkMetadata": "LinkPresentation.LPLinkMetadata",
 +    "MKLookAroundSnapshot": "MapKit.MKLookAroundSnapshot",
 +    "MKMapItem": "MapKit.MKMapItem",
++    "MLComputePlan": "CoreML.MLComputePlan",
++    "MLModel": "CoreML.MLModel",
 +    "MLModelDescription": "CoreML.MLModelDescription",
 +    "MLModelStructure": "CoreML.MLModelStructure",
 +    "NEAppPushManager": "NetworkExtension.NEAppPushManager",
++    "NEHotspotNetwork": "NetworkExtension.NEHotspotNetwork",
++    "NEPacket": "NetworkExtension.NEPacket",
 +    "NERelayManager": "NetworkExtension.NERelayManager",
 +    "NETunnelProviderManager": "NetworkExtension.NETunnelProviderManager",
 +    "NSData": "Foundation.NSData",
 +    "NSFileProviderDomain": "FileProvider.NSFileProviderDomain",
 +    "NSFileVersion": "Foundation.NSFileVersion",
++    "NSManagedObjectContext": "CoreData.NSManagedObjectContext",
 +    "NSPersistentStoreDescription": "CoreData.NSPersistentStoreDescription",
 +    "NSString": "Foundation.NSString",
++    "NSTextCheckingResult": "Foundation.NSTextCheckingResult",
 +    "NSURL": "Foundation.NSUrl",
++    "NSUUID": "Foundation.NSUuid",
 +    "PHLivePhoto": "Photos.PHLivePhoto",
++    "PKAddIdentityDocumentConfiguration": "PassKit.PKAddIdentityDocumentConfiguration",
++    "PKIdentityDocument": "PassKit.PKIdentityDocument",
 +    "QLThumbnailRepresentation": "QuickLookThumbnailing.QLThumbnailRepresentation",
 +    "SCSensitivityAnalysis": "SensitiveContentAnalysis.SCSensitivityAnalysis",
 +    "SHMediaItem": "ShazamKit.SHMediaItem",
 +    "SHSignature": "ShazamKit.SHSignature",
 +    "SWCollaborationHighlight": "SharedWithYou.SWCollaborationHighlight",
 +    "SWHighlight": "SharedWithYou.SWHighlight",
++    "SWSignedPersonIdentityProof": "SharedWithYouCore.SWSignedPersonIdentityProof",
++    "TKSmartCardSlot": "CryptoTokenKit.TKSmartCardSlot",
 +    "UIImage": "UIKit.UIImage",
++    "UILexicon": "UIKit.UILexicon",
 +    "VSAutoSignInToken": "VideoSubscriberAccount.VSAutoSignInToken",
 +    "WKContentRuleList": "WebKit.WKContentRuleList",
++    "WKFrameInfo": "WebKit.WKFrameInfo",
 +    "WKWebExtension": "WebKit.WKWebExtension"
 +  }
 +}
 diff --git a/visionos/paired_definitions.py b/visionos/paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..5f496f748d3bd2fb13f5c75504fcda460e40762c
+index 0000000000000000000000000000000000000000..3ed41d8128ab70676ea763327b5313248ce052ac
 --- /dev/null
 +++ b/visionos/paired_definitions.py
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,286 @@
 +"""Generate bgen inputs for concrete owners with matching declarations in both SDKs."""
 +from collections import Counter
 +import json
@@ -314343,9 +314724,11 @@ index 0000000000000000000000000000000000000000..5f496f748d3bd2fb13f5c75504fcda46
 +
 +
 +def object_completion(native):
-+    """One optional object or typed object array, followed by NSError."""
-+    m = re.fullmatch(r'void \(\^\)\((?:NSArray<(\w+) \*>|(\w+)) \*\w*, NSError \*\w*\)', native)
-+    return (m[1] or m[2], bool(m[1])) if m else None
++    """An object or typed array, optionally followed by an NSError argument."""
++    m = re.fullmatch(r'void \(\^\)\((?:NSArray<(\w+) \*>|(\w+)) \*\w*(?:, NSError \*\w*)?\)', native)
++    if not m or m[2] == 'NSError':
++        return None
++    return m[1] or m[2], bool(m[1])
 +
 +
 +def completion_types(peers, tables, selected):
@@ -314367,7 +314750,8 @@ index 0000000000000000000000000000000000000000..5f496f748d3bd2fb13f5c75504fcda46
 +                continue
 +            peer, array = shape
 +            managed = peers[peer] + ('[]' if array else '')
-+            name = peer + ('Array' if array else '') + 'ResultHandler'
++            suffix = 'ResultHandler' if ', NSError *' in native else 'ReplyHandler'
++            name = peer + ('Array' if array else '') + suffix
 +            if delegates.setdefault(name, managed) != managed:
 +                raise ValueError('Ambiguous result handler ' + name)
 +            used.add(peer)
@@ -314518,6 +314902,10 @@ index 0000000000000000000000000000000000000000..5f496f748d3bd2fb13f5c75504fcda46
 +    for (rid, (sdk, triple)), table in zip(TARGETS.items(), tables):
 +        owners = {(r['framework'], r['name']): r['minimum'] for r in table['symbols'] if r['kind'] == 'class'}
 +        lines = [f'@import {m};' for m in modules]
++        if any(r['name'].startswith('NSPersistentCloudKitContainer.') for r in selected):
++            # The umbrella excludes the sharing categories. Clang exposes
++            # them in the explicit public CoreData.CloudKit submodule.
++            lines.append('@import CoreData.CloudKit;')
 +        for i, row in enumerate(selected):
 +            owner = row['framework'], row['name'].split('.')[0]
 +            lines.append(call_site(row, max(row['minimum'], owners[owner]), i))
@@ -318381,10 +318769,10 @@ index 0000000000000000000000000000000000000000..a7f18ec65742f5ffcb3eccdb56e9812b
 +        self.assertEqual(self.resolve(), {})
 diff --git a/visionos/test_block_types.py b/visionos/test_block_types.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0b6e75109451e7184cba404fd00db55f57cab452
+index 0000000000000000000000000000000000000000..bca7b51d96a0d2123a9d1654f707e8278edc8ffc
 --- /dev/null
 +++ b/visionos/test_block_types.py
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,102 @@
 +import unittest
 +from build import TARGETS
 +from block_types import emit, match, trampolines
@@ -318409,6 +318797,22 @@ index 0000000000000000000000000000000000000000..0b6e75109451e7184cba404fd00db55f
 +                check(bad)
 +        with self.assertRaisesRegex(ValueError, 'completion peer'):
 +            check(abi, {})
++
++    def test_reply_arity_and_conversion(self):
++        from block_types import verify_object_completions
++        peers = {'Widget': 'Kit.Widget'}
++        abi = dict(callback='WidgetReplyHandler', returns='void', encoding='v@?@',
++                   parameters=['IntPtr', 'NativeHandle'])
++        source = ('static internal class SDWidget { del (Runtime.GetNSObject<global::Kit.Widget> (result)!); '
++                  '} /* class SDWidget */')
++        def check(value, code=source):
++            verify_object_completions(peers, peers, {'WidgetReplyHandler': 'Kit.Widget'},
++                                      {'WidgetReplyHandler': ('SDWidget', value)}, code)
++        check(abi)
++        with self.assertRaisesRegex(ValueError, 'block ABI'):
++            check(dict(abi, encoding='v@?@@'))
++        with self.assertRaisesRegex(ValueError, 'result conversion'):
++            check(abi, source.replace('!);', '!, error);'))
 +
 +    def setUp(self):
 +        self.contract = dict(framework='UIKit', native='void (^)(UIInput *)',
@@ -319390,10 +319794,10 @@ index 0000000000000000000000000000000000000000..077c2f62220fe1602ba45aa3deb3378d
 +                             ['Metal.IMTLDevice.Convert'])
 diff --git a/visionos/test_paired_definitions.py b/visionos/test_paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ed988e75da6532a99ab638b58b938cf5b5fa7523
+index 0000000000000000000000000000000000000000..c7c41b5967258ae493c5a32196d05924c2b20875
 --- /dev/null
 +++ b/visionos/test_paired_definitions.py
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,165 @@
 +import unittest
 +
 +from paired_definitions import binding, call_site, common, VALUES
@@ -319424,6 +319828,16 @@ index 0000000000000000000000000000000000000000..ed988e75da6532a99ab638b58b938cf5
 +        self.assertIn('void (^p0)(NSArray<Widget *> *items, NSError *error)', call_site(row, [1, 0, 0], 0))
 +        with self.assertRaisesRegex(ValueError, 'divergent'):
 +            completion_types(peers, [table, dict(symbols=[dict(cls, status='unavailable')])], [row])
++
++    def test_reply_does_not_supply_an_error_argument(self):
++        from paired_definitions import completion_types, object_completion
++        table = dict(symbols=[dict(name='Widget', status='available', kind='class', framework='Kit')])
++        row = dict(name='Source.load:', kind='method', framework='Kit',
++                   declaration='- (void) load:(void (^)(Widget *item)) finished;')
++        aliases, delegates = completion_types({'Widget': 'Kit.Widget'}, [table, table], [row])
++        self.assertEqual(delegates, {'WidgetReplyHandler': 'Kit.Widget'})
++        self.assertIn('WidgetReplyHandler finished', binding(row, aliases))
++        self.assertIsNone(object_completion('void (^)(NSError *error)'))
 +
 +    def test_completion_abi_and_call_site(self):
 +        row = dict(name='Owner.run:then:', framework='Foundation', kind='method',
