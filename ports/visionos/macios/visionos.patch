@@ -9945,10 +9945,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..16ae740636b8afdb8772767d6bc3b56ec5cb1453
+index 0000000000000000000000000000000000000000..e945e3c10f1e2734d4b2836ba8096b695d567610
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2718 @@
+@@ -0,0 +1,2729 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10739,7 +10739,11 @@ index 0000000000000000000000000000000000000000..16ae740636b8afdb8772767d6bc3b56e
 +        supported.Add (name);
 +        CollectCandidates (suggestions, framework, nativeName, decl);
 +        var selected = new List<MemberDeclarationSyntax> ();
-+        foreach (var selector in selectors) {
++        // The Apple abstract base exposes these two initializers to
++        // subclasses. Keep them protected and outside the public inventory.
++        var baseInitializers = nativeName == "UIGraphicsRenderer"
++            ? new [] { "initWithBounds:", "initWithBounds:format:" } : Array.Empty<string> ();
++        foreach (var selector in selectors.Concat (baseInitializers)) {
 +            var candidates = decl.Members.Where (m => Export (m) == selector).ToArray ();
 +            if (nativeName == "AVAudioUnitMIDIInstrument" && selector == "sendMIDIEventList:" && candidates.Length == 0)
 +                candidates = new [] { ParseMemberDeclaration ("[Export (\"sendMIDIEventList:\")] void SendMidiEventList (IntPtr eventList);")! };
@@ -11088,6 +11092,8 @@ index 0000000000000000000000000000000000000000..16ae740636b8afdb8772767d6bc3b56e
 +                }
 +                var attributes = SelectAttributes (member, "Export", "Static", "DesignatedInitializer",
 +                    "NullAllowed", "Abstract", "Internal", "Sealed", "New", "ThreadSafe");
++                if (nativeName == "UIGraphicsRenderer" && selector is "initWithBounds:" or "initWithBounds:format:")
++                    attributes = attributes.Add (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("Protected")))));
 +                if (framework == "AudioToolbox") {
 +                    if (selector is "tokenByAddingParameterAutomationObserver:" or "setValue:originator:atHostTime:eventType:") {
 +                        attributes = SelectAttributes (member, "Export");
@@ -11626,7 +11632,12 @@ index 0000000000000000000000000000000000000000..16ae740636b8afdb8772767d6bc3b56e
 +            !Attributes (projection).Any (a => a.Name.ToString () == "DisableDefaultCtor"))
 +            projection = projection.AddAttributeLists (AttributeList (SingletonSeparatedList (
 +                Attribute (IdentifierName ("DisableDefaultCtor")))));
-+        if (nativeName == "NSValueTransformer")
++        // Preserve the abstract base annotation for bgen. UIKit may return
++        // private subclasses that still require a concrete managed wrapper.
++        // Every renderer needs bounds or a size.
++        if (nativeName == "UIGraphicsRenderer")
++            projection = projection.WithAttributeLists (SelectAttributes (decl, "BaseType", "Abstract"));
++        if (nativeName is "NSValueTransformer" or "UIGraphicsRenderer" or "UIGraphicsImageRenderer" or "UIGraphicsPDFRenderer")
 +            projection = projection.AddAttributeLists (AttributeList (SingletonSeparatedList (
 +                Attribute (IdentifierName ("DisableDefaultCtor")))));
 +        // The public MetalFX umbrella exposes +new on this descriptor
@@ -20354,6 +20365,59 @@ index 0000000000000000000000000000000000000000..f5d234915fa26dd9d3bf89a1fea8d608
 +        Console.WriteLine ($"macios QuartzCore bitmap colors paths and EDR PASS available={CAEdrMetadata.Available}");
 +    }
 +}
+diff --git a/visionos/WindowProbe/GraphicsRenderers.cs b/visionos/WindowProbe/GraphicsRenderers.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..59fbf4bf3c89710a3503ef1715e432b2df43b042
+--- /dev/null
++++ b/visionos/WindowProbe/GraphicsRenderers.cs
+@@ -0,0 +1,47 @@
++using CoreGraphics;
++using Foundation;
++using UIKit;
++
++static class GraphicsRenderers {
++    internal static void Check () {
++        var bounds = new CGRect (0, 0, 32, 16);
++        using var format = new UIGraphicsImageRendererFormat { Scale = 1, Opaque = true };
++        using var renderer = new UIGraphicsImageRenderer (bounds, format);
++        format.Scale = 2;
++        int frames = 0;
++        void Draw (UIGraphicsImageRendererContext context) {
++            ++frames;
++            context.FillRect (bounds);
++        }
++        using var image = renderer.CreateImage (Draw);
++        using var png = renderer.CreatePng (Draw);
++        using var jpeg = renderer.CreateJpeg (0.9f, Draw);
++        if (frames != 3 || !renderer.AllowsImageOutput || image.Size.Width != 32 ||
++            image.Size.Height != 16 || image.CurrentScale != 1 ||
++            !png.ToArray ().AsSpan ().StartsWith (new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ||
++            !jpeg.ToArray ().AsSpan ().StartsWith (new byte[] { 255, 216, 255 }))
++            throw new Exception ("Image renderer output or format copy");
++
++        using var settings = new UIGraphicsPdfRendererFormat ();
++        using var pdf = new UIGraphicsPdfRenderer (bounds, settings);
++        int pages = 0;
++        void Page (UIGraphicsPdfRendererContext context) {
++            context.BeginPage ();
++            context.StrokeRect (bounds);
++            ++pages;
++        }
++        using var document = pdf.CreatePdf (Page);
++        if (pages != 1 || !document.ToArray ().AsSpan ().StartsWith ("%PDF-"u8))
++            throw new Exception ("PDF data");
++        var file = Path.Combine (Path.GetTempPath (), $"renderer-{Guid.NewGuid ()}.pdf");
++        try {
++            using var url = NSUrl.FromFilePath (file);
++            if (!pdf.WritePdf (url, Page, out var error) || error != null ||
++                pages != 2 || !File.ReadAllBytes (file).AsSpan ().StartsWith ("%PDF-"u8))
++                throw new Exception ("PDF file");
++        } finally {
++            File.Delete (file);
++        }
++        Console.WriteLine ("macios UIKit renderer callbacks, dimensions, PNG, JPEG and PDF PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..9317a2f43332856fe25b97695808f77cf59c98f8
@@ -26572,10 +26636,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e7f8af21690c37671f48a06648353f85aa7be420
+index 0000000000000000000000000000000000000000..68e8e5495e31f8c45a7db8f9f974856244a05039
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1818 @@
+@@ -0,0 +1,1819 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -26872,6 +26936,7 @@ index 0000000000000000000000000000000000000000..e7f8af21690c37671f48a06648353f85
 +    CollectionTables.Check ();
 +    StopCallbacks.Check ();
 +    OptionalOrientation.Check ();
++    GraphicsRenderers.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -34648,7 +34713,7 @@ index 0000000000000000000000000000000000000000..564d6bed10a1877d555b4f3b95740861
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7d26223b1fe114e189012178669a5db9fed03c0c
+index 0000000000000000000000000000000000000000..af9cd321571c8f2114d3b3a35fd67593dfb173b6
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -35045,7 +35110,7 @@ index 0000000000000000000000000000000000000000..7d26223b1fe114e189012178669a5db9
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'Metal resource IDs and buffer range ABI', 'Swift typed throws, file metadata, color matching and error recovery', 'UIKit colors, UTF-16 line bounds and Foundation scalar outputs', 'ScreenCaptureKit simulator guards and Core Media native ownership', 'Core Media clocks, sample state and calibrated color spaces', 'scanner widths, XML errors, drawing bounds and converted measurements', 'shared Swift values across RealityKit, SwiftUI, UIKit and audio', 'Foundation strong and weak tables, enumerators and ordered differences', 'Foundation enumeration stop, predicate, range and nullable completion', 'Vision and FoundationModels optional orientation and invalid enum rejection', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'Metal resource IDs and buffer range ABI', 'Swift typed throws, file metadata, color matching and error recovery', 'UIKit colors, UTF-16 line bounds and Foundation scalar outputs', 'ScreenCaptureKit simulator guards and Core Media native ownership', 'Core Media clocks, sample state and calibrated color spaces', 'scanner widths, XML errors, drawing bounds and converted measurements', 'shared Swift values across RealityKit, SwiftUI, UIKit and audio', 'Foundation strong and weak tables, enumerators and ordered differences', 'Foundation enumeration stop, predicate, range and nullable completion', 'Vision and FoundationModels optional orientation and invalid enum rejection', 'UIKit renderer callbacks, dimensions, PNG, JPEG and PDF', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -38853,10 +38918,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..4453c7fb2c4507bdf355ba9dbff1b018c9bfcc94
+index 0000000000000000000000000000000000000000..9754d1a7b7f725d2c058175ba4c6f5d7cfaf0ffb
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,228814 @@
+@@ -0,0 +1,228868 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -241869,6 +241934,27 @@ index 0000000000000000000000000000000000000000..4453c7fb2c4507bdf355ba9dbff1b018
 +  "c:objc(cs)UIGestureRecognizer(py)view": [
 +    "UIKit.UIGestureRecognizer.get_View"
 +  ],
++  "c:objc(cs)UIGraphicsImageRenderer": [
++    "UIKit.UIGraphicsImageRenderer"
++  ],
++  "c:objc(cs)UIGraphicsImageRenderer(im)JPEGDataWithCompressionQuality:actions:": [
++    "UIKit.UIGraphicsImageRenderer.CreateJpeg"
++  ],
++  "c:objc(cs)UIGraphicsImageRenderer(im)PNGDataWithActions:": [
++    "UIKit.UIGraphicsImageRenderer.CreatePng"
++  ],
++  "c:objc(cs)UIGraphicsImageRenderer(im)imageWithActions:": [
++    "UIKit.UIGraphicsImageRenderer.CreateImage"
++  ],
++  "c:objc(cs)UIGraphicsImageRenderer(im)initWithBounds:format:": [
++    "UIKit.UIGraphicsImageRenderer..ctor"
++  ],
++  "c:objc(cs)UIGraphicsImageRenderer(im)initWithSize:": [
++    "UIKit.UIGraphicsImageRenderer..ctor"
++  ],
++  "c:objc(cs)UIGraphicsImageRenderer(im)initWithSize:format:": [
++    "UIKit.UIGraphicsImageRenderer..ctor"
++  ],
 +  "c:objc(cs)UIGraphicsImageRendererContext": [
 +    "UIKit.UIGraphicsImageRendererContext"
 +  ],
@@ -241895,6 +241981,18 @@ index 0000000000000000000000000000000000000000..4453c7fb2c4507bdf355ba9dbff1b018
 +  ],
 +  "c:objc(cs)UIGraphicsImageRendererFormat(py)supportsHighDynamicRange": [
 +    "UIKit.UIGraphicsImageRendererFormat.get_SupportsHighDynamicRange"
++  ],
++  "c:objc(cs)UIGraphicsPDFRenderer": [
++    "UIKit.UIGraphicsPdfRenderer"
++  ],
++  "c:objc(cs)UIGraphicsPDFRenderer(im)PDFDataWithActions:": [
++    "UIKit.UIGraphicsPdfRenderer.CreatePdf"
++  ],
++  "c:objc(cs)UIGraphicsPDFRenderer(im)initWithBounds:format:": [
++    "UIKit.UIGraphicsPdfRenderer..ctor"
++  ],
++  "c:objc(cs)UIGraphicsPDFRenderer(im)writePDFToURL:withActions:error:": [
++    "UIKit.UIGraphicsPdfRenderer.WritePdf"
 +  ],
 +  "c:objc(cs)UIGraphicsPDFRendererContext": [
 +    "UIKit.UIGraphicsPdfRendererContext"
@@ -241923,6 +242021,27 @@ index 0000000000000000000000000000000000000000..4453c7fb2c4507bdf355ba9dbff1b018
 +  "c:objc(cs)UIGraphicsPDFRendererFormat(py)documentInfo": [
 +    "UIKit.UIGraphicsPdfRendererFormat.get_DocumentInfo",
 +    "UIKit.UIGraphicsPdfRendererFormat.set_DocumentInfo"
++  ],
++  "c:objc(cs)UIGraphicsRenderer": [
++    "UIKit.UIGraphicsRenderer"
++  ],
++  "c:objc(cs)UIGraphicsRenderer(cm)contextWithFormat:": [
++    "UIKit.UIGraphicsRenderer.GetContext"
++  ],
++  "c:objc(cs)UIGraphicsRenderer(cm)prepareCGContext:withRendererContext:": [
++    "UIKit.UIGraphicsRenderer.PrepareContext"
++  ],
++  "c:objc(cs)UIGraphicsRenderer(cm)rendererContextClass": [
++    "UIKit.UIGraphicsRenderer.get_RendererContextClass"
++  ],
++  "c:objc(cs)UIGraphicsRenderer(im)runDrawingActions:completionActions:error:": [
++    "UIKit.UIGraphicsRenderer.Run"
++  ],
++  "c:objc(cs)UIGraphicsRenderer(py)allowsImageOutput": [
++    "UIKit.UIGraphicsRenderer.get_AllowsImageOutput"
++  ],
++  "c:objc(cs)UIGraphicsRenderer(py)format": [
++    "UIKit.UIGraphicsRenderer.get_Format"
 +  ],
 +  "c:objc(cs)UIGraphicsRendererContext": [
 +    "UIKit.UIGraphicsRendererContext"
@@ -274909,20 +275028,20 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..4b308746c4e3007e2559995de463cd34dabccf63
+index 0000000000000000000000000000000000000000..b426244c4ce913944874da161b1bd74bf0e5887b
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 285
++  "packRevision": 286
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..c9fa6aab41c0e41bc63f968b10acf81e7e132b18
+index 0000000000000000000000000000000000000000..3ac6606281e340b50547c694ca653c96e47033ed
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,39383 @@
+@@ -0,0 +1,39404 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -283131,6 +283250,27 @@ index 0000000000000000000000000000000000000000..c9fa6aab41c0e41bc63f968b10acf81e
 +      "actualScaleFactor",
 +      "minimumScaleFactor",
 +      "totalBounds"
++    ],
++    "UIGraphicsImageRenderer": [
++      "JPEGDataWithCompressionQuality:actions:",
++      "PNGDataWithActions:",
++      "imageWithActions:",
++      "initWithBounds:format:",
++      "initWithSize:",
++      "initWithSize:format:"
++    ],
++    "UIGraphicsPDFRenderer": [
++      "PDFDataWithActions:",
++      "initWithBounds:format:",
++      "writePDFToURL:withActions:error:"
++    ],
++    "UIGraphicsRenderer": [
++      "contextWithFormat:",
++      "prepareCGContext:withRendererContext:",
++      "rendererContextClass",
++      "runDrawingActions:completionActions:error:",
++      "allowsImageOutput",
++      "format"
 +    ]
 +  },
 +  "QuartzCore": {
@@ -328547,6 +328687,45 @@ index 0000000000000000000000000000000000000000..7751f90db3ff7312a2d8ce19743f1c76
 +            records.field_type('Record', dict(encoding='(?=if)', row=child), {})
 +        with self.assertRaisesRegex(ValueError, 'flexible-array'):
 +            records.field_type('Record', dict(encoding='[0I]', row=child), {})
+diff --git a/visionos/test_renderers.py b/visionos/test_renderers.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2204cc81d75c8f4fa4ace6a126aa480221295757
+--- /dev/null
++++ b/visionos/test_renderers.py
+@@ -0,0 +1,33 @@
++"""Check UIKit drawing delegates and the base-only initializer boundary."""
++import re
++import subprocess
++import unittest
++from build import OBJ, TARGETS
++
++
++class GraphicsRenderersTests(unittest.TestCase):
++    def test_renderer_blocks(self):
++        code = ['#import <UIKit/UIKit.h>']
++        for variant in ('', 'Image', 'PDF'):
++            callback = 'UIGraphics' + variant + 'DrawingActions'
++            context = 'UIGraphics' + variant + 'RendererContext'
++            code.append(f'_Static_assert(__builtin_types_compatible_p({callback}, void (^)({context} *)), "{callback}");')
++        for rid, (sdk, target) in TARGETS.items():
++            root = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++            with self.subTest(rid=rid):
++                subprocess.run(['xcrun', 'clang', '-target', target, '-isysroot', root, '-fblocks',
++                                '-fobjc-arc', '-fsyntax-only', '-x', 'objective-c', '-'],
++                               input='\n'.join(code), text=True, check=True)
++        path = OBJ / 'generated/UIKit/UIGraphicsRenderer.g.cs'
++        if not path.exists():
++            self.skipTest('Generate the UIKit bindings to check constructor visibility')
++        renderer = path.read_text()
++        self.assertNotIn('public UIGraphicsRenderer (', renderer)
++        self.assertEqual(renderer.count('protected UIGraphicsRenderer (CGRect bounds'), 2)
++        trampolines = (OBJ / 'generated/ObjCRuntime/Trampolines.g.cs').read_text()
++        for variant in ('', 'Image', 'Pdf'):
++            context = 'UIGraphics' + variant + 'RendererContext'
++            blocks = re.findall(r'static internal class SD\w+ \{(.*?)\} /\* class SD\w+ \*/', trampolines, re.S)
++            block, = [body for body in blocks if f'Action<global::UIKit.{context}>' in body]
++            self.assertIn(f'Runtime.GetNSObject<{context}>', block)
++            self.assertIn('new BlockLiteral (trampoline, callback, "v@?@")', block)
 diff --git a/visionos/test_simd_abi.py b/visionos/test_simd_abi.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..abed1e7b3229979679b870579e0d51162c8d0ddb

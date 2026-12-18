@@ -607,6 +607,16 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'UIKit renderer callbacks, dimensions, PNG, JPEG and PDF': [
+        'c:objc(cs)UIGraphicsImageRenderer(im)JPEGDataWithCompressionQuality:actions:',
+        'c:objc(cs)UIGraphicsImageRenderer(im)PNGDataWithActions:',
+        'c:objc(cs)UIGraphicsImageRenderer(im)imageWithActions:',
+        'c:objc(cs)UIGraphicsImageRenderer(im)initWithBounds:format:',
+        'c:objc(cs)UIGraphicsPDFRenderer(im)PDFDataWithActions:',
+        'c:objc(cs)UIGraphicsPDFRenderer(im)initWithBounds:format:',
+        'c:objc(cs)UIGraphicsPDFRenderer(im)writePDFToURL:withActions:error:',
+        'c:objc(cs)UIGraphicsRenderer(py)allowsImageOutput',
+    ],
     'Vision and FoundationModels optional orientation and invalid enum rejection': [
         's:16FoundationModels10TranscriptV15ImageAttachmentV_11orientationAESo7CIImageC_So26CGImagePropertyOrientationVSgtcfc',
         's:6Vision19ImageRequestHandlerC_11orientationACSo7CIImageC_So26CGImagePropertyOrientationVSgtcfc',
