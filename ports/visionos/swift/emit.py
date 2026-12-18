@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 import numerics
+import foundation_keys
 import menu_builders
 import value_bindings
 import mesh_inputs
@@ -1439,7 +1440,7 @@ MESH_VALUES = {
 }
 DURATION = 'Swift.Duration'
 LINE_HEIGHT = 'Foundation.AttributedString.LineHeight'
-EXTERNAL_BOXES = frozenset(MESH_VALUES.values()) | {LINE_HEIGHT}
+EXTERNAL_BOXES = frozenset(MESH_VALUES.values()) | {LINE_HEIGHT} | frozenset(foundation_keys.VALUES.values())
 
 
 # Input-only Core Foundation and Objective-C values. Keep these separate
@@ -1504,6 +1505,8 @@ def qualify_platform_types(row, module):
         # borrowing a temporary NSDate conversion would discard the update.
         if module != 'Foundation' and 'Foundation.' + name in OBJC_OBJECTS:
             return 'Foundation.' + t
+        if name in foundation_keys.VALUES:
+            return foundation_keys.qualify(t, module)
         if name == 'UTType' and module != 'UniformTypeIdentifiers':
             return 'UniformTypeIdentifiers.' + t
         return t
@@ -1595,6 +1598,8 @@ def cs_type(typ, *, mesh_text=False, custom_content=False):
         return OBJC_OBJECTS[typ.removesuffix('?')][0] + ('?' if typ.endswith('?') else '')
     if typ.removesuffix('?') == LINE_HEIGHT:
         return 'global::SwiftBindings.Foundation.AttributedStringLineHeight' + ('?' if typ.endswith('?') else '')
+    if typ.removesuffix('?') in foundation_keys.VALUES.values():
+        return 'global::SwiftBindings.Foundation.' + managed_name(typ.removeprefix('Foundation.'))
     if typ.removesuffix('?') == FILE_TYPE or typ.removesuffix('?') in EXTERNAL_BOXES:
         return 'global::SwiftBindings.' + typ
     if typ == '[UniformTypeIdentifiers.UTType]':

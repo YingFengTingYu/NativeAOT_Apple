@@ -22,6 +22,18 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### 通知名称和属性键
+
+Swift 公开的 `Notification.Name` 和 `NSNotification.Name` 在 C# 中共用 `SwiftBindings.Foundation.NSNotificationName`。UIKit、AVFAudio 等模块返回同一类型，通知本体则使用 `SwiftBindings.Foundation.Notification`。用 `RawValue` 读取原生字符串，用 `CreateRawValue` 创建自定义名称。异常名和富文本属性键保留独立类型，防止混用。
+
+```csharp
+using var name = SwiftBindings.UIKit.UITextView.TextDidChangeNotification;
+Console.WriteLine(name.RawValue);
+using var key = SwiftBindings.Foundation.NSAttributedStringKey.CreateRawValue("editor.style");
+```
+
+在主线程读取 UIKit 通知名称。visionOS 26 起，`SwiftBindings.UIKit.UITextViewTextDidChangeMessage.Name` 也能读取对应的类型化消息名称。测试逐项对照 macios 从 SDK 导出的常量。该测试只验证了名称，未验证每条消息的投递和订阅。生成器单独审计继承自 RawRepresentable 的读取入口，覆盖率中只统计 SDK 声明。
+
 选中的 Hashable 类型通过 `HashInto(SwiftBindings.SwiftHasher)` 调用 Swift 的 `hash(into:)`。Swift 持有 Hasher 的真实存储，C# 在同一个句柄上串行追加、读取和释放。`GetCurrentHash()` 对副本执行 finalize，可以继续追加其他框架的值。哈希只用于当前进程，不能持久化。其他 inout 参数仍按各自的可变性和生命周期单独处理。
 
 SwiftUI 的 AnyView 修饰符支持返回 `some View` 和带 `AccessibilityAttachmentModifier` 的视图。对已选的无参数和 Bool 回调，Swift 闭包共同持有一个托管委托句柄。Swift 最后一个副本释放时归还句柄，临时 AnyView 可以先行释放。可选的 onAppear、onDisappear 接受 null。尚未支持的回调签名继续单独列为缺口。

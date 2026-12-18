@@ -311,6 +311,11 @@ def generate(target, output, module, sources, frameworks, bridge):
             if name == 'System':
                 import system_module
                 system_module.qualify(emitter, first)
+            if spec.get('rawStringKeys'):
+                if name != 'Foundation':
+                    raise ValueError('Raw string keys require Foundation')
+                import foundation_keys
+                foundation_keys.append(emitter, rows)
             extension_members.separate(emitter, name, helpers)
             if spec.get('simdConversions'):
                 import spatial_simd
