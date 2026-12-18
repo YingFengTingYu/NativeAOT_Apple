@@ -588,6 +588,11 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Foundation timer block identity and AVFoundation signed track lookup': [
+        'c:objc(cs)AVMutableComposition(im)loadTrackWithTrackID:completionHandler:',
+        'c:objc(cs)AVMutableComposition(im)trackWithTrackID:',
+        'c:objc(cs)NSTimer(cm)timerWithTimeInterval:repeats:block:',
+    ],
     'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal': [
         's:7SwiftUI13ImageRendererC02cgC0So10CGImageRefaSgvp',
         's:7SwiftUI13ImageRendererC12proposedSizeAA012ProposedViewF0Vvp',
