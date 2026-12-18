@@ -2026,3 +2026,20 @@ using var content = SwiftBindings.RealityKit.Model3D.FromUrlContent (
 回调参数仅在调用期间有效。模型回调可以直接返回收到的模型，桥接层会在释放参数前复制视图。
 从阶段读取的 Model 是独立对象，使用后应释放。Error 以 Foundation.NSError 形式提供。
 回调可在工厂返回后重复执行，避免捕获长期持有视图的宿主对象。
+
+### 数值输入
+
+[numeric_fields.py](numeric_fields.py) 按照 SDK 的 TextField 初始化签名生成 18 个重载。
+CreateNumber 和 CreateOptionalNumber 将 ParseableFormatStyle 具体化为 Double 的系统数字样式，分别接收 NumberBinding 和 OptionalNumberBinding。
+CreateFormattedNumber 使用 Double 和调用方提供的 NSNumberFormatter。标题可使用字符串、本地化键、本地化资源或标签构建闭包。
+编辑状态和提交回调对应带有这些参数的 NSNumberFormatter 重载。使用没有提示文本的四参数 string 重载时，请用命名参数 `prompt: null` 区分不同闭包。
+
+```csharp
+using var number = new SwiftBindings.SwiftUI.OptionalNumberBinding (null,
+    value => Console.WriteLine (value));
+using var field = SwiftBindings.SwiftUI.TextField.CreateOptionalNumber ("高度", number, null);
+number.Value = 1.75;
+```
+
+请在主线程上使用并释放绑定。视图会持有原生可观察状态，托管侧读写通过 Double 的位模式传值，空值与零分开处理。
+这些重载只覆盖上述具体类型。其他 ParseableFormatStyle 实现和任意 V 类型仍须额外的泛型实例化。

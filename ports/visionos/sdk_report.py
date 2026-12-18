@@ -584,6 +584,26 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'numeric TextField 18 initializers, state changes and release': [
+        's:7SwiftUI9TextFieldV5value6format6prompt5labelACyxGAA7BindingVy11FormatInputQyd__G_qd__AA0C0VSgxyXEtc10Foundation09ParseableJ5StyleRd__SS0J6OutputRtd__lufc',
+        's:7SwiftUI9TextFieldV5value6format6prompt5labelACyxGAA7BindingVy11FormatInputQyd__SgG_qd__AA0C0VSgxyXEtc10Foundation09ParseableJ5StyleRd__SS0J6OutputRtd__lufc',
+        's:7SwiftUI9TextFieldV5value9formatter6prompt5labelACyxGAA7BindingVyqd__G_So11NSFormatterCAA0C0VSgxyXEtclufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value6format6promptACyAEG10Foundation23LocalizedStringResourceV_AA7BindingVy11FormatInputQyd__Gqd__AESgtcAJ09ParseableM5StyleRd__SS0M6OutputRtd__lufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value6format6promptACyAEG10Foundation23LocalizedStringResourceV_AA7BindingVy11FormatInputQyd__SgGqd__AESgtcAJ09ParseableM5StyleRd__SS0M6OutputRtd__lufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value6format6promptACyAEGAA18LocalizedStringKeyV_AA7BindingVy11FormatInputQyd__Gqd__AESgtc10Foundation09ParseableL5StyleRd__SS0L6OutputRtd__lufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value6format6promptACyAEGAA18LocalizedStringKeyV_AA7BindingVy11FormatInputQyd__SgGqd__AESgtc10Foundation09ParseableL5StyleRd__SS0L6OutputRtd__lufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value6format6promptACyAEGqd___AA7BindingVy11FormatInputQyd_0_Gqd_0_AESgtcSyRd__10Foundation09ParseableI5StyleRd_0_SS0I6OutputRtd_0_r0_lufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value6format6promptACyAEGqd___AA7BindingVy11FormatInputQyd_0_SgGqd_0_AESgtcSyRd__10Foundation09ParseableI5StyleRd_0_SS0I6OutputRtd_0_r0_lufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value9formatter16onEditingChanged0G6CommitACyAEGqd___AA7BindingVyqd_0_GSo11NSFormatterCySbcyyctcSyRd__r0_lufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value9formatter16onEditingChangedACyAEGqd___AA7BindingVyqd_0_GSo11NSFormatterCySbctcSyRd__r0_lufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value9formatter6promptACyAEG10Foundation23LocalizedStringResourceV_AA7BindingVyqd__GSo11NSFormatterCAESgtclufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value9formatter6promptACyAEGAA18LocalizedStringKeyV_AA7BindingVyqd__GSo11NSFormatterCAESgtclufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value9formatter6promptACyAEGqd___AA7BindingVyqd_0_GSo11NSFormatterCAESgtcSyRd__r0_lufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value9formatter8onCommitACyAEGqd___AA7BindingVyqd_0_GSo11NSFormatterCyyctcSyRd__r0_lufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value9formatterACyAEG10Foundation23LocalizedStringResourceV_AA7BindingVyqd__GSo11NSFormatterCtclufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value9formatterACyAEGAA18LocalizedStringKeyV_AA7BindingVyqd__GSo11NSFormatterCtclufc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_5value9formatterACyAEGqd___AA7BindingVyqd_0_GSo11NSFormatterCtcSyRd__r0_lufc',
+    ],
     'Model3D URL, name, catalog, loaded asset, phase and release': [
         's:19_RealityKit_SwiftUI12Model3DAssetC3urlAC10Foundation3URLV_tYaKcfc',
         's:19_RealityKit_SwiftUI12Model3DPhaseO5emptyyA2CmF',

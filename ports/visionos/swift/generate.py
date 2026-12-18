@@ -310,6 +310,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                 result_builders.append(emitter, rows)
                 import app_storage
                 app_storage.append(emitter, rows)
+            if spec.get('numericTextFields'):
+                if name != 'SwiftUI' or not spec.get('textInput'):
+                    raise ValueError('Numeric fields require SwiftUI text input')
+                import numeric_fields
+                numeric_fields.append(emitter, rows)
             if spec.get('documentModifiers'):
                 document_modifiers.append(emitter, rows)
             if spec.get('motionModifiers'):
