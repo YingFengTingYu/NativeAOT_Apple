@@ -18,6 +18,35 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class FoundationObjectTests(unittest.TestCase):
+    def test_platform_parameters_use_macios_types_and_convert_optional_values(self):
+        from emit import qualify_platform_types, cs_type
+        row = item(['Task', 'write()'], 'method', 'func write()', 'NSUserActivity?',
+                   args=['NSCoder', 'URLRequest', 'IndexPath', 'NSPredicate?', 'DateComponents?'])
+        projected = qualify_platform_types(row, 'UIKit')
+        self.assertEqual([cs_type(t) for t in projected['parameters']],
+                         ['global::Foundation.' + t for t in
+                          ['NSCoder', 'NSUrlRequest', 'NSIndexPath', 'NSPredicate?', 'NSDateComponents?']])
+        self.assertEqual(cs_type(projected['result']), 'global::Foundation.NSUserActivity?')
+        local = qualify_platform_types(row, 'Foundation')
+        self.assertEqual(row['parameters'], local['parameters'])
+        self.assertEqual('NSUserActivity?', local['result'])
+
+    def test_retained_number_is_optional_and_coder_is_borrowed(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['Record'], 'class', 'class Record'),
+            item(['Record', 'init(coder:)'], 'init', 'init?(coder: NSCoder)', args=['NSCoder']),
+            item(['Record', 'count'], 'property', 'var count: NSNumber? { get set }', 'NSNumber?'),
+        ], ['Record'])
+        swift = '\n'.join(emitter.swift)
+        managed = '\n'.join(emitter.managed)
+        self.assertIn('Unmanaged<Foundation.NSCoder>.fromOpaque(a0).takeUnretainedValue()', swift)
+        self.assertIn('Unmanaged.passRetained($0 as Foundation.NSNumber)', swift)
+        self.assertIn('data == 0 ? null : global::Foundation.SwiftFoundation.AdoptNumber(data)', managed)
+        self.assertIn('global::Foundation.SwiftFoundation.Borrow(value)', managed)
+
+
 class ActorTests(unittest.TestCase):
     def test_only_isolated_actor_instances_cross_a_task_boundary(self):
         from emit import actor_calls

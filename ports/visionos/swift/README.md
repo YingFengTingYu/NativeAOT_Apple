@@ -22,6 +22,20 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### 在 macios 和 Swift 之间传递 Foundation 对象
+
+平台框架的 Swift 签名可以直接接收 macios 提供的 `NSCoder`、`NSUserActivity`、`NSPredicate` 和 `NSNumber`。Swift 的 `IndexPath`、`DateComponents` 和 `URLRequest` 按值转换为 `NSIndexPath`、`NSDateComponents` 和 `NSUrlRequest`。Foundation 自身已有的 Swift 值类型签名保持不变。
+
+```csharp
+using var activity = new Foundation.NSUserActivity("com.example.open");
+using var configuration = SwiftBindings.UIKit.UIWindowSceneActivationConfiguration
+    .CreateUserActivityOptionsPreview(activity, null, null);
+using var returned = configuration.UserActivity;
+Console.WriteLine(returned.ActivityType);
+```
+
+异步包装函数在启动 Swift 任务之前读取输入。返回的原生对象由 macios 接管，复用已有的托管包装。请在完成所有使用后释放对象。解码时传入与原编码格式匹配的解档器，`init(coder:)` 自身不会替应用验证归档来源。
+
 ### Swift actor 和默认参数
 
 `ImmersiveMediaSupport.VenueDescriptor` 和 `PencilKit.PKStrokeRecognizer` 的实例操作通过 Swift 任务进入各自的 actor。即使原始声明是同步的，在 C# 跨隔离域读取时也要等待任务。生成器在启动任务前取得 Swift 值和对象的所有权。只读属性以 `Get…Async()` 公开，静态成员和显式 `nonisolated` 成员保留原有调用方式。需要跨 actor 写入属性的声明仍在缺口表中。
