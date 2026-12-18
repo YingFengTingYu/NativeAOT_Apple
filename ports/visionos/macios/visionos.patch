@@ -9945,10 +9945,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..01a1a90f04ff345c67dca22c7360c021a440aa81
+index 0000000000000000000000000000000000000000..45ffd17670280e33f4d362a709794e30fca0a9d6
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2742 @@
+@@ -0,0 +1,2761 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10465,6 +10465,11 @@ index 0000000000000000000000000000000000000000..01a1a90f04ff345c67dca22c7360c021
 +        }
 +    }
 +    api.WriteLine ($"namespace {managedNamespace} {{");
++    if (framework == "Vision") {
++        var handler = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ()
++            .Single (d => d.Identifier.Text == "VNRequestCompletionHandler");
++        api.WriteLine (ActiveSyntax (handler.WithAttributeLists (default)).NormalizeWhitespace ().ToFullString ());
++    }
 +    if (framework == "CoreMotion") {
 +        var callbacks = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ();
 +        foreach (var handler in new [] { "CMAccelerometerHandler", "CMDeviceMotionHandler", "CMGyroHandler" })
@@ -10756,6 +10761,20 @@ index 0000000000000000000000000000000000000000..01a1a90f04ff345c67dca22c7360c021
 +        // subclasses. Keep them protected and outside the public inventory.
 +        var baseInitializers = nativeName == "UIGraphicsRenderer"
 +            ? new [] { "initWithBounds:", "initWithBounds:format:" } : Array.Empty<string> ();
++        // macios inlines the inherited VNRequest initializer on concrete
++        // request classes. Emit it there without inventing subclass symbols.
++        if (framework == "Vision" && !Attributes (decl).Any (a => a.Name.ToString () == "Abstract") &&
++            nativeName is not ("VNCoreMLRequest" or "VNTrackObjectRequest" or "VNTrackRectangleRequest")) {
++            // Core ML and object tracking require a model or observation.
++            // Targeted requests require image data, never an empty init.
++            baseInitializers = decl.Members.OfType<MethodDeclarationSyntax> ()
++                .Where (m => m.Identifier.Text == "Constructor" && !Attributes (m).Any (a => a.Name.ToString () == "NotImplemented"))
++                .Select (m => Export (m)).OfType<string> ()
++                .Where (s => s == "initWithCompletionHandler:" ||
++                    (s.StartsWith ("initWithTargeted", StringComparison.Ordinal) &&
++                    !s.StartsWith ("initWithTargetedCMSampleBuffer:", StringComparison.Ordinal)))
++                .Distinct ().ToArray ();
++        }
 +        foreach (var selector in selectors.Concat (baseInitializers)) {
 +            var candidates = decl.Members.Where (m => Export (m) == selector).ToArray ();
 +            if (nativeName == "AVAudioUnitMIDIInstrument" && selector == "sendMIDIEventList:" && candidates.Length == 0)
@@ -11650,7 +11669,7 @@ index 0000000000000000000000000000000000000000..01a1a90f04ff345c67dca22c7360c021
 +        // Every renderer needs bounds or a size.
 +        if (nativeName == "UIGraphicsRenderer")
 +            projection = projection.WithAttributeLists (SelectAttributes (decl, "BaseType", "Abstract"));
-+        if (nativeName is "NSValueTransformer" or "UIGraphicsRenderer" or "UIGraphicsImageRenderer" or "UIGraphicsPDFRenderer")
++        if (nativeName is "NSValueTransformer" or "VNGenerateOpticalFlowRequest" or "UIGraphicsRenderer" or "UIGraphicsImageRenderer" or "UIGraphicsPDFRenderer")
 +            projection = projection.AddAttributeLists (AttributeList (SingletonSeparatedList (
 +                Attribute (IdentifierName ("DisableDefaultCtor")))));
 +        // The public MetalFX umbrella exposes +new on this descriptor
@@ -26683,10 +26702,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d7b6927a3e9d8227f32ec825e75a0358bf9319fc
+index 0000000000000000000000000000000000000000..8f3f97f3b402a850e16847f1cee0ce0fcd442593
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1820 @@
+@@ -0,0 +1,1821 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -26985,6 +27004,7 @@ index 0000000000000000000000000000000000000000..d7b6927a3e9d8227f32ec825e75a0358
 +    OptionalOrientation.Check ();
 +    GraphicsRenderers.Check ();
 +    MotionHandlers.Check ();
++    VisionRequests.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -32521,6 +32541,53 @@ index 0000000000000000000000000000000000000000..278937540bfa03129f43b3778717db68
 +        }
 +    }
 +}
+diff --git a/visionos/WindowProbe/VisionRequests.cs b/visionos/WindowProbe/VisionRequests.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f0673ad3e50d58c8a49e5d2dea76f5e3b2554097
+--- /dev/null
++++ b/visionos/WindowProbe/VisionRequests.cs
+@@ -0,0 +1,41 @@
++using CoreGraphics;
++using CoreImage;
++using Foundation;
++using Vision;
++
++static class VisionRequests {
++    internal static void Check () {
++        var box = new CGRect (0.25, 0.25, 0.5, 0.5);
++        using var observed = VNDetectedObjectObservation.FromBoundingBox (box);
++        if (!observed.BoundingBox.Equals (box) || observed.Uuid == null || !float.IsFinite (observed.Confidence))
++            throw new Exception ("Vision observation bounds or identity");
++        using var color = new CIColor (0.3f, 0.6f, 0.9f, 1);
++        using var plane = new CIImage (color);
++        using var image = plane.ImageByCroppingToRect (new CGRect (0, 0, 256, 256));
++        using var options = new NSDictionary ();
++        using var handler = new VNImageRequestHandler (image, options);
++        int callbacks = 0;
++        bool failed = false;
++        nint completed = 0;
++        using var rectangles = new VNDetectRectanglesRequest ((request, error) => {
++            completed = request.Handle;
++            failed = error != null;
++            Interlocked.Increment (ref callbacks);
++        });
++        rectangles.MaximumObservations = 4;
++        rectangles.MinimumAspectRatio = 0.25f;
++        rectangles.RegionOfInterest = new CGRect (0, 0, 1, 1);
++        if (rectangles.MaximumObservations != 4 || rectangles.MinimumAspectRatio != 0.25f ||
++            rectangles.RegionOfInterest.Width != 1 || rectangles.Results != null)
++            throw new Exception ("Request properties");
++        GC.Collect ();
++        GC.WaitForPendingFinalizers ();
++        if (!handler.Perform ([rectangles], out var nativeError) || nativeError != null)
++            throw new Exception ("Vision image request failed: " + nativeError?.LocalizedDescription);
++        if (Volatile.Read (ref callbacks) != 1 || failed || completed != rectangles.Handle ||
++            rectangles.Results is not { Length: 0 })
++            throw new Exception ("Expected one completion and no rectangles in a solid color");
++        rectangles.Cancel ();
++        Console.WriteLine ("macios Vision rectangle detection, observation identity and request completion PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/WebAndVisionValues.cs b/visionos/WindowProbe/WebAndVisionValues.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..5bd9407c465d8594be2e72b617fe56b4ec484eca
@@ -34761,7 +34828,7 @@ index 0000000000000000000000000000000000000000..564d6bed10a1877d555b4f3b95740861
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..38393db84aed66eac372aa4dbbeb77b4ace6e7ef
+index 0000000000000000000000000000000000000000..73ef94da078ed04af9406b4094bf702361828f3d
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -35158,7 +35225,7 @@ index 0000000000000000000000000000000000000000..38393db84aed66eac372aa4dbbeb77b4
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'Metal resource IDs and buffer range ABI', 'Swift typed throws, file metadata, color matching and error recovery', 'UIKit colors, UTF-16 line bounds and Foundation scalar outputs', 'ScreenCaptureKit simulator guards and Core Media native ownership', 'Core Media clocks, sample state and calibrated color spaces', 'scanner widths, XML errors, drawing bounds and converted measurements', 'shared Swift values across RealityKit, SwiftUI, UIKit and audio', 'Foundation strong and weak tables, enumerators and ordered differences', 'Foundation enumeration stop, predicate, range and nullable completion', 'Vision and FoundationModels optional orientation and invalid enum rejection', 'UIKit renderer callbacks, dimensions, PNG, JPEG and PDF', 'CoreMotion idle sensor callbacks and nullable device motion body', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'Metal resource IDs and buffer range ABI', 'Swift typed throws, file metadata, color matching and error recovery', 'UIKit colors, UTF-16 line bounds and Foundation scalar outputs', 'ScreenCaptureKit simulator guards and Core Media native ownership', 'Core Media clocks, sample state and calibrated color spaces', 'scanner widths, XML errors, drawing bounds and converted measurements', 'shared Swift values across RealityKit, SwiftUI, UIKit and audio', 'Foundation strong and weak tables, enumerators and ordered differences', 'Foundation enumeration stop, predicate, range and nullable completion', 'Vision and FoundationModels optional orientation and invalid enum rejection', 'UIKit renderer callbacks, dimensions, PNG, JPEG and PDF', 'CoreMotion idle sensor callbacks and nullable device motion body', 'Vision rectangle detection, observation identity and request completion', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -38966,10 +39033,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b5859ae860d0
+index 0000000000000000000000000000000000000000..c4ae26870c2f48464aca6f5370ffc8181dd1b978
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,228923 @@
+@@ -0,0 +1,229776 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -251548,6 +251615,48 @@ index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b585
 +  "c:objc(cs)UTType(py)version": [
 +    "UniformTypeIdentifiers.UTType.get_Version"
 +  ],
++  "c:objc(cs)VNAnimalBodyPoseObservation": [
++    "Vision.VNAnimalBodyPoseObservation"
++  ],
++  "c:objc(cs)VNAnimalBodyPoseObservation(im)recognizedPointForJointName:error:": [
++    "Vision.VNAnimalBodyPoseObservation.GetRecognizedPoint"
++  ],
++  "c:objc(cs)VNBarcodeObservation": [
++    "Vision.VNBarcodeObservation"
++  ],
++  "c:objc(cs)VNBarcodeObservation(py)barcodeDescriptor": [
++    "Vision.VNBarcodeObservation.get_BarcodeDescriptor"
++  ],
++  "c:objc(cs)VNBarcodeObservation(py)isColorInverted": [
++    "Vision.VNBarcodeObservation.get_IsColorInverted"
++  ],
++  "c:objc(cs)VNBarcodeObservation(py)isGS1DataCarrier": [
++    "Vision.VNBarcodeObservation.get_IsGS1DataCarrier"
++  ],
++  "c:objc(cs)VNBarcodeObservation(py)payloadData": [
++    "Vision.VNBarcodeObservation.get_PayloadData"
++  ],
++  "c:objc(cs)VNBarcodeObservation(py)payloadStringValue": [
++    "Vision.VNBarcodeObservation.get_PayloadStringValue"
++  ],
++  "c:objc(cs)VNBarcodeObservation(py)supplementalCompositeType": [
++    "Vision.VNBarcodeObservation.get_SupplementalCompositeType"
++  ],
++  "c:objc(cs)VNBarcodeObservation(py)supplementalPayloadData": [
++    "Vision.VNBarcodeObservation.get_SupplementalPayloadData"
++  ],
++  "c:objc(cs)VNBarcodeObservation(py)supplementalPayloadString": [
++    "Vision.VNBarcodeObservation.get_SupplementalPayloadString"
++  ],
++  "c:objc(cs)VNBarcodeObservation(py)symbology": [
++    "Vision.VNBarcodeObservation.get_WeakSymbology"
++  ],
++  "c:objc(cs)VNCalculateImageAestheticsScoresRequest": [
++    "Vision.VNCalculateImageAestheticsScoresRequest"
++  ],
++  "c:objc(cs)VNCalculateImageAestheticsScoresRequest(py)results": [
++    "Vision.VNCalculateImageAestheticsScoresRequest.get_Results"
++  ],
 +  "c:objc(cs)VNCircle": [
 +    "Vision.VNCircle"
 +  ],
@@ -251574,6 +251683,30 @@ index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b585
 +  ],
 +  "c:objc(cs)VNCircle(py)radius": [
 +    "Vision.VNCircle.get_Radius"
++  ],
++  "c:objc(cs)VNClassificationObservation": [
++    "Vision.VNClassificationObservation"
++  ],
++  "c:objc(cs)VNClassificationObservation(im)hasMinimumPrecision:forRecall:": [
++    "Vision.VNClassificationObservation.HasMinimumPrecision"
++  ],
++  "c:objc(cs)VNClassificationObservation(im)hasMinimumRecall:forPrecision:": [
++    "Vision.VNClassificationObservation.HasMinimumRecall"
++  ],
++  "c:objc(cs)VNClassificationObservation(py)hasPrecisionRecallCurve": [
++    "Vision.VNClassificationObservation.get_HasPrecisionRecallCurve"
++  ],
++  "c:objc(cs)VNClassificationObservation(py)identifier": [
++    "Vision.VNClassificationObservation.get_Identifier"
++  ],
++  "c:objc(cs)VNClassifyImageRequest": [
++    "Vision.VNClassifyImageRequest"
++  ],
++  "c:objc(cs)VNClassifyImageRequest(im)supportedIdentifiersAndReturnError:": [
++    "Vision.VNClassifyImageRequest.GetSupportedIdentifiers"
++  ],
++  "c:objc(cs)VNClassifyImageRequest(py)results": [
++    "Vision.VNClassifyImageRequest.get_Results"
 +  ],
 +  "c:objc(cs)VNContour": [
 +    "Vision.VNContour"
@@ -251602,6 +251735,33 @@ index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b585
 +  "c:objc(cs)VNContour(py)pointCount": [
 +    "Vision.VNContour.get_PointCount"
 +  ],
++  "c:objc(cs)VNContoursObservation": [
++    "Vision.VNContoursObservation"
++  ],
++  "c:objc(cs)VNContoursObservation(im)contourAtIndex:error:": [
++    "Vision.VNContoursObservation.GetContour"
++  ],
++  "c:objc(cs)VNContoursObservation(im)contourAtIndexPath:error:": [
++    "Vision.VNContoursObservation.GetContour"
++  ],
++  "c:objc(cs)VNContoursObservation(py)contourCount": [
++    "Vision.VNContoursObservation.get_ContourCount"
++  ],
++  "c:objc(cs)VNContoursObservation(py)topLevelContourCount": [
++    "Vision.VNContoursObservation.get_TopLevelContourCount"
++  ],
++  "c:objc(cs)VNContoursObservation(py)topLevelContours": [
++    "Vision.VNContoursObservation.get_TopLevelContours"
++  ],
++  "c:objc(cs)VNCoreMLFeatureValueObservation": [
++    "Vision.VNCoreMLFeatureValueObservation"
++  ],
++  "c:objc(cs)VNCoreMLFeatureValueObservation(py)featureName": [
++    "Vision.VNCoreMLFeatureValueObservation.get_FeatureName"
++  ],
++  "c:objc(cs)VNCoreMLFeatureValueObservation(py)featureValue": [
++    "Vision.VNCoreMLFeatureValueObservation.get_FeatureValue"
++  ],
 +  "c:objc(cs)VNCoreMLModel": [
 +    "Vision.VNCoreMLModel"
 +  ],
@@ -251615,6 +251775,202 @@ index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b585
 +  "c:objc(cs)VNCoreMLModel(py)inputImageFeatureName": [
 +    "Vision.VNCoreMLModel.get_InputImageFeatureName",
 +    "Vision.VNCoreMLModel.set_InputImageFeatureName"
++  ],
++  "c:objc(cs)VNCoreMLRequest": [
++    "Vision.VNCoreMLRequest"
++  ],
++  "c:objc(cs)VNCoreMLRequest(im)initWithModel:": [
++    "Vision.VNCoreMLRequest..ctor"
++  ],
++  "c:objc(cs)VNCoreMLRequest(im)initWithModel:completionHandler:": [
++    "Vision.VNCoreMLRequest..ctor"
++  ],
++  "c:objc(cs)VNCoreMLRequest(py)imageCropAndScaleOption": [
++    "Vision.VNCoreMLRequest.get_ImageCropAndScaleOption",
++    "Vision.VNCoreMLRequest.set_ImageCropAndScaleOption"
++  ],
++  "c:objc(cs)VNCoreMLRequest(py)model": [
++    "Vision.VNCoreMLRequest.get_Model"
++  ],
++  "c:objc(cs)VNDetectAnimalBodyPoseRequest": [
++    "Vision.VNDetectAnimalBodyPoseRequest"
++  ],
++  "c:objc(cs)VNDetectAnimalBodyPoseRequest(py)results": [
++    "Vision.VNDetectAnimalBodyPoseRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectBarcodesRequest": [
++    "Vision.VNDetectBarcodesRequest"
++  ],
++  "c:objc(cs)VNDetectBarcodesRequest(im)supportedSymbologiesAndReturnError:": [
++    "Vision.VNDetectBarcodesRequest.GetWeakSupportedSymbologies"
++  ],
++  "c:objc(cs)VNDetectBarcodesRequest(py)coalesceCompositeSymbologies": [
++    "Vision.VNDetectBarcodesRequest.get_CoalesceCompositeSymbologies",
++    "Vision.VNDetectBarcodesRequest.set_CoalesceCompositeSymbologies"
++  ],
++  "c:objc(cs)VNDetectBarcodesRequest(py)results": [
++    "Vision.VNDetectBarcodesRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectBarcodesRequest(py)symbologies": [
++    "Vision.VNDetectBarcodesRequest.get_WeakSymbologies",
++    "Vision.VNDetectBarcodesRequest.set_WeakSymbologies"
++  ],
++  "c:objc(cs)VNDetectContoursRequest": [
++    "Vision.VNDetectContoursRequest"
++  ],
++  "c:objc(cs)VNDetectContoursRequest(py)contrastAdjustment": [
++    "Vision.VNDetectContoursRequest.get_ContrastAdjustment",
++    "Vision.VNDetectContoursRequest.set_ContrastAdjustment"
++  ],
++  "c:objc(cs)VNDetectContoursRequest(py)contrastPivot": [
++    "Vision.VNDetectContoursRequest.get_ContrastPivot",
++    "Vision.VNDetectContoursRequest.set_ContrastPivot"
++  ],
++  "c:objc(cs)VNDetectContoursRequest(py)detectsDarkOnLight": [
++    "Vision.VNDetectContoursRequest.get_DetectsDarkOnLight",
++    "Vision.VNDetectContoursRequest.set_DetectsDarkOnLight"
++  ],
++  "c:objc(cs)VNDetectContoursRequest(py)maximumImageDimension": [
++    "Vision.VNDetectContoursRequest.get_MaximumImageDimension",
++    "Vision.VNDetectContoursRequest.set_MaximumImageDimension"
++  ],
++  "c:objc(cs)VNDetectContoursRequest(py)results": [
++    "Vision.VNDetectContoursRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectDocumentSegmentationRequest": [
++    "Vision.VNDetectDocumentSegmentationRequest"
++  ],
++  "c:objc(cs)VNDetectDocumentSegmentationRequest(py)results": [
++    "Vision.VNDetectDocumentSegmentationRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectFaceCaptureQualityRequest": [
++    "Vision.VNDetectFaceCaptureQualityRequest"
++  ],
++  "c:objc(cs)VNDetectFaceCaptureQualityRequest(py)results": [
++    "Vision.VNDetectFaceCaptureQualityRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectFaceLandmarksRequest": [
++    "Vision.VNDetectFaceLandmarksRequest"
++  ],
++  "c:objc(cs)VNDetectFaceLandmarksRequest(py)constellation": [
++    "Vision.VNDetectFaceLandmarksRequest.get_Constellation",
++    "Vision.VNDetectFaceLandmarksRequest.set_Constellation"
++  ],
++  "c:objc(cs)VNDetectFaceLandmarksRequest(py)results": [
++    "Vision.VNDetectFaceLandmarksRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectFaceRectanglesRequest": [
++    "Vision.VNDetectFaceRectanglesRequest"
++  ],
++  "c:objc(cs)VNDetectFaceRectanglesRequest(py)results": [
++    "Vision.VNDetectFaceRectanglesRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectHorizonRequest": [
++    "Vision.VNDetectHorizonRequest"
++  ],
++  "c:objc(cs)VNDetectHorizonRequest(py)results": [
++    "Vision.VNDetectHorizonRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectHumanBodyPose3DRequest": [
++    "Vision.VNDetectHumanBodyPose3DRequest"
++  ],
++  "c:objc(cs)VNDetectHumanBodyPose3DRequest(py)results": [
++    "Vision.VNDetectHumanBodyPose3DRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectHumanBodyPoseRequest": [
++    "Vision.VNDetectHumanBodyPoseRequest"
++  ],
++  "c:objc(cs)VNDetectHumanBodyPoseRequest(py)results": [
++    "Vision.VNDetectHumanBodyPoseRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectHumanHandPoseRequest": [
++    "Vision.VNDetectHumanHandPoseRequest"
++  ],
++  "c:objc(cs)VNDetectHumanHandPoseRequest(py)maximumHandCount": [
++    "Vision.VNDetectHumanHandPoseRequest.get_MaximumHandCount",
++    "Vision.VNDetectHumanHandPoseRequest.set_MaximumHandCount"
++  ],
++  "c:objc(cs)VNDetectHumanHandPoseRequest(py)results": [
++    "Vision.VNDetectHumanHandPoseRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectHumanRectanglesRequest": [
++    "Vision.VNDetectHumanRectanglesRequest"
++  ],
++  "c:objc(cs)VNDetectHumanRectanglesRequest(py)results": [
++    "Vision.VNDetectHumanRectanglesRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectHumanRectanglesRequest(py)upperBodyOnly": [
++    "Vision.VNDetectHumanRectanglesRequest.get_UpperBodyOnly",
++    "Vision.VNDetectHumanRectanglesRequest.set_UpperBodyOnly"
++  ],
++  "c:objc(cs)VNDetectRectanglesRequest": [
++    "Vision.VNDetectRectanglesRequest"
++  ],
++  "c:objc(cs)VNDetectRectanglesRequest(py)maximumAspectRatio": [
++    "Vision.VNDetectRectanglesRequest.get_MaximumAspectRatio",
++    "Vision.VNDetectRectanglesRequest.set_MaximumAspectRatio"
++  ],
++  "c:objc(cs)VNDetectRectanglesRequest(py)maximumObservations": [
++    "Vision.VNDetectRectanglesRequest.get_MaximumObservations",
++    "Vision.VNDetectRectanglesRequest.set_MaximumObservations"
++  ],
++  "c:objc(cs)VNDetectRectanglesRequest(py)minimumAspectRatio": [
++    "Vision.VNDetectRectanglesRequest.get_MinimumAspectRatio",
++    "Vision.VNDetectRectanglesRequest.set_MinimumAspectRatio"
++  ],
++  "c:objc(cs)VNDetectRectanglesRequest(py)minimumConfidence": [
++    "Vision.VNDetectRectanglesRequest.get_MinimumConfidence",
++    "Vision.VNDetectRectanglesRequest.set_MinimumConfidence"
++  ],
++  "c:objc(cs)VNDetectRectanglesRequest(py)minimumSize": [
++    "Vision.VNDetectRectanglesRequest.get_MinimumSize",
++    "Vision.VNDetectRectanglesRequest.set_MinimumSize"
++  ],
++  "c:objc(cs)VNDetectRectanglesRequest(py)quadratureTolerance": [
++    "Vision.VNDetectRectanglesRequest.get_QuadratureTolerance",
++    "Vision.VNDetectRectanglesRequest.set_QuadratureTolerance"
++  ],
++  "c:objc(cs)VNDetectRectanglesRequest(py)results": [
++    "Vision.VNDetectRectanglesRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectTextRectanglesRequest": [
++    "Vision.VNDetectTextRectanglesRequest"
++  ],
++  "c:objc(cs)VNDetectTextRectanglesRequest(py)reportCharacterBoxes": [
++    "Vision.VNDetectTextRectanglesRequest.get_ReportCharacterBoxes",
++    "Vision.VNDetectTextRectanglesRequest.set_ReportCharacterBoxes"
++  ],
++  "c:objc(cs)VNDetectTextRectanglesRequest(py)results": [
++    "Vision.VNDetectTextRectanglesRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectTrajectoriesRequest": [
++    "Vision.VNDetectTrajectoriesRequest"
++  ],
++  "c:objc(cs)VNDetectTrajectoriesRequest(py)objectMaximumNormalizedRadius": [
++    "Vision.VNDetectTrajectoriesRequest.get_ObjectMaximumNormalizedRadius",
++    "Vision.VNDetectTrajectoriesRequest.set_ObjectMaximumNormalizedRadius"
++  ],
++  "c:objc(cs)VNDetectTrajectoriesRequest(py)objectMinimumNormalizedRadius": [
++    "Vision.VNDetectTrajectoriesRequest.get_ObjectMinimumNormalizedRadius",
++    "Vision.VNDetectTrajectoriesRequest.set_ObjectMinimumNormalizedRadius"
++  ],
++  "c:objc(cs)VNDetectTrajectoriesRequest(py)results": [
++    "Vision.VNDetectTrajectoriesRequest.get_Results"
++  ],
++  "c:objc(cs)VNDetectTrajectoriesRequest(py)trajectoryLength": [
++    "Vision.VNDetectTrajectoriesRequest.get_TrajectoryLength"
++  ],
++  "c:objc(cs)VNDetectedObjectObservation": [
++    "Vision.VNDetectedObjectObservation"
++  ],
++  "c:objc(cs)VNDetectedObjectObservation(cm)observationWithBoundingBox:": [
++    "Vision.VNDetectedObjectObservation.FromBoundingBox"
++  ],
++  "c:objc(cs)VNDetectedObjectObservation(py)boundingBox": [
++    "Vision.VNDetectedObjectObservation.get_BoundingBox"
++  ],
++  "c:objc(cs)VNDetectedObjectObservation(py)globalSegmentationMask": [
++    "Vision.VNDetectedObjectObservation.get_GlobalSegmentationMask"
 +  ],
 +  "c:objc(cs)VNDetectedPoint": [
 +    "Vision.VNDetectedPoint"
@@ -251644,6 +252000,149 @@ index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b585
 +    "VisionKit.VNDocumentCameraViewController.get_WeakDelegate",
 +    "VisionKit.VNDocumentCameraViewController.set_WeakDelegate"
 +  ],
++  "c:objc(cs)VNFaceLandmarkRegion": [
++    "Vision.VNFaceLandmarkRegion"
++  ],
++  "c:objc(cs)VNFaceLandmarkRegion(py)pointCount": [
++    "Vision.VNFaceLandmarkRegion.get_PointCount"
++  ],
++  "c:objc(cs)VNFaceLandmarkRegion2D": [
++    "Vision.VNFaceLandmarkRegion2D"
++  ],
++  "c:objc(cs)VNFaceLandmarkRegion2D(py)pointsClassification": [
++    "Vision.VNFaceLandmarkRegion2D.get_PointsClassification"
++  ],
++  "c:objc(cs)VNFaceLandmarks": [
++    "Vision.VNFaceLandmarks"
++  ],
++  "c:objc(cs)VNFaceLandmarks(py)confidence": [
++    "Vision.VNFaceLandmarks.get_Confidence"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D": [
++    "Vision.VNFaceLandmarks2D"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)allPoints": [
++    "Vision.VNFaceLandmarks2D.get_AllPoints"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)faceContour": [
++    "Vision.VNFaceLandmarks2D.get_FaceContour"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)innerLips": [
++    "Vision.VNFaceLandmarks2D.get_InnerLips"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)leftEye": [
++    "Vision.VNFaceLandmarks2D.get_LeftEye"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)leftEyebrow": [
++    "Vision.VNFaceLandmarks2D.get_LeftEyebrow"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)leftPupil": [
++    "Vision.VNFaceLandmarks2D.get_LeftPupil"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)medianLine": [
++    "Vision.VNFaceLandmarks2D.get_MedianLine"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)nose": [
++    "Vision.VNFaceLandmarks2D.get_Nose"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)noseCrest": [
++    "Vision.VNFaceLandmarks2D.get_NoseCrest"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)outerLips": [
++    "Vision.VNFaceLandmarks2D.get_OuterLips"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)rightEye": [
++    "Vision.VNFaceLandmarks2D.get_RightEye"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)rightEyebrow": [
++    "Vision.VNFaceLandmarks2D.get_RightEyebrow"
++  ],
++  "c:objc(cs)VNFaceLandmarks2D(py)rightPupil": [
++    "Vision.VNFaceLandmarks2D.get_RightPupil"
++  ],
++  "c:objc(cs)VNFaceObservation": [
++    "Vision.VNFaceObservation"
++  ],
++  "c:objc(cs)VNFaceObservation(py)landmarks": [
++    "Vision.VNFaceObservation.get_Landmarks"
++  ],
++  "c:objc(cs)VNFeaturePrintObservation": [
++    "Vision.VNFeaturePrintObservation"
++  ],
++  "c:objc(cs)VNFeaturePrintObservation(py)data": [
++    "Vision.VNFeaturePrintObservation.get_Data"
++  ],
++  "c:objc(cs)VNFeaturePrintObservation(py)elementCount": [
++    "Vision.VNFeaturePrintObservation.get_ElementCount"
++  ],
++  "c:objc(cs)VNFeaturePrintObservation(py)elementType": [
++    "Vision.VNFeaturePrintObservation.get_ElementType"
++  ],
++  "c:objc(cs)VNGenerateAttentionBasedSaliencyImageRequest": [
++    "Vision.VNGenerateAttentionBasedSaliencyImageRequest"
++  ],
++  "c:objc(cs)VNGenerateAttentionBasedSaliencyImageRequest(py)results": [
++    "Vision.VNGenerateAttentionBasedSaliencyImageRequest.get_Results"
++  ],
++  "c:objc(cs)VNGenerateForegroundInstanceMaskRequest": [
++    "Vision.VNGenerateForegroundInstanceMaskRequest"
++  ],
++  "c:objc(cs)VNGenerateForegroundInstanceMaskRequest(py)results": [
++    "Vision.VNGenerateForegroundInstanceMaskRequest.get_Results"
++  ],
++  "c:objc(cs)VNGenerateImageFeaturePrintRequest": [
++    "Vision.VNGenerateImageFeaturePrintRequest"
++  ],
++  "c:objc(cs)VNGenerateImageFeaturePrintRequest(py)imageCropAndScaleOption": [
++    "Vision.VNGenerateImageFeaturePrintRequest.get_ImageCropAndScaleOption",
++    "Vision.VNGenerateImageFeaturePrintRequest.set_ImageCropAndScaleOption"
++  ],
++  "c:objc(cs)VNGenerateImageFeaturePrintRequest(py)results": [
++    "Vision.VNGenerateImageFeaturePrintRequest.get_Results"
++  ],
++  "c:objc(cs)VNGenerateObjectnessBasedSaliencyImageRequest": [
++    "Vision.VNGenerateObjectnessBasedSaliencyImageRequest"
++  ],
++  "c:objc(cs)VNGenerateObjectnessBasedSaliencyImageRequest(py)results": [
++    "Vision.VNGenerateObjectnessBasedSaliencyImageRequest.get_Results"
++  ],
++  "c:objc(cs)VNGenerateOpticalFlowRequest": [
++    "Vision.VNGenerateOpticalFlowRequest"
++  ],
++  "c:objc(cs)VNGenerateOpticalFlowRequest(py)computationAccuracy": [
++    "Vision.VNGenerateOpticalFlowRequest.get_ComputationAccuracy",
++    "Vision.VNGenerateOpticalFlowRequest.set_ComputationAccuracy"
++  ],
++  "c:objc(cs)VNGenerateOpticalFlowRequest(py)keepNetworkOutput": [
++    "Vision.VNGenerateOpticalFlowRequest.get_KeepNetworkOutput",
++    "Vision.VNGenerateOpticalFlowRequest.set_KeepNetworkOutput"
++  ],
++  "c:objc(cs)VNGenerateOpticalFlowRequest(py)results": [
++    "Vision.VNGenerateOpticalFlowRequest.get_Results"
++  ],
++  "c:objc(cs)VNGeneratePersonInstanceMaskRequest": [
++    "Vision.VNGeneratePersonInstanceMaskRequest"
++  ],
++  "c:objc(cs)VNGeneratePersonInstanceMaskRequest(py)results": [
++    "Vision.VNGeneratePersonInstanceMaskRequest.get_Results"
++  ],
++  "c:objc(cs)VNGeneratePersonSegmentationRequest": [
++    "Vision.VNGeneratePersonSegmentationRequest"
++  ],
++  "c:objc(cs)VNGeneratePersonSegmentationRequest(cm)new": [
++    "Vision.VNGeneratePersonSegmentationRequest.Create"
++  ],
++  "c:objc(cs)VNGeneratePersonSegmentationRequest(py)outputPixelFormat": [
++    "Vision.VNGeneratePersonSegmentationRequest.get_OutputPixelFormat",
++    "Vision.VNGeneratePersonSegmentationRequest.set_OutputPixelFormat"
++  ],
++  "c:objc(cs)VNGeneratePersonSegmentationRequest(py)qualityLevel": [
++    "Vision.VNGeneratePersonSegmentationRequest.get_QualityLevel",
++    "Vision.VNGeneratePersonSegmentationRequest.set_QualityLevel"
++  ],
++  "c:objc(cs)VNGeneratePersonSegmentationRequest(py)results": [
++    "Vision.VNGeneratePersonSegmentationRequest.get_Results"
++  ],
 +  "c:objc(cs)VNGeometryUtils": [
 +    "Vision.VNGeometryUtils"
 +  ],
@@ -251652,6 +252151,88 @@ index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b585
 +  ],
 +  "c:objc(cs)VNGeometryUtils(cm)boundingCircleForPoints:error:": [
 +    "Vision.VNGeometryUtils.CreateBoundingCircle"
++  ],
++  "c:objc(cs)VNHomographicImageRegistrationRequest": [
++    "Vision.VNHomographicImageRegistrationRequest"
++  ],
++  "c:objc(cs)VNHomographicImageRegistrationRequest(py)results": [
++    "Vision.VNHomographicImageRegistrationRequest.get_Results"
++  ],
++  "c:objc(cs)VNHorizonObservation": [
++    "Vision.VNHorizonObservation"
++  ],
++  "c:objc(cs)VNHorizonObservation(im)transformForImageWidth:height:": [
++    "Vision.VNHorizonObservation.CreateTransform"
++  ],
++  "c:objc(cs)VNHorizonObservation(py)angle": [
++    "Vision.VNHorizonObservation.get_Angle"
++  ],
++  "c:objc(cs)VNHorizonObservation(py)transform": [
++    "Vision.VNHorizonObservation.get_Transform"
++  ],
++  "c:objc(cs)VNHumanBodyPose3DObservation": [
++    "Vision.VNHumanBodyPose3DObservation"
++  ],
++  "c:objc(cs)VNHumanBodyPose3DObservation(im)pointInImageForJointName:error:": [
++    "Vision.VNHumanBodyPose3DObservation.GetPointInImage"
++  ],
++  "c:objc(cs)VNHumanBodyPose3DObservation(im)recognizedPointForJointName:error:": [
++    "Vision.VNHumanBodyPose3DObservation.GetRecognizedPoint"
++  ],
++  "c:objc(cs)VNHumanBodyPose3DObservation(py)bodyHeight": [
++    "Vision.VNHumanBodyPose3DObservation.get_BodyHeight"
++  ],
++  "c:objc(cs)VNHumanBodyPose3DObservation(py)heightEstimation": [
++    "Vision.VNHumanBodyPose3DObservation.get_HeightEstimation"
++  ],
++  "c:objc(cs)VNHumanBodyPoseObservation": [
++    "Vision.VNHumanBodyPoseObservation"
++  ],
++  "c:objc(cs)VNHumanBodyPoseObservation(im)recognizedPointForJointName:error:": [
++    "Vision.VNHumanBodyPoseObservation.GetRecognizedPoint"
++  ],
++  "c:objc(cs)VNHumanBodyRecognizedPoint3D": [
++    "Vision.VNHumanBodyRecognizedPoint3D"
++  ],
++  "c:objc(cs)VNHumanHandPoseObservation": [
++    "Vision.VNHumanHandPoseObservation"
++  ],
++  "c:objc(cs)VNHumanHandPoseObservation(im)recognizedPointForJointName:error:": [
++    "Vision.VNHumanHandPoseObservation.GetRecognizedPoint"
++  ],
++  "c:objc(cs)VNHumanHandPoseObservation(py)chirality": [
++    "Vision.VNHumanHandPoseObservation.get_Chirality"
++  ],
++  "c:objc(cs)VNHumanObservation": [
++    "Vision.VNHumanObservation"
++  ],
++  "c:objc(cs)VNHumanObservation(py)upperBodyOnly": [
++    "Vision.VNHumanObservation.get_UpperBodyOnly"
++  ],
++  "c:objc(cs)VNImageAestheticsScoresObservation": [
++    "Vision.VNImageAestheticsScoresObservation"
++  ],
++  "c:objc(cs)VNImageAestheticsScoresObservation(py)isUtility": [
++    "Vision.VNImageAestheticsScoresObservation.get_IsUtility"
++  ],
++  "c:objc(cs)VNImageAestheticsScoresObservation(py)overallScore": [
++    "Vision.VNImageAestheticsScoresObservation.get_OverallScore"
++  ],
++  "c:objc(cs)VNImageAlignmentObservation": [
++    "Vision.VNImageAlignmentObservation"
++  ],
++  "c:objc(cs)VNImageBasedRequest": [
++    "Vision.VNImageBasedRequest"
++  ],
++  "c:objc(cs)VNImageBasedRequest(py)regionOfInterest": [
++    "Vision.VNImageBasedRequest.get_RegionOfInterest",
++    "Vision.VNImageBasedRequest.set_RegionOfInterest"
++  ],
++  "c:objc(cs)VNImageHomographicAlignmentObservation": [
++    "Vision.VNImageHomographicAlignmentObservation"
++  ],
++  "c:objc(cs)VNImageRegistrationRequest": [
++    "Vision.VNImageRegistrationRequest"
 +  ],
 +  "c:objc(cs)VNImageRequestHandler": [
 +    "Vision.VNImageRequestHandler"
@@ -251685,6 +252266,54 @@ index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b585
 +  ],
 +  "c:objc(cs)VNImageRequestHandler(im)initWithURL:orientation:options:": [
 +    "Vision.VNImageRequestHandler..ctor"
++  ],
++  "c:objc(cs)VNImageRequestHandler(im)performRequests:error:": [
++    "Vision.VNImageRequestHandler.Perform"
++  ],
++  "c:objc(cs)VNImageTranslationAlignmentObservation": [
++    "Vision.VNImageTranslationAlignmentObservation"
++  ],
++  "c:objc(cs)VNImageTranslationAlignmentObservation(py)alignmentTransform": [
++    "Vision.VNImageTranslationAlignmentObservation.get_AlignmentTransform"
++  ],
++  "c:objc(cs)VNInstanceMaskObservation": [
++    "Vision.VNInstanceMaskObservation"
++  ],
++  "c:objc(cs)VNInstanceMaskObservation(im)generateMaskForInstances:error:": [
++    "Vision.VNInstanceMaskObservation.GenerateMask"
++  ],
++  "c:objc(cs)VNInstanceMaskObservation(im)generateMaskedImageOfInstances:fromRequestHandler:croppedToInstancesExtent:error:": [
++    "Vision.VNInstanceMaskObservation.GenerateMaskedImage"
++  ],
++  "c:objc(cs)VNInstanceMaskObservation(im)generateScaledMaskForImageForInstances:fromRequestHandler:error:": [
++    "Vision.VNInstanceMaskObservation.GenerateScaledMask"
++  ],
++  "c:objc(cs)VNInstanceMaskObservation(py)allInstances": [
++    "Vision.VNInstanceMaskObservation.get_AllInstances"
++  ],
++  "c:objc(cs)VNInstanceMaskObservation(py)instanceMask": [
++    "Vision.VNInstanceMaskObservation.get_InstanceMask"
++  ],
++  "c:objc(cs)VNObservation": [
++    "Vision.VNObservation"
++  ],
++  "c:objc(cs)VNObservation(py)confidence": [
++    "Vision.VNObservation.get_Confidence"
++  ],
++  "c:objc(cs)VNObservation(py)timeRange": [
++    "Vision.VNObservation.get_TimeRange"
++  ],
++  "c:objc(cs)VNObservation(py)uuid": [
++    "Vision.VNObservation.get_Uuid"
++  ],
++  "c:objc(cs)VNPixelBufferObservation": [
++    "Vision.VNPixelBufferObservation"
++  ],
++  "c:objc(cs)VNPixelBufferObservation(py)featureName": [
++    "Vision.VNPixelBufferObservation.get_FeatureName"
++  ],
++  "c:objc(cs)VNPixelBufferObservation(py)pixelBuffer": [
++    "Vision.VNPixelBufferObservation.get_PixelBuffer"
 +  ],
 +  "c:objc(cs)VNPoint": [
 +    "Vision.VNPoint"
@@ -251722,6 +252351,51 @@ index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b585
 +  "c:objc(cs)VNPoint3D(py)position": [
 +    "Vision.VNPoint3D.get_Position"
 +  ],
++  "c:objc(cs)VNRecognizeAnimalsRequest": [
++    "Vision.VNRecognizeAnimalsRequest"
++  ],
++  "c:objc(cs)VNRecognizeAnimalsRequest(py)results": [
++    "Vision.VNRecognizeAnimalsRequest.get_Results"
++  ],
++  "c:objc(cs)VNRecognizeTextRequest": [
++    "Vision.VNRecognizeTextRequest"
++  ],
++  "c:objc(cs)VNRecognizeTextRequest(im)supportedRecognitionLanguagesAndReturnError:": [
++    "Vision.VNRecognizeTextRequest.GetSupportedRecognitionLanguages"
++  ],
++  "c:objc(cs)VNRecognizeTextRequest(py)automaticallyDetectsLanguage": [
++    "Vision.VNRecognizeTextRequest.get_AutomaticallyDetectsLanguage",
++    "Vision.VNRecognizeTextRequest.set_AutomaticallyDetectsLanguage"
++  ],
++  "c:objc(cs)VNRecognizeTextRequest(py)customWords": [
++    "Vision.VNRecognizeTextRequest.get_CustomWords",
++    "Vision.VNRecognizeTextRequest.set_CustomWords"
++  ],
++  "c:objc(cs)VNRecognizeTextRequest(py)minimumTextHeight": [
++    "Vision.VNRecognizeTextRequest.get_MinimumTextHeight",
++    "Vision.VNRecognizeTextRequest.set_MinimumTextHeight"
++  ],
++  "c:objc(cs)VNRecognizeTextRequest(py)recognitionLanguages": [
++    "Vision.VNRecognizeTextRequest.get_RecognitionLanguages",
++    "Vision.VNRecognizeTextRequest.set_RecognitionLanguages"
++  ],
++  "c:objc(cs)VNRecognizeTextRequest(py)recognitionLevel": [
++    "Vision.VNRecognizeTextRequest.get_RecognitionLevel",
++    "Vision.VNRecognizeTextRequest.set_RecognitionLevel"
++  ],
++  "c:objc(cs)VNRecognizeTextRequest(py)results": [
++    "Vision.VNRecognizeTextRequest.get_Results"
++  ],
++  "c:objc(cs)VNRecognizeTextRequest(py)usesLanguageCorrection": [
++    "Vision.VNRecognizeTextRequest.get_UsesLanguageCorrection",
++    "Vision.VNRecognizeTextRequest.set_UsesLanguageCorrection"
++  ],
++  "c:objc(cs)VNRecognizedObjectObservation": [
++    "Vision.VNRecognizedObjectObservation"
++  ],
++  "c:objc(cs)VNRecognizedObjectObservation(py)labels": [
++    "Vision.VNRecognizedObjectObservation.get_Labels"
++  ],
 +  "c:objc(cs)VNRecognizedPoint": [
 +    "Vision.VNRecognizedPoint"
 +  ],
@@ -251734,8 +252408,38 @@ index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b585
 +  "c:objc(cs)VNRecognizedPoint3D(py)identifier": [
 +    "Vision.VNRecognizedPoint3D.get_Identifier"
 +  ],
++  "c:objc(cs)VNRecognizedPoints3DObservation": [
++    "Vision.VNRecognizedPoints3DObservation"
++  ],
++  "c:objc(cs)VNRecognizedPoints3DObservation(im)recognizedPointForKey:error:": [
++    "Vision.VNRecognizedPoints3DObservation.GetRecognizedPoint"
++  ],
++  "c:objc(cs)VNRecognizedPoints3DObservation(py)availableGroupKeys": [
++    "Vision.VNRecognizedPoints3DObservation.get_AvailableGroupKeys"
++  ],
++  "c:objc(cs)VNRecognizedPoints3DObservation(py)availableKeys": [
++    "Vision.VNRecognizedPoints3DObservation.get_AvailableKeys"
++  ],
++  "c:objc(cs)VNRecognizedPointsObservation": [
++    "Vision.VNRecognizedPointsObservation"
++  ],
++  "c:objc(cs)VNRecognizedPointsObservation(im)keypointsMultiArrayAndReturnError:": [
++    "Vision.VNRecognizedPointsObservation.GetKeypoints"
++  ],
++  "c:objc(cs)VNRecognizedPointsObservation(im)recognizedPointForKey:error:": [
++    "Vision.VNRecognizedPointsObservation.GetRecognizedPoint"
++  ],
++  "c:objc(cs)VNRecognizedPointsObservation(py)availableGroupKeys": [
++    "Vision.VNRecognizedPointsObservation.get_AvailableGroupKeys"
++  ],
++  "c:objc(cs)VNRecognizedPointsObservation(py)availableKeys": [
++    "Vision.VNRecognizedPointsObservation.get_AvailableKeys"
++  ],
 +  "c:objc(cs)VNRecognizedText": [
 +    "Vision.VNRecognizedText"
++  ],
++  "c:objc(cs)VNRecognizedText(im)boundingBoxForRange:error:": [
++    "Vision.VNRecognizedText.GetBoundingBox"
 +  ],
 +  "c:objc(cs)VNRecognizedText(py)confidence": [
 +    "Vision.VNRecognizedText.get_Confidence"
@@ -251743,11 +252447,193 @@ index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b585
 +  "c:objc(cs)VNRecognizedText(py)string": [
 +    "Vision.VNRecognizedText.get_String"
 +  ],
++  "c:objc(cs)VNRecognizedTextObservation": [
++    "Vision.VNRecognizedTextObservation"
++  ],
++  "c:objc(cs)VNRecognizedTextObservation(im)topCandidates:": [
++    "Vision.VNRecognizedTextObservation.TopCandidates"
++  ],
++  "c:objc(cs)VNRectangleObservation": [
++    "Vision.VNRectangleObservation"
++  ],
++  "c:objc(cs)VNRectangleObservation(py)bottomLeft": [
++    "Vision.VNRectangleObservation.get_BottomLeft"
++  ],
++  "c:objc(cs)VNRectangleObservation(py)bottomRight": [
++    "Vision.VNRectangleObservation.get_BottomRight"
++  ],
++  "c:objc(cs)VNRectangleObservation(py)topLeft": [
++    "Vision.VNRectangleObservation.get_TopLeft"
++  ],
++  "c:objc(cs)VNRectangleObservation(py)topRight": [
++    "Vision.VNRectangleObservation.get_TopRight"
++  ],
++  "c:objc(cs)VNRequest": [
++    "Vision.VNRequest"
++  ],
++  "c:objc(cs)VNRequest(cpy)currentRevision": [
++    "Vision.VNRequest.get_CurrentRevision"
++  ],
++  "c:objc(cs)VNRequest(cpy)defaultRevision": [
++    "Vision.VNRequest.get_DefaultRevision"
++  ],
++  "c:objc(cs)VNRequest(cpy)supportedRevisions": [
++    "Vision.VNRequest.get_SupportedRevisions"
++  ],
++  "c:objc(cs)VNRequest(im)cancel": [
++    "Vision.VNRequest.Cancel"
++  ],
++  "c:objc(cs)VNRequest(py)completionHandler": [
++    "Vision.VNRequest.get_CompletionHandler"
++  ],
++  "c:objc(cs)VNRequest(py)preferBackgroundProcessing": [
++    "Vision.VNRequest.get_PreferBackgroundProcessing",
++    "Vision.VNRequest.set_PreferBackgroundProcessing"
++  ],
++  "c:objc(cs)VNRequest(py)revision": [
++    "Vision.VNRequest.get_Revision",
++    "Vision.VNRequest.set_Revision"
++  ],
++  "c:objc(cs)VNSaliencyImageObservation": [
++    "Vision.VNSaliencyImageObservation"
++  ],
++  "c:objc(cs)VNSaliencyImageObservation(py)salientObjects": [
++    "Vision.VNSaliencyImageObservation.get_SalientObjects"
++  ],
 +  "c:objc(cs)VNSequenceRequestHandler": [
 +    "Vision.VNSequenceRequestHandler"
 +  ],
 +  "c:objc(cs)VNSequenceRequestHandler(im)init": [
 +    "Vision.VNSequenceRequestHandler..ctor"
++  ],
++  "c:objc(cs)VNSequenceRequestHandler(im)performRequests:onCGImage:error:": [
++    "Vision.VNSequenceRequestHandler.Perform"
++  ],
++  "c:objc(cs)VNSequenceRequestHandler(im)performRequests:onCGImage:orientation:error:": [
++    "Vision.VNSequenceRequestHandler.Perform"
++  ],
++  "c:objc(cs)VNSequenceRequestHandler(im)performRequests:onCIImage:error:": [
++    "Vision.VNSequenceRequestHandler.Perform"
++  ],
++  "c:objc(cs)VNSequenceRequestHandler(im)performRequests:onCIImage:orientation:error:": [
++    "Vision.VNSequenceRequestHandler.Perform"
++  ],
++  "c:objc(cs)VNSequenceRequestHandler(im)performRequests:onCVPixelBuffer:error:": [
++    "Vision.VNSequenceRequestHandler.Perform"
++  ],
++  "c:objc(cs)VNSequenceRequestHandler(im)performRequests:onCVPixelBuffer:orientation:error:": [
++    "Vision.VNSequenceRequestHandler.Perform"
++  ],
++  "c:objc(cs)VNSequenceRequestHandler(im)performRequests:onImageData:error:": [
++    "Vision.VNSequenceRequestHandler.Perform"
++  ],
++  "c:objc(cs)VNSequenceRequestHandler(im)performRequests:onImageData:orientation:error:": [
++    "Vision.VNSequenceRequestHandler.Perform"
++  ],
++  "c:objc(cs)VNSequenceRequestHandler(im)performRequests:onImageURL:error:": [
++    "Vision.VNSequenceRequestHandler.Perform"
++  ],
++  "c:objc(cs)VNSequenceRequestHandler(im)performRequests:onImageURL:orientation:error:": [
++    "Vision.VNSequenceRequestHandler.Perform"
++  ],
++  "c:objc(cs)VNStatefulRequest": [
++    "Vision.VNStatefulRequest"
++  ],
++  "c:objc(cs)VNStatefulRequest(py)minimumLatencyFrameCount": [
++    "Vision.VNStatefulRequest.get_MinimumLatencyFrameCount"
++  ],
++  "c:objc(cs)VNTargetedImageRequest": [
++    "Vision.VNTargetedImageRequest"
++  ],
++  "c:objc(cs)VNTextObservation": [
++    "Vision.VNTextObservation"
++  ],
++  "c:objc(cs)VNTextObservation(py)characterBoxes": [
++    "Vision.VNTextObservation.get_CharacterBoxes"
++  ],
++  "c:objc(cs)VNTrackHomographicImageRegistrationRequest": [
++    "Vision.VNTrackHomographicImageRegistrationRequest"
++  ],
++  "c:objc(cs)VNTrackHomographicImageRegistrationRequest(py)results": [
++    "Vision.VNTrackHomographicImageRegistrationRequest.get_Results"
++  ],
++  "c:objc(cs)VNTrackObjectRequest": [
++    "Vision.VNTrackObjectRequest"
++  ],
++  "c:objc(cs)VNTrackObjectRequest(im)initWithDetectedObjectObservation:": [
++    "Vision.VNTrackObjectRequest..ctor"
++  ],
++  "c:objc(cs)VNTrackObjectRequest(im)initWithDetectedObjectObservation:completionHandler:": [
++    "Vision.VNTrackObjectRequest..ctor"
++  ],
++  "c:objc(cs)VNTrackOpticalFlowRequest": [
++    "Vision.VNTrackOpticalFlowRequest"
++  ],
++  "c:objc(cs)VNTrackOpticalFlowRequest(py)computationAccuracy": [
++    "Vision.VNTrackOpticalFlowRequest.get_ComputationAccuracy",
++    "Vision.VNTrackOpticalFlowRequest.set_ComputationAccuracy"
++  ],
++  "c:objc(cs)VNTrackOpticalFlowRequest(py)keepNetworkOutput": [
++    "Vision.VNTrackOpticalFlowRequest.get_KeepNetworkOutput",
++    "Vision.VNTrackOpticalFlowRequest.set_KeepNetworkOutput"
++  ],
++  "c:objc(cs)VNTrackOpticalFlowRequest(py)outputPixelFormat": [
++    "Vision.VNTrackOpticalFlowRequest.get_OutputPixelFormat",
++    "Vision.VNTrackOpticalFlowRequest.set_OutputPixelFormat"
++  ],
++  "c:objc(cs)VNTrackOpticalFlowRequest(py)results": [
++    "Vision.VNTrackOpticalFlowRequest.get_Results"
++  ],
++  "c:objc(cs)VNTrackRectangleRequest": [
++    "Vision.VNTrackRectangleRequest"
++  ],
++  "c:objc(cs)VNTrackRectangleRequest(im)initWithRectangleObservation:": [
++    "Vision.VNTrackRectangleRequest..ctor"
++  ],
++  "c:objc(cs)VNTrackRectangleRequest(im)initWithRectangleObservation:completionHandler:": [
++    "Vision.VNTrackRectangleRequest..ctor"
++  ],
++  "c:objc(cs)VNTrackTranslationalImageRegistrationRequest": [
++    "Vision.VNTrackTranslationalImageRegistrationRequest"
++  ],
++  "c:objc(cs)VNTrackTranslationalImageRegistrationRequest(py)results": [
++    "Vision.VNTrackTranslationalImageRegistrationRequest.get_Results"
++  ],
++  "c:objc(cs)VNTrackingRequest": [
++    "Vision.VNTrackingRequest"
++  ],
++  "c:objc(cs)VNTrackingRequest(im)supportedNumberOfTrackersAndReturnError:": [
++    "Vision.VNTrackingRequest.GetSupportedNumberOfTrackers"
++  ],
++  "c:objc(cs)VNTrackingRequest(py)inputObservation": [
++    "Vision.VNTrackingRequest.get_InputObservation",
++    "Vision.VNTrackingRequest.set_InputObservation"
++  ],
++  "c:objc(cs)VNTrackingRequest(py)lastFrame": [
++    "Vision.VNTrackingRequest.get_LastFrame",
++    "Vision.VNTrackingRequest.set_LastFrame"
++  ],
++  "c:objc(cs)VNTrackingRequest(py)trackingLevel": [
++    "Vision.VNTrackingRequest.get_TrackingLevel",
++    "Vision.VNTrackingRequest.set_TrackingLevel"
++  ],
++  "c:objc(cs)VNTrajectoryObservation": [
++    "Vision.VNTrajectoryObservation"
++  ],
++  "c:objc(cs)VNTrajectoryObservation(py)detectedPoints": [
++    "Vision.VNTrajectoryObservation.get_DetectedPoints"
++  ],
++  "c:objc(cs)VNTrajectoryObservation(py)movingAverageRadius": [
++    "Vision.VNTrajectoryObservation.get_MovingAverageRadius"
++  ],
++  "c:objc(cs)VNTrajectoryObservation(py)projectedPoints": [
++    "Vision.VNTrajectoryObservation.get_ProjectedPoints"
++  ],
++  "c:objc(cs)VNTranslationalImageRegistrationRequest": [
++    "Vision.VNTranslationalImageRegistrationRequest"
++  ],
++  "c:objc(cs)VNTranslationalImageRegistrationRequest(py)results": [
++    "Vision.VNTranslationalImageRegistrationRequest.get_Results"
 +  ],
 +  "c:objc(cs)VNVector": [
 +    "Vision.VNVector"
@@ -251800,6 +252686,9 @@ index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b585
 +  "c:objc(cs)VNVideoProcessor": [
 +    "Vision.VNVideoProcessor"
 +  ],
++  "c:objc(cs)VNVideoProcessor(im)addRequest:processingOptions:error:": [
++    "Vision.VNVideoProcessor.AddRequest"
++  ],
 +  "c:objc(cs)VNVideoProcessor(im)analyzeTimeRange:error:": [
 +    "Vision.VNVideoProcessor.AnalyzeTimeRangeError"
 +  ],
@@ -251808,6 +252697,37 @@ index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b585
 +  ],
 +  "c:objc(cs)VNVideoProcessor(im)initWithURL:": [
 +    "Vision.VNVideoProcessor..ctor"
++  ],
++  "c:objc(cs)VNVideoProcessor(im)removeRequest:error:": [
++    "Vision.VNVideoProcessor.RemoveRequest"
++  ],
++  "c:objc(cs)VNVideoProcessorCadence": [
++    "Vision.VNVideoProcessorCadence"
++  ],
++  "c:objc(cs)VNVideoProcessorFrameRateCadence": [
++    "Vision.VNVideoProcessorFrameRateCadence"
++  ],
++  "c:objc(cs)VNVideoProcessorFrameRateCadence(im)initWithFrameRate:": [
++    "Vision.VNVideoProcessorFrameRateCadence..ctor"
++  ],
++  "c:objc(cs)VNVideoProcessorFrameRateCadence(py)frameRate": [
++    "Vision.VNVideoProcessorFrameRateCadence.get_FrameRate"
++  ],
++  "c:objc(cs)VNVideoProcessorRequestProcessingOptions": [
++    "Vision.VNVideoProcessorRequestProcessingOptions"
++  ],
++  "c:objc(cs)VNVideoProcessorRequestProcessingOptions(py)cadence": [
++    "Vision.VNVideoProcessorRequestProcessingOptions.get_Cadence",
++    "Vision.VNVideoProcessorRequestProcessingOptions.set_Cadence"
++  ],
++  "c:objc(cs)VNVideoProcessorTimeIntervalCadence": [
++    "Vision.VNVideoProcessorTimeIntervalCadence"
++  ],
++  "c:objc(cs)VNVideoProcessorTimeIntervalCadence(im)initWithTimeInterval:": [
++    "Vision.VNVideoProcessorTimeIntervalCadence..ctor"
++  ],
++  "c:objc(cs)VNVideoProcessorTimeIntervalCadence(py)timeInterval": [
++    "Vision.VNVideoProcessorTimeIntervalCadence.get_TimeInterval"
 +  ],
 +  "c:objc(cs)VSAccountApplicationProvider": [
 +    "VideoSubscriberAccount.VSAccountApplicationProvider"
@@ -275131,20 +276051,20 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..22a41c0dff847e0082419852b0f3dee5b050440f
+index 0000000000000000000000000000000000000000..025530a1d86e286faa5022153a1a1a9f1ae82a2a
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 287
++  "packRevision": 288
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..17fd3502d2e9998352b860a95ece03b781500370
+index 0000000000000000000000000000000000000000..37127e38ce1e2c13e4530963cb0631bf89026909
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,39423 @@
+@@ -0,0 +1,39765 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -295707,7 +296627,8 @@ index 0000000000000000000000000000000000000000..17fd3502d2e9998352b860a95ece03b7
 +      "initWithData:options:",
 +      "initWithData:orientation:options:",
 +      "initWithCVPixelBuffer:options:",
-+      "initWithCVPixelBuffer:orientation:options:"
++      "initWithCVPixelBuffer:orientation:options:",
++      "performRequests:error:"
 +    ],
 +    "VNPoint": [
 +      "zeroPoint",
@@ -295721,10 +296642,21 @@ index 0000000000000000000000000000000000000000..17fd3502d2e9998352b860a95ece03b7
 +    ],
 +    "VNRecognizedText": [
 +      "string",
-+      "confidence"
++      "confidence",
++      "boundingBoxForRange:error:"
 +    ],
 +    "VNSequenceRequestHandler": [
-+      "init"
++      "init",
++      "performRequests:onCGImage:error:",
++      "performRequests:onCGImage:orientation:error:",
++      "performRequests:onCIImage:error:",
++      "performRequests:onCIImage:orientation:error:",
++      "performRequests:onCVPixelBuffer:error:",
++      "performRequests:onCVPixelBuffer:orientation:error:",
++      "performRequests:onImageData:error:",
++      "performRequests:onImageData:orientation:error:",
++      "performRequests:onImageURL:error:",
++      "performRequests:onImageURL:orientation:error:"
 +    ],
 +    "VNVector": [
 +      "zeroVector",
@@ -295746,7 +296678,9 @@ index 0000000000000000000000000000000000000000..17fd3502d2e9998352b860a95ece03b7
 +    "VNVideoProcessor": [
 +      "initWithURL:",
 +      "cancel",
-+      "analyzeTimeRange:error:"
++      "analyzeTimeRange:error:",
++      "addRequest:processingOptions:error:",
++      "removeRequest:error:"
 +    ],
 +    "VNDetectedPoint": [
 +      "confidence"
@@ -295760,6 +296694,334 @@ index 0000000000000000000000000000000000000000..17fd3502d2e9998352b860a95ece03b7
 +    ],
 +    "VNRecognizedPoint3D": [
 +      "identifier"
++    ],
++    "VNAnimalBodyPoseObservation": [
++      "recognizedPointForJointName:error:"
++    ],
++    "VNBarcodeObservation": [
++      "barcodeDescriptor",
++      "isColorInverted",
++      "isGS1DataCarrier",
++      "payloadData",
++      "payloadStringValue",
++      "supplementalCompositeType",
++      "supplementalPayloadData",
++      "supplementalPayloadString",
++      "symbology"
++    ],
++    "VNCalculateImageAestheticsScoresRequest": [
++      "results"
++    ],
++    "VNClassificationObservation": [
++      "hasMinimumPrecision:forRecall:",
++      "hasMinimumRecall:forPrecision:",
++      "hasPrecisionRecallCurve",
++      "identifier"
++    ],
++    "VNClassifyImageRequest": [
++      "results",
++      "supportedIdentifiersAndReturnError:"
++    ],
++    "VNContoursObservation": [
++      "contourAtIndex:error:",
++      "contourAtIndexPath:error:",
++      "contourCount",
++      "topLevelContourCount",
++      "topLevelContours"
++    ],
++    "VNCoreMLFeatureValueObservation": [
++      "featureName",
++      "featureValue"
++    ],
++    "VNCoreMLRequest": [
++      "imageCropAndScaleOption",
++      "initWithModel:",
++      "initWithModel:completionHandler:",
++      "model"
++    ],
++    "VNDetectAnimalBodyPoseRequest": [
++      "results"
++    ],
++    "VNDetectBarcodesRequest": [
++      "coalesceCompositeSymbologies",
++      "results",
++      "supportedSymbologiesAndReturnError:",
++      "symbologies"
++    ],
++    "VNDetectContoursRequest": [
++      "contrastAdjustment",
++      "contrastPivot",
++      "detectsDarkOnLight",
++      "maximumImageDimension",
++      "results"
++    ],
++    "VNDetectDocumentSegmentationRequest": [
++      "results"
++    ],
++    "VNDetectFaceCaptureQualityRequest": [
++      "results"
++    ],
++    "VNDetectFaceLandmarksRequest": [
++      "constellation",
++      "results"
++    ],
++    "VNDetectFaceRectanglesRequest": [
++      "results"
++    ],
++    "VNDetectHorizonRequest": [
++      "results"
++    ],
++    "VNDetectHumanBodyPose3DRequest": [
++      "results"
++    ],
++    "VNDetectHumanBodyPoseRequest": [
++      "results"
++    ],
++    "VNDetectHumanHandPoseRequest": [
++      "maximumHandCount",
++      "results"
++    ],
++    "VNDetectHumanRectanglesRequest": [
++      "results",
++      "upperBodyOnly"
++    ],
++    "VNDetectRectanglesRequest": [
++      "maximumAspectRatio",
++      "maximumObservations",
++      "minimumAspectRatio",
++      "minimumConfidence",
++      "minimumSize",
++      "quadratureTolerance",
++      "results"
++    ],
++    "VNDetectTextRectanglesRequest": [
++      "reportCharacterBoxes",
++      "results"
++    ],
++    "VNDetectTrajectoriesRequest": [
++      "objectMaximumNormalizedRadius",
++      "objectMinimumNormalizedRadius",
++      "results",
++      "trajectoryLength"
++    ],
++    "VNDetectedObjectObservation": [
++      "boundingBox",
++      "globalSegmentationMask",
++      "observationWithBoundingBox:"
++    ],
++    "VNFaceLandmarkRegion": [
++      "pointCount"
++    ],
++    "VNFaceLandmarkRegion2D": [
++      "pointsClassification"
++    ],
++    "VNFaceLandmarks": [
++      "confidence"
++    ],
++    "VNFaceLandmarks2D": [
++      "allPoints",
++      "faceContour",
++      "innerLips",
++      "leftEye",
++      "leftEyebrow",
++      "leftPupil",
++      "medianLine",
++      "nose",
++      "noseCrest",
++      "outerLips",
++      "rightEye",
++      "rightEyebrow",
++      "rightPupil"
++    ],
++    "VNFaceObservation": [
++      "landmarks"
++    ],
++    "VNFeaturePrintObservation": [
++      "data",
++      "elementCount",
++      "elementType"
++    ],
++    "VNGenerateAttentionBasedSaliencyImageRequest": [
++      "results"
++    ],
++    "VNGenerateForegroundInstanceMaskRequest": [
++      "results"
++    ],
++    "VNGenerateImageFeaturePrintRequest": [
++      "imageCropAndScaleOption",
++      "results"
++    ],
++    "VNGenerateObjectnessBasedSaliencyImageRequest": [
++      "results"
++    ],
++    "VNGenerateOpticalFlowRequest": [
++      "computationAccuracy",
++      "keepNetworkOutput",
++      "results"
++    ],
++    "VNGeneratePersonInstanceMaskRequest": [
++      "results"
++    ],
++    "VNGeneratePersonSegmentationRequest": [
++      "new",
++      "outputPixelFormat",
++      "qualityLevel",
++      "results"
++    ],
++    "VNHomographicImageRegistrationRequest": [
++      "results"
++    ],
++    "VNHorizonObservation": [
++      "angle",
++      "transform",
++      "transformForImageWidth:height:"
++    ],
++    "VNHumanBodyPose3DObservation": [
++      "bodyHeight",
++      "heightEstimation",
++      "pointInImageForJointName:error:",
++      "recognizedPointForJointName:error:"
++    ],
++    "VNHumanBodyPoseObservation": [
++      "recognizedPointForJointName:error:"
++    ],
++    "VNHumanBodyRecognizedPoint3D": [],
++    "VNHumanHandPoseObservation": [
++      "chirality",
++      "recognizedPointForJointName:error:"
++    ],
++    "VNHumanObservation": [
++      "upperBodyOnly"
++    ],
++    "VNImageAestheticsScoresObservation": [
++      "isUtility",
++      "overallScore"
++    ],
++    "VNImageAlignmentObservation": [],
++    "VNImageBasedRequest": [
++      "regionOfInterest"
++    ],
++    "VNImageHomographicAlignmentObservation": [],
++    "VNImageRegistrationRequest": [],
++    "VNImageTranslationAlignmentObservation": [
++      "alignmentTransform"
++    ],
++    "VNInstanceMaskObservation": [
++      "allInstances",
++      "generateMaskForInstances:error:",
++      "generateMaskedImageOfInstances:fromRequestHandler:croppedToInstancesExtent:error:",
++      "generateScaledMaskForImageForInstances:fromRequestHandler:error:",
++      "instanceMask"
++    ],
++    "VNObservation": [
++      "confidence",
++      "timeRange",
++      "uuid"
++    ],
++    "VNPixelBufferObservation": [
++      "featureName",
++      "pixelBuffer"
++    ],
++    "VNRecognizeAnimalsRequest": [
++      "results"
++    ],
++    "VNRecognizeTextRequest": [
++      "automaticallyDetectsLanguage",
++      "customWords",
++      "minimumTextHeight",
++      "recognitionLanguages",
++      "recognitionLevel",
++      "results",
++      "supportedRecognitionLanguagesAndReturnError:",
++      "usesLanguageCorrection"
++    ],
++    "VNRecognizedObjectObservation": [
++      "labels"
++    ],
++    "VNRecognizedPoints3DObservation": [
++      "availableGroupKeys",
++      "availableKeys",
++      "recognizedPointForKey:error:"
++    ],
++    "VNRecognizedPointsObservation": [
++      "availableGroupKeys",
++      "availableKeys",
++      "keypointsMultiArrayAndReturnError:",
++      "recognizedPointForKey:error:"
++    ],
++    "VNRecognizedTextObservation": [
++      "topCandidates:"
++    ],
++    "VNRectangleObservation": [
++      "bottomLeft",
++      "bottomRight",
++      "topLeft",
++      "topRight"
++    ],
++    "VNRequest": [
++      "cancel",
++      "completionHandler",
++      "currentRevision",
++      "defaultRevision",
++      "preferBackgroundProcessing",
++      "revision",
++      "supportedRevisions"
++    ],
++    "VNSaliencyImageObservation": [
++      "salientObjects"
++    ],
++    "VNStatefulRequest": [
++      "minimumLatencyFrameCount"
++    ],
++    "VNTargetedImageRequest": [],
++    "VNTextObservation": [
++      "characterBoxes"
++    ],
++    "VNTrackHomographicImageRegistrationRequest": [
++      "results"
++    ],
++    "VNTrackObjectRequest": [
++      "initWithDetectedObjectObservation:",
++      "initWithDetectedObjectObservation:completionHandler:"
++    ],
++    "VNTrackOpticalFlowRequest": [
++      "computationAccuracy",
++      "keepNetworkOutput",
++      "outputPixelFormat",
++      "results"
++    ],
++    "VNTrackRectangleRequest": [
++      "initWithRectangleObservation:",
++      "initWithRectangleObservation:completionHandler:"
++    ],
++    "VNTrackTranslationalImageRegistrationRequest": [
++      "results"
++    ],
++    "VNTrackingRequest": [
++      "inputObservation",
++      "lastFrame",
++      "supportedNumberOfTrackersAndReturnError:",
++      "trackingLevel"
++    ],
++    "VNTrajectoryObservation": [
++      "detectedPoints",
++      "movingAverageRadius",
++      "projectedPoints"
++    ],
++    "VNTranslationalImageRegistrationRequest": [
++      "results"
++    ],
++    "VNVideoProcessorCadence": [],
++    "VNVideoProcessorFrameRateCadence": [
++      "frameRate",
++      "initWithFrameRate:"
++    ],
++    "VNVideoProcessorRequestProcessingOptions": [
++      "cadence"
++    ],
++    "VNVideoProcessorTimeIntervalCadence": [
++      "initWithTimeInterval:",
++      "timeInterval"
 +    ]
 +  },
 +  "Accessibility": {
@@ -319526,10 +320788,10 @@ index 0000000000000000000000000000000000000000..4cd23b467f7a8d80d52db4d3b361da64
 +}
 diff --git a/visionos/paired-definitions.json b/visionos/paired-definitions.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..f5098df0794fcfe833979f6ae90277de568a6f40
+index 0000000000000000000000000000000000000000..8b15c9f40886a527a873f8df2c0c731cac0a3f09
 --- /dev/null
 +++ b/visionos/paired-definitions.json
-@@ -0,0 +1,3161 @@
+@@ -0,0 +1,3166 @@
 +{
 +  "members": [
 +    "AVFoundation.AVAsset.duration",
@@ -321743,8 +323005,13 @@ index 0000000000000000000000000000000000000000..f5098df0794fcfe833979f6ae90277de
 +    "Vision.VNContour.normalizedPath",
 +    "Vision.VNImageRequestHandler.initWithCVPixelBuffer:options:",
 +    "Vision.VNImageRequestHandler.initWithCVPixelBuffer:orientation:options:",
++    "Vision.VNObservation.timeRange",
 +    "Vision.VNPoint3D.initWithPosition:",
 +    "Vision.VNPoint3D.position",
++    "Vision.VNRequest.currentRevision",
++    "Vision.VNRequest.defaultRevision",
++    "Vision.VNRequest.revision",
++    "Vision.VNRequest.supportedRevisions",
 +    "Vision.VNVector.initWithR:theta:",
 +    "Vision.VNVideoProcessor.analyzeTimeRange:error:",
 +    "WatchConnectivity.WCSession.applicationContext",
@@ -329292,6 +330559,59 @@ index 0000000000000000000000000000000000000000..e75a621517821ca1baa04b33c5ddaf5f
 +                        dict(declaration='extern const Unknown Example;')):
 +            with self.assertRaises(ValueError):
 +                functions.emit_constant(dict(row, **invalid), spec, {})
+diff --git a/visionos/test_vision_requests.py b/visionos/test_vision_requests.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..89be2d74071cf0eed432953d533720b72ea58845
+--- /dev/null
++++ b/visionos/test_vision_requests.py
+@@ -0,0 +1,47 @@
++"""Validate concrete Vision request construction against both native SDKs."""
++import re
++import subprocess
++import unittest
++
++from build import OBJ, TARGETS, XCODE_SDK
++
++
++def calls():
++    images = {'CVPixelBuffer': 'buffer', 'ImageURL': 'url', 'ImageData': 'data',
++              'CGImage': 'cg', 'CIImage': 'ci'}
++    for path in sorted((OBJ / 'generated/Vision').glob('VN*Request.g.cs')):
++        name = path.name.partition('.')[0]
++        text = path.read_text()
++        if 'public ' + name + ' ()' in text:
++            yield name, 'init'
++        for selector in re.findall(r'\[Export \("(initWith[^"]+)"\)\]', text):
++            if selector == 'initWithCompletionHandler:':
++                yield name, selector + 'callback'
++            elif selector.startswith('initWithTargeted'):
++                key = selector.partition(':')[0].removeprefix('initWithTargeted')
++                args = {f'initWithTargeted{key}': images[key], 'orientation': 'orientation',
++                        'options': 'options', 'completionHandler': 'callback'}
++                yield name, ' '.join(label + ':' + args[label] for label in selector[:-1].split(':'))
++
++
++class VisionTests(unittest.TestCase):
++    def test_request_initializers(self):
++        if not (OBJ / 'generated/Vision/VNRequest.g.cs').exists():
++            self.skipTest('Generate Vision requests first')
++        actions = set(calls())
++        self.assertIn(('VNDetectRectanglesRequest', 'initWithCompletionHandler:callback'), actions)
++        self.assertIn(('VNGenerateOpticalFlowRequest', 'initWithTargetedCGImage:cg options:options'), actions)
++        lines = ['#import <Vision/Vision.h>',
++                 'void check(VNRequestCompletionHandler callback, CVPixelBufferRef buffer, CGImageRef cg, '
++                 'CIImage *ci, NSURL *url, NSData *data, CGImagePropertyOrientation orientation, '
++                 f'NSDictionary *options) API_AVAILABLE(visionos({XCODE_SDK})) {{',
++                 '_Static_assert(__builtin_types_compatible_p(VNRequestCompletionHandler, '
++                 'void (^)(VNRequest *, NSError *)), "completion handler");']
++        lines += [f'    (void)[[{name} alloc] {call}];' for name, call in sorted(actions)]
++        lines.append('}')
++        for rid, (sdk, target) in TARGETS.items():
++            root = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++            with self.subTest(rid=rid):
++                subprocess.run(['xcrun', 'clang', '-target', target, '-isysroot', root, '-fblocks',
++                                '-fobjc-arc', '-fsyntax-only', '-Werror', '-x', 'objective-c', '-'],
++                               input='\n'.join(lines), text=True, check=True)
 diff --git a/visionos/value-functions.json b/visionos/value-functions.json
 new file mode 100644
 index 0000000000000000000000000000000000000000..99889f5943d1586ea683cd2889a5b87156277479

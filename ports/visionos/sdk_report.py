@@ -607,6 +607,18 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Vision rectangle detection, observation identity and request completion': [
+        'c:objc(cs)VNDetectRectanglesRequest(py)maximumObservations',
+        'c:objc(cs)VNDetectRectanglesRequest(py)minimumAspectRatio',
+        'c:objc(cs)VNDetectRectanglesRequest(py)results',
+        'c:objc(cs)VNDetectedObjectObservation(cm)observationWithBoundingBox:',
+        'c:objc(cs)VNDetectedObjectObservation(py)boundingBox',
+        'c:objc(cs)VNImageBasedRequest(py)regionOfInterest',
+        'c:objc(cs)VNImageRequestHandler(im)performRequests:error:',
+        'c:objc(cs)VNObservation(py)confidence',
+        'c:objc(cs)VNObservation(py)uuid',
+        'c:objc(cs)VNRequest(im)cancel',
+    ],
     'CoreMotion idle sensor callbacks and nullable device motion body': [
         'c:objc(cs)CMMotionManager(im)startAccelerometerUpdatesToQueue:withHandler:',
         'c:objc(cs)CMMotionManager(im)startDeviceMotionUpdatesToQueue:withHandler:',
