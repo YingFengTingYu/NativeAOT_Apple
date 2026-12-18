@@ -242,6 +242,10 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'same SDK'):
             compare(old, new)
         compare(old, new, **allow)
+        anonymous = deepcopy(new)
+        for suffix in ('Stage', 'Stage@Small'):
+            anonymous['members']['Kit:c:@EA@' + suffix] = anonymous['members'].pop('Kit:c:@E@' + suffix)
+        compare(old, anonymous, **allow)
         new['members']['Kit:c:@E@Existing@Small'] = new['members'].pop('Kit:c:@E@Stage@Small')
         with self.assertRaisesRegex(ValueError, 'same SDK'):
             compare(old, new, **allow)
