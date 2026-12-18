@@ -4079,10 +4079,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..0cdd231aa955900b17279f21a55203259fed30c7
+index 0000000000000000000000000000000000000000..f5ef65c29d2008f8d16613c2a5124c8a857854ee
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,475 @@
+@@ -0,0 +1,481 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4558,6 +4558,12 @@ index 0000000000000000000000000000000000000000..0cdd231aa955900b17279f21a5520325
 +[头文件索引](headers.py) 只跟随 MetalPerformanceShaders 公开伞头文件导入的子框架，逐个读取其 Headers。两套 SDK 的声明与布局分别验证。MPSStateTextureInfo 在最后一个公开字段之后还有原生保留区，使用经验证的结构大小保留该空间，不生成私有字段。卷积权重、直方图的向量结构、动态纹理分配器和部分协议仍需专门的指针或回调处理。
 +
 +[模拟器用例](WindowProbe/MatrixKernels.cs) 验证矩阵与向量描述符，使用带偏移的缓冲区对 2 × 2 浮点矩阵做乘法，对比四个输出和写入边界。MPSImage 用例写入交错通道，再按平面通道顺序回读。这里的 MPSMatrixMultiplication 直接向 Metal 命令缓冲区编码，不经过上面的 MPSGraphDevice。
++
++### SF Symbols 与 UIKit
++
++Symbols 的类和方法使用 macios 的 symbols.cs。UIButtonConfiguration.SymbolContentTransition 使用 UIKit 声明的 UISymbolContentTransition。UIImageView 和 UIBarButtonItem 接受 Symbols.NSSymbolEffect。动效完成时通过 UISymbolEffectCompletionContext 区分效果和图片过渡。各成员遵循双目标头文件给出的可用版本。
++
++[模拟器用例](WindowProbe/SymbolEffects.cs) 调用工厂、方向和重复选项，验证按钮配置与图像更换，再在已挂载的 UIImageView 上等待弹跳、移除和过渡三个原生回调。用例检查发送方、上下文类型、主线程和闭包释放，没有做逐帧图像比较。
 diff --git a/visionos/RecordSurface.cs b/visionos/RecordSurface.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3dcc8cd6ca
@@ -9263,10 +9269,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a25f8a5a1998ab54e4b818f482e95765074717fb
+index 0000000000000000000000000000000000000000..da4d6a230b0f91578203ea0898bbd5783e570ccd
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2118 @@
+@@ -0,0 +1,2126 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -9852,6 +9858,14 @@ index 0000000000000000000000000000000000000000..a25f8a5a1998ab54e4b818f482e95765
 +            if (nativeName == "AVAudioChannelLayout" && selector == "initWithLayoutTag:")
 +                candidates = candidates.OfType<MethodDeclarationSyntax> ().Where (m =>
 +                    m.ParameterList.Parameters.Single ().Type?.ToString () == "uint").ToArray ();
++            // The SDK uses UISymbolContentTransition. The legacy macios
++            // compatibility property has the same selector but the wrong type.
++            if (nativeName == "UIButtonConfiguration" && selector == "symbolContentTransition") {
++                var symbol = candidates.OfType<PropertyDeclarationSyntax> ().Single (p =>
++                    p.Type.ToString () == "UISymbolContentTransition" && p.Identifier.Text == "UISymbolContentTransition");
++                candidates = new [] { symbol.WithIdentifier (Identifier ("SymbolContentTransition"))
++                    .WithAttributeLists (SelectAttributes (symbol, "Export", "NullAllowed")) };
++            }
 +            // Four filter factories also have a convenience-class projection
 +            // upstream. Only the typed protocol factory is in the SDK.
 +            if (nativeName == "CIFilter" && candidates.Length > 1)
@@ -17168,10 +17182,10 @@ index 0000000000000000000000000000000000000000..e36933b189c75f0bc29b9db078bee17a
 +}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e28f3eb8332639f05f0e9aea1541cd2be2f01d58
+index 0000000000000000000000000000000000000000..7e69e79b4cf54daa282f7acfa1a926f099759ed7
 --- /dev/null
 +++ b/visionos/WindowProbe/Hosting.cs
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,225 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -17348,6 +17362,8 @@ index 0000000000000000000000000000000000000000..e28f3eb8332639f05f0e9aea1541cd2b
 +                await hidden.Task.WaitAsync (TimeSpan.FromSeconds (5));
 +                await Collected (() => observer.IsAlive, "Replaced root retained its callback");
 +                if (!native.IsAlive) throw new Exception ("Replacing the root released the controller");
++                if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26))
++                    await SymbolEffects.Check (parent);
 +                await ChangeProbe.Check (host);
 +                await GeometryReaders.Check (host);
 +                await FocusProbe.Check (host);
@@ -22349,6 +22365,283 @@ index 0000000000000000000000000000000000000000..b7a8ef34c88c73d6741e45ff3dfff5df
 +        Console.WriteLine ("macios SwiftUI layout and container value snapshots PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/SymbolEffects.cs b/visionos/WindowProbe/SymbolEffects.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb5569fb06e5c11e3a9a94de87f471a65490ff94
+--- /dev/null
++++ b/visionos/WindowProbe/SymbolEffects.cs
+@@ -0,0 +1,271 @@
++using CoreGraphics;
++using Foundation;
++using ObjCRuntime;
++using Symbols;
++using UIKit;
++using System.Runtime.Versioning;
++
++static class SymbolEffects {
++    static void Require (params NSObject[] values) {
++        if (values.Any (value => value == null || value.Handle == IntPtr.Zero))
++            throw new Exception ("Empty symbol effect");
++    }
++
++    [SupportedOSPlatform ("visionos26.0")]
++    static void CheckFactories () {
++        {
++            var origin = NSSymbolAppearEffect.Create ();
++            Require (
++                origin,
++                NSSymbolAppearEffect.CreateAppearDownEffect (),
++                NSSymbolAppearEffect.CreateAppearUpEffect (),
++                origin.ByLayer,
++                origin.WholeSymbol);
++        }
++        {
++            var origin = NSSymbolAutomaticContentTransition.Create ();
++            Require (
++                origin);
++        }
++        {
++            var origin = NSSymbolBounceEffect.Create ();
++            Require (
++                origin,
++                NSSymbolBounceEffect.CreateBounceDownEffect (),
++                NSSymbolBounceEffect.CreateBounceUpEffect (),
++                origin.ByLayer,
++                origin.WholeSymbol);
++        }
++        {
++            var origin = NSSymbolBreatheEffect.Create ();
++            Require (
++                origin,
++                NSSymbolBreatheEffect.CreatePlainEffect (),
++                NSSymbolBreatheEffect.CreatePulseEffect (),
++                origin.ByLayer,
++                origin.WholeSymbol);
++        }
++        {
++            var origin = NSSymbolDisappearEffect.Create ();
++            Require (
++                origin,
++                NSSymbolDisappearEffect.CreateDisappearDownEffect (),
++                NSSymbolDisappearEffect.CreateDisappearUpEffect (),
++                origin.ByLayer,
++                origin.WholeSymbol);
++        }
++        {
++            var origin = NSSymbolDrawOffEffect.Create ();
++            Require (
++                origin,
++                origin.CreateWithByLayer (),
++                origin.CreateWithIndividually (),
++                origin.CreateWithNonReversed (),
++                origin.CreateWithReversed (),
++                origin.CreateWithWholeSymbol ());
++        }
++        {
++            var origin = NSSymbolDrawOnEffect.Create ();
++            Require (
++                origin,
++                origin.CreateWithByLayer (),
++                origin.CreateWithIndividually (),
++                origin.CreateWithWholeSymbol ());
++        }
++        {
++            var origin = NSSymbolEffectOptions.Create ();
++            var behavior = NSSymbolEffectOptionsRepeatBehavior.CreatePeriodic ();
++            Require (
++                origin,
++                NSSymbolEffectOptions.Create (behavior),
++                NSSymbolEffectOptions.Create (1.25),
++                NSSymbolEffectOptions.CreateNonRepeating (),
++                origin.Get (behavior),
++                origin.Get (1.25),
++                origin.GetNonRepeating ());
++        }
++        {
++            Require (
++                NSSymbolEffectOptionsRepeatBehavior.CreateContinuous (),
++                NSSymbolEffectOptionsRepeatBehavior.CreatePeriodic (),
++                NSSymbolEffectOptionsRepeatBehavior.CreatePeriodic ((nint) 2),
++                NSSymbolEffectOptionsRepeatBehavior.CreatePeriodic ((nint) 2, 0.15),
++                NSSymbolEffectOptionsRepeatBehavior.CreatePeriodic (0.15));
++        }
++        {
++            var origin = NSSymbolPulseEffect.Create ();
++            Require (
++                origin,
++                origin.ByLayer,
++                origin.WholeSymbol);
++        }
++        {
++            var origin = NSSymbolReplaceContentTransition.Create ();
++            Require (
++                origin,
++                NSSymbolReplaceContentTransition.CreateMagicTransition (origin),
++                NSSymbolReplaceContentTransition.CreateReplaceDownUpTransition (),
++                NSSymbolReplaceContentTransition.CreateReplaceOffUpTransition (),
++                NSSymbolReplaceContentTransition.CreateReplaceUpUpTransition (),
++                origin.ByLayer,
++                origin.WholeSymbol);
++        }
++        {
++            var origin = NSSymbolRotateEffect.Create ();
++            Require (
++                origin,
++                NSSymbolRotateEffect.CreateClockwiseEffect (),
++                NSSymbolRotateEffect.CreateCounterClockwiseEffect (),
++                origin.ByLayer,
++                origin.WholeSymbol);
++        }
++        {
++            var origin = NSSymbolScaleEffect.Create ();
++            Require (
++                origin,
++                NSSymbolScaleEffect.CreateScaleDownEffect (),
++                NSSymbolScaleEffect.CreateScaleUpEffect (),
++                origin.ByLayer,
++                origin.WholeSymbol);
++        }
++        {
++            var origin = NSSymbolVariableColorEffect.Create ();
++            Require (
++                origin,
++                origin.Cumulative,
++                origin.DimInactiveLayers,
++                origin.HideInactiveLayers,
++                origin.Iterative,
++                origin.NonReversing,
++                origin.Reversing);
++        }
++        {
++            var origin = NSSymbolWiggleEffect.Create ();
++            Require (
++                origin,
++                NSSymbolWiggleEffect.CreateBackwardEffect (),
++                NSSymbolWiggleEffect.CreateClockwiseEffect (),
++                NSSymbolWiggleEffect.CreateCounterClockwiseEffect (),
++                NSSymbolWiggleEffect.CreateCustomAngleEffect (0.2),
++                NSSymbolWiggleEffect.CreateDownEffect (),
++                NSSymbolWiggleEffect.CreateForwardEffect (),
++                NSSymbolWiggleEffect.CreateLeftEffect (),
++                NSSymbolWiggleEffect.CreateRightEffect (),
++                NSSymbolWiggleEffect.CreateUpEffect (),
++                origin.ByLayer,
++                origin.WholeSymbol);
++        }
++        Console.WriteLine ("macios Symbols factories, directions and repeat options PASS");
++    }
++
++    [SupportedOSPlatform ("visionos26.0")]
++    static void CheckControls (UIImage image, UIImage next) {
++        using var options = NSSymbolEffectOptions.CreateNonRepeating ();
++        using var pulse = NSSymbolPulseEffect.Create ();
++        using var replace = NSSymbolReplaceContentTransition.Create ();
++        using var automatic = UISymbolContentTransition.Create (replace);
++        using var configured = UISymbolContentTransition.Create (replace, options);
++        Require (automatic.Options, configured.Options, configured.ContentTransition);
++        using var config = UIButtonConfiguration.PlainButtonConfiguration;
++        config.SymbolContentTransition = configured;
++        if (config.SymbolContentTransition?.ContentTransition is not NSSymbolReplaceContentTransition)
++            throw new Exception ("Symbol transition type");
++        config.SymbolContentTransition = null;
++        if (config.SymbolContentTransition != null) throw new Exception ("Symbol transition not cleared");
++        using var item = new UIBarButtonItem (image, (UIMenu?) null);
++        using var view = new UIImageView (image, next);
++        if (view.Image?.Handle != image.Handle || view.HighlightedImage?.Handle != next.Handle)
++            throw new Exception ("Symbol initializer");
++        item.AddSymbolEffect (pulse);
++        item.RemoveSymbolEffect (pulse);
++        item.AddSymbolEffect (pulse, options);
++        item.RemoveSymbolEffect (pulse, options);
++        item.AddSymbolEffect (pulse, options, false);
++        item.RemoveSymbolEffect (pulse, options, false);
++        item.RemoveAllSymbolEffects (options);
++        item.RemoveAllSymbolEffects (options, false);
++        item.SetSymbolImage (next, replace);
++        item.SetSymbolImage (image, replace, options);
++        view.AddSymbolEffect (pulse);
++        view.RemoveSymbolEffect (pulse);
++        view.AddSymbolEffect (pulse, options);
++        view.RemoveSymbolEffect (pulse, options);
++        view.AddSymbolEffect (pulse, options, false);
++        view.RemoveSymbolEffect (pulse, options, false);
++        view.RemoveAllSymbolEffects (options);
++        view.RemoveAllSymbolEffects (options, false);
++        view.SetSymbolImage (next, replace);
++        view.SetSymbolImage (image, replace, options);
++
++        if (view.Image?.Handle != image.Handle || item.Image?.Handle != image.Handle)
++            throw new Exception ("Symbol image transition");
++        Console.WriteLine ("macios UIKit bar item, button and image view symbol transitions PASS");
++    }
++
++    sealed class Observer (UIImageView sender, bool transition) {
++        public readonly TaskCompletionSource Done = new (TaskCreationOptions.RunContinuationsAsynchronously);
++
++        public void Complete (UISymbolEffectCompletionContext context) {
++            if (!MainThread.IsMainThread || context.Sender?.Handle != sender.Handle ||
++                (context.ContentTransition != null) != transition || (context.Effect != null) == transition) {
++                Done.TrySetException (new Exception ($"Unexpected symbol callback {transition}, {context.Finished}, {context.Sender}, {context.Effect}, {context.ContentTransition}"));
++                return;
++            }
++            Done.TrySetResult ();
++        }
++    }
++
++    [SupportedOSPlatform ("visionos26.0")]
++    public static async Task Check (UIViewController parent) {
++        UIImageView view = null!;
++        UIImage next = null!;
++        await MainThread.InvokeAsync (() => {
++            CheckFactories ();
++            using var image = UIImage.GetSystemImage ("star")!;
++            next = UIImage.GetSystemImage ("heart")!;
++            CheckControls (image, next);
++            view = new UIImageView (image) { Frame = new CGRect (12, 12, 48, 48) };
++            parent.View!.AddSubview (view);
++        });
++        var references = new List<WeakReference> ();
++        try {
++            foreach (var step in new [] { "bounce", "remove", "replace" }) {
++                Task pending = null!;
++                await MainThread.InvokeAsync (() => {
++                    var observer = new Observer (view, step == "replace");
++                    pending = observer.Done.Task;
++                    references.Add (new WeakReference (observer));
++                    using var options = NSSymbolEffectOptions.CreateNonRepeating ().Get (2.0);
++                    switch (step) {
++                    case "bounce":
++                        view.AddSymbolEffect (NSSymbolBounceEffect.Create (), options, true, observer.Complete);
++                        break;
++                    case "remove":
++                        var scale = NSSymbolScaleEffect.Create ();
++                        view.AddSymbolEffect (scale);
++                        view.RemoveSymbolEffect (scale, options, true, observer.Complete);
++                        break;
++                    default:
++                        view.SetSymbolImage (next, NSSymbolReplaceContentTransition.Create (), options, observer.Complete);
++                        break;
++                    }
++                });
++                await pending.WaitAsync (TimeSpan.FromSeconds (6));
++                Console.WriteLine ($"Symbol completion {step}");
++            }
++        } finally {
++            await MainThread.InvokeAsync (() => {
++                view.RemoveFromSuperview ();
++                view.Dispose ();
++                next.Dispose ();
++            });
++        }
++        for (int i = 0; i < 40 && references.Any (r => r.IsAlive); i++) {
++            await Task.Delay (60);
++            GC.Collect ();
++            GC.WaitForPendingFinalizers ();
++        }
++        if (references.Any (r => r.IsAlive)) throw new Exception ("Retained symbol completion");
++        Console.WriteLine ("macios UIKit symbol completion context and release PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/TensorGraph.cs b/visionos/WindowProbe/TensorGraph.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..c6c1b818f8a3b30c73abed066042154c4e6019e4
@@ -24183,7 +24476,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8c9ba76cf6269f05f195a2bf72c711cb1b0d10e7
+index 0000000000000000000000000000000000000000..6ae572f06fc0278446f328ef1d31f75011eafffb
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,752 @@
@@ -24571,7 +24864,7 @@ index 0000000000000000000000000000000000000000..8c9ba76cf6269f05f195a2bf72c711cb
 +def run(app, identifier, device, markers=None, log_name='simulator', *, screenshot_delay=1.5, options=(), timeout=45):
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
-+    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
++    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Symbols factories, directions and repeat options', 'UIKit bar item, button and image view symbol transitions', 'UIKit symbol completion context and release', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
 +               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
@@ -27467,10 +27760,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e7f89c2e55ff9d0c53c49f948b9057cfb0fdeb18
+index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8037fe99c
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,208449 @@
+@@ -0,0 +1,208849 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -197758,6 +198051,306 @@ index 0000000000000000000000000000000000000000..e7f89c2e55ff9d0c53c49f948b9057cf
 +  "c:objc(cs)NSString(py)stringByStandardizingPath": [
 +    "Foundation.NSString.StandarizePath"
 +  ],
++  "c:objc(cs)NSSymbolAppearEffect": [
++    "Symbols.NSSymbolAppearEffect"
++  ],
++  "c:objc(cs)NSSymbolAppearEffect(cm)appearDownEffect": [
++    "Symbols.NSSymbolAppearEffect.CreateAppearDownEffect"
++  ],
++  "c:objc(cs)NSSymbolAppearEffect(cm)appearUpEffect": [
++    "Symbols.NSSymbolAppearEffect.CreateAppearUpEffect"
++  ],
++  "c:objc(cs)NSSymbolAppearEffect(cm)effect": [
++    "Symbols.NSSymbolAppearEffect.Create"
++  ],
++  "c:objc(cs)NSSymbolAppearEffect(im)effectWithByLayer": [
++    "Symbols.NSSymbolAppearEffect.get_ByLayer"
++  ],
++  "c:objc(cs)NSSymbolAppearEffect(im)effectWithWholeSymbol": [
++    "Symbols.NSSymbolAppearEffect.get_WholeSymbol"
++  ],
++  "c:objc(cs)NSSymbolAutomaticContentTransition": [
++    "Symbols.NSSymbolAutomaticContentTransition"
++  ],
++  "c:objc(cs)NSSymbolAutomaticContentTransition(cm)transition": [
++    "Symbols.NSSymbolAutomaticContentTransition.Create"
++  ],
++  "c:objc(cs)NSSymbolBounceEffect": [
++    "Symbols.NSSymbolBounceEffect"
++  ],
++  "c:objc(cs)NSSymbolBounceEffect(cm)bounceDownEffect": [
++    "Symbols.NSSymbolBounceEffect.CreateBounceDownEffect"
++  ],
++  "c:objc(cs)NSSymbolBounceEffect(cm)bounceUpEffect": [
++    "Symbols.NSSymbolBounceEffect.CreateBounceUpEffect"
++  ],
++  "c:objc(cs)NSSymbolBounceEffect(cm)effect": [
++    "Symbols.NSSymbolBounceEffect.Create"
++  ],
++  "c:objc(cs)NSSymbolBounceEffect(im)effectWithByLayer": [
++    "Symbols.NSSymbolBounceEffect.get_ByLayer"
++  ],
++  "c:objc(cs)NSSymbolBounceEffect(im)effectWithWholeSymbol": [
++    "Symbols.NSSymbolBounceEffect.get_WholeSymbol"
++  ],
++  "c:objc(cs)NSSymbolBreatheEffect": [
++    "Symbols.NSSymbolBreatheEffect"
++  ],
++  "c:objc(cs)NSSymbolBreatheEffect(cm)breathePlainEffect": [
++    "Symbols.NSSymbolBreatheEffect.CreatePlainEffect"
++  ],
++  "c:objc(cs)NSSymbolBreatheEffect(cm)breathePulseEffect": [
++    "Symbols.NSSymbolBreatheEffect.CreatePulseEffect"
++  ],
++  "c:objc(cs)NSSymbolBreatheEffect(cm)effect": [
++    "Symbols.NSSymbolBreatheEffect.Create"
++  ],
++  "c:objc(cs)NSSymbolBreatheEffect(im)effectWithByLayer": [
++    "Symbols.NSSymbolBreatheEffect.get_ByLayer"
++  ],
++  "c:objc(cs)NSSymbolBreatheEffect(im)effectWithWholeSymbol": [
++    "Symbols.NSSymbolBreatheEffect.get_WholeSymbol"
++  ],
++  "c:objc(cs)NSSymbolContentTransition": [
++    "Symbols.NSSymbolContentTransition"
++  ],
++  "c:objc(cs)NSSymbolDisappearEffect": [
++    "Symbols.NSSymbolDisappearEffect"
++  ],
++  "c:objc(cs)NSSymbolDisappearEffect(cm)disappearDownEffect": [
++    "Symbols.NSSymbolDisappearEffect.CreateDisappearDownEffect"
++  ],
++  "c:objc(cs)NSSymbolDisappearEffect(cm)disappearUpEffect": [
++    "Symbols.NSSymbolDisappearEffect.CreateDisappearUpEffect"
++  ],
++  "c:objc(cs)NSSymbolDisappearEffect(cm)effect": [
++    "Symbols.NSSymbolDisappearEffect.Create"
++  ],
++  "c:objc(cs)NSSymbolDisappearEffect(im)effectWithByLayer": [
++    "Symbols.NSSymbolDisappearEffect.get_ByLayer"
++  ],
++  "c:objc(cs)NSSymbolDisappearEffect(im)effectWithWholeSymbol": [
++    "Symbols.NSSymbolDisappearEffect.get_WholeSymbol"
++  ],
++  "c:objc(cs)NSSymbolDrawOffEffect": [
++    "Symbols.NSSymbolDrawOffEffect"
++  ],
++  "c:objc(cs)NSSymbolDrawOffEffect(cm)effect": [
++    "Symbols.NSSymbolDrawOffEffect.Create"
++  ],
++  "c:objc(cs)NSSymbolDrawOffEffect(im)effectWithByLayer": [
++    "Symbols.NSSymbolDrawOffEffect.CreateWithByLayer"
++  ],
++  "c:objc(cs)NSSymbolDrawOffEffect(im)effectWithIndividually": [
++    "Symbols.NSSymbolDrawOffEffect.CreateWithIndividually"
++  ],
++  "c:objc(cs)NSSymbolDrawOffEffect(im)effectWithNonReversed": [
++    "Symbols.NSSymbolDrawOffEffect.CreateWithNonReversed"
++  ],
++  "c:objc(cs)NSSymbolDrawOffEffect(im)effectWithReversed": [
++    "Symbols.NSSymbolDrawOffEffect.CreateWithReversed"
++  ],
++  "c:objc(cs)NSSymbolDrawOffEffect(im)effectWithWholeSymbol": [
++    "Symbols.NSSymbolDrawOffEffect.CreateWithWholeSymbol"
++  ],
++  "c:objc(cs)NSSymbolDrawOnEffect": [
++    "Symbols.NSSymbolDrawOnEffect"
++  ],
++  "c:objc(cs)NSSymbolDrawOnEffect(cm)effect": [
++    "Symbols.NSSymbolDrawOnEffect.Create"
++  ],
++  "c:objc(cs)NSSymbolDrawOnEffect(im)effectWithByLayer": [
++    "Symbols.NSSymbolDrawOnEffect.CreateWithByLayer"
++  ],
++  "c:objc(cs)NSSymbolDrawOnEffect(im)effectWithIndividually": [
++    "Symbols.NSSymbolDrawOnEffect.CreateWithIndividually"
++  ],
++  "c:objc(cs)NSSymbolDrawOnEffect(im)effectWithWholeSymbol": [
++    "Symbols.NSSymbolDrawOnEffect.CreateWithWholeSymbol"
++  ],
++  "c:objc(cs)NSSymbolEffect": [
++    "Symbols.NSSymbolEffect"
++  ],
++  "c:objc(cs)NSSymbolEffectOptions": [
++    "Symbols.NSSymbolEffectOptions"
++  ],
++  "c:objc(cs)NSSymbolEffectOptions(cm)options": [
++    "Symbols.NSSymbolEffectOptions.Create"
++  ],
++  "c:objc(cs)NSSymbolEffectOptions(cm)optionsWithNonRepeating": [
++    "Symbols.NSSymbolEffectOptions.CreateNonRepeating"
++  ],
++  "c:objc(cs)NSSymbolEffectOptions(cm)optionsWithRepeatBehavior:": [
++    "Symbols.NSSymbolEffectOptions.Create"
++  ],
++  "c:objc(cs)NSSymbolEffectOptions(cm)optionsWithSpeed:": [
++    "Symbols.NSSymbolEffectOptions.Create"
++  ],
++  "c:objc(cs)NSSymbolEffectOptions(im)optionsWithNonRepeating": [
++    "Symbols.NSSymbolEffectOptions.GetNonRepeating"
++  ],
++  "c:objc(cs)NSSymbolEffectOptions(im)optionsWithRepeatBehavior:": [
++    "Symbols.NSSymbolEffectOptions.Get"
++  ],
++  "c:objc(cs)NSSymbolEffectOptions(im)optionsWithSpeed:": [
++    "Symbols.NSSymbolEffectOptions.Get"
++  ],
++  "c:objc(cs)NSSymbolEffectOptionsRepeatBehavior": [
++    "Symbols.NSSymbolEffectOptionsRepeatBehavior"
++  ],
++  "c:objc(cs)NSSymbolEffectOptionsRepeatBehavior(cm)behaviorContinuous": [
++    "Symbols.NSSymbolEffectOptionsRepeatBehavior.CreateContinuous"
++  ],
++  "c:objc(cs)NSSymbolEffectOptionsRepeatBehavior(cm)behaviorPeriodic": [
++    "Symbols.NSSymbolEffectOptionsRepeatBehavior.CreatePeriodic"
++  ],
++  "c:objc(cs)NSSymbolEffectOptionsRepeatBehavior(cm)behaviorPeriodicWithCount:": [
++    "Symbols.NSSymbolEffectOptionsRepeatBehavior.CreatePeriodic"
++  ],
++  "c:objc(cs)NSSymbolEffectOptionsRepeatBehavior(cm)behaviorPeriodicWithCount:delay:": [
++    "Symbols.NSSymbolEffectOptionsRepeatBehavior.CreatePeriodic"
++  ],
++  "c:objc(cs)NSSymbolEffectOptionsRepeatBehavior(cm)behaviorPeriodicWithDelay:": [
++    "Symbols.NSSymbolEffectOptionsRepeatBehavior.CreatePeriodic"
++  ],
++  "c:objc(cs)NSSymbolMagicReplaceContentTransition": [
++    "Symbols.NSSymbolMagicReplaceContentTransition"
++  ],
++  "c:objc(cs)NSSymbolPulseEffect": [
++    "Symbols.NSSymbolPulseEffect"
++  ],
++  "c:objc(cs)NSSymbolPulseEffect(cm)effect": [
++    "Symbols.NSSymbolPulseEffect.Create"
++  ],
++  "c:objc(cs)NSSymbolPulseEffect(im)effectWithByLayer": [
++    "Symbols.NSSymbolPulseEffect.get_ByLayer"
++  ],
++  "c:objc(cs)NSSymbolPulseEffect(im)effectWithWholeSymbol": [
++    "Symbols.NSSymbolPulseEffect.get_WholeSymbol"
++  ],
++  "c:objc(cs)NSSymbolReplaceContentTransition": [
++    "Symbols.NSSymbolReplaceContentTransition"
++  ],
++  "c:objc(cs)NSSymbolReplaceContentTransition(cm)magicTransitionWithFallback:": [
++    "Symbols.NSSymbolReplaceContentTransition.CreateMagicTransition"
++  ],
++  "c:objc(cs)NSSymbolReplaceContentTransition(cm)replaceDownUpTransition": [
++    "Symbols.NSSymbolReplaceContentTransition.CreateReplaceDownUpTransition"
++  ],
++  "c:objc(cs)NSSymbolReplaceContentTransition(cm)replaceOffUpTransition": [
++    "Symbols.NSSymbolReplaceContentTransition.CreateReplaceOffUpTransition"
++  ],
++  "c:objc(cs)NSSymbolReplaceContentTransition(cm)replaceUpUpTransition": [
++    "Symbols.NSSymbolReplaceContentTransition.CreateReplaceUpUpTransition"
++  ],
++  "c:objc(cs)NSSymbolReplaceContentTransition(cm)transition": [
++    "Symbols.NSSymbolReplaceContentTransition.Create"
++  ],
++  "c:objc(cs)NSSymbolReplaceContentTransition(im)transitionWithByLayer": [
++    "Symbols.NSSymbolReplaceContentTransition.get_ByLayer"
++  ],
++  "c:objc(cs)NSSymbolReplaceContentTransition(im)transitionWithWholeSymbol": [
++    "Symbols.NSSymbolReplaceContentTransition.get_WholeSymbol"
++  ],
++  "c:objc(cs)NSSymbolRotateEffect": [
++    "Symbols.NSSymbolRotateEffect"
++  ],
++  "c:objc(cs)NSSymbolRotateEffect(cm)effect": [
++    "Symbols.NSSymbolRotateEffect.Create"
++  ],
++  "c:objc(cs)NSSymbolRotateEffect(cm)rotateClockwiseEffect": [
++    "Symbols.NSSymbolRotateEffect.CreateClockwiseEffect"
++  ],
++  "c:objc(cs)NSSymbolRotateEffect(cm)rotateCounterClockwiseEffect": [
++    "Symbols.NSSymbolRotateEffect.CreateCounterClockwiseEffect"
++  ],
++  "c:objc(cs)NSSymbolRotateEffect(im)effectWithByLayer": [
++    "Symbols.NSSymbolRotateEffect.get_ByLayer"
++  ],
++  "c:objc(cs)NSSymbolRotateEffect(im)effectWithWholeSymbol": [
++    "Symbols.NSSymbolRotateEffect.get_WholeSymbol"
++  ],
++  "c:objc(cs)NSSymbolScaleEffect": [
++    "Symbols.NSSymbolScaleEffect"
++  ],
++  "c:objc(cs)NSSymbolScaleEffect(cm)effect": [
++    "Symbols.NSSymbolScaleEffect.Create"
++  ],
++  "c:objc(cs)NSSymbolScaleEffect(cm)scaleDownEffect": [
++    "Symbols.NSSymbolScaleEffect.CreateScaleDownEffect"
++  ],
++  "c:objc(cs)NSSymbolScaleEffect(cm)scaleUpEffect": [
++    "Symbols.NSSymbolScaleEffect.CreateScaleUpEffect"
++  ],
++  "c:objc(cs)NSSymbolScaleEffect(im)effectWithByLayer": [
++    "Symbols.NSSymbolScaleEffect.get_ByLayer"
++  ],
++  "c:objc(cs)NSSymbolScaleEffect(im)effectWithWholeSymbol": [
++    "Symbols.NSSymbolScaleEffect.get_WholeSymbol"
++  ],
++  "c:objc(cs)NSSymbolVariableColorEffect": [
++    "Symbols.NSSymbolVariableColorEffect"
++  ],
++  "c:objc(cs)NSSymbolVariableColorEffect(cm)effect": [
++    "Symbols.NSSymbolVariableColorEffect.Create"
++  ],
++  "c:objc(cs)NSSymbolVariableColorEffect(im)effectWithCumulative": [
++    "Symbols.NSSymbolVariableColorEffect.get_Cumulative"
++  ],
++  "c:objc(cs)NSSymbolVariableColorEffect(im)effectWithDimInactiveLayers": [
++    "Symbols.NSSymbolVariableColorEffect.get_DimInactiveLayers"
++  ],
++  "c:objc(cs)NSSymbolVariableColorEffect(im)effectWithHideInactiveLayers": [
++    "Symbols.NSSymbolVariableColorEffect.get_HideInactiveLayers"
++  ],
++  "c:objc(cs)NSSymbolVariableColorEffect(im)effectWithIterative": [
++    "Symbols.NSSymbolVariableColorEffect.get_Iterative"
++  ],
++  "c:objc(cs)NSSymbolVariableColorEffect(im)effectWithNonReversing": [
++    "Symbols.NSSymbolVariableColorEffect.get_NonReversing"
++  ],
++  "c:objc(cs)NSSymbolVariableColorEffect(im)effectWithReversing": [
++    "Symbols.NSSymbolVariableColorEffect.get_Reversing"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect": [
++    "Symbols.NSSymbolWiggleEffect"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect(cm)effect": [
++    "Symbols.NSSymbolWiggleEffect.Create"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect(cm)wiggleBackwardEffect": [
++    "Symbols.NSSymbolWiggleEffect.CreateBackwardEffect"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect(cm)wiggleClockwiseEffect": [
++    "Symbols.NSSymbolWiggleEffect.CreateClockwiseEffect"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect(cm)wiggleCounterClockwiseEffect": [
++    "Symbols.NSSymbolWiggleEffect.CreateCounterClockwiseEffect"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect(cm)wiggleCustomAngleEffect:": [
++    "Symbols.NSSymbolWiggleEffect.CreateCustomAngleEffect"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect(cm)wiggleDownEffect": [
++    "Symbols.NSSymbolWiggleEffect.CreateDownEffect"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect(cm)wiggleForwardEffect": [
++    "Symbols.NSSymbolWiggleEffect.CreateForwardEffect"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect(cm)wiggleLeftEffect": [
++    "Symbols.NSSymbolWiggleEffect.CreateLeftEffect"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect(cm)wiggleRightEffect": [
++    "Symbols.NSSymbolWiggleEffect.CreateRightEffect"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect(cm)wiggleUpEffect": [
++    "Symbols.NSSymbolWiggleEffect.CreateUpEffect"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect(im)effectWithByLayer": [
++    "Symbols.NSSymbolWiggleEffect.get_ByLayer"
++  ],
++  "c:objc(cs)NSSymbolWiggleEffect(im)effectWithWholeSymbol": [
++    "Symbols.NSSymbolWiggleEffect.get_WholeSymbol"
++  ],
 +  "c:objc(cs)NSTermOfAddress": [
 +    "Foundation.NSTermOfAddress"
 +  ],
@@ -210995,6 +211588,15 @@ index 0000000000000000000000000000000000000000..e7f89c2e55ff9d0c53c49f948b9057cf
 +  "c:objc(cs)UIBarButtonItem(cm)flexibleSpaceItem": [
 +    "UIKit.UIBarButtonItem.get_FlexibleSpaceItem"
 +  ],
++  "c:objc(cs)UIBarButtonItem(im)addSymbolEffect:": [
++    "UIKit.UIBarButtonItem.AddSymbolEffect"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)addSymbolEffect:options:": [
++    "UIKit.UIBarButtonItem.AddSymbolEffect"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)addSymbolEffect:options:animated:": [
++    "UIKit.UIBarButtonItem.AddSymbolEffect"
++  ],
 +  "c:objc(cs)UIBarButtonItem(im)backButtonBackgroundImageForState:barMetrics:": [
 +    "UIKit.UIBarButtonItem.GetBackButtonBackgroundImage"
 +  ],
@@ -211043,6 +211645,21 @@ index 0000000000000000000000000000000000000000..e7f89c2e55ff9d0c53c49f948b9057cf
 +  "c:objc(cs)UIBarButtonItem(im)removeAllSymbolEffects": [
 +    "UIKit.UIBarButtonItem.RemoveAllSymbolEffects"
 +  ],
++  "c:objc(cs)UIBarButtonItem(im)removeAllSymbolEffectsWithOptions:": [
++    "UIKit.UIBarButtonItem.RemoveAllSymbolEffects"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)removeAllSymbolEffectsWithOptions:animated:": [
++    "UIKit.UIBarButtonItem.RemoveAllSymbolEffects"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)removeSymbolEffectOfType:": [
++    "UIKit.UIBarButtonItem.RemoveSymbolEffect"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)removeSymbolEffectOfType:options:": [
++    "UIKit.UIBarButtonItem.RemoveSymbolEffect"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)removeSymbolEffectOfType:options:animated:": [
++    "UIKit.UIBarButtonItem.RemoveSymbolEffect"
++  ],
 +  "c:objc(cs)UIBarButtonItem(im)setBackButtonBackgroundImage:forState:barMetrics:": [
 +    "UIKit.UIBarButtonItem.SetBackButtonBackgroundImage"
 +  ],
@@ -211057,6 +211674,12 @@ index 0000000000000000000000000000000000000000..e7f89c2e55ff9d0c53c49f948b9057cf
 +  ],
 +  "c:objc(cs)UIBarButtonItem(im)setBackgroundVerticalPositionAdjustment:forBarMetrics:": [
 +    "UIKit.UIBarButtonItem.SetBackgroundVerticalPositionAdjustment"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)setSymbolImage:withContentTransition:": [
++    "UIKit.UIBarButtonItem.SetSymbolImage"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)setSymbolImage:withContentTransition:options:": [
++    "UIKit.UIBarButtonItem.SetSymbolImage"
 +  ],
 +  "c:objc(cs)UIBarButtonItem(py)axisBehavior": [
 +    "UIKit.UIBarButtonItem.get_AxisBehavior",
@@ -211587,6 +212210,10 @@ index 0000000000000000000000000000000000000000..e7f89c2e55ff9d0c53c49f948b9057cf
 +  "c:objc(cs)UIButtonConfiguration(py)subtitle": [
 +    "UIKit.UIButtonConfiguration.get_Subtitle",
 +    "UIKit.UIButtonConfiguration.set_Subtitle"
++  ],
++  "c:objc(cs)UIButtonConfiguration(py)symbolContentTransition": [
++    "UIKit.UIButtonConfiguration.get_SymbolContentTransition",
++    "UIKit.UIButtonConfiguration.set_SymbolContentTransition"
 +  ],
 +  "c:objc(cs)UIButtonConfiguration(py)title": [
 +    "UIKit.UIButtonConfiguration.get_Title",
@@ -215167,8 +215794,53 @@ index 0000000000000000000000000000000000000000..e7f89c2e55ff9d0c53c49f948b9057cf
 +  "c:objc(cs)UIImageView": [
 +    "UIKit.UIImageView"
 +  ],
++  "c:objc(cs)UIImageView(im)addSymbolEffect:": [
++    "UIKit.UIImageView.AddSymbolEffect"
++  ],
++  "c:objc(cs)UIImageView(im)addSymbolEffect:options:": [
++    "UIKit.UIImageView.AddSymbolEffect"
++  ],
++  "c:objc(cs)UIImageView(im)addSymbolEffect:options:animated:": [
++    "UIKit.UIImageView.AddSymbolEffect"
++  ],
++  "c:objc(cs)UIImageView(im)addSymbolEffect:options:animated:completion:": [
++    "UIKit.UIImageView.AddSymbolEffect"
++  ],
++  "c:objc(cs)UIImageView(im)initWithImage:": [
++    "UIKit.UIImageView..ctor"
++  ],
++  "c:objc(cs)UIImageView(im)initWithImage:highlightedImage:": [
++    "UIKit.UIImageView..ctor"
++  ],
 +  "c:objc(cs)UIImageView(im)removeAllSymbolEffects": [
 +    "UIKit.UIImageView.RemoveAllSymbolEffects"
++  ],
++  "c:objc(cs)UIImageView(im)removeAllSymbolEffectsWithOptions:": [
++    "UIKit.UIImageView.RemoveAllSymbolEffects"
++  ],
++  "c:objc(cs)UIImageView(im)removeAllSymbolEffectsWithOptions:animated:": [
++    "UIKit.UIImageView.RemoveAllSymbolEffects"
++  ],
++  "c:objc(cs)UIImageView(im)removeSymbolEffectOfType:": [
++    "UIKit.UIImageView.RemoveSymbolEffect"
++  ],
++  "c:objc(cs)UIImageView(im)removeSymbolEffectOfType:options:": [
++    "UIKit.UIImageView.RemoveSymbolEffect"
++  ],
++  "c:objc(cs)UIImageView(im)removeSymbolEffectOfType:options:animated:": [
++    "UIKit.UIImageView.RemoveSymbolEffect"
++  ],
++  "c:objc(cs)UIImageView(im)removeSymbolEffectOfType:options:animated:completion:": [
++    "UIKit.UIImageView.RemoveSymbolEffect"
++  ],
++  "c:objc(cs)UIImageView(im)setSymbolImage:withContentTransition:": [
++    "UIKit.UIImageView.SetSymbolImage"
++  ],
++  "c:objc(cs)UIImageView(im)setSymbolImage:withContentTransition:options:": [
++    "UIKit.UIImageView.SetSymbolImage"
++  ],
++  "c:objc(cs)UIImageView(im)setSymbolImage:withContentTransition:options:completion:": [
++    "UIKit.UIImageView.SetSymbolImage"
 +  ],
 +  "c:objc(cs)UIImageView(im)startAnimating": [
 +    "UIKit.UIImageView.StartAnimating"
@@ -219185,8 +219857,29 @@ index 0000000000000000000000000000000000000000..e7f89c2e55ff9d0c53c49f948b9057cf
 +    "UIKit.UISwitch.get_Title",
 +    "UIKit.UISwitch.set_Title"
 +  ],
++  "c:objc(cs)UISymbolContentTransition": [
++    "UIKit.UISymbolContentTransition"
++  ],
++  "c:objc(cs)UISymbolContentTransition(cm)transitionWithContentTransition:": [
++    "UIKit.UISymbolContentTransition.Create"
++  ],
++  "c:objc(cs)UISymbolContentTransition(cm)transitionWithContentTransition:options:": [
++    "UIKit.UISymbolContentTransition.Create"
++  ],
++  "c:objc(cs)UISymbolContentTransition(py)contentTransition": [
++    "UIKit.UISymbolContentTransition.get_ContentTransition"
++  ],
++  "c:objc(cs)UISymbolContentTransition(py)options": [
++    "UIKit.UISymbolContentTransition.get_Options"
++  ],
 +  "c:objc(cs)UISymbolEffectCompletionContext": [
 +    "UIKit.UISymbolEffectCompletionContext"
++  ],
++  "c:objc(cs)UISymbolEffectCompletionContext(py)contentTransition": [
++    "UIKit.UISymbolEffectCompletionContext.get_ContentTransition"
++  ],
++  "c:objc(cs)UISymbolEffectCompletionContext(py)effect": [
++    "UIKit.UISymbolEffectCompletionContext.get_Effect"
 +  ],
 +  "c:objc(cs)UISymbolEffectCompletionContext(py)finished": [
 +    "UIKit.UISymbolEffectCompletionContext.get_Finished"
@@ -242241,20 +242934,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..43c0a6c818dd81ac93a8ccea22e1df832b6a9d18
+index 0000000000000000000000000000000000000000..f088c2841e682f67f7329e9609fe87cd5be6d9ea
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 162
++  "packRevision": 163
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..206527dcaa4e9e907a4c141d12705525ee1602dc
+index 0000000000000000000000000000000000000000..6c32670385f436d397e2e2ecec4eea7b622cd978
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,35317 @@
+@@ -0,0 +1,35465 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -245809,7 +246502,17 @@ index 0000000000000000000000000000000000000000..206527dcaa4e9e907a4c141d12705525
 +      "initWithBarButtonSystemItem:primaryAction:menu:",
 +      "buttonGroup",
 +      "creatingMovableGroupWithCustomizationIdentifier:",
-+      "creatingOptionalGroupWithCustomizationIdentifier:inDefaultCustomization:"
++      "creatingOptionalGroupWithCustomizationIdentifier:inDefaultCustomization:",
++      "addSymbolEffect:",
++      "addSymbolEffect:options:",
++      "addSymbolEffect:options:animated:",
++      "removeAllSymbolEffectsWithOptions:",
++      "removeAllSymbolEffectsWithOptions:animated:",
++      "removeSymbolEffectOfType:",
++      "removeSymbolEffectOfType:options:",
++      "removeSymbolEffectOfType:options:animated:",
++      "setSymbolImage:withContentTransition:",
++      "setSymbolImage:withContentTransition:options:"
 +    ],
 +    "UITabBarItem": [
 +      "initWithTitle:image:tag:",
@@ -246885,7 +247588,8 @@ index 0000000000000000000000000000000000000000..206527dcaa4e9e907a4c141d12705525
 +      "borderlessButtonConfiguration",
 +      "borderedButtonConfiguration",
 +      "borderedTintedButtonConfiguration",
-+      "borderedProminentButtonConfiguration"
++      "borderedProminentButtonConfiguration",
++      "symbolContentTransition"
 +    ],
 +    "UICalendarSelection": [
 +      "updateSelectableDates"
@@ -247443,7 +248147,22 @@ index 0000000000000000000000000000000000000000..206527dcaa4e9e907a4c141d12705525
 +      "preferredSymbolConfiguration",
 +      "preferredImageDynamicRange",
 +      "imageDynamicRange",
-+      "removeAllSymbolEffects"
++      "removeAllSymbolEffects",
++      "addSymbolEffect:",
++      "addSymbolEffect:options:",
++      "addSymbolEffect:options:animated:",
++      "addSymbolEffect:options:animated:completion:",
++      "initWithImage:",
++      "initWithImage:highlightedImage:",
++      "removeAllSymbolEffectsWithOptions:",
++      "removeAllSymbolEffectsWithOptions:animated:",
++      "removeSymbolEffectOfType:",
++      "removeSymbolEffectOfType:options:",
++      "removeSymbolEffectOfType:options:animated:",
++      "removeSymbolEffectOfType:options:animated:completion:",
++      "setSymbolImage:withContentTransition:",
++      "setSymbolImage:withContentTransition:options:",
++      "setSymbolImage:withContentTransition:options:completion:"
 +    ],
 +    "UIInputView": [
 +      "initWithFrame:inputViewStyle:",
@@ -248155,7 +248874,9 @@ index 0000000000000000000000000000000000000000..206527dcaa4e9e907a4c141d12705525
 +    ],
 +    "UISymbolEffectCompletionContext": [
 +      "finished",
-+      "sender"
++      "sender",
++      "contentTransition",
++      "effect"
 +    ],
 +    "UITabBar": [
 +      "delegate",
@@ -249178,6 +249899,12 @@ index 0000000000000000000000000000000000000000..206527dcaa4e9e907a4c141d12705525
 +      "persistentStoreTypeForFileType:",
 +      "readAdditionalContentFromURL:error:",
 +      "writeAdditionalContent:toURL:originalContentsURL:error:"
++    ],
++    "UISymbolContentTransition": [
++      "contentTransition",
++      "options",
++      "transitionWithContentTransition:",
++      "transitionWithContentTransition:options:"
 +    ]
 +  },
 +  "QuartzCore": {
@@ -277569,6 +278296,120 @@ index 0000000000000000000000000000000000000000..206527dcaa4e9e907a4c141d12705525
 +      "length",
 +      "vectorBytes",
 +      "vectors"
++    ]
++  },
++  "Symbols": {
++    "NSSymbolAppearEffect": [
++      "appearDownEffect",
++      "appearUpEffect",
++      "effect",
++      "effectWithByLayer",
++      "effectWithWholeSymbol"
++    ],
++    "NSSymbolAutomaticContentTransition": [
++      "transition"
++    ],
++    "NSSymbolBounceEffect": [
++      "bounceDownEffect",
++      "bounceUpEffect",
++      "effect",
++      "effectWithByLayer",
++      "effectWithWholeSymbol"
++    ],
++    "NSSymbolBreatheEffect": [
++      "breathePlainEffect",
++      "breathePulseEffect",
++      "effect",
++      "effectWithByLayer",
++      "effectWithWholeSymbol"
++    ],
++    "NSSymbolContentTransition": [],
++    "NSSymbolDisappearEffect": [
++      "disappearDownEffect",
++      "disappearUpEffect",
++      "effect",
++      "effectWithByLayer",
++      "effectWithWholeSymbol"
++    ],
++    "NSSymbolDrawOffEffect": [
++      "effect",
++      "effectWithByLayer",
++      "effectWithIndividually",
++      "effectWithNonReversed",
++      "effectWithReversed",
++      "effectWithWholeSymbol"
++    ],
++    "NSSymbolDrawOnEffect": [
++      "effect",
++      "effectWithByLayer",
++      "effectWithIndividually",
++      "effectWithWholeSymbol"
++    ],
++    "NSSymbolEffect": [],
++    "NSSymbolEffectOptions": [
++      "options",
++      "optionsWithNonRepeating",
++      "optionsWithRepeatBehavior:",
++      "optionsWithSpeed:"
++    ],
++    "NSSymbolEffectOptionsRepeatBehavior": [
++      "behaviorContinuous",
++      "behaviorPeriodic",
++      "behaviorPeriodicWithCount:",
++      "behaviorPeriodicWithCount:delay:",
++      "behaviorPeriodicWithDelay:"
++    ],
++    "NSSymbolMagicReplaceContentTransition": [],
++    "NSSymbolPulseEffect": [
++      "effect",
++      "effectWithByLayer",
++      "effectWithWholeSymbol"
++    ],
++    "NSSymbolReplaceContentTransition": [
++      "magicTransitionWithFallback:",
++      "replaceDownUpTransition",
++      "replaceOffUpTransition",
++      "replaceUpUpTransition",
++      "transition",
++      "transitionWithByLayer",
++      "transitionWithWholeSymbol"
++    ],
++    "NSSymbolRotateEffect": [
++      "effect",
++      "effectWithByLayer",
++      "effectWithWholeSymbol",
++      "rotateClockwiseEffect",
++      "rotateCounterClockwiseEffect"
++    ],
++    "NSSymbolScaleEffect": [
++      "effect",
++      "effectWithByLayer",
++      "effectWithWholeSymbol",
++      "scaleDownEffect",
++      "scaleUpEffect"
++    ],
++    "NSSymbolVariableColorEffect": [
++      "effect",
++      "effectWithCumulative",
++      "effectWithDimInactiveLayers",
++      "effectWithHideInactiveLayers",
++      "effectWithIterative",
++      "effectWithNonReversing",
++      "effectWithReversing"
++    ],
++    "NSSymbolWiggleEffect": [
++      "effect",
++      "effectWithByLayer",
++      "effectWithWholeSymbol",
++      "wiggleBackwardEffect",
++      "wiggleClockwiseEffect",
++      "wiggleCounterClockwiseEffect",
++      "wiggleCustomAngleEffect:",
++      "wiggleDownEffect",
++      "wiggleForwardEffect",
++      "wiggleLeftEffect",
++      "wiggleRightEffect",
++      "wiggleUpEffect"
 +    ]
 +  }
 +}
