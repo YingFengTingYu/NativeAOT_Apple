@@ -1623,6 +1623,16 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'Swift MetalKit formats, device identity and delegate removal': [
+        'swift:c:objc(cs)MTKView(im)initWithFrame:device:',
+        'swift:c:objc(cs)MTKView(py)clearColor',
+        'swift:c:objc(cs)MTKView(py)colorPixelFormat',
+        'swift:c:objc(cs)MTKView(py)delegate',
+        'swift:c:objc(cs)MTKView(py)depthStencilAttachmentTextureUsage',
+        'swift:c:objc(cs)MTKView(py)depthStencilPixelFormat',
+        'swift:c:objc(cs)MTKView(py)depthStencilStorageMode',
+        'swift:c:objc(cs)MTKView(py)device',
+    ],
     'UTF-16 ranges, sentinel and text selection copies': [
         'swift:c:objc(cs)NSAttributedString(im)attributedSubstringFromRange:',
         'swift:c:objc(cs)NSString(im)rangeOfComposedCharacterSequenceAtIndex:',

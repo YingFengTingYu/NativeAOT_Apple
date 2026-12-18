@@ -22,6 +22,12 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### MetalKit 与原生协议
+
+`SwiftBindings.MetalKit.MTKView.CreateFrameDevice` 接收 `CoreGraphics.CGRect` 和可选的 `Metal.IMTLDevice`。设置设备或委托前检查原生协议，返回的对象通过 macios 静态注册器接管所有权。委托由视图弱引用，订阅期间需自行持有，结束时设置 `view.Delegate = null`。颜色使用 `SwiftBindings.Metal.MTLClearColor`，像素格式与纹理选项使用 macios 的 `Metal` 枚举。
+
+MetalKit 双端声明按符号和签名核对。`currentMTL4RenderPassDescriptor` 只存在于真机 SDK，Swift 清单列出此差异。使用 macios 的 `MetalKit.MTKView.CurrentMtl4RenderPassDescriptor` 需要受支持的真机。
+
 ### 文本范围
 
 Swift 的 `NSRange` 使用 macios 提供的 `Foundation.NSRange`。位置和长度按 UTF-16 代码单元计数。字符串搜索失败时可通过 `range.Location == nint.MaxValue` 判断。visionOS 26 起，`SwiftBindings.UIKit.UITextView.SelectedRanges` 可读写多个范围，数组在调用边界复制。可选范围有独立的存在标记。

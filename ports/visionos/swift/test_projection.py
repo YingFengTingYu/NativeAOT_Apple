@@ -18,6 +18,39 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class MetalProtocolTests(unittest.TestCase):
+    def test_nullable_getter_uses_owned_registrar_result_and_setter_checks_conformance(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('MetalKit', [
+            item(['View'], 'class', 'class View'),
+            item(['View', 'delegate'], 'property', 'weak var delegate: (any MTKViewDelegate)? { get set }',
+                 '(any MTKViewDelegate)?'),
+            item(['View', 'device'], 'property', 'var device: (any MTLDevice)? { get set }', '(any MTLDevice)?'),
+            item(['View', 'encode(_:)'], 'method', 'func encode(_ buffer: any MTLCommandBuffer)',
+                 'Void', ['any MTLCommandBuffer']),
+        ], ['View'])
+        native, cs = '\n'.join(emitter.swift), '\n'.join(emitter.managed)
+        for framework, protocol in [('Metal', 'MTLDevice'), ('MetalKit', 'MTKViewDelegate')]:
+            self.assertIn(f'as! any {framework}.{protocol}', native)
+            self.assertIn(f'BorrowProtocol(value, "{protocol}")', cs)
+            self.assertIn(f'GetINativeObject<global::{framework}.I{protocol}>(data, owns: true)', cs)
+        self.assertIn('Unmanaged.passRetained($0 as AnyObject)', native)
+        self.assertIn('global::Foundation.ObjCHandle.Nil', cs)
+        self.assertIn('BorrowProtocol(arg0, "MTLCommandBuffer")', cs)
+
+    def test_raw_mipmap_and_slice_memory_stays_pending(self):
+        from emit import qualify_platform_types
+        for method in ('Slice.slice', 'MipmapLevel.mip'):
+            row = item(['TextureResource', 'Contents', method + '(unsafeBuffer:offset:size:bytesPerRow:)'],
+                       'type.method', '', 'Void', ['any MTLBuffer', 'Int', 'Int', 'Int'])
+            self.assertEqual(qualify_platform_types(row, 'RealityKit')['parameters'], row['parameters'])
+
+    def test_unregistered_protocol_is_not_a_pointer_fallback(self):
+        from emit import qualify_platform_types, external_value
+        row = item(['View', 'render()'], 'method', 'func render()', 'any MTL4CommandQueue')
+        self.assertFalse(external_value(qualify_platform_types(row, 'MetalKit')['result']))
+
+
 class NativeRangeTests(unittest.TestCase):
     def test_native_integer_fields_optional_tag_and_array_stride(self):
         emitter = Emitter('Bridge', set())

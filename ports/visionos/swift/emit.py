@@ -1552,7 +1552,7 @@ def concrete_aliases(rows, types):
 # read-only results, retaining the underlying Objective-C object once.
 SWIZZLE = 'Metal.MTLTextureSwizzleChannels'
 METAL_ENUMS = {'Metal.MTLAttributeFormat', 'Metal.MTLVertexFormat', 'Metal.MTLPixelFormat', 'Metal.MTLTextureUsage', 'Metal.MTLTextureType',
-               'Metal.MTLVertexStepFunction', 'Metal.MTLPrimitiveType', 'Metal.MTLIndexType'}
+               'Metal.MTLVertexStepFunction', 'Metal.MTLPrimitiveType', 'Metal.MTLIndexType', 'Metal.MTLStorageMode'}
 METAL_RESULTS = {
     'any MTLBuffer': 'Metal.MTLBuffer',
     '(any MTLTexture)?': 'Metal.MTLTexture?',
@@ -1561,7 +1561,30 @@ METAL_RESULTS = {
     'MTLVertexFormat': 'Metal.MTLVertexFormat',
     'MTLAttributeFormat': 'Metal.MTLAttributeFormat',
 }
+# Only protocols backed by a concrete macios static registrar factory.
+# The same checked borrow is used for a method argument and a setter.
+METAL_PROTOCOLS = {
+    'Metal.' + name: 'global::Metal.I' + name for name in (
+        'MTLBuffer', 'MTLCaptureScope', 'MTLCommandBuffer', 'MTLCommandQueue',
+        'MTLComputeCommandEncoder', 'MTLCounterSampleBuffer', 'MTLCounterSet', 'MTLDevice',
+        'MTLEvent', 'MTLFunction', 'MTLFunctionLog', 'MTLLibrary', 'MTLRasterizationRateMap',
+        'MTLRenderCommandEncoder', 'MTLResidencySet', 'MTLResource', 'MTLSharedEvent', 'MTLTexture',
+    )
+}
+METAL_PROTOCOLS.update({
+    'QuartzCore.CAMetalDrawable': 'global::CoreAnimation.ICAMetalDrawable',
+    'MetalKit.MTKViewDelegate': 'global::MetalKit.IMTKViewDelegate',
+})
+PROTOCOL_IMPORTS = {
+    spelling: key + suffix
+    for key in METAL_PROTOCOLS
+    for name in [key.split('.')[1]]
+    for spelling, suffix in (('any ' + name, ''), ('(any ' + name + ')?', '?'))
+}
 OBJC_OBJECTS = {
+    **{key: (managed, 'AnyObject', None) for key, managed in METAL_PROTOCOLS.items()},
+    **{'Metal.' + cls: ('global::Metal.' + cls, 'Metal.' + cls, None)
+       for cls in ('MTLRenderPassDescriptor', 'MTL4RenderPassDescriptor')},
     'Foundation.NSObject': ('global::Foundation.NSObject', 'Foundation.NSObject', 'AdoptObject'),
     'Foundation.NSDictionary': ('global::Foundation.NSDictionary', 'Foundation.NSDictionary', 'AdoptDictionary'),
     'CoreGraphics.CGColorSpace': ('global::CoreGraphics.CGColorSpace', 'CoreGraphics.CGColorSpace', 'AdoptColorSpace'),
@@ -1605,7 +1628,7 @@ MEDIA_VALUES = frozenset('CoreMedia.' + t for t in (
     'CMTime', 'CMTimeFlags', 'CMTimeRange', 'CMTimeMapping', 'CMTimeRoundingMethod', 'CMTimebase',
 ))
 MEDIA_ALIASES = {'CMTimeScale': 'Int32', 'CMTimeEpoch': 'Int64', 'CMTimeValue': 'Int64'}
-EXTERNAL_BOXES = MEDIA_VALUES | frozenset(MESH_VALUES.values()) | {LINE_HEIGHT} | frozenset(foundation_keys.VALUES.values())
+EXTERNAL_BOXES = MEDIA_VALUES | {'Metal.MTLClearColor'} | frozenset(MESH_VALUES.values()) | {LINE_HEIGHT} | frozenset(foundation_keys.VALUES.values())
 
 
 # Input-only Core Foundation and Objective-C values. Keep these separate
@@ -1654,6 +1677,16 @@ def qualify_platform_types(row, module):
                    result=optional.get(row['result'], row['result']))
     def qualify(t):
         name = t.removesuffix('?')
+        if t in PROTOCOL_IMPORTS and module in (
+                'Metal', 'MetalKit', 'ComputeGraph', 'MetalPerformanceShadersGraph', 'RealityKit',
+                'CoreImage', 'QuartzCore', 'SceneKit', 'ImmersiveMediaSupport', 'CoreML', 'SpriteKit'):
+            # An MTLBuffer protocol check cannot prove the bounds or lifetime
+            # of a texture initialized from a raw mip/slice byte range.
+            if t == 'any MTLBuffer' and 'unsafeBuffer:' in row.get('name', ''):
+                return t
+            return PROTOCOL_IMPORTS[t]
+        if module == 'MetalKit' and name in ('MTLClearColor', 'MTLRenderPassDescriptor', 'MTL4RenderPassDescriptor'):
+            return 'Metal.' + t
         if name in ('NSRange', '[NSRange]'):
             return t.replace('NSRange', numerics.RANGE)
         if module != 'CoreMedia' and 'CoreMedia.' + name in MEDIA_VALUES:
@@ -1664,7 +1697,7 @@ def qualify_platform_types(row, module):
             return 'CoreGraphics.' + t
         if module == 'RealityKit' and t == 'MTLTextureSwizzleChannels':
             return SWIZZLE
-        if module in ('CompositorServices', 'RealityKit') and 'Metal.' + t in METAL_ENUMS:
+        if module in ('CompositorServices', 'RealityKit', 'MetalKit') and 'Metal.' + t in METAL_ENUMS:
             return 'Metal.' + t
         if module in ('CompositorServices', 'RealityKit', 'SwiftUI') and name == 'Duration':
             return 'Swift.' + t
@@ -1745,8 +1778,11 @@ def retain_object(t, code):
 
 
 def adopt_object(t):
-    adopt = OBJC_OBJECTS[t.removesuffix('?')][2]
-    result = f'global::Foundation.SwiftFoundation.{adopt}(data)'
+    managed, _, adopt = OBJC_OBJECTS[t.removesuffix('?')]
+    if adopt:
+        result = f'global::Foundation.SwiftFoundation.{adopt}(data)'
+    else:
+        result = f'global::ObjCRuntime.Runtime.GetINativeObject<{managed}>(data, owns: true)!'
     return 'data == 0 ? null : ' + result if t.endswith('?') else result
 
 
@@ -3112,9 +3148,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if asynchronous:
                         copies.append(f'let array{i} = {sw}')
                         sw = f'array{i}'
-                elif typ in TRACKING_INPUTS:
-                    optional_metal = typ.startswith('(any Metal.') and typ.endswith(')?')
-                    protocol = typ[1:-2] if optional_metal else typ
+                elif typ in TRACKING_INPUTS or typ.removesuffix('?') in METAL_PROTOCOLS:
+                    registered = typ.removesuffix('?') in METAL_PROTOCOLS
+                    optional_metal = typ.endswith('?') if registered else typ.startswith('(any Metal.') and typ.endswith(')?')
+                    protocol = ('any ' + typ.removesuffix('?') if registered else
+                                typ[1:-2] if optional_metal else typ)
                     framework = protocol.removeprefix('any ').split('.')[0]
                     if 'import ' + framework not in self.swift:
                         self.swift.append('import ' + framework)
@@ -3122,9 +3160,13 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'global::Foundation.ObjCHandle {sw}')
                     if not optional_metal:
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
-                    borrow = f'global::Foundation.SwiftFoundation.{TRACKING_INPUTS[typ][1]}({variable})'
+                    if registered:
+                        identity = typ.removesuffix('?').split('.')[1]
+                        borrow = f'global::Foundation.SwiftFoundation.BorrowProtocol({variable}, "{identity}")'
+                    else:
+                        borrow = f'global::Foundation.SwiftFoundation.{TRACKING_INPUTS[typ][1]}({variable})'
                     call.append(f'{variable} is null ? global::Foundation.ObjCHandle.Nil : {borrow}' if optional_metal else borrow)
-                    if typ == 'GameController.GCDevice' or protocol.startswith('any Metal.'):
+                    if registered or typ == 'GameController.GCDevice' or protocol.startswith('any Metal.'):
                         # The managed adapter validates native conformance first.
                         proto = protocol.removeprefix('any ')
                         raw = '$0' if optional_metal else sw
