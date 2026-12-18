@@ -607,6 +607,16 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'UIKit colors, UTF-16 line bounds and Foundation scalar outputs': [
+        'c:objc(cs)NSAttributedString(im)attribute:atIndex:effectiveRange:',
+        'c:objc(cs)NSAttributedString(im)attributesAtIndex:longestEffectiveRange:inRange:',
+        'c:objc(cs)NSFileManager(im)fileExistsAtPath:isDirectory:',
+        'c:objc(cs)NSString(im)getLineStart:end:contentsEnd:forRange:',
+        'c:objc(cs)NSString(im)getParagraphStart:end:contentsEnd:forRange:',
+        'c:objc(cs)UIColor(im)getHue:saturation:brightness:alpha:',
+        'c:objc(cs)UIColor(im)getRed:green:blue:alpha:',
+        'c:objc(cs)UIColor(im)getWhite:alpha:',
+    ],
     'Swift typed throws, file metadata, color matching and error recovery': [
         's:19RealityCoreRenderer08LowLevelC0C10ColorMatchV07workingF5Space06targetfI0AESo07CGColorI3Refa_AItAA0deC5ErrorVYKcfc',
         's:6System4StatV_19followTargetSymlink16retryOnInterruptAcA8FilePathV_S2btAA5ErrnoVYKcfc',
