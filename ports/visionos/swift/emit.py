@@ -99,6 +99,29 @@ def lower_entity(row):
     return dict(row, entity_resource=True)
 
 
+def raw_operands(rows, types):
+    # An associated type depends on the owner. Never infer one global
+    # RawValue width from a spelling shared by unrelated overloads.
+    candidates = defaultdict(set)
+    for row in rows:
+        if (row['kind'] != 'init' or row['status'] not in ('available', 'introduced-later')
+                or owner_name(row) not in types or row['path'][-1] != 'init(rawValue:)'):
+            continue
+        if len(row['parameters']) == 1 and row['declaration'] == 'init(rawValue: ' + row['parameters'][0] + ')':
+            candidates[owner_name(row)].add(row['parameters'][0])
+    return {name: next(iter(values)) for name, values in candidates.items() if len(values) == 1 and values <= SCALARS.keys()}
+
+
+def concrete_operands(row, owner, raw):
+    signature = [*row['parameters'], row['result']]
+    if ('Self.RawValue' not in signature or owner not in raw or row['generic'] or
+            any(t not in ('Self', 'Self.RawValue', 'Void', '()') for t in signature)):
+        return row
+    aliases = {'Self': owner, 'Self.RawValue': raw[owner]}
+    return dict(row, parameters=[aliases.get(t, t) for t in row['parameters']],
+                result=aliases.get(row['result'], row['result']))
+
+
 def lower_operator(row):
     op = row['path'][-1].split('(')[0]
     if op not in OPERATORS or len(row['parameters']) not in (1, 2):
@@ -1512,6 +1535,12 @@ def tracking_inputs(row):
 
 
 def qualify_platform_types(row, module):
+    # Objective-C null-unspecified strings can still return nil. Preserve
+    # optionality in both directions without changing nested signatures.
+    optional = {'String!': 'String?', '[String]!': '[String]?'}
+    if row['result'] in optional or any(t in optional for t in row['parameters']):
+        row = dict(row, parameters=[optional.get(t, t) for t in row['parameters']],
+                   result=optional.get(row['result'], row['result']))
     def qualify(t):
         name = t.removesuffix('?')
         if module == 'RealityKit' and name == 'CGColorSpace':
@@ -1812,6 +1841,7 @@ class Emitter:
         toolbar_arity = sum(1 for r in rows if r['id'] in automatic and r['kind'] == 'type.property' and
                             owner_name(r) == 'ToolbarPlacement' and r['result'] == 'ToolbarPlacement') if name == 'SwiftUI' else 0
         primitives = scalar_aliases(rows, types) if selection is not None else {}
+        raw = raw_operands(rows, types) if name == 'UIKit' and selection is not None else {}
         if name == 'RealityKit' and selection is not None:
             primitives.update(concrete_aliases(rows, types))
         # Swift permits identical static and instance selectors. Keep the original
@@ -1915,7 +1945,7 @@ class Emitter:
             if discover and owner in types and owners[owner]['kind'] in ('struct', 'enum'):
                 row = lower_coding(row)
             if row['kind'] == 'func.op' and selection is not None and owner in types:
-                row = lower_operator(row)
+                row = lower_operator(concrete_operands(row, owner, raw))
             if row['kind'] == 'enum.case' and owner in types:
                 row = lower_case(row, owner)
             if refined:
@@ -2026,7 +2056,7 @@ class Emitter:
                     row = dict(row, optional_provider=True)
                 if name == 'ARKit' and row['name'] == 'CameraVideoFormat.pixelFormat' and row['result'] == 'OSType':
                     row = dict(row, result='UInt32')
-                if (name in ('Spatial', 'SwiftUI') and row['kind'] == 'property' and row['result'] == 'Mirror'
+                if (row['kind'] == 'property' and row['result'] == 'Mirror'
                         and row['path'][-1] == 'customMirror' and not row['parameters']
                         and row['declaration'].strip() == 'var customMirror: Mirror { get }'):
                     row = dict(row, custom_mirror=True)

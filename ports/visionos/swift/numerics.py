@@ -5,6 +5,7 @@ GEOMETRY = {
     'CoreGraphics.CGAffineTransform': ('a', 'b', 'c', 'd', 'tx', 'ty'),
     'CoreGraphics.CGPoint': ('x', 'y'),
     'CoreGraphics.CGSize': ('width', 'height'),
+    'CoreGraphics.CGVector': ('dx', 'dy'),
     'CoreGraphics.CGRect': ('origin.x', 'origin.y', 'size.width', 'size.height'),
 }
 AXIS = '(x: CGFloat, y: CGFloat, z: CGFloat)'

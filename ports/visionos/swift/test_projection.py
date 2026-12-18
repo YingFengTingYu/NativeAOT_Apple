@@ -18,6 +18,32 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class UIKitOperatorTests(unittest.TestCase):
+    def test_concrete_raw_value_is_local_to_each_owner(self):
+        from emit import raw_operands, concrete_operands
+        level = item(['Level', 'init(rawValue:)'], 'init', 'init(rawValue: CGFloat)', args=['CGFloat'])
+        priority = item(['Priority', 'init(rawValue:)'], 'init', 'init(rawValue: Float)', args=['Float'])
+        raw = raw_operands([level, priority], {'Level', 'Priority'})
+        self.assertEqual(raw, {'Level': 'CGFloat', 'Priority': 'Float'})
+        conflict = dict(priority, path=level['path'])
+        self.assertNotIn('Level', raw_operands([conflict, level], {'Level'}))
+        add = item(['Level', '+(_:_:)'], 'func.op', 'static func + (lhs: Self, rhs: Self.RawValue) -> Self',
+                   'Self', ['Self', 'Self.RawValue'])
+        self.assertEqual(concrete_operands(add, 'Level', raw)['parameters'], ['Level', 'CGFloat'])
+        self.assertEqual(concrete_operands(add, 'Level', raw)['result'], 'Level')
+        self.assertEqual(concrete_operands(add, 'Missing', raw), add)
+        self.assertEqual(concrete_operands(dict(add, generic=True), 'Level', raw)['result'], 'Self')
+
+    def test_imported_unspecified_strings_and_vectors_keep_their_shape(self):
+        from emit import qualify_platform_types
+        row = item(['Field', 'set'], 'method', 'func set()', 'String!',
+                   args=['[String]!', 'String', 'CGVector', 'CGVector?', '(String!) -> Void'])
+        projected = qualify_platform_types(row, 'UIKit')
+        self.assertEqual(projected['result'], 'String?')
+        self.assertEqual(projected['parameters'], ['[String]?', 'String', 'CoreGraphics.CGVector',
+                                                   'CoreGraphics.CGVector?', '(String!) -> Void'])
+
+
 class FoundationObjectTests(unittest.TestCase):
     def test_platform_parameters_use_macios_types_and_convert_optional_values(self):
         from emit import qualify_platform_types, cs_type

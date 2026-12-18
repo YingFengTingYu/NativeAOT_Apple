@@ -22,6 +22,18 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### UIKit 数值运算和文本
+
+`SwiftBindings.UIKit.UIWindowLevel`、`UIFontWeight`、`UIFontWidth` 和 `UILayoutPriority` 提供 `Add`、`Subtract`、`AddAssign` 和 `SubtractAssign`。前两个方法返回运算结果，后两个更新传入的第一个包装对象。布局优先级的标量为 `float`，其余三类使用 `double`，各自来自 Swift 公开的原始值初始化器。
+
+```csharp
+using var normal = SwiftBindings.UIKit.UIWindowLevel.Normal;
+using var elevated = SwiftBindings.UIKit.UIWindowLevel.Add(normal, 1);
+double offset = SwiftBindings.UIKit.UIWindowLevel.Subtract(elevated, normal);
+```
+
+Objective-C 导入的 `String!` 和 `[String]!` 分别公开为 `string?` 与 `string[]?`。为 `UITextView.Text` 赋 `null` 可清空文本，读回的值由 UIKit 决定。框架的 `CGVector` 参数与返回值使用 `CoreGraphics.CGVector`，按原生顺序传递 dx 和 dy。
+
 ### RealityKit 的公开子模块
 
 从 `SwiftBindings.RealityKit` 访问低级渲染、网格变形、纹理采样、布料和着色器图 API。构建时核对两端 `RealityKit.swiftinterface` 的公开导出，再读取各子模块声明。报告用 `sourceModule` 保留来源，重复出现的 USR 在同一目标的 RealityKit 成员清单里只计一次。
