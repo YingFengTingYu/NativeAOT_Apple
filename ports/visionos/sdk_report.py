@@ -1623,6 +1623,10 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'Metal pointer arrays, nil texture slots and checked resource counts': [
+        'c:objc(pl)MTLComputeCommandEncoder(im)setTextures:withRange:',
+        'c:objc(pl)MTLComputeCommandEncoder(im)useResources:count:usage:',
+    ],
     'Metal capture scopes, Foundation descriptions and reverse ordering': [
         'c:objc(cs)MTLCaptureManager(im)newCaptureScopeWithCommandQueue:',
         'c:objc(cs)MTLCaptureManager(im)newCaptureScopeWithDevice:',
