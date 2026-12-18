@@ -533,6 +533,10 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'Matter write timeout and data version': [
+        'c:objc(cs)MTRWriteParams(py)dataVersion',
+        'c:objc(cs)MTRWriteParams(py)timedWriteTimeout',
+    ],
     'Matter read filters and subscription intervals': [
         'c:objc(cs)MTRReadParams(py)assumeUnknownAttributesReportable',
         'c:objc(cs)MTRReadParams(py)filterByFabric',
