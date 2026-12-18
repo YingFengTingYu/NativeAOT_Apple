@@ -1678,6 +1678,9 @@ OBJC_OBJECTS = {
     'Foundation.Bundle': ('global::Foundation.NSBundle', 'Foundation.Bundle', 'AdoptBundle'),
     'Foundation.Data': ('global::Foundation.NSData', 'Foundation.NSData', 'AdoptData'),
 }
+import objc_peers
+objc_peers.register(OBJC_OBJECTS)
+
 # Foundation arrays are shared with bgen. Copy the container and retain
 # the actual objects instead of boxing Swift wrappers for every element.
 OBJC_ARRAYS = {
@@ -2342,7 +2345,19 @@ class Emitter:
                 row = value_bindings.customization(row)
             row = tuple_result.lower(row, types)
             skip = reason(row, owners.get(owner), types)
+            if selection is not None and skip in ('unsupported-parameter', 'unsupported-result'):
+                # Preserve all existing value-type projections. Use the paired class
+                # registry only for a previously unrepresentable signature.
+                lowered = objc_peers.lower(row, name)
+                if lowered is not row and not reason(lowered, owners.get(owner), types):
+                    row, skip = lowered, None
+                    for peer in row['objcPeers']:
+                        dependency = 'import ' + objc_peers.MODULES[peer]
+                        if dependency not in self.swift:
+                            self.swift.append(dependency)
             entry = dict(module=name, name=row['name'], id=row['id'], status=skip)
+            if row.get('objcPeers'):
+                entry['objcPeers'] = row['objcPeers']
             self.report.append(entry)
             if skip:
                 continue

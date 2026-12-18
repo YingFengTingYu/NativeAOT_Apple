@@ -588,6 +588,12 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'SwiftUI image and color, RealityKit player identity and nil roundtrip': [
+        's:17RealityFoundation13VideoMaterialV8avPlayerACSo8AVPlayerC_tcfc',
+        's:17RealityFoundation13VideoMaterialV8avPlayerSo8AVPlayerCSgvp',
+        's:7SwiftUI5ColorVAAE02uiC0ACSo7UIColorC_tcfc',
+        's:7SwiftUI5ImageVAAE02uiC0ACSo7UIImageC_tcfc',
+    ],
     'UIKit scene display callbacks, spring completion, layout and release': [
         's:So13UIWindowSceneC5UIKitE11displayLink6actionSo09CADisplayE0CSgyAGc_tF',
         's:So16UIViewControllerC5UIKitE31contentUnavailableConfigurationAC09UIContentF0_pSgvp',
