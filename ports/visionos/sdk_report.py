@@ -588,6 +588,11 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'WebKit rule success and errors, AVFoundation track array and result block release': [
+        'c:objc(cs)AVMutableComposition(im)loadTracksWithMediaType:completionHandler:',
+        'c:objc(cs)WKContentRuleListStore(im)compileContentRuleListForIdentifier:encodedContentRuleList:completionHandler:',
+        'c:objc(cs)WKContentRuleListStore(im)lookUpContentRuleListForIdentifier:completionHandler:',
+    ],
     'MediaPlayer snapshots, SceneKit nullable filters and disposed array guards': [
         'swift:c:objc(cs)MPNowPlayingSession(im)initWithPlayers:',
         'swift:c:objc(cs)MPNowPlayingSession(py)players',
