@@ -33,6 +33,8 @@ def audit(target, output, spec):
     managed = imports(report)
     attachments = {s['module'] + ':' + s['id']: s.get('builderSpecialization') for s in report['symbols']
                    if s['name'].startswith('ModifiedContent.accessibility') and s['status'] in BOUND}
+    columns = {s['module'] + ':' + s['id']: s.get('builderSpecialization', {}) for s in report['symbols']
+               if s['name'].startswith('TableColumn.init(') and s['status'] in BOUND}
     animations = {s['module'] + ':' + s['id']: s['animationValue'] for s in report['symbols']
                   if s.get('animationValue') and s['status'] in BOUND}
     meshes = {s['module'] + ':' + s['id']: (s['meshElement'], s['managed'].split('.')[-1])
@@ -65,6 +67,10 @@ def audit(target, output, spec):
                     if (reality_buffers.initializer(row) != meshes[key] or
                             meshes[key][0] not in config.get('meshElements', ())):
                         raise ValueError('Incorrect mesh array or sequence overload for ' + key)
+                if key in columns:
+                    import table_builders
+                    if not table_builders.sort_matches(row, columns[key]):
+                        raise ValueError('Incorrect TableColumn sort constraint for ' + key)
                 if key in animations:
                     # Re-evaluate the original graph's same-type constraints. A
                     # wrapper's own specialization metadata is not independent evidence.

@@ -154,6 +154,9 @@ def inventory(graph, minimum):
             rows[-1]['attachment'] = attachment_view.specialization(symbol)
         if symbol['identifier']['precise'] in actions:
             rows[-1]['entityAction'] = True
+        if path[0] == 'TableColumn' and kind == 'init':
+            rows[-1]['tableSort'] = [(c['kind'], c.get('rhsPrecise')) for c in
+                                     symbol.get('swiftExtension', {}).get('constraints', []) if c['lhs'] == 'Sort']
         if path[0] in reality_animation.ACTION_OWNERS:
             rows[-1]['actionConstraint'] = reality_animation.action_constraint(symbol)
         if path[0] in reality_animation.OWNERS:

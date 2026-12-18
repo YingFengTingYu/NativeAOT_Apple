@@ -10,6 +10,21 @@ class TableBuilders(unittest.TestCase):
                     '@ContentBuilder content: @escaping (RowValue) -> Content) where S : StringProtocol'
         self.args = ['S', 'KeyPath<RowValue, Int8?>', '(RowValue) -> Content']
 
+    def test_equal_string_signatures_require_distinct_sort_types(self):
+        name = 'TableColumn.init(_:value:comparator:)'
+        text = ('nonisolated init(_ text: Text, value: KeyPath<RowValue, String>, '
+                'comparator: String.StandardComparator = .localizedStandard) where Content == Text')
+        params = ['Text', tables.STRING, tables.STANDARD]
+        call = lambda suffix: tables.extra_plan(name, text, params, 's:7SwiftUI11TableColumnV' + suffix)
+        descriptor = call('AASo8NSObjectCRbz10Foundation14SortDescriptorVyxGRs_AA4TextVRs1_rlE')
+        keys = call('AA10Foundation17KeyPathComparatorVyxGRs_AA4TextVRs1_rlE')
+        self.assertIsNone(call('unknown'))
+        self.assertNotEqual(descriptor[0], keys[0])
+        row = dict(name=name, tableSort=[('sameType', 's:10Foundation14SortDescriptorV')])
+        self.assertTrue(tables.sort_matches(row, descriptor[1]))
+        self.assertFalse(tables.sort_matches(row, keys[1]))
+        self.assertFalse(tables.sort_matches(dict(name=name), descriptor[1]))
+
     def test_types_and_optional_paths(self):
         names = set()
         for kind in tables.TYPES:

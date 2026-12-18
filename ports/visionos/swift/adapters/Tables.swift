@@ -11,6 +11,7 @@ private final class VSBTableRow: NSObject, Identifiable {
 
     @objc dynamic var present: VSBTableRow? { cell == nil ? nil : self }
     // The row factory validates and boxes one concrete type per column.
+    @objc dynamic var cellString: String { cell as! String }
     // ACCESSORS
 }
 
@@ -53,4 +54,11 @@ private struct VSBTypedTable: SwiftUI.View {
     var body: some SwiftUI.View {
         SwiftUI.Table(rows.sorted(using: order), sortOrder: $order) { column }
     }
+}
+
+private struct VSBOrderedTable<Sort: SortComparator, Cell: View>: View where Sort.Compared == VSBTableRow {
+    let rows: [VSBTableRow]
+    let column: TableColumn<VSBTableRow, Sort, Cell, Text>
+    @State var order: [Sort]
+    var body: some View { Table(rows.sorted(using: order), sortOrder: $order) { column } }
 }
