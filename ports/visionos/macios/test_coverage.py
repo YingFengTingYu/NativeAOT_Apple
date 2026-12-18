@@ -212,6 +212,24 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'same SDK'):
             compare(old, new, **allow)
 
+    def test_new_nested_enums_must_be_whole_and_explicit(self):
+        old = dict(report(), scope='headers')
+        original = old['members'].pop('Kit:s:frame')
+        original.update(kind='enum', name='Existing')
+        old['members']['Kit:c:@E@Existing'] = original
+        new = deepcopy(old)
+        new['members']['Kit:c:@E@Stage'] = dict(original, name='Stage')
+        new['members']['Kit:c:@E@Stage@Small'] = dict(original, kind='enum.case', name='Stage.Small')
+        new['total'] += 2
+        new['pending'] += 2
+        allow = dict(allow_new_header_members=['Kit'])
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(old, new)
+        compare(old, new, **allow)
+        new['members']['Kit:c:@E@Existing@Small'] = new['members'].pop('Kit:c:@E@Stage@Small')
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(old, new, **allow)
+
     def test_first_header_fields_require_exact_enum_only_framework(self):
         old = dict(report(), scope='headers')
         old['members']['Kit:s:frame']['kind'] = 'enum'

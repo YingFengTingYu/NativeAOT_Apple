@@ -572,6 +572,25 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'MPSGraph matrix shape operation and executable identity': [
+        'c:objc(cs)MPSGraph(im)additionWithPrimaryTensor:secondaryTensor:name:',
+        'c:objc(cs)MPSGraph(im)compileWithDevice:feeds:targetTensors:targetOperations:compilationDescriptor:',
+        'c:objc(cs)MPSGraph(im)constantWithScalar:dataType:',
+        'c:objc(cs)MPSGraph(im)init',
+        'c:objc(cs)MPSGraph(im)multiplicationWithPrimaryTensor:secondaryTensor:name:',
+        'c:objc(cs)MPSGraph(im)placeholderWithShape:dataType:name:',
+        'c:objc(cs)MPSGraph(py)placeholderTensors',
+        'c:objc(cs)MPSGraphExecutable(py)feedTensors',
+        'c:objc(cs)MPSGraphExecutable(py)targetTensors',
+        'c:objc(cs)MPSGraphOperation(py)graph',
+        'c:objc(cs)MPSGraphOperation(py)inputTensors',
+        'c:objc(cs)MPSGraphOperation(py)name',
+        'c:objc(cs)MPSGraphOperation(py)outputTensors',
+        'c:objc(cs)MPSGraphShapedType(im)initWithShape:dataType:',
+        'c:objc(cs)MPSGraphTensor(py)dataType',
+        'c:objc(cs)MPSGraphTensor(py)operation',
+        'c:objc(cs)MPSGraphTensor(py)shape',
+    ],
     'SwiftUI 84 accessibility attachment overloads and release': [
         's:7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE017accessibilityTextD4TypeyACyxAEGAA0eidJ0VF',
         's:7SwiftUI15ModifiedContentVA2A31AccessibilityAttachmentModifierVRs_rlE019accessibilityCustomD0__10importanceACyxAEG10Foundation23LocalizedStringResourceV_AA4TextVSo08AXCustomD10ImportanceVtF',

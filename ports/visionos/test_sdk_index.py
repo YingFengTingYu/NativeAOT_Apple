@@ -11,6 +11,21 @@ def symbol(key, path, kind='swift.method', availability=(), **kwargs):
 
 
 class IndexTests(unittest.TestCase):
+    def test_public_mps_headers_include_reexports_without_hidden_peers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mps = root / 'System/Library/Frameworks/MetalPerformanceShaders.framework'
+            public = mps / 'Headers/MetalPerformanceShaders.h'
+            public.parent.mkdir(parents=True)
+            public.write_text('#import <MPSCore/MPSCore.h>\\n')
+            for name in ('MPSCore', 'MPSHidden'):
+                folder = mps / 'Frameworks' / (name + '.framework') / 'Headers'
+                folder.mkdir(parents=True)
+                (folder / (name + '.h')).touch()
+                (folder / (name + 'Types.h')).touch()
+            names = [h.name for h in discover(root)['clang', 'MetalPerformanceShaders']]
+            self.assertEqual(names, ['MetalPerformanceShaders.h', 'MPSCore.h', 'MPSCoreTypes.h'])
+
     def test_parent_versions_and_domains(self):
         base = symbol('type', 'Scene', 'swift.class', [
             dict(domain='iOS', isUnconditionallyUnavailable=True),

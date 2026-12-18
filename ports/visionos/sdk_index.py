@@ -4,6 +4,7 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -21,6 +22,23 @@ PRIORITY = ('UIKit', 'MetalKit', 'Metal', 'QuartzCore', 'UserNotifications', 'AV
 STATES = ('available', 'introduced-later', 'deprecated', 'unavailable')
 
 
+def exported_headers(path):
+    """Also scan MPS subframeworks exposed by the public umbrella."""
+    headers = sorted((path / 'Headers').rglob('*.h'))
+    if path.stem != 'MetalPerformanceShaders':
+        return headers
+    umbrella = path / 'Headers' / (path.stem + '.h')
+    if umbrella not in headers:
+        return headers
+    names = set(re.findall(r'^\s*#\s*import\s*<(MPS\w+)/\1\.h>', umbrella.read_text(), re.M))
+    for name in sorted(names):
+        public = path / 'Frameworks' / (name + '.framework') / 'Headers'
+        if not (public / (name + '.h')).is_file():
+            raise ValueError('Missing public subframework ' + name)
+        headers.extend(sorted(public.rglob('*.h')))
+    return headers
+
+
 def discover(root):
     # Keep cross-import overlays, even if their module name starts with '_'.
     jobs = {}
@@ -29,7 +47,7 @@ def discover(root):
     paths = [path for base in ('Frameworks', 'SubFrameworks')
              for path in (root / 'System/Library' / base).glob('*.framework')]
     for path in sorted(paths):
-        headers = sorted((path / 'Headers').rglob('*.h'))
+        headers = exported_headers(path)
         if headers or not list((path / 'Modules').glob('*.swiftmodule')):
             jobs['clang', path.stem] = headers
         for module in (path / 'Modules').glob('*.swiftmodule'):
@@ -98,7 +116,9 @@ def scan(root, triple, language, module, headers):
         else:
             if not headers:
                 raise ValueError('No public headers in framework')
-            command = ['xcrun', 'clang', '-target', triple, '-isysroot', root, '-iframework', search, '-extract-api',
+            nested = root / 'System/Library/Frameworks' / (module + '.framework') / 'Frameworks'
+            extra = ['-iframework', nested] if module == 'MetalPerformanceShaders' and nested.is_dir() else []
+            command = ['xcrun', 'clang', '-target', triple, '-isysroot', root, '-iframework', search, *extra, '-extract-api',
                        '-x', 'objective-c-header', '-fobjc-arc', '-fblocks', '-o', folder / 'api.json', *headers]
         result = subprocess.run(command, capture_output=True, text=True, timeout=180)
         if result.returncode and language == 'clang':

@@ -3965,10 +3965,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..2a977fd906208d331d3dc0159cec24f9815a0f08
+index 0000000000000000000000000000000000000000..6b89dfba0f4bf68bbb37b669b85e2db874242363
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,457 @@
+@@ -0,0 +1,463 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4426,6 +4426,12 @@ index 0000000000000000000000000000000000000000..2a977fd906208d331d3dc0159cec24f9
 +GCEventInteraction、触控板回调、手柄配置字典和输入状态集合复用 macios 声明。GCPhysicalInputElementCollection 保留协议元素和原生枚举器，键按 NSString 传递。DualSense 的逐位置强度和振幅直接使用 SDK 固定布局结构。两套 SDK 的声明、选择器与版本一致时，才生成触控笔、空间配件、设备类型及时间戳查询。
 +
 +RegistrarProbe 比对虚拟手柄的配置字典与空物理快照，检查交互安装与移除、设备发现、队列恢复及设置回调移除。模拟器没有实际配件，无法据此验证触控板事件、历史采样、振动反馈或者实体按键设置变更。
++
++### Metal Performance Shaders Graph
++
++MPSGraph 的类、扩展和描述符使用 macios 定义。形状沿用原生 NSNumber 数组，字典保留键和值的类型参数。MPSDataType 从 MetalPerformanceShaders 公开重导出的 MPSCoreTypes.h 读取，两端分别核对枚举值。
++
++[模拟器限制](simulator-guards.json) 独立于 Xcode 的可用性。当前模拟器在 MPSGraphDeviceDescriptor 构造时触发 Objective-C 异常。原生对照程序在 deviceWithMTLDevice:、两个 MTLBuffer 张量初始化方法和 runWithFeeds:targetTensors:targetOperations: 复现，即使 MPSSupportsMTLDevice 返回真。设备执行相关的同步和异步入口在调用原生代码前拒绝模拟器，保留缺口及原因。更新模拟器时要重新验证这些限制。WindowProbe 在不指定设备时编译带占位符的矩阵计算图，核对输入输出身份。数值回读需要真机。
 diff --git a/visionos/RecordSurface.cs b/visionos/RecordSurface.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3dcc8cd6ca
@@ -9123,10 +9129,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..18f7c3e5e941483024b6221c525b372aaf913299
+index 0000000000000000000000000000000000000000..e88e6f2f392bba5befd48320cce15b0934c47a67
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2038 @@
+@@ -0,0 +1,2073 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -9175,6 +9181,14 @@ index 0000000000000000000000000000000000000000..18f7c3e5e941483024b6221c525b372a
 +            deviceOnly.Add (module + "." + owner + "." + selector);
 +    }
 +}
++// These selectors exist in both SDKs, but their Metal device path raises
++// an Objective-C exception on the simulator. Keep the declarations audited.
++var simulatorGuards = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, string []>>> (
++    File.ReadAllText ("simulator-guards.json"))!;
++foreach (var (module, owners) in simulatorGuards)
++    foreach (var (owner, members) in owners)
++        foreach (var selector in members)
++            deviceOnly.Add (module + "." + owner + "." + selector);
 +static AttributeListSyntax UnsupportedSimulator () =>
 +    AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("UnsupportedSimulator")).WithArgumentList (
 +        AttributeArgumentList (SingletonSeparatedList (AttributeArgument (
@@ -9358,6 +9372,26 @@ index 0000000000000000000000000000000000000000..18f7c3e5e941483024b6221c525b372a
 +        root = root.ReplaceTokens (root.DescendantTokens ().Where (t => t.IsKind (SyntaxKind.IdentifierToken) &&
 +            aliases.ContainsKey (t.Text)), (t, _) => Identifier (aliases [t.Text]).WithTriviaFrom (t));
 +    }
++    if (framework == "MetalPerformanceShadersGraph") {
++        // The graph definitions use idiomatic macios abbreviations. The
++        // shared enum generator preserves the SDK names instead.
++        var enumNames = new Dictionary<string, string> {
++            ["MPSGraphFftScalingMode"] = "MPSGraphFFTScalingMode",
++            ["MPSGraphRnnActivation"] = "MPSGraphRNNActivation",
++        };
++        root = root.ReplaceTokens (root.DescendantTokens ().Where (t => t.IsKind (SyntaxKind.IdentifierToken) &&
++            enumNames.ContainsKey (t.Text)), (t, _) => Identifier (enumNames [t.Text]).WithTriviaFrom (t));
++        var aliases = root.DescendantNodes ().OfType<UsingDirectiveSyntax> ()
++            .Where (u => u.Alias != null && u.Name is QualifiedNameSyntax { Right: GenericNameSyntax })
++            .ToDictionary (u => u.Alias!.Name.Identifier.Text, u => {
++                var type = ((QualifiedNameSyntax) u.Name!).Right;
++                return type.ReplaceNodes (type.DescendantNodes ().OfType<QualifiedNameSyntax> ()
++                    .Where (q => q.Left.ToString () == managedNamespace), (q, _) => q.Right);
++            });
++        var named = root.DescendantNodes ().OfType<IdentifierNameSyntax> ().Where (
++            n => n.Parent is not NameEqualsSyntax && aliases.ContainsKey (n.Identifier.Text));
++        root = root.ReplaceNodes (named, (n, _) => aliases [n.Identifier.Text].WithTriviaFrom (n));
++    }
 +    var interfaces = root.DescendantNodes ().OfType<InterfaceDeclarationSyntax> ().ToList ();
 +    if (framework == "GameController") {
 +        // The current macios API uses blittable SDK records for the ten
@@ -9461,6 +9495,8 @@ index 0000000000000000000000000000000000000000..18f7c3e5e941483024b6221c525b372a
 +        }
 +    }
 +    api.WriteLine ($"namespace {managedNamespace} {{");
++    if (framework == "MetalPerformanceShadersGraph")
++        api.WriteLine ("using MetalPerformanceShaders; using DispatchQueue = CoreFoundation.DispatchQueue;");
 +    if (framework == "Matter")
 +        foreach (var callback in root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ())
 +            api.WriteLine (ActiveSyntax (callback).NormalizeWhitespace ().ToFullString ());
@@ -10152,7 +10188,7 @@ index 0000000000000000000000000000000000000000..18f7c3e5e941483024b6221c525b372a
 +                if (trimmed is MethodDeclarationSyntax withStrings) {
 +                    var parameters = withStrings.ParameterList.Parameters.Where (p =>
 +                        (p.Type?.ToString () is "NSString" or "NSNumber" ||
-+                            p.Type is ArrayTypeSyntax { ElementType: IdentifierNameSyntax { Identifier.Text: "NSString" } }) &&
++                            p.Type is ArrayTypeSyntax { ElementType: IdentifierNameSyntax { Identifier.Text: "NSString" or "NSNumber" } }) &&
 +                        p.AttributeLists.SelectMany (a => a.Attributes)
 +                            .Any (a => a.Name.ToString () == "BindAs"));
 +                    trimmed = withStrings.ReplaceNodes (parameters, (p, _) => p.WithAttributeLists (
@@ -10202,6 +10238,11 @@ index 0000000000000000000000000000000000000000..18f7c3e5e941483024b6221c525b372a
 +            .WithAttributeLists (SelectAttributes (decl, "BaseType", "Bind", "DisableDefaultCtor", "ThreadSafe", "Protocol", "Model"));
 +        // CAAction is implemented by application subclasses. Generate a
 +        // protected model initializer for the app-owned Objective-C peer.
++        if (framework == "MetalPerformanceShadersGraph" &&
++            nativeName is "MPSGraphDevice" or "MPSGraphTensorData" or "MPSGraphOperation" or "MPSGraphTensor" or "MPSGraphExecutable" &&
++            !Attributes (projection).Any (a => a.Name.ToString () == "DisableDefaultCtor"))
++            projection = projection.AddAttributeLists (AttributeList (SingletonSeparatedList (
++                Attribute (IdentifierName ("DisableDefaultCtor")))));
 +        if (nativeName == "CAAction")
 +            projection = projection.WithAttributeLists (SelectAttributes (decl, "BaseType", "Protocol", "Model"));
 +        if (legacy.ContainsKey ($"{framework}.{nativeName}"))
@@ -16589,10 +16630,10 @@ index 0000000000000000000000000000000000000000..046a6f45cef7ad6d799138c2eb43f788
 +}
 diff --git a/visionos/WindowProbe/Graphics.cs b/visionos/WindowProbe/Graphics.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..07d54e424816fe5525c2f4102787068ac68716ce
+index 0000000000000000000000000000000000000000..a5d2cd8016e771f5061a81e51997a60f77ea22cc
 --- /dev/null
 +++ b/visionos/WindowProbe/Graphics.cs
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,206 @@
 +using RK = SwiftBindings.RealityKit;
 +using CoreAnimation;
 +using CoreGraphics;
@@ -16690,6 +16731,7 @@ index 0000000000000000000000000000000000000000..07d54e424816fe5525c2f4102787068a
 +        if (ReferenceEquals (device, independent) || independent.Handle != device.Handle)
 +            throw new Exception ("Unexpected Metal device wrapper identity");
 +        CheckCommands (independent);
++        TensorGraph.Check (independent);
 +        using var layer = new CAMetalLayer {
 +            Frame = new CGRect (0, 0, 40, 20), DrawableSize = new CGSize (40, 20),
 +            FramebufferOnly = false, PixelFormat = MTLPixelFormat.BGRA8Unorm_sRGB
@@ -21825,6 +21867,81 @@ index 0000000000000000000000000000000000000000..b7a8ef34c88c73d6741e45ff3dfff5df
 +        Console.WriteLine ("macios SwiftUI layout and container value snapshots PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/TensorGraph.cs b/visionos/WindowProbe/TensorGraph.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6c1b818f8a3b30c73abed066042154c4e6019e4
+--- /dev/null
++++ b/visionos/WindowProbe/TensorGraph.cs
+@@ -0,0 +1,69 @@
++using Foundation;
++using Metal;
++using MetalPerformanceShaders;
++using MetalPerformanceShadersGraph;
++
++static class TensorGraph {
++    static void Reject (Action call) {
++        try {
++            call ();
++        } catch (PlatformNotSupportedException) {
++            return;
++        }
++        throw new Exception ("MPSGraph simulator reached the unsupported device path");
++    }
++
++    internal static void Check (IMTLDevice device) {
++        using var graph = new MPSGraph ();
++        using var size = NSNumber.FromInt32 (2);
++        NSNumber [] shape = [size, size];
++        const MPSDataType type = MPSDataType.Float32;
++        using var x = graph.Placeholder (shape, type, "input");
++        using var bias = graph.Constant (3.0, type);
++        using var square = graph.Multiplication (x, x, "squared");
++        using var result = graph.Addition (square, bias, "result");
++        using var op = result.Operation;
++        if (graph.PlaceholderTensors.Single ().Handle != x.Handle || result.DataType != type ||
++            result.Shape is not [ { Int32Value: 2 }, { Int32Value: 2 } ] ||
++            op.Graph.Handle != graph.Handle || op.Name != "result" ||
++            op.InputTensors is not [var a, var b] || a.Handle != square.Handle || b.Handle != bias.Handle ||
++            op.OutputTensors.Single ().Handle != result.Handle)
++            throw new Exception ("MPSGraph tensor shape or operation identity mismatch");
++        using var inputType = new MPSGraphShapedType (shape, type);
++        using var types = new NSDictionary<MPSGraphTensor, MPSGraphShapedType> (x, inputType);
++        using var executable = graph.Compile (null, types, [result], null, null);
++        if (executable.FeedTensors?.Single ().Handle != x.Handle || executable.TargetTensors?.Single ().Handle != result.Handle)
++            throw new Exception ("MPSGraph executable lost the input or output tensor");
++        Console.WriteLine ("macios MPSGraph matrix shape operation and executable identity PASS");
++
++        using var source = device.CreateBuffer (256, MTLResourceOptions.StorageModeShared)
++            ?? throw new Exception ("Missing graph input storage");
++        if (VisionOS.Platform.IsSimulator) {
++            // The simulator advertises MPS support, but creation of the
++            // device descriptor throws before executing even a constant graph.
++            Reject (() => MPSGraphDevice.Create (device));
++            Reject (() => new MPSGraphTensorData (source, shape, type));
++            Reject (() => new MPSGraphTensorData (source, shape, type, 8));
++            using var empty = new NSDictionary<MPSGraphTensor, MPSGraphTensorData> ();
++            Reject (() => graph.Run (empty, [bias], null));
++            Console.WriteLine ("macios MPSGraph simulator execution guards PASS");
++            return;
++        }
++
++        using var destination = device.CreateBuffer (256, MTLResourceOptions.StorageModeShared)
++            ?? throw new Exception ("Missing graph output storage");
++        using var queue = device.CreateCommandQueue () ?? throw new Exception ("Missing graph queue");
++        float [] values = [-1.5f, -0.5f, 0.5f, 1.5f];
++        System.Runtime.InteropServices.Marshal.Copy (values, 0, source.Contents, values.Length);
++        using var input = new MPSGraphTensorData (source, shape, type);
++        using var output = new MPSGraphTensorData (destination, shape, type);
++        using var feeds = new NSDictionary<MPSGraphTensor, MPSGraphTensorData> (x, input);
++        using var outputs = new NSDictionary<MPSGraphTensor, MPSGraphTensorData> (result, output);
++        graph.Run (queue, feeds, null, outputs);
++        float [] actual = new float [values.Length];
++        System.Runtime.InteropServices.Marshal.Copy (destination.Contents, actual, 0, actual.Length);
++        if (!actual.SequenceEqual (values.Select (v => v * v + 3)))
++            throw new Exception ("Wrong MPSGraph device output");
++        Console.WriteLine ("macios MPSGraph device numerical output PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/TextMeshProbe.cs b/visionos/WindowProbe/TextMeshProbe.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..5b56152f92dead3ac0bb3246e9d92cd8712a88e7
@@ -23113,10 +23230,10 @@ index 0000000000000000000000000000000000000000..35a3c81600ca57977d197dc05d52369b
 +    return {'XROS_BLOCK_' + name: signature for name, signature in device.items()}
 diff --git a/visionos/audit.py b/visionos/audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..01d5464ff0adb4b55f622d46973771e3d20e716a
+index 0000000000000000000000000000000000000000..1a6aeda4424fb7f268aeda991b62f2821cf02f61
 --- /dev/null
 +++ b/visionos/audit.py
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,186 @@
 +"""Cross-check published macios metadata against each Clang symbol graph."""
 +from collections import Counter, defaultdict
 +import json
@@ -23257,12 +23374,14 @@ index 0000000000000000000000000000000000000000..01d5464ff0adb4b55f622d46973771e3
 +    import device_surface
 +    extra = device_surface.read()
 +    device = device_surface.validate(catalog, selected, extra)
-+    device_surface.verify(device, exports)
-+    ids = {row['id'] for row in device}
++    simulator, blocked = device_surface.simulator_selection(
++        catalog, selected, json.loads((HERE / 'simulator-guards.json').read_text()))
++    device_surface.verify(device + blocked, exports)
++    ids = {row['id'] for row in device + blocked}
 +    shared = None
 +    for rid in TARGETS:
 +        rows = catalog[rid]['symbols']
-+        owners = device_surface.selections(selected, extra) if rid == device_surface.DEVICE else selected
++        owners = device_surface.selections(selected, extra) if rid == device_surface.DEVICE else simulator
 +        projected = match(rows, exports, owners, protocols, wrappers, consumed, namespaces)
 +        projected.update(match_functions(rows, evidence, functions))
 +        fields = json.loads((OBJ / 'field-members.json').read_text())
@@ -23551,7 +23670,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..bce004aeada6ddc9a50c73051e67bcbae46e5a78
+index 0000000000000000000000000000000000000000..b5dddabf8e2eafd40047b512e533f461ac95f8b6
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,752 @@
@@ -23939,7 +24058,7 @@ index 0000000000000000000000000000000000000000..bce004aeada6ddc9a50c73051e67bcba
 +def run(app, identifier, device, markers=None, log_name='simulator', *, screenshot_delay=1.5, options=(), timeout=45):
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
-+    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
++    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
 +               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
@@ -26207,10 +26326,10 @@ index 0000000000000000000000000000000000000000..e70b3e3acd9df8a77602ae4709bb8d6d
 +}
 diff --git a/visionos/device_surface.py b/visionos/device_surface.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ded0ad73f3121973471f3995e09eb12eb6750763
+index 0000000000000000000000000000000000000000..40efc0c346cbfc4012df35f345cf572ac9973983
 --- /dev/null
 +++ b/visionos/device_surface.py
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,88 @@
 +"""Keep physical-device declarations out of the simulator inventory."""
 +import copy
 +import json
@@ -26260,6 +26379,25 @@ index 0000000000000000000000000000000000000000..ded0ad73f3121973471f3995e09eb12e
 +    if missing := wanted - found.keys():
 +        raise ValueError(f'Missing physical-device API: {sorted(missing)}')
 +    return list(found.values())
++
++
++def simulator_selection(index, common, guards):
++    """Both SDKs declare these APIs, but their simulator implementation fails."""
++    selected = copy.deepcopy(common)
++    blocked = []
++    for module, owners in guards.items():
++        for owner, members in owners.items():
++            for selector in members:
++                name = owner + '.' + selector
++                left, right = [[r for r in index[rid]['symbols']
++                                if r['framework'] == module and r['name'] == name] for rid in (DEVICE, SIM)]
++                if (len(left) != 1 or left != right or left[0]['status'] not in ('available', 'introduced-later')
++                        or not left[0].get('selectors') or selector not in selected[module][owner]):
++                    raise ValueError('Review simulator runtime restriction for ' + name)
++                selected[module][owner].remove(selector)
++                right[0]['unboundReason'] = 'simulator-runtime-device-descriptor-exception'
++                blocked.extend(left)
++    return selected, blocked
 +
 +
 +def verify(rows, exports):
@@ -26818,10 +26956,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e271745e74fa371ccf5a908dd5f183e81d21e72d
+index 0000000000000000000000000000000000000000..8cb62e949645959439b99b122fa2576c5b575663
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,198780 @@
+@@ -0,0 +1,201077 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -49704,6 +49842,126 @@ index 0000000000000000000000000000000000000000..e271745e74fa371ccf5a908dd5f183e8
 +  "c:@E@MPRepeatType@MPRepeatTypeOne": [
 +    "MediaPlayer.MPRepeatType.One"
 +  ],
++  "c:@E@MPSAliasingStrategy": [
++    "MetalPerformanceShaders.MPSAliasingStrategy"
++  ],
++  "c:@E@MPSAliasingStrategy@MPSAliasingStrategyAliasingReserved": [
++    "MetalPerformanceShaders.MPSAliasingStrategy.AliasingReserved"
++  ],
++  "c:@E@MPSAliasingStrategy@MPSAliasingStrategyDefault": [
++    "MetalPerformanceShaders.MPSAliasingStrategy.Default"
++  ],
++  "c:@E@MPSAliasingStrategy@MPSAliasingStrategyDontCare": [
++    "MetalPerformanceShaders.MPSAliasingStrategy.DontCare"
++  ],
++  "c:@E@MPSAliasingStrategy@MPSAliasingStrategyPreferNonTemporaryMemory": [
++    "MetalPerformanceShaders.MPSAliasingStrategy.PreferNonTemporaryMemory"
++  ],
++  "c:@E@MPSAliasingStrategy@MPSAliasingStrategyPreferTemporaryMemory": [
++    "MetalPerformanceShaders.MPSAliasingStrategy.PreferTemporaryMemory"
++  ],
++  "c:@E@MPSAliasingStrategy@MPSAliasingStrategyShallAlias": [
++    "MetalPerformanceShaders.MPSAliasingStrategy.ShallAlias"
++  ],
++  "c:@E@MPSAliasingStrategy@MPSAliasingStrategyShallNotAlias": [
++    "MetalPerformanceShaders.MPSAliasingStrategy.ShallNotAlias"
++  ],
++  "c:@E@MPSDataType": [
++    "MetalPerformanceShaders.MPSDataType"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeAlternateEncodingBit": [
++    "MetalPerformanceShaders.MPSDataType.AlternateEncodingBit"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeBFloat16": [
++    "MetalPerformanceShaders.MPSDataType.BFloat16"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeBool": [
++    "MetalPerformanceShaders.MPSDataType.Bool"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeComplexBFloat16": [
++    "MetalPerformanceShaders.MPSDataType.ComplexBFloat16"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeComplexBit": [
++    "MetalPerformanceShaders.MPSDataType.ComplexBit"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeComplexFloat16": [
++    "MetalPerformanceShaders.MPSDataType.ComplexFloat16"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeComplexFloat32": [
++    "MetalPerformanceShaders.MPSDataType.ComplexFloat32"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeFloat16": [
++    "MetalPerformanceShaders.MPSDataType.Float16"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeFloat32": [
++    "MetalPerformanceShaders.MPSDataType.Float32"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeFloat4e2m1": [
++    "MetalPerformanceShaders.MPSDataType.Float4E2M1"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeFloat8e4m3": [
++    "MetalPerformanceShaders.MPSDataType.Float8E4M3"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeFloat8e5m2": [
++    "MetalPerformanceShaders.MPSDataType.Float8E5M2"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeFloat8e8m0": [
++    "MetalPerformanceShaders.MPSDataType.Float8E8M0"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeFloatBit": [
++    "MetalPerformanceShaders.MPSDataType.FloatBit"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeInt16": [
++    "MetalPerformanceShaders.MPSDataType.Int16"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeInt2": [
++    "MetalPerformanceShaders.MPSDataType.Int2"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeInt32": [
++    "MetalPerformanceShaders.MPSDataType.Int32"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeInt4": [
++    "MetalPerformanceShaders.MPSDataType.Int4"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeInt64": [
++    "MetalPerformanceShaders.MPSDataType.Int64"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeInt8": [
++    "MetalPerformanceShaders.MPSDataType.Int8"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeInvalid": [
++    "MetalPerformanceShaders.MPSDataType.Invalid"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeNormalizedBit": [
++    "MetalPerformanceShaders.MPSDataType.NormalizedBit"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeSignedBit": [
++    "MetalPerformanceShaders.MPSDataType.SignedBit"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeUInt16": [
++    "MetalPerformanceShaders.MPSDataType.UInt16"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeUInt2": [
++    "MetalPerformanceShaders.MPSDataType.UInt2"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeUInt32": [
++    "MetalPerformanceShaders.MPSDataType.UInt32"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeUInt4": [
++    "MetalPerformanceShaders.MPSDataType.UInt4"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeUInt64": [
++    "MetalPerformanceShaders.MPSDataType.UInt64"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeUInt8": [
++    "MetalPerformanceShaders.MPSDataType.UInt8"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeUnorm1": [
++    "MetalPerformanceShaders.MPSDataType.Unorm1"
++  ],
++  "c:@E@MPSDataType@MPSDataTypeUnorm8": [
++    "MetalPerformanceShaders.MPSDataType.Unorm8"
++  ],
 +  "c:@E@MPSDeviceOptions": [
 +    "MetalPerformanceShaders.MPSDeviceOptions"
 +  ],
@@ -49715,6 +49973,30 @@ index 0000000000000000000000000000000000000000..e271745e74fa371ccf5a908dd5f183e8
 +  ],
 +  "c:@E@MPSDeviceOptions@MPSDeviceOptionsSkipRemovable": [
 +    "MetalPerformanceShaders.MPSDeviceOptions.sSkipRemovable"
++  ],
++  "c:@E@MPSFloatDataTypeBit": [
++    "MetalPerformanceShaders.MPSFloatDataTypeBit"
++  ],
++  "c:@E@MPSFloatDataTypeBit@MPSFloatDataTypeExponentBit": [
++    "MetalPerformanceShaders.MPSFloatDataTypeBit.MPSFloatDataTypeExponentBit"
++  ],
++  "c:@E@MPSFloatDataTypeBit@MPSFloatDataTypeMantissaBit": [
++    "MetalPerformanceShaders.MPSFloatDataTypeBit.MPSFloatDataTypeMantissaBit"
++  ],
++  "c:@E@MPSFloatDataTypeBit@MPSFloatDataTypeSignBit": [
++    "MetalPerformanceShaders.MPSFloatDataTypeBit.MPSFloatDataTypeSignBit"
++  ],
++  "c:@E@MPSFloatDataTypeShift": [
++    "MetalPerformanceShaders.MPSFloatDataTypeShift"
++  ],
++  "c:@E@MPSFloatDataTypeShift@MPSFloatDataTypeExponentShift": [
++    "MetalPerformanceShaders.MPSFloatDataTypeShift.MPSFloatDataTypeExponentShift"
++  ],
++  "c:@E@MPSFloatDataTypeShift@MPSFloatDataTypeMantissaShift": [
++    "MetalPerformanceShaders.MPSFloatDataTypeShift.MPSFloatDataTypeMantissaShift"
++  ],
++  "c:@E@MPSFloatDataTypeShift@MPSFloatDataTypeSignShift": [
++    "MetalPerformanceShaders.MPSFloatDataTypeShift.MPSFloatDataTypeSignShift"
 +  ],
 +  "c:@E@MPSGraphDeploymentPlatform": [
 +    "MetalPerformanceShadersGraph.MPSGraphDeploymentPlatform"
@@ -50069,6 +50351,69 @@ index 0000000000000000000000000000000000000000..e271745e74fa371ccf5a908dd5f183e8
 +  ],
 +  "c:@E@MPSGraphTensorNamedDataLayout@MPSGraphTensorNamedDataLayoutOIHW": [
 +    "MetalPerformanceShadersGraph.MPSGraphTensorNamedDataLayout.Oihw"
++  ],
++  "c:@E@MPSImageEdgeMode": [
++    "MetalPerformanceShaders.MPSImageEdgeMode"
++  ],
++  "c:@E@MPSImageEdgeMode@MPSImageEdgeModeClamp": [
++    "MetalPerformanceShaders.MPSImageEdgeMode.Clamp"
++  ],
++  "c:@E@MPSImageEdgeMode@MPSImageEdgeModeConstant": [
++    "MetalPerformanceShaders.MPSImageEdgeMode.Constant"
++  ],
++  "c:@E@MPSImageEdgeMode@MPSImageEdgeModeMirror": [
++    "MetalPerformanceShaders.MPSImageEdgeMode.Mirror"
++  ],
++  "c:@E@MPSImageEdgeMode@MPSImageEdgeModeMirrorWithEdge": [
++    "MetalPerformanceShaders.MPSImageEdgeMode.MirrorWithEdge"
++  ],
++  "c:@E@MPSImageEdgeMode@MPSImageEdgeModeZero": [
++    "MetalPerformanceShaders.MPSImageEdgeMode.Zero"
++  ],
++  "c:@E@MPSImageFeatureChannelFormat": [
++    "MetalPerformanceShaders.MPSImageFeatureChannelFormat"
++  ],
++  "c:@E@MPSImageFeatureChannelFormat@MPSImageFeatureChannelFormatCount": [
++    "MetalPerformanceShaders.MPSImageFeatureChannelFormat.Count"
++  ],
++  "c:@E@MPSImageFeatureChannelFormat@MPSImageFeatureChannelFormatFloat16": [
++    "MetalPerformanceShaders.MPSImageFeatureChannelFormat.Float16"
++  ],
++  "c:@E@MPSImageFeatureChannelFormat@MPSImageFeatureChannelFormatFloat32": [
++    "MetalPerformanceShaders.MPSImageFeatureChannelFormat.Float32"
++  ],
++  "c:@E@MPSImageFeatureChannelFormat@MPSImageFeatureChannelFormatNone": [
++    "MetalPerformanceShaders.MPSImageFeatureChannelFormat.None"
++  ],
++  "c:@E@MPSImageFeatureChannelFormat@MPSImageFeatureChannelFormatUnorm16": [
++    "MetalPerformanceShaders.MPSImageFeatureChannelFormat.Unorm16"
++  ],
++  "c:@E@MPSImageFeatureChannelFormat@MPSImageFeatureChannelFormatUnorm8": [
++    "MetalPerformanceShaders.MPSImageFeatureChannelFormat.Unorm8"
++  ],
++  "c:@E@MPSImageFeatureChannelFormat@MPSImageFeatureChannelFormat_reserved0": [
++    "MetalPerformanceShaders.MPSImageFeatureChannelFormat.MPSImageFeatureChannelFormat_reserved0"
++  ],
++  "c:@E@MPSKernelOptions": [
++    "MetalPerformanceShaders.MPSKernelOptions"
++  ],
++  "c:@E@MPSKernelOptions@MPSKernelOptionsAllowReducedPrecision": [
++    "MetalPerformanceShaders.MPSKernelOptions.sAllowReducedPrecision"
++  ],
++  "c:@E@MPSKernelOptions@MPSKernelOptionsDisableInternalTiling": [
++    "MetalPerformanceShaders.MPSKernelOptions.sDisableInternalTiling"
++  ],
++  "c:@E@MPSKernelOptions@MPSKernelOptionsInsertDebugGroups": [
++    "MetalPerformanceShaders.MPSKernelOptions.sInsertDebugGroups"
++  ],
++  "c:@E@MPSKernelOptions@MPSKernelOptionsNone": [
++    "MetalPerformanceShaders.MPSKernelOptions.sNone"
++  ],
++  "c:@E@MPSKernelOptions@MPSKernelOptionsSkipAPIValidation": [
++    "MetalPerformanceShaders.MPSKernelOptions.sSkipAPIValidation"
++  ],
++  "c:@E@MPSKernelOptions@MPSKernelOptionsVerbose": [
++    "MetalPerformanceShaders.MPSKernelOptions.sVerbose"
 +  ],
 +  "c:@E@MPSeekCommandEventType": [
 +    "MediaPlayer.MPSeekCommandEventType"
@@ -104967,6 +105312,84 @@ index 0000000000000000000000000000000000000000..e271745e74fa371ccf5a908dd5f183e8
 +  "c:@S@MIDIValueMap@FI@value": [
 +    "CoreMIDI.MIDIValueMap.Value"
 +  ],
++  "c:@S@MPSDimensionSlice": [
++    "MetalPerformanceShaders.MPSDimensionSlice"
++  ],
++  "c:@S@MPSDimensionSlice@FI@length": [
++    "MetalPerformanceShaders.MPSDimensionSlice.Length"
++  ],
++  "c:@S@MPSDimensionSlice@FI@start": [
++    "MetalPerformanceShaders.MPSDimensionSlice.Start"
++  ],
++  "c:@S@MPSImageCoordinate": [
++    "MetalPerformanceShaders.MPSImageCoordinate"
++  ],
++  "c:@S@MPSImageCoordinate@FI@channel": [
++    "MetalPerformanceShaders.MPSImageCoordinate.Channel"
++  ],
++  "c:@S@MPSImageCoordinate@FI@x": [
++    "MetalPerformanceShaders.MPSImageCoordinate.X"
++  ],
++  "c:@S@MPSImageCoordinate@FI@y": [
++    "MetalPerformanceShaders.MPSImageCoordinate.Y"
++  ],
++  "c:@S@MPSImageRegion": [
++    "MetalPerformanceShaders.MPSImageRegion"
++  ],
++  "c:@S@MPSImageRegion@FI@offset": [
++    "MetalPerformanceShaders.MPSImageRegion.Offset"
++  ],
++  "c:@S@MPSImageRegion@FI@size": [
++    "MetalPerformanceShaders.MPSImageRegion.Size"
++  ],
++  "c:@S@MPSOrigin": [
++    "MetalPerformanceShaders.MPSOrigin"
++  ],
++  "c:@S@MPSOrigin@FI@x": [
++    "MetalPerformanceShaders.MPSOrigin.X"
++  ],
++  "c:@S@MPSOrigin@FI@y": [
++    "MetalPerformanceShaders.MPSOrigin.Y"
++  ],
++  "c:@S@MPSOrigin@FI@z": [
++    "MetalPerformanceShaders.MPSOrigin.Z"
++  ],
++  "c:@S@MPSRegion": [
++    "MetalPerformanceShaders.MPSRegion"
++  ],
++  "c:@S@MPSRegion@FI@origin": [
++    "MetalPerformanceShaders.MPSRegion.Origin"
++  ],
++  "c:@S@MPSRegion@FI@size": [
++    "MetalPerformanceShaders.MPSRegion.Size"
++  ],
++  "c:@S@MPSScaleTransform": [
++    "MetalPerformanceShaders.MPSScaleTransform"
++  ],
++  "c:@S@MPSScaleTransform@FI@scaleX": [
++    "MetalPerformanceShaders.MPSScaleTransform.ScaleX"
++  ],
++  "c:@S@MPSScaleTransform@FI@scaleY": [
++    "MetalPerformanceShaders.MPSScaleTransform.ScaleY"
++  ],
++  "c:@S@MPSScaleTransform@FI@translateX": [
++    "MetalPerformanceShaders.MPSScaleTransform.TranslateX"
++  ],
++  "c:@S@MPSScaleTransform@FI@translateY": [
++    "MetalPerformanceShaders.MPSScaleTransform.TranslateY"
++  ],
++  "c:@S@MPSSize": [
++    "MetalPerformanceShaders.MPSSize"
++  ],
++  "c:@S@MPSSize@FI@depth": [
++    "MetalPerformanceShaders.MPSSize.Depth"
++  ],
++  "c:@S@MPSSize@FI@height": [
++    "MetalPerformanceShaders.MPSSize.Height"
++  ],
++  "c:@S@MPSSize@FI@width": [
++    "MetalPerformanceShaders.MPSSize.Width"
++  ],
 +  "c:@S@MTL4BufferRange": [
 +    "Metal.MTL4BufferRange"
 +  ],
@@ -107363,6 +107786,18 @@ index 0000000000000000000000000000000000000000..e271745e74fa371ccf5a908dd5f183e8
 +  ],
 +  "c:@SA@MKTileOverlayPath@FI@z": [
 +    "MapKit.MKTileOverlayPath.Z"
++  ],
++  "c:@SA@MPSOffset": [
++    "MetalPerformanceShaders.MPSOffset"
++  ],
++  "c:@SA@MPSOffset@FI@x": [
++    "MetalPerformanceShaders.MPSOffset.X"
++  ],
++  "c:@SA@MPSOffset@FI@y": [
++    "MetalPerformanceShaders.MPSOffset.Y"
++  ],
++  "c:@SA@MPSOffset@FI@z": [
++    "MetalPerformanceShaders.MPSOffset.Z"
 +  ],
 +  "c:@SA@MTLAccelerationStructureMotionInstanceDescriptor": [
 +    "Metal.MTLAccelerationStructureMotionInstanceDescriptor"
@@ -143140,6 +143575,2006 @@ index 0000000000000000000000000000000000000000..e271745e74fa371ccf5a908dd5f183e8
 +  ],
 +  "c:objc(cs)MPRemoteCommandEvent(py)timestamp": [
 +    "MediaPlayer.MPRemoteCommandEvent.get_Timestamp"
++  ],
++  "c:objc(cs)MPSGraph": [
++    "MetalPerformanceShadersGraph.MPSGraph"
++  ],
++  "c:objc(cs)MPSGraph(cm)new": [
++    "MetalPerformanceShadersGraph.MPSGraph.Create"
++  ],
++  "c:objc(cs)MPSGraph(im)GRUGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:outputFwd:inputWeight:bias:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.GruGradients"
++  ],
++  "c:objc(cs)MPSGraph(im)GRUGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:outputFwd:inputWeight:bias:initState:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.GruGradients"
++  ],
++  "c:objc(cs)MPSGraph(im)GRUGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:outputFwd:stateGradient:inputWeight:bias:initState:mask:secondaryBias:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.GruGradients"
++  ],
++  "c:objc(cs)MPSGraph(im)GRUWithSourceTensor:recurrentWeight:inputWeight:bias:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Gru"
++  ],
++  "c:objc(cs)MPSGraph(im)GRUWithSourceTensor:recurrentWeight:inputWeight:bias:initState:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Gru"
++  ],
++  "c:objc(cs)MPSGraph(im)GRUWithSourceTensor:recurrentWeight:inputWeight:bias:initState:mask:secondaryBias:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Gru"
++  ],
++  "c:objc(cs)MPSGraph(im)HammingDistanceWithPrimaryTensor:secondaryTensor:resultDataType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.HammingDistance"
++  ],
++  "c:objc(cs)MPSGraph(im)HermiteanToRealFFTWithTensor:axes:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.HermiteanToRealFft"
++  ],
++  "c:objc(cs)MPSGraph(im)HermiteanToRealFFTWithTensor:axesTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.HermiteanToRealFft"
++  ],
++  "c:objc(cs)MPSGraph(im)L2NormPooling4DGradientWithGradientTensor:sourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.L2NormPooling4DGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)L2NormPooling4DWithSourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.L2NormPooling4D"
++  ],
++  "c:objc(cs)MPSGraph(im)LSTMGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:cellOutputFwd:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LstmGradients"
++  ],
++  "c:objc(cs)MPSGraph(im)LSTMGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:cellOutputFwd:inputWeight:bias:initState:initCell:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LstmGradients"
++  ],
++  "c:objc(cs)MPSGraph(im)LSTMGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:cellOutputFwd:inputWeight:bias:initState:initCell:mask:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LstmGradients"
++  ],
++  "c:objc(cs)MPSGraph(im)LSTMGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:cellOutputFwd:stateGradient:cellGradient:inputWeight:bias:initState:initCell:mask:peephole:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LstmGradients"
++  ],
++  "c:objc(cs)MPSGraph(im)LSTMWithSourceTensor:recurrentWeight:initState:initCell:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Lstm"
++  ],
++  "c:objc(cs)MPSGraph(im)LSTMWithSourceTensor:recurrentWeight:inputWeight:bias:initState:initCell:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Lstm"
++  ],
++  "c:objc(cs)MPSGraph(im)LSTMWithSourceTensor:recurrentWeight:inputWeight:bias:initState:initCell:mask:peephole:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Lstm"
++  ],
++  "c:objc(cs)MPSGraph(im)absoluteSquareWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.AbsoluteSquare"
++  ],
++  "c:objc(cs)MPSGraph(im)absoluteWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Absolute"
++  ],
++  "c:objc(cs)MPSGraph(im)acosWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Acos"
++  ],
++  "c:objc(cs)MPSGraph(im)acoshWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Acosh"
++  ],
++  "c:objc(cs)MPSGraph(im)adamWithCurrentLearningRateTensor:beta1Tensor:beta2Tensor:epsilonTensor:valuesTensor:momentumTensor:velocityTensor:maximumVelocityTensor:gradientTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Adam"
++  ],
++  "c:objc(cs)MPSGraph(im)adamWithLearningRateTensor:beta1Tensor:beta2Tensor:epsilonTensor:beta1PowerTensor:beta2PowerTensor:valuesTensor:momentumTensor:velocityTensor:maximumVelocityTensor:gradientTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Adam"
++  ],
++  "c:objc(cs)MPSGraph(im)additionWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Addition"
++  ],
++  "c:objc(cs)MPSGraph(im)applyStochasticGradientDescentWithLearningRateTensor:variable:gradientTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ApplyStochasticGradientDescent"
++  ],
++  "c:objc(cs)MPSGraph(im)argSortWithTensor:axis:descending:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ArgSort"
++  ],
++  "c:objc(cs)MPSGraph(im)argSortWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ArgSort"
++  ],
++  "c:objc(cs)MPSGraph(im)argSortWithTensor:axisTensor:descending:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ArgSort"
++  ],
++  "c:objc(cs)MPSGraph(im)argSortWithTensor:axisTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ArgSort"
++  ],
++  "c:objc(cs)MPSGraph(im)asinWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Asin"
++  ],
++  "c:objc(cs)MPSGraph(im)asinhWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Asinh"
++  ],
++  "c:objc(cs)MPSGraph(im)assignVariable:withValueOfTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Assign"
++  ],
++  "c:objc(cs)MPSGraph(im)atan2WithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Atan2"
++  ],
++  "c:objc(cs)MPSGraph(im)atanWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Atan"
++  ],
++  "c:objc(cs)MPSGraph(im)atanhWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Atanh"
++  ],
++  "c:objc(cs)MPSGraph(im)avgPooling2DGradientWithGradientTensor:sourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.AvgPooling2DGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)avgPooling2DWithSourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.AvgPooling2D"
++  ],
++  "c:objc(cs)MPSGraph(im)avgPooling4DGradientWithGradientTensor:sourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.AvgPooling4DGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)avgPooling4DWithSourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.AvgPooling4D"
++  ],
++  "c:objc(cs)MPSGraph(im)bandPartWithTensor:numLower:numUpper:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BandPart"
++  ],
++  "c:objc(cs)MPSGraph(im)bandPartWithTensor:numLowerTensor:numUpperTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BandPart"
++  ],
++  "c:objc(cs)MPSGraph(im)batchToSpaceTensor:spatialAxes:batchAxis:blockDimensions:usePixelShuffleOrder:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BatchToSpace"
++  ],
++  "c:objc(cs)MPSGraph(im)batchToSpaceTensor:spatialAxesTensor:batchAxisTensor:blockDimensionsTensor:usePixelShuffleOrder:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BatchToSpace"
++  ],
++  "c:objc(cs)MPSGraph(im)bitwiseANDWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BitwiseAnd"
++  ],
++  "c:objc(cs)MPSGraph(im)bitwiseLeftShiftWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BitwiseLeftShift"
++  ],
++  "c:objc(cs)MPSGraph(im)bitwiseNOTWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BitwiseNot"
++  ],
++  "c:objc(cs)MPSGraph(im)bitwiseORWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BitwiseOr"
++  ],
++  "c:objc(cs)MPSGraph(im)bitwisePopulationCountWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BitwisePopulationCount"
++  ],
++  "c:objc(cs)MPSGraph(im)bitwiseRightShiftWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BitwiseRightShift"
++  ],
++  "c:objc(cs)MPSGraph(im)bitwiseXORWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BitwiseXor"
++  ],
++  "c:objc(cs)MPSGraph(im)bottomKWithGradientTensor:source:axis:k:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BottomKWithGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)bottomKWithGradientTensor:source:axisTensor:kTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BottomKWithGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)bottomKWithSourceTensor:axis:k:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BottomK"
++  ],
++  "c:objc(cs)MPSGraph(im)bottomKWithSourceTensor:axisTensor:kTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.BottomK"
++  ],
++  "c:objc(cs)MPSGraph(im)broadcastTensor:toShape:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Broadcast"
++  ],
++  "c:objc(cs)MPSGraph(im)broadcastTensor:toShapeTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Broadcast"
++  ],
++  "c:objc(cs)MPSGraph(im)callSymbolName:inputTensors:outputTypes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Call"
++  ],
++  "c:objc(cs)MPSGraph(im)castTensor:toType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Cast"
++  ],
++  "c:objc(cs)MPSGraph(im)ceilWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Ceil"
++  ],
++  "c:objc(cs)MPSGraph(im)clampWithTensor:minValueTensor:maxValueTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Clamp"
++  ],
++  "c:objc(cs)MPSGraph(im)colToImWithSourceTensor:outputShape:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ColToIm"
++  ],
++  "c:objc(cs)MPSGraph(im)compileWithDevice:feeds:targetTensors:targetOperations:compilationDescriptor:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Compile"
++  ],
++  "c:objc(cs)MPSGraph(im)complexTensorWithRealTensor:imaginaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ComplexTensor"
++  ],
++  "c:objc(cs)MPSGraph(im)concatTensor:withTensor:dimension:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Concat"
++  ],
++  "c:objc(cs)MPSGraph(im)concatTensors:dimension:interleave:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ConcatTensors"
++  ],
++  "c:objc(cs)MPSGraph(im)concatTensors:dimension:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ConcatTensors"
++  ],
++  "c:objc(cs)MPSGraph(im)conjugateWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Conjugate"
++  ],
++  "c:objc(cs)MPSGraph(im)constantWithData:shape:dataType:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Constant"
++  ],
++  "c:objc(cs)MPSGraph(im)constantWithRealPart:imaginaryPart:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Constant"
++  ],
++  "c:objc(cs)MPSGraph(im)constantWithRealPart:imaginaryPart:dataType:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Constant"
++  ],
++  "c:objc(cs)MPSGraph(im)constantWithRealPart:imaginaryPart:shape:dataType:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Constant"
++  ],
++  "c:objc(cs)MPSGraph(im)constantWithScalar:dataType:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Constant"
++  ],
++  "c:objc(cs)MPSGraph(im)constantWithScalar:shape:dataType:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Constant"
++  ],
++  "c:objc(cs)MPSGraph(im)convolution2DDataGradientWithIncomingGradientTensor:weightsTensor:outputShape:forwardConvolutionDescriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Convolution2DDataGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)convolution2DDataGradientWithIncomingGradientTensor:weightsTensor:outputShapeTensor:forwardConvolutionDescriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Convolution2DDataGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)convolution2DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShape:forwardConvolutionDescriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Convolution2DWeightsGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)convolution2DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShapeTensor:forwardConvolutionDescriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Convolution2DWeightsGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)convolution2DWithSourceTensor:weightsTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Convolution2D"
++  ],
++  "c:objc(cs)MPSGraph(im)convolution3DDataGradientWithIncomingGradientTensor:weightsTensor:outputShape:forwardConvolutionDescriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Convolution3DDataGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)convolution3DDataGradientWithIncomingGradientTensor:weightsTensor:outputShapeTensor:forwardConvolutionDescriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Convolution3DDataGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)convolution3DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShape:forwardConvolutionDescriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Convolution3DWeightsGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)convolution3DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShapeTensor:forwardConvolutionDescriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Convolution3DWeightsGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)convolution3DWithSourceTensor:weightsTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Convolution3D"
++  ],
++  "c:objc(cs)MPSGraph(im)convolutionTranspose2DDataGradientWithIncomingGradientTensor:weightsTensor:outputShape:forwardConvolutionDescriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ConvolutionTranspose2DDataGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)convolutionTranspose2DDataGradientWithIncomingGradientTensor:weightsTensor:outputShapeTensor:forwardConvolutionDescriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ConvolutionTranspose2DDataGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)convolutionTranspose2DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShape:forwardConvolutionDescriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ConvolutionTranspose2DWeightsGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)convolutionTranspose2DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShapeTensor:forwardConvolutionDescriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ConvolutionTranspose2DWeightsGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)convolutionTranspose2DWithSourceTensor:weightsTensor:outputShape:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ConvolutionTranspose2D"
++  ],
++  "c:objc(cs)MPSGraph(im)convolutionTranspose2DWithSourceTensor:weightsTensor:outputShapeTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ConvolutionTranspose2D"
++  ],
++  "c:objc(cs)MPSGraph(im)coordinateAlongAxis:withShape:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CoordinateAlongAxis"
++  ],
++  "c:objc(cs)MPSGraph(im)coordinateAlongAxis:withShapeTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CoordinateAlongAxis"
++  ],
++  "c:objc(cs)MPSGraph(im)coordinateAlongAxisTensor:withShape:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CoordinateAlongAxis"
++  ],
++  "c:objc(cs)MPSGraph(im)coordinateAlongAxisTensor:withShapeTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CoordinateAlongAxis"
++  ],
++  "c:objc(cs)MPSGraph(im)cosWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Cos"
++  ],
++  "c:objc(cs)MPSGraph(im)coshWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Cosh"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeMaximumWithTensor:axis:exclusive:reverse:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeMaximum"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeMaximumWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeMaximum"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeMaximumWithTensor:axisTensor:exclusive:reverse:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeMaximum"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeMaximumWithTensor:axisTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeMaximum"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeMinimumWithTensor:axis:exclusive:reverse:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeMinimum"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeMinimumWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeMinimum"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeMinimumWithTensor:axisTensor:exclusive:reverse:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeMinimum"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeMinimumWithTensor:axisTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeMinimum"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeProductWithTensor:axis:exclusive:reverse:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeProduct"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeProductWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeProduct"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeProductWithTensor:axisTensor:exclusive:reverse:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeProduct"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeProductWithTensor:axisTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeProduct"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeSumWithTensor:axis:exclusive:reverse:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeSum"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeSumWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeSum"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeSumWithTensor:axisTensor:exclusive:reverse:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeSum"
++  ],
++  "c:objc(cs)MPSGraph(im)cumulativeSumWithTensor:axisTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.CumulativeSum"
++  ],
++  "c:objc(cs)MPSGraph(im)depthToSpace2DTensor:widthAxis:heightAxis:depthAxis:blockSize:usePixelShuffleOrder:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.DepthToSpace2D"
++  ],
++  "c:objc(cs)MPSGraph(im)depthToSpace2DTensor:widthAxisTensor:heightAxisTensor:depthAxisTensor:blockSize:usePixelShuffleOrder:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.DepthToSpace2D"
++  ],
++  "c:objc(cs)MPSGraph(im)depthwiseConvolution2DDataGradientWithIncomingGradientTensor:weightsTensor:outputShape:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.DepthwiseConvolution2DDataGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)depthwiseConvolution2DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShape:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.DepthwiseConvolution2DWeightsGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)depthwiseConvolution2DWithSourceTensor:weightsTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.DepthwiseConvolution2D"
++  ],
++  "c:objc(cs)MPSGraph(im)depthwiseConvolution3DDataGradientWithIncomingGradientTensor:weightsTensor:outputShape:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.DepthwiseConvolution3DDataGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)depthwiseConvolution3DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShape:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.DepthwiseConvolution3DWeightsGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)depthwiseConvolution3DWithSourceTensor:weightsTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.DepthwiseConvolution3D"
++  ],
++  "c:objc(cs)MPSGraph(im)dequantizeTensor:LUTTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Dequantize"
++  ],
++  "c:objc(cs)MPSGraph(im)dequantizeTensor:LUTTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Dequantize"
++  ],
++  "c:objc(cs)MPSGraph(im)dequantizeTensor:scale:zeroPoint:dataType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Dequantize"
++  ],
++  "c:objc(cs)MPSGraph(im)dequantizeTensor:scaleTensor:dataType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Dequantize"
++  ],
++  "c:objc(cs)MPSGraph(im)dequantizeTensor:scaleTensor:zeroPoint:dataType:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Dequantize"
++  ],
++  "c:objc(cs)MPSGraph(im)dequantizeTensor:scaleTensor:zeroPointTensor:dataType:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Dequantize"
++  ],
++  "c:objc(cs)MPSGraph(im)dequantizeTensor:scaleTensor:zeroPointTensor:dataType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Dequantize"
++  ],
++  "c:objc(cs)MPSGraph(im)divisionNoNaNWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.DivisionNoNaN"
++  ],
++  "c:objc(cs)MPSGraph(im)divisionWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Division"
++  ],
++  "c:objc(cs)MPSGraph(im)dropoutTensor:rate:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Dropout"
++  ],
++  "c:objc(cs)MPSGraph(im)dropoutTensor:rateTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Dropout"
++  ],
++  "c:objc(cs)MPSGraph(im)equalWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.EqualTo"
++  ],
++  "c:objc(cs)MPSGraph(im)erfWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Erf"
++  ],
++  "c:objc(cs)MPSGraph(im)expandDimsOfTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ExpandDims"
++  ],
++  "c:objc(cs)MPSGraph(im)expandDimsOfTensor:axesTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ExpandDims"
++  ],
++  "c:objc(cs)MPSGraph(im)expandDimsOfTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ExpandDims"
++  ],
++  "c:objc(cs)MPSGraph(im)exponentBase10WithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ExponentBase10"
++  ],
++  "c:objc(cs)MPSGraph(im)exponentBase2WithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ExponentBase2"
++  ],
++  "c:objc(cs)MPSGraph(im)exponentWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Exponent"
++  ],
++  "c:objc(cs)MPSGraph(im)fastFourierTransformWithTensor:axes:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.FastFourierTransform"
++  ],
++  "c:objc(cs)MPSGraph(im)fastFourierTransformWithTensor:axesTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.FastFourierTransform"
++  ],
++  "c:objc(cs)MPSGraph(im)flatten2DTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Flatten2D"
++  ],
++  "c:objc(cs)MPSGraph(im)flatten2DTensor:axisTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Flatten2D"
++  ],
++  "c:objc(cs)MPSGraph(im)floorModuloWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.FloorModulo"
++  ],
++  "c:objc(cs)MPSGraph(im)floorWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Floor"
++  ],
++  "c:objc(cs)MPSGraph(im)gatherAlongAxis:withUpdatesTensor:indicesTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.GatherAlongAxis"
++  ],
++  "c:objc(cs)MPSGraph(im)gatherAlongAxisTensor:withUpdatesTensor:indicesTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.GatherAlongAxis"
++  ],
++  "c:objc(cs)MPSGraph(im)gatherNDWithUpdatesTensor:indicesTensor:batchDimensions:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.GatherND"
++  ],
++  "c:objc(cs)MPSGraph(im)gatherWithUpdatesTensor:indicesTensor:axis:batchDimensions:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Gather"
++  ],
++  "c:objc(cs)MPSGraph(im)gradientForPrimaryTensor:withTensors:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Gradients"
++  ],
++  "c:objc(cs)MPSGraph(im)greaterThanOrEqualToWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.GreaterThanOrEqualTo"
++  ],
++  "c:objc(cs)MPSGraph(im)greaterThanWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.GreaterThan"
++  ],
++  "c:objc(cs)MPSGraph(im)identityWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Identity"
++  ],
++  "c:objc(cs)MPSGraph(im)imToColWithSourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ImToCol"
++  ],
++  "c:objc(cs)MPSGraph(im)imaginaryPartOfTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ImaginaryPart"
++  ],
++  "c:objc(cs)MPSGraph(im)init": [
++    "MetalPerformanceShadersGraph.MPSGraph..ctor"
++  ],
++  "c:objc(cs)MPSGraph(im)inverseOfTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Inverse"
++  ],
++  "c:objc(cs)MPSGraph(im)isFiniteWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.IsFinite"
++  ],
++  "c:objc(cs)MPSGraph(im)isInfiniteWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.IsInfinite"
++  ],
++  "c:objc(cs)MPSGraph(im)isNaNWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.IsNaN"
++  ],
++  "c:objc(cs)MPSGraph(im)leakyReLUGradientWithIncomingGradient:sourceTensor:alphaTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LeakyReLUGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)leakyReLUWithTensor:alpha:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LeakyReLU"
++  ],
++  "c:objc(cs)MPSGraph(im)leakyReLUWithTensor:alphaTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LeakyReLU"
++  ],
++  "c:objc(cs)MPSGraph(im)lessThanOrEqualToWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LessThanOrEqualTo"
++  ],
++  "c:objc(cs)MPSGraph(im)lessThanWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LessThan"
++  ],
++  "c:objc(cs)MPSGraph(im)logarithmBase10WithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LogarithmBase10"
++  ],
++  "c:objc(cs)MPSGraph(im)logarithmBase2WithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LogarithmBase2"
++  ],
++  "c:objc(cs)MPSGraph(im)logarithmWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Logarithm"
++  ],
++  "c:objc(cs)MPSGraph(im)logicalANDWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LogicalAnd"
++  ],
++  "c:objc(cs)MPSGraph(im)logicalNANDWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LogicalNand"
++  ],
++  "c:objc(cs)MPSGraph(im)logicalNORWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LogicalNor"
++  ],
++  "c:objc(cs)MPSGraph(im)logicalORWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LogicalOr"
++  ],
++  "c:objc(cs)MPSGraph(im)logicalXNORWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LogicalXnor"
++  ],
++  "c:objc(cs)MPSGraph(im)logicalXORWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.LogicalXor"
++  ],
++  "c:objc(cs)MPSGraph(im)matrixMultiplicationWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MatrixMultiplication"
++  ],
++  "c:objc(cs)MPSGraph(im)maxPooling2DGradientWithGradientTensor:indicesTensor:outputShape:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MaxPooling2DGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)maxPooling2DGradientWithGradientTensor:indicesTensor:outputShapeTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MaxPooling2DGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)maxPooling2DGradientWithGradientTensor:sourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MaxPooling2DGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)maxPooling2DReturnIndicesWithSourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MaxPooling2DReturnIndices"
++  ],
++  "c:objc(cs)MPSGraph(im)maxPooling2DWithSourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MaxPooling2D"
++  ],
++  "c:objc(cs)MPSGraph(im)maxPooling4DGradientWithGradientTensor:indicesTensor:outputShape:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MaxPooling4DGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)maxPooling4DGradientWithGradientTensor:indicesTensor:outputShapeTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MaxPooling4DGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)maxPooling4DGradientWithGradientTensor:sourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MaxPooling4DGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)maxPooling4DReturnIndicesWithSourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MaxPooling4DReturnIndices"
++  ],
++  "c:objc(cs)MPSGraph(im)maxPooling4DWithSourceTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MaxPooling4D"
++  ],
++  "c:objc(cs)MPSGraph(im)maximumWithNaNPropagationWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MaximumWithNaNPropagation"
++  ],
++  "c:objc(cs)MPSGraph(im)maximumWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Maximum"
++  ],
++  "c:objc(cs)MPSGraph(im)meanOfTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Mean"
++  ],
++  "c:objc(cs)MPSGraph(im)minimumWithNaNPropagationWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.MinimumWithNaNPropagation"
++  ],
++  "c:objc(cs)MPSGraph(im)minimumWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Minimum"
++  ],
++  "c:objc(cs)MPSGraph(im)moduloWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Modulo"
++  ],
++  "c:objc(cs)MPSGraph(im)multiplicationWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Multiplication"
++  ],
++  "c:objc(cs)MPSGraph(im)negativeWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Negative"
++  ],
++  "c:objc(cs)MPSGraph(im)nonMaximumSuppressionWithBoxesTensor:scoresTensor:IOUThreshold:scoreThreshold:perClassSuppression:coordinateMode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.NonMaximumSuppression"
++  ],
++  "c:objc(cs)MPSGraph(im)nonMaximumSuppressionWithBoxesTensor:scoresTensor:classIndicesTensor:IOUThreshold:scoreThreshold:perClassSuppression:coordinateMode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.NonMaximumSuppression"
++  ],
++  "c:objc(cs)MPSGraph(im)nonZeroIndicesOfTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.NonZeroIndices"
++  ],
++  "c:objc(cs)MPSGraph(im)normalizationBetaGradientWithIncomingGradientTensor:sourceTensor:reductionAxes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.NormalizationBetaGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)normalizationGammaGradientWithIncomingGradientTensor:sourceTensor:meanTensor:varianceTensor:reductionAxes:epsilon:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.NormalizationGammaGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)normalizationGradientWithIncomingGradientTensor:sourceTensor:meanTensor:varianceTensor:gammaTensor:gammaGradientTensor:betaGradientTensor:reductionAxes:epsilon:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.NormalizationGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)normalizationWithTensor:meanTensor:varianceTensor:gammaTensor:betaTensor:epsilon:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Normalization"
++  ],
++  "c:objc(cs)MPSGraph(im)notEqualWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.NotEqualTo"
++  ],
++  "c:objc(cs)MPSGraph(im)notWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Not"
++  ],
++  "c:objc(cs)MPSGraph(im)oneHotWithIndicesTensor:depth:axis:dataType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.OneHot"
++  ],
++  "c:objc(cs)MPSGraph(im)oneHotWithIndicesTensor:depth:axis:dataType:onValue:offValue:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.OneHot"
++  ],
++  "c:objc(cs)MPSGraph(im)oneHotWithIndicesTensor:depth:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.OneHot"
++  ],
++  "c:objc(cs)MPSGraph(im)oneHotWithIndicesTensor:depth:dataType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.OneHot"
++  ],
++  "c:objc(cs)MPSGraph(im)oneHotWithIndicesTensor:depth:dataType:onValue:offValue:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.OneHot"
++  ],
++  "c:objc(cs)MPSGraph(im)oneHotWithIndicesTensor:depth:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.OneHot"
++  ],
++  "c:objc(cs)MPSGraph(im)padGradientWithIncomingGradientTensor:sourceTensor:paddingMode:leftPadding:rightPadding:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.PadGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)padTensor:withPaddingMode:leftPadding:rightPadding:constantValue:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Pad"
++  ],
++  "c:objc(cs)MPSGraph(im)placeholderWithShape:dataType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Placeholder"
++  ],
++  "c:objc(cs)MPSGraph(im)placeholderWithShape:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Placeholder"
++  ],
++  "c:objc(cs)MPSGraph(im)planarTensorWithComplexTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.PlanarTensor"
++  ],
++  "c:objc(cs)MPSGraph(im)powerWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Power"
++  ],
++  "c:objc(cs)MPSGraph(im)quantizeTensor:scale:zeroPoint:dataType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Quantize"
++  ],
++  "c:objc(cs)MPSGraph(im)quantizeTensor:scaleTensor:zeroPoint:dataType:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Quantize"
++  ],
++  "c:objc(cs)MPSGraph(im)quantizeTensor:scaleTensor:zeroPointTensor:dataType:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Quantize"
++  ],
++  "c:objc(cs)MPSGraph(im)randomPhiloxStateTensorWithCounterLow:counterHigh:key:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RandomPhiloxState"
++  ],
++  "c:objc(cs)MPSGraph(im)randomPhiloxStateTensorWithSeed:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RandomPhiloxState"
++  ],
++  "c:objc(cs)MPSGraph(im)randomTensorWithShape:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Random"
++  ],
++  "c:objc(cs)MPSGraph(im)randomTensorWithShape:descriptor:seed:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Random"
++  ],
++  "c:objc(cs)MPSGraph(im)randomTensorWithShape:descriptor:stateTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Random"
++  ],
++  "c:objc(cs)MPSGraph(im)randomTensorWithShapeTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Random"
++  ],
++  "c:objc(cs)MPSGraph(im)randomTensorWithShapeTensor:descriptor:seed:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Random"
++  ],
++  "c:objc(cs)MPSGraph(im)randomTensorWithShapeTensor:descriptor:stateTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Random"
++  ],
++  "c:objc(cs)MPSGraph(im)randomUniformTensorWithShape:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RandomUniform"
++  ],
++  "c:objc(cs)MPSGraph(im)randomUniformTensorWithShape:seed:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RandomUniform"
++  ],
++  "c:objc(cs)MPSGraph(im)randomUniformTensorWithShape:stateTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RandomUniform"
++  ],
++  "c:objc(cs)MPSGraph(im)randomUniformTensorWithShapeTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RandomUniform"
++  ],
++  "c:objc(cs)MPSGraph(im)randomUniformTensorWithShapeTensor:seed:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RandomUniform"
++  ],
++  "c:objc(cs)MPSGraph(im)randomUniformTensorWithShapeTensor:stateTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RandomUniform"
++  ],
++  "c:objc(cs)MPSGraph(im)reLUGradientWithIncomingGradient:sourceTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReLUGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)reLUWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReLU"
++  ],
++  "c:objc(cs)MPSGraph(im)readVariable:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Read"
++  ],
++  "c:objc(cs)MPSGraph(im)realPartOfTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RealPart"
++  ],
++  "c:objc(cs)MPSGraph(im)realToHermiteanFFTWithTensor:axes:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RealToHermiteanFft"
++  ],
++  "c:objc(cs)MPSGraph(im)realToHermiteanFFTWithTensor:axesTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RealToHermiteanFft"
++  ],
++  "c:objc(cs)MPSGraph(im)reciprocalSquareRootWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReciprocalSquareRoot"
++  ],
++  "c:objc(cs)MPSGraph(im)reciprocalWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Reciprocal"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionAndWithTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionAnd"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionAndWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionAnd"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionArgMaximumWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionArgMaximum"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionArgMinimumWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionArgMinimum"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionMaximumPropagateNaNWithTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionMaximumPropagateNaN"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionMaximumPropagateNaNWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionMaximumPropagateNaN"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionMaximumWithTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionMaximum"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionMaximumWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionMaximum"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionMinimumPropagateNaNWithTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionMinimumPropagateNaN"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionMinimumPropagateNaNWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionMinimumPropagateNaN"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionMinimumWithTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionMinimum"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionMinimumWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionMinimum"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionOrWithTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionOr"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionOrWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionOr"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionProductWithTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionProduct"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionProductWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionProduct"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionSumWithTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionSum"
++  ],
++  "c:objc(cs)MPSGraph(im)reductionSumWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReductionSum"
++  ],
++  "c:objc(cs)MPSGraph(im)reinterpretCastTensor:toType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ReinterpretCast"
++  ],
++  "c:objc(cs)MPSGraph(im)reshapeTensor:withShape:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Reshape"
++  ],
++  "c:objc(cs)MPSGraph(im)reshapeTensor:withShapeTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Reshape"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeBilinearWithGradientTensor:input:centerResult:alignCorners:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeBilinearWithGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeBilinearWithGradientTensor:input:scaleOffsetTensor:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeBilinearWithGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeBilinearWithGradientTensor:input:scaleTensor:offsetTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeBilinearWithGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeBilinearWithTensor:sizeTensor:centerResult:alignCorners:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeBilinear"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeBilinearWithTensor:sizeTensor:centerResult:alignCorners:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeBilinear"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeBilinearWithTensor:sizeTensor:scaleOffsetTensor:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeBilinear"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeBilinearWithTensor:sizeTensor:scaleTensor:offsetTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeBilinear"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeNearestWithGradientTensor:input:nearestRoundingMode:centerResult:alignCorners:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeNearestWithGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeNearestWithGradientTensor:input:scaleOffsetTensor:nearestRoundingMode:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeNearestWithGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeNearestWithGradientTensor:input:scaleTensor:offsetTensor:nearestRoundingMode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeNearestWithGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeNearestWithTensor:sizeTensor:nearestRoundingMode:centerResult:alignCorners:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeNearest"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeNearestWithTensor:sizeTensor:nearestRoundingMode:centerResult:alignCorners:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeNearest"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeNearestWithTensor:sizeTensor:scaleOffsetTensor:nearestRoundingMode:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeNearest"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeNearestWithTensor:sizeTensor:scaleTensor:offsetTensor:nearestRoundingMode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeNearest"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeTensor:size:mode:centerResult:alignCorners:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Resize"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeTensor:sizeTensor:mode:centerResult:alignCorners:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Resize"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeTensor:sizeTensor:mode:centerResult:alignCorners:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Resize"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeTensor:sizeTensor:scaleOffsetTensor:mode:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Resize"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeTensor:sizeTensor:scaleTensor:offsetTensor:mode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Resize"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeWithGradientTensor:input:mode:centerResult:alignCorners:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeWithGradientTensor:input:scaleOffsetTensor:mode:layout:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeWithGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)resizeWithGradientTensor:input:scaleTensor:offsetTensor:mode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ResizeWithGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)reverseTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Reverse"
++  ],
++  "c:objc(cs)MPSGraph(im)reverseTensor:axesTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Reverse"
++  ],
++  "c:objc(cs)MPSGraph(im)reverseTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Reverse"
++  ],
++  "c:objc(cs)MPSGraph(im)rintWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Rint"
++  ],
++  "c:objc(cs)MPSGraph(im)roundWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Round"
++  ],
++  "c:objc(cs)MPSGraph(im)runAsyncWithFeeds:targetTensors:targetOperations:executionDescriptor:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RunAsync"
++  ],
++  "c:objc(cs)MPSGraph(im)runAsyncWithMTLCommandQueue:feeds:targetOperations:resultsDictionary:executionDescriptor:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RunAsync"
++  ],
++  "c:objc(cs)MPSGraph(im)runAsyncWithMTLCommandQueue:feeds:targetTensors:targetOperations:executionDescriptor:": [
++    "MetalPerformanceShadersGraph.MPSGraph.RunAsync"
++  ],
++  "c:objc(cs)MPSGraph(im)runWithFeeds:targetTensors:targetOperations:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Run"
++  ],
++  "c:objc(cs)MPSGraph(im)runWithMTLCommandQueue:feeds:targetOperations:resultsDictionary:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Run"
++  ],
++  "c:objc(cs)MPSGraph(im)runWithMTLCommandQueue:feeds:targetTensors:targetOperations:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Run"
++  ],
++  "c:objc(cs)MPSGraph(im)sampleGridWithSourceTensor:coordinateTensor:layout:normalizeCoordinates:relativeCoordinates:alignCorners:paddingMode:nearestRoundingMode:constantValue:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SampleGrid"
++  ],
++  "c:objc(cs)MPSGraph(im)sampleGridWithSourceTensor:coordinateTensor:layout:normalizeCoordinates:relativeCoordinates:alignCorners:paddingMode:samplingMode:constantValue:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SampleGrid"
++  ],
++  "c:objc(cs)MPSGraph(im)scaledDotProductAttentionWithQueryTensor:keyTensor:valueTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ScaledDotProductAttention"
++  ],
++  "c:objc(cs)MPSGraph(im)scaledDotProductAttentionWithQueryTensor:keyTensor:valueTensor:maskTensor:scale:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ScaledDotProductAttention"
++  ],
++  "c:objc(cs)MPSGraph(im)scaledDotProductAttentionWithQueryTensor:keyTensor:valueTensor:scale:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ScaledDotProductAttention"
++  ],
++  "c:objc(cs)MPSGraph(im)scatterAlongAxis:withDataTensor:updatesTensor:indicesTensor:mode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ScatterAlongAxis"
++  ],
++  "c:objc(cs)MPSGraph(im)scatterAlongAxis:withUpdatesTensor:indicesTensor:shape:mode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ScatterAlongAxis"
++  ],
++  "c:objc(cs)MPSGraph(im)scatterAlongAxisTensor:withDataTensor:updatesTensor:indicesTensor:mode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ScatterAlongAxis"
++  ],
++  "c:objc(cs)MPSGraph(im)scatterAlongAxisTensor:withUpdatesTensor:indicesTensor:shape:mode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ScatterAlongAxis"
++  ],
++  "c:objc(cs)MPSGraph(im)scatterNDWithDataTensor:updatesTensor:indicesTensor:batchDimensions:mode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ScatterND"
++  ],
++  "c:objc(cs)MPSGraph(im)scatterNDWithUpdatesTensor:indicesTensor:shape:batchDimensions:mode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ScatterND"
++  ],
++  "c:objc(cs)MPSGraph(im)scatterNDWithUpdatesTensor:indicesTensor:shape:batchDimensions:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.ScatterND"
++  ],
++  "c:objc(cs)MPSGraph(im)scatterWithDataTensor:updatesTensor:indicesTensor:axis:mode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Scatter"
++  ],
++  "c:objc(cs)MPSGraph(im)scatterWithUpdatesTensor:indicesTensor:shape:axis:mode:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Scatter"
++  ],
++  "c:objc(cs)MPSGraph(im)selectWithPredicateTensor:truePredicateTensor:falsePredicateTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Select"
++  ],
++  "c:objc(cs)MPSGraph(im)shapeOfTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Shape"
++  ],
++  "c:objc(cs)MPSGraph(im)sigmoidGradientWithIncomingGradient:sourceTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SigmoidGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)sigmoidWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Sigmoid"
++  ],
++  "c:objc(cs)MPSGraph(im)signWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Sign"
++  ],
++  "c:objc(cs)MPSGraph(im)signbitWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Signbit"
++  ],
++  "c:objc(cs)MPSGraph(im)sinWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Sin"
++  ],
++  "c:objc(cs)MPSGraph(im)singleGateRNNGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:initState:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SingleGateRnnGradients"
++  ],
++  "c:objc(cs)MPSGraph(im)singleGateRNNGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:inputWeight:bias:initState:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SingleGateRnnGradients"
++  ],
++  "c:objc(cs)MPSGraph(im)singleGateRNNGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:inputWeight:bias:initState:mask:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SingleGateRnnGradients"
++  ],
++  "c:objc(cs)MPSGraph(im)singleGateRNNGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:stateGradient:inputWeight:bias:initState:mask:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SingleGateRnnGradients"
++  ],
++  "c:objc(cs)MPSGraph(im)singleGateRNNWithSourceTensor:recurrentWeight:initState:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SingleGateRnn"
++  ],
++  "c:objc(cs)MPSGraph(im)singleGateRNNWithSourceTensor:recurrentWeight:inputWeight:bias:initState:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SingleGateRnn"
++  ],
++  "c:objc(cs)MPSGraph(im)singleGateRNNWithSourceTensor:recurrentWeight:inputWeight:bias:initState:mask:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SingleGateRnn"
++  ],
++  "c:objc(cs)MPSGraph(im)sinhWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Sinh"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceGradientTensor:fwdInShapeTensor:startTensor:endTensor:strideTensor:startMask:endMask:squeezeMask:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SliceGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceGradientTensor:fwdInShapeTensor:startTensor:sizeTensor:squeezeMask:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SliceGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceGradientTensor:fwdInShapeTensor:starts:ends:strides:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SliceGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceGradientTensor:fwdInShapeTensor:starts:ends:strides:startMask:endMask:squeezeMask:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SliceGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceTensor:dimension:start:length:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Slice"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceTensor:startTensor:endTensor:strideTensor:startMask:endMask:squeezeMask:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Slice"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceTensor:startTensor:sizeTensor:squeezeMask:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Slice"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceTensor:starts:ends:strides:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Slice"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceTensor:starts:ends:strides:startMask:endMask:squeezeMask:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Slice"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceUpdateDataTensor:updateTensor:starts:ends:strides:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SliceUpdateData"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceUpdateDataTensor:updateTensor:starts:ends:strides:startMask:endMask:squeezeMask:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SliceUpdateData"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceUpdateDataTensor:updateTensor:startsTensor:endsTensor:stridesTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SliceUpdateData"
++  ],
++  "c:objc(cs)MPSGraph(im)sliceUpdateDataTensor:updateTensor:startsTensor:endsTensor:stridesTensor:startMask:endMask:squeezeMask:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SliceUpdateData"
++  ],
++  "c:objc(cs)MPSGraph(im)softMaxCrossEntropyGradientWithIncomingGradientTensor:sourceTensor:labelsTensor:axis:reductionType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SoftMaxCrossEntropyGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)softMaxCrossEntropyWithSourceTensor:labelsTensor:axis:reductionType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SoftMaxCrossEntropy"
++  ],
++  "c:objc(cs)MPSGraph(im)softMaxGradientWithIncomingGradient:sourceTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SoftMaxGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)softMaxWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SoftMax"
++  ],
++  "c:objc(cs)MPSGraph(im)sortWithTensor:axis:descending:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Sort"
++  ],
++  "c:objc(cs)MPSGraph(im)sortWithTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Sort"
++  ],
++  "c:objc(cs)MPSGraph(im)sortWithTensor:axisTensor:descending:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Sort"
++  ],
++  "c:objc(cs)MPSGraph(im)sortWithTensor:axisTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Sort"
++  ],
++  "c:objc(cs)MPSGraph(im)spaceToBatchTensor:spatialAxes:batchAxis:blockDimensions:usePixelShuffleOrder:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SpaceToBatch"
++  ],
++  "c:objc(cs)MPSGraph(im)spaceToBatchTensor:spatialAxesTensor:batchAxisTensor:blockDimensionsTensor:usePixelShuffleOrder:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SpaceToBatch"
++  ],
++  "c:objc(cs)MPSGraph(im)spaceToDepth2DTensor:widthAxis:heightAxis:depthAxis:blockSize:usePixelShuffleOrder:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SpaceToDepth2D"
++  ],
++  "c:objc(cs)MPSGraph(im)spaceToDepth2DTensor:widthAxisTensor:heightAxisTensor:depthAxisTensor:blockSize:usePixelShuffleOrder:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SpaceToDepth2D"
++  ],
++  "c:objc(cs)MPSGraph(im)sparseTensorWithDescriptor:tensors:shape:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Sparse"
++  ],
++  "c:objc(cs)MPSGraph(im)sparseTensorWithType:tensors:shape:dataType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Sparse"
++  ],
++  "c:objc(cs)MPSGraph(im)splitTensor:numSplits:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Split"
++  ],
++  "c:objc(cs)MPSGraph(im)splitTensor:splitSizes:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Split"
++  ],
++  "c:objc(cs)MPSGraph(im)splitTensor:splitSizesTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Split"
++  ],
++  "c:objc(cs)MPSGraph(im)squareRootWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.SquareRoot"
++  ],
++  "c:objc(cs)MPSGraph(im)squareWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Square"
++  ],
++  "c:objc(cs)MPSGraph(im)squeezeTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Squeeze"
++  ],
++  "c:objc(cs)MPSGraph(im)squeezeTensor:axesTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Squeeze"
++  ],
++  "c:objc(cs)MPSGraph(im)squeezeTensor:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Squeeze"
++  ],
++  "c:objc(cs)MPSGraph(im)squeezeTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Squeeze"
++  ],
++  "c:objc(cs)MPSGraph(im)stackTensors:axis:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Stack"
++  ],
++  "c:objc(cs)MPSGraph(im)stencilWithSourceTensor:weightsTensor:descriptor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Stencil"
++  ],
++  "c:objc(cs)MPSGraph(im)stochasticGradientDescentWithLearningRateTensor:valuesTensor:gradientTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.StochasticGradientDescent"
++  ],
++  "c:objc(cs)MPSGraph(im)subtractionWithPrimaryTensor:secondaryTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Subtraction"
++  ],
++  "c:objc(cs)MPSGraph(im)tanWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Tan"
++  ],
++  "c:objc(cs)MPSGraph(im)tanhWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Tanh"
++  ],
++  "c:objc(cs)MPSGraph(im)tileGradientWithIncomingGradientTensor:sourceTensor:withMultiplier:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.TileGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)tileTensor:withMultiplier:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Tile"
++  ],
++  "c:objc(cs)MPSGraph(im)topKWithGradientTensor:source:axis:k:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.TopKWithGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)topKWithGradientTensor:source:axisTensor:kTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.TopKWithGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)topKWithGradientTensor:source:k:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.TopKGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)topKWithGradientTensor:source:kTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.TopKGradient"
++  ],
++  "c:objc(cs)MPSGraph(im)topKWithSourceTensor:axis:k:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.TopK"
++  ],
++  "c:objc(cs)MPSGraph(im)topKWithSourceTensor:axisTensor:kTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.TopK"
++  ],
++  "c:objc(cs)MPSGraph(im)topKWithSourceTensor:k:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.TopK"
++  ],
++  "c:objc(cs)MPSGraph(im)topKWithSourceTensor:kTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.TopK"
++  ],
++  "c:objc(cs)MPSGraph(im)transposeTensor:dimension:withDimension:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Transpose"
++  ],
++  "c:objc(cs)MPSGraph(im)transposeTensor:permutation:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Transpose"
++  ],
++  "c:objc(cs)MPSGraph(im)truncateWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Truncate"
++  ],
++  "c:objc(cs)MPSGraph(im)variableFromTensorWithTensor:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Variable"
++  ],
++  "c:objc(cs)MPSGraph(im)variableWithData:shape:dataType:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Variable"
++  ],
++  "c:objc(cs)MPSGraph(im)varianceOfTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Variance"
++  ],
++  "c:objc(cs)MPSGraph(im)varianceOfTensor:meanTensor:axes:name:": [
++    "MetalPerformanceShadersGraph.MPSGraph.Variance"
++  ],
++  "c:objc(cs)MPSGraph(py)options": [
++    "MetalPerformanceShadersGraph.MPSGraph.get_Options",
++    "MetalPerformanceShadersGraph.MPSGraph.set_Options"
++  ],
++  "c:objc(cs)MPSGraph(py)placeholderTensors": [
++    "MetalPerformanceShadersGraph.MPSGraph.get_PlaceholderTensors"
++  ],
++  "c:objc(cs)MPSGraphCompilationDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphCompilationDescriptor"
++  ],
++  "c:objc(cs)MPSGraphCompilationDescriptor(im)disableAutoLayoutConversion": [
++    "MetalPerformanceShadersGraph.MPSGraphCompilationDescriptor.DisableAutoLayoutConversion"
++  ],
++  "c:objc(cs)MPSGraphCompilationDescriptor(im)disableTypeInference": [
++    "MetalPerformanceShadersGraph.MPSGraphCompilationDescriptor.DisableTypeInference"
++  ],
++  "c:objc(cs)MPSGraphCompilationDescriptor(py)dispatchQueue": [
++    "MetalPerformanceShadersGraph.MPSGraphCompilationDescriptor.get_DispatchQueue",
++    "MetalPerformanceShadersGraph.MPSGraphCompilationDescriptor.set_DispatchQueue"
++  ],
++  "c:objc(cs)MPSGraphCompilationDescriptor(py)optimizationLevel": [
++    "MetalPerformanceShadersGraph.MPSGraphCompilationDescriptor.get_OptimizationLevel",
++    "MetalPerformanceShadersGraph.MPSGraphCompilationDescriptor.set_OptimizationLevel"
++  ],
++  "c:objc(cs)MPSGraphCompilationDescriptor(py)reducedPrecisionFastMath": [
++    "MetalPerformanceShadersGraph.MPSGraphCompilationDescriptor.get_ReducedPrecisionFastMath",
++    "MetalPerformanceShadersGraph.MPSGraphCompilationDescriptor.set_ReducedPrecisionFastMath"
++  ],
++  "c:objc(cs)MPSGraphCompilationDescriptor(py)waitForCompilationCompletion": [
++    "MetalPerformanceShadersGraph.MPSGraphCompilationDescriptor.get_WaitForCompilationCompletion",
++    "MetalPerformanceShadersGraph.MPSGraphCompilationDescriptor.set_WaitForCompilationCompletion"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(cm)descriptorWithStrideInX:strideInY:dilationRateInX:dilationRateInY:groups:paddingLeft:paddingRight:paddingTop:paddingBottom:paddingStyle:dataLayout:weightsLayout:": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(cm)descriptorWithStrideInX:strideInY:dilationRateInX:dilationRateInY:groups:paddingStyle:dataLayout:weightsLayout:": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(im)setExplicitPaddingWithPaddingLeft:paddingRight:paddingTop:paddingBottom:": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.SetExplicitPadding"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(py)dataLayout": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.get_DataLayout",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.set_DataLayout"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(py)dilationRateInX": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.get_DilationRateInX",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.set_DilationRateInX"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(py)dilationRateInY": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.get_DilationRateInY",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.set_DilationRateInY"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(py)groups": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.get_Groups",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.set_Groups"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(py)paddingBottom": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.get_PaddingBottom",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.set_PaddingBottom"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(py)paddingLeft": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.get_PaddingLeft",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.set_PaddingLeft"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(py)paddingRight": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.get_PaddingRight",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.set_PaddingRight"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(py)paddingStyle": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.get_PaddingStyle",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.set_PaddingStyle"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(py)paddingTop": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.get_PaddingTop",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.set_PaddingTop"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(py)strideInX": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.get_StrideInX",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.set_StrideInX"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(py)strideInY": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.get_StrideInY",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.set_StrideInY"
++  ],
++  "c:objc(cs)MPSGraphConvolution2DOpDescriptor(py)weightsLayout": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.get_WeightsLayout",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution2DOpDescriptor.set_WeightsLayout"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(cm)descriptorWithStrideInX:strideInY:strideInZ:dilationRateInX:dilationRateInY:dilationRateInZ:groups:paddingLeft:paddingRight:paddingTop:paddingBottom:paddingFront:paddingBack:paddingStyle:dataLayout:weightsLayout:": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(cm)descriptorWithStrideInX:strideInY:strideInZ:dilationRateInX:dilationRateInY:dilationRateInZ:groups:paddingStyle:dataLayout:weightsLayout:": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(im)setExplicitPaddingWithPaddingLeft:paddingRight:paddingTop:paddingBottom:paddingFront:paddingBack:": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.SetExplicitPadding"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)dataLayout": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_DataLayout",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_DataLayout"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)dilationRateInX": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_DilationRateInX",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_DilationRateInX"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)dilationRateInY": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_DilationRateInY",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_DilationRateInY"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)dilationRateInZ": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_DilationRateInZ",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_DilationRateInZ"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)groups": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_Groups",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_Groups"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)paddingBack": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_PaddingBack",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_PaddingBack"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)paddingBottom": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_PaddingBottom",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_PaddingBottom"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)paddingFront": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_PaddingFront",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_PaddingFront"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)paddingLeft": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_PaddingLeft",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_PaddingLeft"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)paddingRight": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_PaddingRight",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_PaddingRight"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)paddingStyle": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_PaddingStyle",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_PaddingStyle"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)paddingTop": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_PaddingTop",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_PaddingTop"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)strideInX": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_StrideInX",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_StrideInX"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)strideInY": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_StrideInY",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_StrideInY"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)strideInZ": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_StrideInZ",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_StrideInZ"
++  ],
++  "c:objc(cs)MPSGraphConvolution3DOpDescriptor(py)weightsLayout": [
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.get_WeightsLayout",
++    "MetalPerformanceShadersGraph.MPSGraphConvolution3DOpDescriptor.set_WeightsLayout"
++  ],
++  "c:objc(cs)MPSGraphCreateSparseOpDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphCreateSparseOpDescriptor"
++  ],
++  "c:objc(cs)MPSGraphCreateSparseOpDescriptor(cm)descriptorWithStorageType:dataType:": [
++    "MetalPerformanceShadersGraph.MPSGraphCreateSparseOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphCreateSparseOpDescriptor(py)dataType": [
++    "MetalPerformanceShadersGraph.MPSGraphCreateSparseOpDescriptor.get_DataType",
++    "MetalPerformanceShadersGraph.MPSGraphCreateSparseOpDescriptor.set_DataType"
++  ],
++  "c:objc(cs)MPSGraphCreateSparseOpDescriptor(py)sparseStorageType": [
++    "MetalPerformanceShadersGraph.MPSGraphCreateSparseOpDescriptor.get_SparseStorageType",
++    "MetalPerformanceShadersGraph.MPSGraphCreateSparseOpDescriptor.set_SparseStorageType"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(cm)descriptorWithDataLayout:weightsLayout:": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(cm)descriptorWithStrideInX:strideInY:dilationRateInX:dilationRateInY:paddingLeft:paddingRight:paddingTop:paddingBottom:paddingStyle:dataLayout:weightsLayout:": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(im)setExplicitPaddingWithPaddingLeft:paddingRight:paddingTop:paddingBottom:": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.SetExplicitPadding"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(py)dataLayout": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.get_DataLayout",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.set_DataLayout"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(py)dilationRateInX": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.get_DilationRateInX",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.set_DilationRateInX"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(py)dilationRateInY": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.get_DilationRateInY",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.set_DilationRateInY"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(py)paddingBottom": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.get_PaddingBottom",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.set_PaddingBottom"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(py)paddingLeft": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.get_PaddingLeft",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.set_PaddingLeft"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(py)paddingRight": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.get_PaddingRight",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.set_PaddingRight"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(py)paddingStyle": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.get_PaddingStyle",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.set_PaddingStyle"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(py)paddingTop": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.get_PaddingTop",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.set_PaddingTop"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(py)strideInX": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.get_StrideInX",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.set_StrideInX"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(py)strideInY": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.get_StrideInY",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.set_StrideInY"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution2DOpDescriptor(py)weightsLayout": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.get_WeightsLayout",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution2DOpDescriptor.set_WeightsLayout"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution3DOpDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution3DOpDescriptor(cm)descriptorWithPaddingStyle:": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution3DOpDescriptor(cm)descriptorWithStrides:dilationRates:paddingValues:paddingStyle:": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution3DOpDescriptor(py)channelDimensionIndex": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor.get_ChannelDimensionIndex",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor.set_ChannelDimensionIndex"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution3DOpDescriptor(py)dilationRates": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor.get_DilationRates",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor.set_DilationRates"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution3DOpDescriptor(py)paddingStyle": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor.get_PaddingStyle",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor.set_PaddingStyle"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution3DOpDescriptor(py)paddingValues": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor.get_PaddingValues",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor.set_PaddingValues"
++  ],
++  "c:objc(cs)MPSGraphDepthwiseConvolution3DOpDescriptor(py)strides": [
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor.get_Strides",
++    "MetalPerformanceShadersGraph.MPSGraphDepthwiseConvolution3DOpDescriptor.set_Strides"
++  ],
++  "c:objc(cs)MPSGraphDevice": [
++    "MetalPerformanceShadersGraph.MPSGraphDevice"
++  ],
++  "c:objc(cs)MPSGraphDevice(cm)deviceWithMTLDevice:": [
++    "MetalPerformanceShadersGraph.MPSGraphDevice.Create"
++  ],
++  "c:objc(cs)MPSGraphDevice(py)metalDevice": [
++    "MetalPerformanceShadersGraph.MPSGraphDevice.get_MetalDevice"
++  ],
++  "c:objc(cs)MPSGraphDevice(py)type": [
++    "MetalPerformanceShadersGraph.MPSGraphDevice.get_Type"
++  ],
++  "c:objc(cs)MPSGraphExecutable": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutable"
++  ],
++  "c:objc(cs)MPSGraphExecutable(im)getOutputTypesWithDevice:inputTypes:compilationDescriptor:": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutable.GetOutputTypes"
++  ],
++  "c:objc(cs)MPSGraphExecutable(im)runAsyncWithMTLCommandQueue:inputsArray:resultsArray:executionDescriptor:": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutable.RunAsync"
++  ],
++  "c:objc(cs)MPSGraphExecutable(im)runWithMTLCommandQueue:inputsArray:resultsArray:executionDescriptor:": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutable.Run"
++  ],
++  "c:objc(cs)MPSGraphExecutable(im)serializeToMPSGraphPackageAtURL:descriptor:": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutable.SerializeToMPSGraphPackage"
++  ],
++  "c:objc(cs)MPSGraphExecutable(im)specializeWithDevice:inputTypes:compilationDescriptor:": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutable.Specialize"
++  ],
++  "c:objc(cs)MPSGraphExecutable(py)feedTensors": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutable.get_FeedTensors"
++  ],
++  "c:objc(cs)MPSGraphExecutable(py)options": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutable.get_Options",
++    "MetalPerformanceShadersGraph.MPSGraphExecutable.set_Options"
++  ],
++  "c:objc(cs)MPSGraphExecutable(py)targetTensors": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutable.get_TargetTensors"
++  ],
++  "c:objc(cs)MPSGraphExecutableExecutionDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutableExecutionDescriptor"
++  ],
++  "c:objc(cs)MPSGraphExecutableExecutionDescriptor(im)signalEvent:atExecutionEvent:value:": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutableExecutionDescriptor.SignalEvent"
++  ],
++  "c:objc(cs)MPSGraphExecutableExecutionDescriptor(im)waitForEvent:value:": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutableExecutionDescriptor.WaitForEvent"
++  ],
++  "c:objc(cs)MPSGraphExecutableExecutionDescriptor(py)waitUntilCompleted": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutableExecutionDescriptor.get_WaitUntilCompleted",
++    "MetalPerformanceShadersGraph.MPSGraphExecutableExecutionDescriptor.set_WaitUntilCompleted"
++  ],
++  "c:objc(cs)MPSGraphExecutableSerializationDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutableSerializationDescriptor"
++  ],
++  "c:objc(cs)MPSGraphExecutableSerializationDescriptor(py)append": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutableSerializationDescriptor.get_Append",
++    "MetalPerformanceShadersGraph.MPSGraphExecutableSerializationDescriptor.set_Append"
++  ],
++  "c:objc(cs)MPSGraphExecutableSerializationDescriptor(py)deploymentPlatform": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutableSerializationDescriptor.get_DeploymentPlatform",
++    "MetalPerformanceShadersGraph.MPSGraphExecutableSerializationDescriptor.set_DeploymentPlatform"
++  ],
++  "c:objc(cs)MPSGraphExecutableSerializationDescriptor(py)minimumDeploymentTarget": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutableSerializationDescriptor.get_MinimumDeploymentTarget",
++    "MetalPerformanceShadersGraph.MPSGraphExecutableSerializationDescriptor.set_MinimumDeploymentTarget"
++  ],
++  "c:objc(cs)MPSGraphExecutionDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutionDescriptor"
++  ],
++  "c:objc(cs)MPSGraphExecutionDescriptor(im)signalEvent:atExecutionEvent:value:": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutionDescriptor.SignalEvent"
++  ],
++  "c:objc(cs)MPSGraphExecutionDescriptor(im)waitForEvent:value:": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutionDescriptor.WaitForEvent"
++  ],
++  "c:objc(cs)MPSGraphExecutionDescriptor(py)compilationDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutionDescriptor.get_CompilationDescriptor",
++    "MetalPerformanceShadersGraph.MPSGraphExecutionDescriptor.set_CompilationDescriptor"
++  ],
++  "c:objc(cs)MPSGraphExecutionDescriptor(py)waitUntilCompleted": [
++    "MetalPerformanceShadersGraph.MPSGraphExecutionDescriptor.get_WaitUntilCompleted",
++    "MetalPerformanceShadersGraph.MPSGraphExecutionDescriptor.set_WaitUntilCompleted"
++  ],
++  "c:objc(cs)MPSGraphFFTDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphFftDescriptor"
++  ],
++  "c:objc(cs)MPSGraphFFTDescriptor(cm)descriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphFftDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphFFTDescriptor(py)inverse": [
++    "MetalPerformanceShadersGraph.MPSGraphFftDescriptor.get_Inverse",
++    "MetalPerformanceShadersGraph.MPSGraphFftDescriptor.set_Inverse"
++  ],
++  "c:objc(cs)MPSGraphFFTDescriptor(py)roundToOddHermitean": [
++    "MetalPerformanceShadersGraph.MPSGraphFftDescriptor.get_RoundToOddHermitean",
++    "MetalPerformanceShadersGraph.MPSGraphFftDescriptor.set_RoundToOddHermitean"
++  ],
++  "c:objc(cs)MPSGraphFFTDescriptor(py)scalingMode": [
++    "MetalPerformanceShadersGraph.MPSGraphFftDescriptor.get_ScalingMode",
++    "MetalPerformanceShadersGraph.MPSGraphFftDescriptor.set_ScalingMode"
++  ],
++  "c:objc(cs)MPSGraphGRUDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor"
++  ],
++  "c:objc(cs)MPSGraphGRUDescriptor(cm)descriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphGRUDescriptor(py)bidirectional": [
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.get_Bidirectional",
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.set_Bidirectional"
++  ],
++  "c:objc(cs)MPSGraphGRUDescriptor(py)flipZ": [
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.get_FlipZ",
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.set_FlipZ"
++  ],
++  "c:objc(cs)MPSGraphGRUDescriptor(py)outputGateActivation": [
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.get_OutputGateActivation",
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.set_OutputGateActivation"
++  ],
++  "c:objc(cs)MPSGraphGRUDescriptor(py)resetAfter": [
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.get_ResetAfter",
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.set_ResetAfter"
++  ],
++  "c:objc(cs)MPSGraphGRUDescriptor(py)resetGateActivation": [
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.get_ResetGateActivation",
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.set_ResetGateActivation"
++  ],
++  "c:objc(cs)MPSGraphGRUDescriptor(py)resetGateFirst": [
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.get_ResetGateFirst",
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.set_ResetGateFirst"
++  ],
++  "c:objc(cs)MPSGraphGRUDescriptor(py)reverse": [
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.get_Reverse",
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.set_Reverse"
++  ],
++  "c:objc(cs)MPSGraphGRUDescriptor(py)training": [
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.get_Training",
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.set_Training"
++  ],
++  "c:objc(cs)MPSGraphGRUDescriptor(py)updateGateActivation": [
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.get_UpdateGateActivation",
++    "MetalPerformanceShadersGraph.MPSGraphGruDescriptor.set_UpdateGateActivation"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(cm)descriptorWithKernelWidth:kernelHeight:strideInX:strideInY:dilationRateInX:dilationRateInY:dataLayout:": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(cm)descriptorWithKernelWidth:kernelHeight:strideInX:strideInY:dilationRateInX:dilationRateInY:paddingLeft:paddingRight:paddingTop:paddingBottom:dataLayout:": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(im)setExplicitPaddingWithPaddingLeft:paddingRight:paddingTop:paddingBottom:": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.SetExplicitPadding"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(py)dataLayout": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.get_DataLayout",
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.set_DataLayout"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(py)dilationRateInX": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.get_DilationRateInX",
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.set_DilationRateInX"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(py)dilationRateInY": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.get_DilationRateInY",
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.set_DilationRateInY"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(py)kernelHeight": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.get_KernelHeight",
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.set_KernelHeight"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(py)kernelWidth": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.get_KernelWidth",
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.set_KernelWidth"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(py)paddingBottom": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.get_PaddingBottom",
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.set_PaddingBottom"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(py)paddingLeft": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.get_PaddingLeft",
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.set_PaddingLeft"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(py)paddingRight": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.get_PaddingRight",
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.set_PaddingRight"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(py)paddingTop": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.get_PaddingTop",
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.set_PaddingTop"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(py)strideInX": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.get_StrideInX",
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.set_StrideInX"
++  ],
++  "c:objc(cs)MPSGraphImToColOpDescriptor(py)strideInY": [
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.get_StrideInY",
++    "MetalPerformanceShadersGraph.MPSGraphImToColOpDescriptor.set_StrideInY"
++  ],
++  "c:objc(cs)MPSGraphLSTMDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor"
++  ],
++  "c:objc(cs)MPSGraphLSTMDescriptor(cm)descriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphLSTMDescriptor(py)activation": [
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.get_Activation",
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.set_Activation"
++  ],
++  "c:objc(cs)MPSGraphLSTMDescriptor(py)bidirectional": [
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.get_Bidirectional",
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.set_Bidirectional"
++  ],
++  "c:objc(cs)MPSGraphLSTMDescriptor(py)cellGateActivation": [
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.get_CellGateActivation",
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.set_CellGateActivation"
++  ],
++  "c:objc(cs)MPSGraphLSTMDescriptor(py)forgetGateActivation": [
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.get_ForgetGateActivation",
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.set_ForgetGateActivation"
++  ],
++  "c:objc(cs)MPSGraphLSTMDescriptor(py)forgetGateLast": [
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.get_ForgetGateLast",
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.set_ForgetGateLast"
++  ],
++  "c:objc(cs)MPSGraphLSTMDescriptor(py)inputGateActivation": [
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.get_InputGateActivation",
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.set_InputGateActivation"
++  ],
++  "c:objc(cs)MPSGraphLSTMDescriptor(py)outputGateActivation": [
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.get_OutputGateActivation",
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.set_OutputGateActivation"
++  ],
++  "c:objc(cs)MPSGraphLSTMDescriptor(py)produceCell": [
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.get_ProduceCell",
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.set_ProduceCell"
++  ],
++  "c:objc(cs)MPSGraphLSTMDescriptor(py)reverse": [
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.get_Reverse",
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.set_Reverse"
++  ],
++  "c:objc(cs)MPSGraphLSTMDescriptor(py)training": [
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.get_Training",
++    "MetalPerformanceShadersGraph.MPSGraphLstmDescriptor.set_Training"
++  ],
++  "c:objc(cs)MPSGraphObject": [
++    "MetalPerformanceShadersGraph.MPSGraphObject"
++  ],
++  "c:objc(cs)MPSGraphOperation": [
++    "MetalPerformanceShadersGraph.MPSGraphOperation"
++  ],
++  "c:objc(cs)MPSGraphOperation(py)controlDependencies": [
++    "MetalPerformanceShadersGraph.MPSGraphOperation.get_ControlDependencies"
++  ],
++  "c:objc(cs)MPSGraphOperation(py)graph": [
++    "MetalPerformanceShadersGraph.MPSGraphOperation.get_Graph"
++  ],
++  "c:objc(cs)MPSGraphOperation(py)inputTensors": [
++    "MetalPerformanceShadersGraph.MPSGraphOperation.get_InputTensors"
++  ],
++  "c:objc(cs)MPSGraphOperation(py)name": [
++    "MetalPerformanceShadersGraph.MPSGraphOperation.get_Name"
++  ],
++  "c:objc(cs)MPSGraphOperation(py)outputTensors": [
++    "MetalPerformanceShadersGraph.MPSGraphOperation.get_OutputTensors"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(cm)descriptorWithKernelWidth:kernelHeight:strideInX:strideInY:dilationRateInX:dilationRateInY:paddingLeft:paddingRight:paddingTop:paddingBottom:paddingStyle:dataLayout:": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(cm)descriptorWithKernelWidth:kernelHeight:strideInX:strideInY:paddingStyle:dataLayout:": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(im)setExplicitPaddingWithPaddingLeft:paddingRight:paddingTop:paddingBottom:": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.SetExplicitPadding"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)ceilMode": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_CeilMode",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_CeilMode"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)dataLayout": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_DataLayout",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_DataLayout"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)dilationRateInX": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_DilationRateInX",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_DilationRateInX"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)dilationRateInY": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_DilationRateInY",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_DilationRateInY"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)includeZeroPadToAverage": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_IncludeZeroPadToAverage",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_IncludeZeroPadToAverage"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)kernelHeight": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_KernelHeight",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_KernelHeight"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)kernelWidth": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_KernelWidth",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_KernelWidth"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)paddingBottom": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_PaddingBottom",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_PaddingBottom"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)paddingLeft": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_PaddingLeft",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_PaddingLeft"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)paddingRight": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_PaddingRight",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_PaddingRight"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)paddingStyle": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_PaddingStyle",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_PaddingStyle"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)paddingTop": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_PaddingTop",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_PaddingTop"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)returnIndicesDataType": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_ReturnIndicesDataType",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_ReturnIndicesDataType"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)returnIndicesMode": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_ReturnIndicesMode",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_ReturnIndicesMode"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)strideInX": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_StrideInX",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_StrideInX"
++  ],
++  "c:objc(cs)MPSGraphPooling2DOpDescriptor(py)strideInY": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.get_StrideInY",
++    "MetalPerformanceShadersGraph.MPSGraphPooling2DOpDescriptor.set_StrideInY"
++  ],
++  "c:objc(cs)MPSGraphPooling4DOpDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor"
++  ],
++  "c:objc(cs)MPSGraphPooling4DOpDescriptor(cm)descriptorWithKernelSizes:paddingStyle:": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphPooling4DOpDescriptor(cm)descriptorWithKernelSizes:strides:dilationRates:paddingValues:paddingStyle:": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphPooling4DOpDescriptor(py)ceilMode": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.get_CeilMode",
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.set_CeilMode"
++  ],
++  "c:objc(cs)MPSGraphPooling4DOpDescriptor(py)dilationRates": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.get_DilationRates",
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.set_DilationRates"
++  ],
++  "c:objc(cs)MPSGraphPooling4DOpDescriptor(py)includeZeroPadToAverage": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.get_IncludeZeroPadToAverage",
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.set_IncludeZeroPadToAverage"
++  ],
++  "c:objc(cs)MPSGraphPooling4DOpDescriptor(py)kernelSizes": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.get_KernelSizes",
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.set_KernelSizes"
++  ],
++  "c:objc(cs)MPSGraphPooling4DOpDescriptor(py)paddingStyle": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.get_PaddingStyle",
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.set_PaddingStyle"
++  ],
++  "c:objc(cs)MPSGraphPooling4DOpDescriptor(py)paddingValues": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.get_PaddingValues",
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.set_PaddingValues"
++  ],
++  "c:objc(cs)MPSGraphPooling4DOpDescriptor(py)returnIndicesDataType": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.get_ReturnIndicesDataType",
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.set_ReturnIndicesDataType"
++  ],
++  "c:objc(cs)MPSGraphPooling4DOpDescriptor(py)returnIndicesMode": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.get_ReturnIndicesMode",
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.set_ReturnIndicesMode"
++  ],
++  "c:objc(cs)MPSGraphPooling4DOpDescriptor(py)strides": [
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.get_Strides",
++    "MetalPerformanceShadersGraph.MPSGraphPooling4DOpDescriptor.set_Strides"
++  ],
++  "c:objc(cs)MPSGraphRandomOpDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor"
++  ],
++  "c:objc(cs)MPSGraphRandomOpDescriptor(cm)descriptorWithDistribution:dataType:": [
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphRandomOpDescriptor(py)dataType": [
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.get_DataType",
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.set_DataType"
++  ],
++  "c:objc(cs)MPSGraphRandomOpDescriptor(py)distribution": [
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.get_Distribution",
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.set_Distribution"
++  ],
++  "c:objc(cs)MPSGraphRandomOpDescriptor(py)max": [
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.get_Max",
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.set_Max"
++  ],
++  "c:objc(cs)MPSGraphRandomOpDescriptor(py)maxInteger": [
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.get_MaxInteger",
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.set_MaxInteger"
++  ],
++  "c:objc(cs)MPSGraphRandomOpDescriptor(py)mean": [
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.get_Mean",
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.set_Mean"
++  ],
++  "c:objc(cs)MPSGraphRandomOpDescriptor(py)min": [
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.get_Min",
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.set_Min"
++  ],
++  "c:objc(cs)MPSGraphRandomOpDescriptor(py)minInteger": [
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.get_MinInteger",
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.set_MinInteger"
++  ],
++  "c:objc(cs)MPSGraphRandomOpDescriptor(py)samplingMethod": [
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.get_SamplingMethod",
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.set_SamplingMethod"
++  ],
++  "c:objc(cs)MPSGraphRandomOpDescriptor(py)standardDeviation": [
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.get_StandardDeviation",
++    "MetalPerformanceShadersGraph.MPSGraphRandomOpDescriptor.set_StandardDeviation"
++  ],
++  "c:objc(cs)MPSGraphSDPADescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphSdpaDescriptor"
++  ],
++  "c:objc(cs)MPSGraphSDPADescriptor(cm)descriptorWithScale:": [
++    "MetalPerformanceShadersGraph.MPSGraphSdpaDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphSDPADescriptor(py)isCausal": [
++    "MetalPerformanceShadersGraph.MPSGraphSdpaDescriptor.get_IsCausal",
++    "MetalPerformanceShadersGraph.MPSGraphSdpaDescriptor.set_IsCausal"
++  ],
++  "c:objc(cs)MPSGraphSDPADescriptor(py)maskTensor": [
++    "MetalPerformanceShadersGraph.MPSGraphSdpaDescriptor.get_MaskTensor",
++    "MetalPerformanceShadersGraph.MPSGraphSdpaDescriptor.set_MaskTensor"
++  ],
++  "c:objc(cs)MPSGraphSDPADescriptor(py)scale": [
++    "MetalPerformanceShadersGraph.MPSGraphSdpaDescriptor.get_Scale",
++    "MetalPerformanceShadersGraph.MPSGraphSdpaDescriptor.set_Scale"
++  ],
++  "c:objc(cs)MPSGraphSDPADescriptor(py)sinksTensor": [
++    "MetalPerformanceShadersGraph.MPSGraphSdpaDescriptor.get_SinksTensor",
++    "MetalPerformanceShadersGraph.MPSGraphSdpaDescriptor.set_SinksTensor"
++  ],
++  "c:objc(cs)MPSGraphShapedType": [
++    "MetalPerformanceShadersGraph.MPSGraphShapedType"
++  ],
++  "c:objc(cs)MPSGraphShapedType(im)initWithShape:dataType:": [
++    "MetalPerformanceShadersGraph.MPSGraphShapedType..ctor"
++  ],
++  "c:objc(cs)MPSGraphShapedType(im)isEqualTo:": [
++    "MetalPerformanceShadersGraph.MPSGraphShapedType.IsEqualTo"
++  ],
++  "c:objc(cs)MPSGraphShapedType(py)dataType": [
++    "MetalPerformanceShadersGraph.MPSGraphShapedType.get_DataType",
++    "MetalPerformanceShadersGraph.MPSGraphShapedType.set_DataType"
++  ],
++  "c:objc(cs)MPSGraphShapedType(py)shape": [
++    "MetalPerformanceShadersGraph.MPSGraphShapedType.get_Shape",
++    "MetalPerformanceShadersGraph.MPSGraphShapedType.set_Shape"
++  ],
++  "c:objc(cs)MPSGraphSingleGateRNNDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphSingleGateRnnDescriptor"
++  ],
++  "c:objc(cs)MPSGraphSingleGateRNNDescriptor(cm)descriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphSingleGateRnnDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphSingleGateRNNDescriptor(py)activation": [
++    "MetalPerformanceShadersGraph.MPSGraphSingleGateRnnDescriptor.get_Activation",
++    "MetalPerformanceShadersGraph.MPSGraphSingleGateRnnDescriptor.set_Activation"
++  ],
++  "c:objc(cs)MPSGraphSingleGateRNNDescriptor(py)bidirectional": [
++    "MetalPerformanceShadersGraph.MPSGraphSingleGateRnnDescriptor.get_Bidirectional",
++    "MetalPerformanceShadersGraph.MPSGraphSingleGateRnnDescriptor.set_Bidirectional"
++  ],
++  "c:objc(cs)MPSGraphSingleGateRNNDescriptor(py)reverse": [
++    "MetalPerformanceShadersGraph.MPSGraphSingleGateRnnDescriptor.get_Reverse",
++    "MetalPerformanceShadersGraph.MPSGraphSingleGateRnnDescriptor.set_Reverse"
++  ],
++  "c:objc(cs)MPSGraphSingleGateRNNDescriptor(py)training": [
++    "MetalPerformanceShadersGraph.MPSGraphSingleGateRnnDescriptor.get_Training",
++    "MetalPerformanceShadersGraph.MPSGraphSingleGateRnnDescriptor.set_Training"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor(cm)descriptorWithExplicitPadding:": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor(cm)descriptorWithOffsets:explicitPadding:": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor(cm)descriptorWithPaddingStyle:": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor(cm)descriptorWithReductionMode:offsets:strides:dilationRates:explicitPadding:boundaryMode:paddingStyle:paddingConstant:": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.Create"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor(py)boundaryMode": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.get_BoundaryMode",
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.set_BoundaryMode"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor(py)dilationRates": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.get_DilationRates",
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.set_DilationRates"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor(py)explicitPadding": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.get_ExplicitPadding",
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.set_ExplicitPadding"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor(py)offsets": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.get_Offsets",
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.set_Offsets"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor(py)paddingConstant": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.get_PaddingConstant",
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.set_PaddingConstant"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor(py)paddingStyle": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.get_PaddingStyle",
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.set_PaddingStyle"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor(py)reductionMode": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.get_ReductionMode",
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.set_ReductionMode"
++  ],
++  "c:objc(cs)MPSGraphStencilOpDescriptor(py)strides": [
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.get_Strides",
++    "MetalPerformanceShadersGraph.MPSGraphStencilOpDescriptor.set_Strides"
++  ],
++  "c:objc(cs)MPSGraphTensor": [
++    "MetalPerformanceShadersGraph.MPSGraphTensor"
++  ],
++  "c:objc(cs)MPSGraphTensor(py)dataType": [
++    "MetalPerformanceShadersGraph.MPSGraphTensor.get_DataType"
++  ],
++  "c:objc(cs)MPSGraphTensor(py)operation": [
++    "MetalPerformanceShadersGraph.MPSGraphTensor.get_Operation"
++  ],
++  "c:objc(cs)MPSGraphTensor(py)shape": [
++    "MetalPerformanceShadersGraph.MPSGraphTensor.get_Shape"
++  ],
++  "c:objc(cs)MPSGraphTensorData": [
++    "MetalPerformanceShadersGraph.MPSGraphTensorData"
++  ],
++  "c:objc(cs)MPSGraphTensorData(im)initWithDevice:data:shape:dataType:": [
++    "MetalPerformanceShadersGraph.MPSGraphTensorData..ctor"
++  ],
++  "c:objc(cs)MPSGraphTensorData(im)initWithMTLBuffer:shape:dataType:": [
++    "MetalPerformanceShadersGraph.MPSGraphTensorData..ctor"
++  ],
++  "c:objc(cs)MPSGraphTensorData(im)initWithMTLBuffer:shape:dataType:rowBytes:": [
++    "MetalPerformanceShadersGraph.MPSGraphTensorData..ctor"
++  ],
++  "c:objc(cs)MPSGraphTensorData(py)dataType": [
++    "MetalPerformanceShadersGraph.MPSGraphTensorData.get_DataType"
++  ],
++  "c:objc(cs)MPSGraphTensorData(py)device": [
++    "MetalPerformanceShadersGraph.MPSGraphTensorData.get_Device"
++  ],
++  "c:objc(cs)MPSGraphTensorData(py)shape": [
++    "MetalPerformanceShadersGraph.MPSGraphTensorData.get_Shape"
++  ],
++  "c:objc(cs)MPSGraphType": [
++    "MetalPerformanceShadersGraph.MPSGraphType"
++  ],
++  "c:objc(cs)MPSGraphVariableOp": [
++    "MetalPerformanceShadersGraph.MPSGraphVariableOp"
++  ],
++  "c:objc(cs)MPSGraphVariableOp(py)dataType": [
++    "MetalPerformanceShadersGraph.MPSGraphVariableOp.get_DataType"
++  ],
++  "c:objc(cs)MPSGraphVariableOp(py)shape": [
++    "MetalPerformanceShadersGraph.MPSGraphVariableOp.get_Shape"
 +  ],
 +  "c:objc(cs)MPSeekCommandEvent": [
 +    "MediaPlayer.MPSeekCommandEvent"
@@ -226344,10 +228779,10 @@ index 0000000000000000000000000000000000000000..68264306cd1dc6acd03524ad1d4d9e27
 +    print(f'bgen emitted {len(sources)} sources, selected types verified')
 diff --git a/visionos/headers.py b/visionos/headers.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..370d48f2fc0482ffefdda0f0f2b430a6cba9cf64
+index 0000000000000000000000000000000000000000..aeff9c32c6d4d918ac54f9ae531d4fda206d257a
 --- /dev/null
 +++ b/visionos/headers.py
-@@ -0,0 +1,355 @@
+@@ -0,0 +1,364 @@
 +"""Check the projection against both Apple SDKs, preserving distinct symbol IDs."""
 +import json
 +import re
@@ -226549,6 +228984,15 @@ index 0000000000000000000000000000000000000000..370d48f2fc0482ffefdda0f0f2b430a6
 +        cmd = ['xcrun', 'clang', '-target', triple, '-isysroot', sysroot, '-iframework', search,
 +               '-extract-api', '-x', 'objective-c-header', '-fobjc-arc', '-fblocks', '-o', output]
 +        umbrella = headers / (module + '.h')
++        if module == 'MetalPerformanceShaders':
++            # MPSGraph signatures depend on MPSDataType. extract-api omits
++            # enums that live behind the MPSCore subframework's umbrella.
++            core = headers.parent / 'Frameworks/MPSCore.framework/Headers'
++            if ('#import <MPSCore/MPSCore.h>' not in umbrella.read_text() or
++                    '#import <MPSCore/MPSCoreTypes.h>' not in (core / 'MPSCore.h').read_text()):
++                raise ValueError('Review the MPSCoreTypes public import chain')
++            cmd.extend(['-iframework', core.parent.parent])
++            inputs.append(core / 'MPSCoreTypes.h')
 +        result = subprocess.run([*cmd, *inputs], capture_output=True, text=True)
 +        if result.returncode and umbrella in inputs:
 +            inputs.remove(umbrella)
@@ -231909,20 +234353,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..fc0b73b9a030542c33bc87dc4cd270988f404f35
+index 0000000000000000000000000000000000000000..bd2ec1f1e19ce598bfcac75263c43c04e5971a64
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 157
++  "packRevision": 158
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..fb13ecdee0bd92f80013d6900c16b4f52f0fe860
+index 0000000000000000000000000000000000000000..eded5e02685eb4e615e9b26c1b9f8e42c3aa9163
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,32331 @@
+@@ -0,0 +1,32978 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -250955,7 +253399,654 @@ index 0000000000000000000000000000000000000000..fb13ecdee0bd92f80013d6900c16b4f5
 +      "disableUserAttachments"
 +    ]
 +  },
-+  "MetalPerformanceShadersGraph": {},
++  "MetalPerformanceShadersGraph": {
++    "MPSGraph": [
++      "new",
++      "GRUGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:outputFwd:inputWeight:bias:descriptor:name:",
++      "GRUGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:outputFwd:inputWeight:bias:initState:descriptor:name:",
++      "GRUGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:outputFwd:stateGradient:inputWeight:bias:initState:mask:secondaryBias:descriptor:name:",
++      "GRUWithSourceTensor:recurrentWeight:inputWeight:bias:descriptor:name:",
++      "GRUWithSourceTensor:recurrentWeight:inputWeight:bias:initState:descriptor:name:",
++      "GRUWithSourceTensor:recurrentWeight:inputWeight:bias:initState:mask:secondaryBias:descriptor:name:",
++      "HammingDistanceWithPrimaryTensor:secondaryTensor:resultDataType:name:",
++      "HermiteanToRealFFTWithTensor:axes:descriptor:name:",
++      "HermiteanToRealFFTWithTensor:axesTensor:descriptor:name:",
++      "L2NormPooling4DGradientWithGradientTensor:sourceTensor:descriptor:name:",
++      "L2NormPooling4DWithSourceTensor:descriptor:name:",
++      "LSTMGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:cellOutputFwd:descriptor:name:",
++      "LSTMGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:cellOutputFwd:inputWeight:bias:initState:initCell:descriptor:name:",
++      "LSTMGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:cellOutputFwd:inputWeight:bias:initState:initCell:mask:descriptor:name:",
++      "LSTMGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:cellOutputFwd:stateGradient:cellGradient:inputWeight:bias:initState:initCell:mask:peephole:descriptor:name:",
++      "LSTMWithSourceTensor:recurrentWeight:initState:initCell:descriptor:name:",
++      "LSTMWithSourceTensor:recurrentWeight:inputWeight:bias:initState:initCell:descriptor:name:",
++      "LSTMWithSourceTensor:recurrentWeight:inputWeight:bias:initState:initCell:mask:peephole:descriptor:name:",
++      "absoluteSquareWithTensor:name:",
++      "absoluteWithTensor:name:",
++      "acosWithTensor:name:",
++      "acoshWithTensor:name:",
++      "adamWithCurrentLearningRateTensor:beta1Tensor:beta2Tensor:epsilonTensor:valuesTensor:momentumTensor:velocityTensor:maximumVelocityTensor:gradientTensor:name:",
++      "adamWithLearningRateTensor:beta1Tensor:beta2Tensor:epsilonTensor:beta1PowerTensor:beta2PowerTensor:valuesTensor:momentumTensor:velocityTensor:maximumVelocityTensor:gradientTensor:name:",
++      "additionWithPrimaryTensor:secondaryTensor:name:",
++      "applyStochasticGradientDescentWithLearningRateTensor:variable:gradientTensor:name:",
++      "argSortWithTensor:axis:descending:name:",
++      "argSortWithTensor:axis:name:",
++      "argSortWithTensor:axisTensor:descending:name:",
++      "argSortWithTensor:axisTensor:name:",
++      "asinWithTensor:name:",
++      "asinhWithTensor:name:",
++      "assignVariable:withValueOfTensor:name:",
++      "atan2WithPrimaryTensor:secondaryTensor:name:",
++      "atanWithTensor:name:",
++      "atanhWithTensor:name:",
++      "avgPooling2DGradientWithGradientTensor:sourceTensor:descriptor:name:",
++      "avgPooling2DWithSourceTensor:descriptor:name:",
++      "avgPooling4DGradientWithGradientTensor:sourceTensor:descriptor:name:",
++      "avgPooling4DWithSourceTensor:descriptor:name:",
++      "bandPartWithTensor:numLower:numUpper:name:",
++      "bandPartWithTensor:numLowerTensor:numUpperTensor:name:",
++      "batchToSpaceTensor:spatialAxes:batchAxis:blockDimensions:usePixelShuffleOrder:name:",
++      "batchToSpaceTensor:spatialAxesTensor:batchAxisTensor:blockDimensionsTensor:usePixelShuffleOrder:name:",
++      "bitwiseANDWithPrimaryTensor:secondaryTensor:name:",
++      "bitwiseLeftShiftWithPrimaryTensor:secondaryTensor:name:",
++      "bitwiseNOTWithTensor:name:",
++      "bitwiseORWithPrimaryTensor:secondaryTensor:name:",
++      "bitwisePopulationCountWithTensor:name:",
++      "bitwiseRightShiftWithPrimaryTensor:secondaryTensor:name:",
++      "bitwiseXORWithPrimaryTensor:secondaryTensor:name:",
++      "bottomKWithGradientTensor:source:axis:k:name:",
++      "bottomKWithGradientTensor:source:axisTensor:kTensor:name:",
++      "bottomKWithSourceTensor:axis:k:name:",
++      "bottomKWithSourceTensor:axisTensor:kTensor:name:",
++      "broadcastTensor:toShape:name:",
++      "broadcastTensor:toShapeTensor:name:",
++      "callSymbolName:inputTensors:outputTypes:name:",
++      "castTensor:toType:name:",
++      "ceilWithTensor:name:",
++      "clampWithTensor:minValueTensor:maxValueTensor:name:",
++      "colToImWithSourceTensor:outputShape:descriptor:name:",
++      "compileWithDevice:feeds:targetTensors:targetOperations:compilationDescriptor:",
++      "complexTensorWithRealTensor:imaginaryTensor:name:",
++      "concatTensor:withTensor:dimension:name:",
++      "concatTensors:dimension:interleave:name:",
++      "concatTensors:dimension:name:",
++      "conjugateWithTensor:name:",
++      "constantWithData:shape:dataType:",
++      "constantWithRealPart:imaginaryPart:",
++      "constantWithRealPart:imaginaryPart:dataType:",
++      "constantWithRealPart:imaginaryPart:shape:dataType:",
++      "constantWithScalar:dataType:",
++      "constantWithScalar:shape:dataType:",
++      "convolution2DDataGradientWithIncomingGradientTensor:weightsTensor:outputShape:forwardConvolutionDescriptor:name:",
++      "convolution2DDataGradientWithIncomingGradientTensor:weightsTensor:outputShapeTensor:forwardConvolutionDescriptor:name:",
++      "convolution2DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShape:forwardConvolutionDescriptor:name:",
++      "convolution2DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShapeTensor:forwardConvolutionDescriptor:name:",
++      "convolution2DWithSourceTensor:weightsTensor:descriptor:name:",
++      "convolution3DDataGradientWithIncomingGradientTensor:weightsTensor:outputShape:forwardConvolutionDescriptor:name:",
++      "convolution3DDataGradientWithIncomingGradientTensor:weightsTensor:outputShapeTensor:forwardConvolutionDescriptor:name:",
++      "convolution3DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShape:forwardConvolutionDescriptor:name:",
++      "convolution3DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShapeTensor:forwardConvolutionDescriptor:name:",
++      "convolution3DWithSourceTensor:weightsTensor:descriptor:name:",
++      "convolutionTranspose2DDataGradientWithIncomingGradientTensor:weightsTensor:outputShape:forwardConvolutionDescriptor:name:",
++      "convolutionTranspose2DDataGradientWithIncomingGradientTensor:weightsTensor:outputShapeTensor:forwardConvolutionDescriptor:name:",
++      "convolutionTranspose2DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShape:forwardConvolutionDescriptor:name:",
++      "convolutionTranspose2DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShapeTensor:forwardConvolutionDescriptor:name:",
++      "convolutionTranspose2DWithSourceTensor:weightsTensor:outputShape:descriptor:name:",
++      "convolutionTranspose2DWithSourceTensor:weightsTensor:outputShapeTensor:descriptor:name:",
++      "coordinateAlongAxis:withShape:name:",
++      "coordinateAlongAxis:withShapeTensor:name:",
++      "coordinateAlongAxisTensor:withShape:name:",
++      "coordinateAlongAxisTensor:withShapeTensor:name:",
++      "cosWithTensor:name:",
++      "coshWithTensor:name:",
++      "cumulativeMaximumWithTensor:axis:exclusive:reverse:name:",
++      "cumulativeMaximumWithTensor:axis:name:",
++      "cumulativeMaximumWithTensor:axisTensor:exclusive:reverse:name:",
++      "cumulativeMaximumWithTensor:axisTensor:name:",
++      "cumulativeMinimumWithTensor:axis:exclusive:reverse:name:",
++      "cumulativeMinimumWithTensor:axis:name:",
++      "cumulativeMinimumWithTensor:axisTensor:exclusive:reverse:name:",
++      "cumulativeMinimumWithTensor:axisTensor:name:",
++      "cumulativeProductWithTensor:axis:exclusive:reverse:name:",
++      "cumulativeProductWithTensor:axis:name:",
++      "cumulativeProductWithTensor:axisTensor:exclusive:reverse:name:",
++      "cumulativeProductWithTensor:axisTensor:name:",
++      "cumulativeSumWithTensor:axis:exclusive:reverse:name:",
++      "cumulativeSumWithTensor:axis:name:",
++      "cumulativeSumWithTensor:axisTensor:exclusive:reverse:name:",
++      "cumulativeSumWithTensor:axisTensor:name:",
++      "depthToSpace2DTensor:widthAxis:heightAxis:depthAxis:blockSize:usePixelShuffleOrder:name:",
++      "depthToSpace2DTensor:widthAxisTensor:heightAxisTensor:depthAxisTensor:blockSize:usePixelShuffleOrder:name:",
++      "depthwiseConvolution2DDataGradientWithIncomingGradientTensor:weightsTensor:outputShape:descriptor:name:",
++      "depthwiseConvolution2DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShape:descriptor:name:",
++      "depthwiseConvolution2DWithSourceTensor:weightsTensor:descriptor:name:",
++      "depthwiseConvolution3DDataGradientWithIncomingGradientTensor:weightsTensor:outputShape:descriptor:name:",
++      "depthwiseConvolution3DWeightsGradientWithIncomingGradientTensor:sourceTensor:outputShape:descriptor:name:",
++      "depthwiseConvolution3DWithSourceTensor:weightsTensor:descriptor:name:",
++      "dequantizeTensor:LUTTensor:axis:name:",
++      "dequantizeTensor:LUTTensor:name:",
++      "dequantizeTensor:scale:zeroPoint:dataType:name:",
++      "dequantizeTensor:scaleTensor:dataType:name:",
++      "dequantizeTensor:scaleTensor:zeroPoint:dataType:axis:name:",
++      "dequantizeTensor:scaleTensor:zeroPointTensor:dataType:axis:name:",
++      "dequantizeTensor:scaleTensor:zeroPointTensor:dataType:name:",
++      "divisionNoNaNWithPrimaryTensor:secondaryTensor:name:",
++      "divisionWithPrimaryTensor:secondaryTensor:name:",
++      "dropoutTensor:rate:name:",
++      "dropoutTensor:rateTensor:name:",
++      "equalWithPrimaryTensor:secondaryTensor:name:",
++      "erfWithTensor:name:",
++      "expandDimsOfTensor:axes:name:",
++      "expandDimsOfTensor:axesTensor:name:",
++      "expandDimsOfTensor:axis:name:",
++      "exponentBase10WithTensor:name:",
++      "exponentBase2WithTensor:name:",
++      "exponentWithTensor:name:",
++      "fastFourierTransformWithTensor:axes:descriptor:name:",
++      "fastFourierTransformWithTensor:axesTensor:descriptor:name:",
++      "flatten2DTensor:axis:name:",
++      "flatten2DTensor:axisTensor:name:",
++      "floorModuloWithPrimaryTensor:secondaryTensor:name:",
++      "floorWithTensor:name:",
++      "gatherAlongAxis:withUpdatesTensor:indicesTensor:name:",
++      "gatherAlongAxisTensor:withUpdatesTensor:indicesTensor:name:",
++      "gatherNDWithUpdatesTensor:indicesTensor:batchDimensions:name:",
++      "gatherWithUpdatesTensor:indicesTensor:axis:batchDimensions:name:",
++      "gradientForPrimaryTensor:withTensors:name:",
++      "greaterThanOrEqualToWithPrimaryTensor:secondaryTensor:name:",
++      "greaterThanWithPrimaryTensor:secondaryTensor:name:",
++      "identityWithTensor:name:",
++      "imToColWithSourceTensor:descriptor:name:",
++      "imaginaryPartOfTensor:name:",
++      "init",
++      "inverseOfTensor:name:",
++      "isFiniteWithTensor:name:",
++      "isInfiniteWithTensor:name:",
++      "isNaNWithTensor:name:",
++      "leakyReLUGradientWithIncomingGradient:sourceTensor:alphaTensor:name:",
++      "leakyReLUWithTensor:alpha:name:",
++      "leakyReLUWithTensor:alphaTensor:name:",
++      "lessThanOrEqualToWithPrimaryTensor:secondaryTensor:name:",
++      "lessThanWithPrimaryTensor:secondaryTensor:name:",
++      "logarithmBase10WithTensor:name:",
++      "logarithmBase2WithTensor:name:",
++      "logarithmWithTensor:name:",
++      "logicalANDWithPrimaryTensor:secondaryTensor:name:",
++      "logicalNANDWithPrimaryTensor:secondaryTensor:name:",
++      "logicalNORWithPrimaryTensor:secondaryTensor:name:",
++      "logicalORWithPrimaryTensor:secondaryTensor:name:",
++      "logicalXNORWithPrimaryTensor:secondaryTensor:name:",
++      "logicalXORWithPrimaryTensor:secondaryTensor:name:",
++      "matrixMultiplicationWithPrimaryTensor:secondaryTensor:name:",
++      "maxPooling2DGradientWithGradientTensor:indicesTensor:outputShape:descriptor:name:",
++      "maxPooling2DGradientWithGradientTensor:indicesTensor:outputShapeTensor:descriptor:name:",
++      "maxPooling2DGradientWithGradientTensor:sourceTensor:descriptor:name:",
++      "maxPooling2DReturnIndicesWithSourceTensor:descriptor:name:",
++      "maxPooling2DWithSourceTensor:descriptor:name:",
++      "maxPooling4DGradientWithGradientTensor:indicesTensor:outputShape:descriptor:name:",
++      "maxPooling4DGradientWithGradientTensor:indicesTensor:outputShapeTensor:descriptor:name:",
++      "maxPooling4DGradientWithGradientTensor:sourceTensor:descriptor:name:",
++      "maxPooling4DReturnIndicesWithSourceTensor:descriptor:name:",
++      "maxPooling4DWithSourceTensor:descriptor:name:",
++      "maximumWithNaNPropagationWithPrimaryTensor:secondaryTensor:name:",
++      "maximumWithPrimaryTensor:secondaryTensor:name:",
++      "meanOfTensor:axes:name:",
++      "minimumWithNaNPropagationWithPrimaryTensor:secondaryTensor:name:",
++      "minimumWithPrimaryTensor:secondaryTensor:name:",
++      "moduloWithPrimaryTensor:secondaryTensor:name:",
++      "multiplicationWithPrimaryTensor:secondaryTensor:name:",
++      "negativeWithTensor:name:",
++      "nonMaximumSuppressionWithBoxesTensor:scoresTensor:IOUThreshold:scoreThreshold:perClassSuppression:coordinateMode:name:",
++      "nonMaximumSuppressionWithBoxesTensor:scoresTensor:classIndicesTensor:IOUThreshold:scoreThreshold:perClassSuppression:coordinateMode:name:",
++      "nonZeroIndicesOfTensor:name:",
++      "normalizationBetaGradientWithIncomingGradientTensor:sourceTensor:reductionAxes:name:",
++      "normalizationGammaGradientWithIncomingGradientTensor:sourceTensor:meanTensor:varianceTensor:reductionAxes:epsilon:name:",
++      "normalizationGradientWithIncomingGradientTensor:sourceTensor:meanTensor:varianceTensor:gammaTensor:gammaGradientTensor:betaGradientTensor:reductionAxes:epsilon:name:",
++      "normalizationWithTensor:meanTensor:varianceTensor:gammaTensor:betaTensor:epsilon:name:",
++      "notEqualWithPrimaryTensor:secondaryTensor:name:",
++      "notWithTensor:name:",
++      "oneHotWithIndicesTensor:depth:axis:dataType:name:",
++      "oneHotWithIndicesTensor:depth:axis:dataType:onValue:offValue:name:",
++      "oneHotWithIndicesTensor:depth:axis:name:",
++      "oneHotWithIndicesTensor:depth:dataType:name:",
++      "oneHotWithIndicesTensor:depth:dataType:onValue:offValue:name:",
++      "oneHotWithIndicesTensor:depth:name:",
++      "padGradientWithIncomingGradientTensor:sourceTensor:paddingMode:leftPadding:rightPadding:name:",
++      "padTensor:withPaddingMode:leftPadding:rightPadding:constantValue:name:",
++      "placeholderWithShape:dataType:name:",
++      "placeholderWithShape:name:",
++      "planarTensorWithComplexTensor:name:",
++      "powerWithPrimaryTensor:secondaryTensor:name:",
++      "quantizeTensor:scale:zeroPoint:dataType:name:",
++      "quantizeTensor:scaleTensor:zeroPoint:dataType:axis:name:",
++      "quantizeTensor:scaleTensor:zeroPointTensor:dataType:axis:name:",
++      "randomPhiloxStateTensorWithCounterLow:counterHigh:key:name:",
++      "randomPhiloxStateTensorWithSeed:name:",
++      "randomTensorWithShape:descriptor:name:",
++      "randomTensorWithShape:descriptor:seed:name:",
++      "randomTensorWithShape:descriptor:stateTensor:name:",
++      "randomTensorWithShapeTensor:descriptor:name:",
++      "randomTensorWithShapeTensor:descriptor:seed:name:",
++      "randomTensorWithShapeTensor:descriptor:stateTensor:name:",
++      "randomUniformTensorWithShape:name:",
++      "randomUniformTensorWithShape:seed:name:",
++      "randomUniformTensorWithShape:stateTensor:name:",
++      "randomUniformTensorWithShapeTensor:name:",
++      "randomUniformTensorWithShapeTensor:seed:name:",
++      "randomUniformTensorWithShapeTensor:stateTensor:name:",
++      "reLUGradientWithIncomingGradient:sourceTensor:name:",
++      "reLUWithTensor:name:",
++      "readVariable:name:",
++      "realPartOfTensor:name:",
++      "realToHermiteanFFTWithTensor:axes:descriptor:name:",
++      "realToHermiteanFFTWithTensor:axesTensor:descriptor:name:",
++      "reciprocalSquareRootWithTensor:name:",
++      "reciprocalWithTensor:name:",
++      "reductionAndWithTensor:axes:name:",
++      "reductionAndWithTensor:axis:name:",
++      "reductionArgMaximumWithTensor:axis:name:",
++      "reductionArgMinimumWithTensor:axis:name:",
++      "reductionMaximumPropagateNaNWithTensor:axes:name:",
++      "reductionMaximumPropagateNaNWithTensor:axis:name:",
++      "reductionMaximumWithTensor:axes:name:",
++      "reductionMaximumWithTensor:axis:name:",
++      "reductionMinimumPropagateNaNWithTensor:axes:name:",
++      "reductionMinimumPropagateNaNWithTensor:axis:name:",
++      "reductionMinimumWithTensor:axes:name:",
++      "reductionMinimumWithTensor:axis:name:",
++      "reductionOrWithTensor:axes:name:",
++      "reductionOrWithTensor:axis:name:",
++      "reductionProductWithTensor:axes:name:",
++      "reductionProductWithTensor:axis:name:",
++      "reductionSumWithTensor:axes:name:",
++      "reductionSumWithTensor:axis:name:",
++      "reinterpretCastTensor:toType:name:",
++      "reshapeTensor:withShape:name:",
++      "reshapeTensor:withShapeTensor:name:",
++      "resizeBilinearWithGradientTensor:input:centerResult:alignCorners:layout:name:",
++      "resizeBilinearWithGradientTensor:input:scaleOffsetTensor:layout:name:",
++      "resizeBilinearWithGradientTensor:input:scaleTensor:offsetTensor:name:",
++      "resizeBilinearWithTensor:sizeTensor:centerResult:alignCorners:layout:name:",
++      "resizeBilinearWithTensor:sizeTensor:centerResult:alignCorners:name:",
++      "resizeBilinearWithTensor:sizeTensor:scaleOffsetTensor:layout:name:",
++      "resizeBilinearWithTensor:sizeTensor:scaleTensor:offsetTensor:name:",
++      "resizeNearestWithGradientTensor:input:nearestRoundingMode:centerResult:alignCorners:layout:name:",
++      "resizeNearestWithGradientTensor:input:scaleOffsetTensor:nearestRoundingMode:layout:name:",
++      "resizeNearestWithGradientTensor:input:scaleTensor:offsetTensor:nearestRoundingMode:name:",
++      "resizeNearestWithTensor:sizeTensor:nearestRoundingMode:centerResult:alignCorners:layout:name:",
++      "resizeNearestWithTensor:sizeTensor:nearestRoundingMode:centerResult:alignCorners:name:",
++      "resizeNearestWithTensor:sizeTensor:scaleOffsetTensor:nearestRoundingMode:layout:name:",
++      "resizeNearestWithTensor:sizeTensor:scaleTensor:offsetTensor:nearestRoundingMode:name:",
++      "resizeTensor:size:mode:centerResult:alignCorners:layout:name:",
++      "resizeTensor:sizeTensor:mode:centerResult:alignCorners:layout:name:",
++      "resizeTensor:sizeTensor:mode:centerResult:alignCorners:name:",
++      "resizeTensor:sizeTensor:scaleOffsetTensor:mode:layout:name:",
++      "resizeTensor:sizeTensor:scaleTensor:offsetTensor:mode:name:",
++      "resizeWithGradientTensor:input:mode:centerResult:alignCorners:layout:name:",
++      "resizeWithGradientTensor:input:scaleOffsetTensor:mode:layout:name:",
++      "resizeWithGradientTensor:input:scaleTensor:offsetTensor:mode:name:",
++      "reverseTensor:axes:name:",
++      "reverseTensor:axesTensor:name:",
++      "reverseTensor:name:",
++      "rintWithTensor:name:",
++      "roundWithTensor:name:",
++      "runAsyncWithFeeds:targetTensors:targetOperations:executionDescriptor:",
++      "runAsyncWithMTLCommandQueue:feeds:targetOperations:resultsDictionary:executionDescriptor:",
++      "runAsyncWithMTLCommandQueue:feeds:targetTensors:targetOperations:executionDescriptor:",
++      "runWithFeeds:targetTensors:targetOperations:",
++      "runWithMTLCommandQueue:feeds:targetOperations:resultsDictionary:",
++      "runWithMTLCommandQueue:feeds:targetTensors:targetOperations:",
++      "sampleGridWithSourceTensor:coordinateTensor:layout:normalizeCoordinates:relativeCoordinates:alignCorners:paddingMode:nearestRoundingMode:constantValue:name:",
++      "sampleGridWithSourceTensor:coordinateTensor:layout:normalizeCoordinates:relativeCoordinates:alignCorners:paddingMode:samplingMode:constantValue:name:",
++      "scaledDotProductAttentionWithQueryTensor:keyTensor:valueTensor:descriptor:name:",
++      "scaledDotProductAttentionWithQueryTensor:keyTensor:valueTensor:maskTensor:scale:name:",
++      "scaledDotProductAttentionWithQueryTensor:keyTensor:valueTensor:scale:name:",
++      "scatterAlongAxis:withDataTensor:updatesTensor:indicesTensor:mode:name:",
++      "scatterAlongAxis:withUpdatesTensor:indicesTensor:shape:mode:name:",
++      "scatterAlongAxisTensor:withDataTensor:updatesTensor:indicesTensor:mode:name:",
++      "scatterAlongAxisTensor:withUpdatesTensor:indicesTensor:shape:mode:name:",
++      "scatterNDWithDataTensor:updatesTensor:indicesTensor:batchDimensions:mode:name:",
++      "scatterNDWithUpdatesTensor:indicesTensor:shape:batchDimensions:mode:name:",
++      "scatterNDWithUpdatesTensor:indicesTensor:shape:batchDimensions:name:",
++      "scatterWithDataTensor:updatesTensor:indicesTensor:axis:mode:name:",
++      "scatterWithUpdatesTensor:indicesTensor:shape:axis:mode:name:",
++      "selectWithPredicateTensor:truePredicateTensor:falsePredicateTensor:name:",
++      "shapeOfTensor:name:",
++      "sigmoidGradientWithIncomingGradient:sourceTensor:name:",
++      "sigmoidWithTensor:name:",
++      "signWithTensor:name:",
++      "signbitWithTensor:name:",
++      "sinWithTensor:name:",
++      "singleGateRNNGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:initState:descriptor:name:",
++      "singleGateRNNGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:inputWeight:bias:initState:descriptor:name:",
++      "singleGateRNNGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:inputWeight:bias:initState:mask:descriptor:name:",
++      "singleGateRNNGradientsWithSourceTensor:recurrentWeight:sourceGradient:zState:stateGradient:inputWeight:bias:initState:mask:descriptor:name:",
++      "singleGateRNNWithSourceTensor:recurrentWeight:initState:descriptor:name:",
++      "singleGateRNNWithSourceTensor:recurrentWeight:inputWeight:bias:initState:descriptor:name:",
++      "singleGateRNNWithSourceTensor:recurrentWeight:inputWeight:bias:initState:mask:descriptor:name:",
++      "sinhWithTensor:name:",
++      "sliceGradientTensor:fwdInShapeTensor:startTensor:endTensor:strideTensor:startMask:endMask:squeezeMask:name:",
++      "sliceGradientTensor:fwdInShapeTensor:startTensor:sizeTensor:squeezeMask:name:",
++      "sliceGradientTensor:fwdInShapeTensor:starts:ends:strides:name:",
++      "sliceGradientTensor:fwdInShapeTensor:starts:ends:strides:startMask:endMask:squeezeMask:name:",
++      "sliceTensor:dimension:start:length:name:",
++      "sliceTensor:startTensor:endTensor:strideTensor:startMask:endMask:squeezeMask:name:",
++      "sliceTensor:startTensor:sizeTensor:squeezeMask:name:",
++      "sliceTensor:starts:ends:strides:name:",
++      "sliceTensor:starts:ends:strides:startMask:endMask:squeezeMask:name:",
++      "sliceUpdateDataTensor:updateTensor:starts:ends:strides:name:",
++      "sliceUpdateDataTensor:updateTensor:starts:ends:strides:startMask:endMask:squeezeMask:name:",
++      "sliceUpdateDataTensor:updateTensor:startsTensor:endsTensor:stridesTensor:name:",
++      "sliceUpdateDataTensor:updateTensor:startsTensor:endsTensor:stridesTensor:startMask:endMask:squeezeMask:name:",
++      "softMaxCrossEntropyGradientWithIncomingGradientTensor:sourceTensor:labelsTensor:axis:reductionType:name:",
++      "softMaxCrossEntropyWithSourceTensor:labelsTensor:axis:reductionType:name:",
++      "softMaxGradientWithIncomingGradient:sourceTensor:axis:name:",
++      "softMaxWithTensor:axis:name:",
++      "sortWithTensor:axis:descending:name:",
++      "sortWithTensor:axis:name:",
++      "sortWithTensor:axisTensor:descending:name:",
++      "sortWithTensor:axisTensor:name:",
++      "spaceToBatchTensor:spatialAxes:batchAxis:blockDimensions:usePixelShuffleOrder:name:",
++      "spaceToBatchTensor:spatialAxesTensor:batchAxisTensor:blockDimensionsTensor:usePixelShuffleOrder:name:",
++      "spaceToDepth2DTensor:widthAxis:heightAxis:depthAxis:blockSize:usePixelShuffleOrder:name:",
++      "spaceToDepth2DTensor:widthAxisTensor:heightAxisTensor:depthAxisTensor:blockSize:usePixelShuffleOrder:name:",
++      "sparseTensorWithDescriptor:tensors:shape:name:",
++      "sparseTensorWithType:tensors:shape:dataType:name:",
++      "splitTensor:numSplits:axis:name:",
++      "splitTensor:splitSizes:axis:name:",
++      "splitTensor:splitSizesTensor:axis:name:",
++      "squareRootWithTensor:name:",
++      "squareWithTensor:name:",
++      "squeezeTensor:axes:name:",
++      "squeezeTensor:axesTensor:name:",
++      "squeezeTensor:axis:name:",
++      "squeezeTensor:name:",
++      "stackTensors:axis:name:",
++      "stencilWithSourceTensor:weightsTensor:descriptor:name:",
++      "stochasticGradientDescentWithLearningRateTensor:valuesTensor:gradientTensor:name:",
++      "subtractionWithPrimaryTensor:secondaryTensor:name:",
++      "tanWithTensor:name:",
++      "tanhWithTensor:name:",
++      "tileGradientWithIncomingGradientTensor:sourceTensor:withMultiplier:name:",
++      "tileTensor:withMultiplier:name:",
++      "topKWithGradientTensor:source:axis:k:name:",
++      "topKWithGradientTensor:source:axisTensor:kTensor:name:",
++      "topKWithGradientTensor:source:k:name:",
++      "topKWithGradientTensor:source:kTensor:name:",
++      "topKWithSourceTensor:axis:k:name:",
++      "topKWithSourceTensor:axisTensor:kTensor:name:",
++      "topKWithSourceTensor:k:name:",
++      "topKWithSourceTensor:kTensor:name:",
++      "transposeTensor:dimension:withDimension:name:",
++      "transposeTensor:permutation:name:",
++      "truncateWithTensor:name:",
++      "variableFromTensorWithTensor:name:",
++      "variableWithData:shape:dataType:name:",
++      "varianceOfTensor:axes:name:",
++      "varianceOfTensor:meanTensor:axes:name:",
++      "options",
++      "placeholderTensors"
++    ],
++    "MPSGraphCompilationDescriptor": [
++      "disableAutoLayoutConversion",
++      "disableTypeInference",
++      "dispatchQueue",
++      "optimizationLevel",
++      "reducedPrecisionFastMath",
++      "waitForCompilationCompletion"
++    ],
++    "MPSGraphConvolution2DOpDescriptor": [
++      "descriptorWithStrideInX:strideInY:dilationRateInX:dilationRateInY:groups:paddingLeft:paddingRight:paddingTop:paddingBottom:paddingStyle:dataLayout:weightsLayout:",
++      "descriptorWithStrideInX:strideInY:dilationRateInX:dilationRateInY:groups:paddingStyle:dataLayout:weightsLayout:",
++      "setExplicitPaddingWithPaddingLeft:paddingRight:paddingTop:paddingBottom:",
++      "dataLayout",
++      "dilationRateInX",
++      "dilationRateInY",
++      "groups",
++      "paddingBottom",
++      "paddingLeft",
++      "paddingRight",
++      "paddingStyle",
++      "paddingTop",
++      "strideInX",
++      "strideInY",
++      "weightsLayout"
++    ],
++    "MPSGraphConvolution3DOpDescriptor": [
++      "descriptorWithStrideInX:strideInY:strideInZ:dilationRateInX:dilationRateInY:dilationRateInZ:groups:paddingLeft:paddingRight:paddingTop:paddingBottom:paddingFront:paddingBack:paddingStyle:dataLayout:weightsLayout:",
++      "descriptorWithStrideInX:strideInY:strideInZ:dilationRateInX:dilationRateInY:dilationRateInZ:groups:paddingStyle:dataLayout:weightsLayout:",
++      "setExplicitPaddingWithPaddingLeft:paddingRight:paddingTop:paddingBottom:paddingFront:paddingBack:",
++      "dataLayout",
++      "dilationRateInX",
++      "dilationRateInY",
++      "dilationRateInZ",
++      "groups",
++      "paddingBack",
++      "paddingBottom",
++      "paddingFront",
++      "paddingLeft",
++      "paddingRight",
++      "paddingStyle",
++      "paddingTop",
++      "strideInX",
++      "strideInY",
++      "strideInZ",
++      "weightsLayout"
++    ],
++    "MPSGraphCreateSparseOpDescriptor": [
++      "descriptorWithStorageType:dataType:",
++      "dataType",
++      "sparseStorageType"
++    ],
++    "MPSGraphDepthwiseConvolution2DOpDescriptor": [
++      "descriptorWithDataLayout:weightsLayout:",
++      "descriptorWithStrideInX:strideInY:dilationRateInX:dilationRateInY:paddingLeft:paddingRight:paddingTop:paddingBottom:paddingStyle:dataLayout:weightsLayout:",
++      "setExplicitPaddingWithPaddingLeft:paddingRight:paddingTop:paddingBottom:",
++      "dataLayout",
++      "dilationRateInX",
++      "dilationRateInY",
++      "paddingBottom",
++      "paddingLeft",
++      "paddingRight",
++      "paddingStyle",
++      "paddingTop",
++      "strideInX",
++      "strideInY",
++      "weightsLayout"
++    ],
++    "MPSGraphDepthwiseConvolution3DOpDescriptor": [
++      "descriptorWithPaddingStyle:",
++      "descriptorWithStrides:dilationRates:paddingValues:paddingStyle:",
++      "channelDimensionIndex",
++      "dilationRates",
++      "paddingStyle",
++      "paddingValues",
++      "strides"
++    ],
++    "MPSGraphDevice": [
++      "deviceWithMTLDevice:",
++      "metalDevice",
++      "type"
++    ],
++    "MPSGraphExecutable": [
++      "getOutputTypesWithDevice:inputTypes:compilationDescriptor:",
++      "runAsyncWithMTLCommandQueue:inputsArray:resultsArray:executionDescriptor:",
++      "runWithMTLCommandQueue:inputsArray:resultsArray:executionDescriptor:",
++      "serializeToMPSGraphPackageAtURL:descriptor:",
++      "specializeWithDevice:inputTypes:compilationDescriptor:",
++      "feedTensors",
++      "options",
++      "targetTensors"
++    ],
++    "MPSGraphExecutableExecutionDescriptor": [
++      "signalEvent:atExecutionEvent:value:",
++      "waitForEvent:value:",
++      "waitUntilCompleted"
++    ],
++    "MPSGraphExecutableSerializationDescriptor": [
++      "append",
++      "deploymentPlatform",
++      "minimumDeploymentTarget"
++    ],
++    "MPSGraphExecutionDescriptor": [
++      "signalEvent:atExecutionEvent:value:",
++      "waitForEvent:value:",
++      "compilationDescriptor",
++      "waitUntilCompleted"
++    ],
++    "MPSGraphFFTDescriptor": [
++      "descriptor",
++      "inverse",
++      "roundToOddHermitean",
++      "scalingMode"
++    ],
++    "MPSGraphGRUDescriptor": [
++      "descriptor",
++      "bidirectional",
++      "flipZ",
++      "outputGateActivation",
++      "resetAfter",
++      "resetGateActivation",
++      "resetGateFirst",
++      "reverse",
++      "training",
++      "updateGateActivation"
++    ],
++    "MPSGraphImToColOpDescriptor": [
++      "descriptorWithKernelWidth:kernelHeight:strideInX:strideInY:dilationRateInX:dilationRateInY:dataLayout:",
++      "descriptorWithKernelWidth:kernelHeight:strideInX:strideInY:dilationRateInX:dilationRateInY:paddingLeft:paddingRight:paddingTop:paddingBottom:dataLayout:",
++      "setExplicitPaddingWithPaddingLeft:paddingRight:paddingTop:paddingBottom:",
++      "dataLayout",
++      "dilationRateInX",
++      "dilationRateInY",
++      "kernelHeight",
++      "kernelWidth",
++      "paddingBottom",
++      "paddingLeft",
++      "paddingRight",
++      "paddingTop",
++      "strideInX",
++      "strideInY"
++    ],
++    "MPSGraphLSTMDescriptor": [
++      "descriptor",
++      "activation",
++      "bidirectional",
++      "cellGateActivation",
++      "forgetGateActivation",
++      "forgetGateLast",
++      "inputGateActivation",
++      "outputGateActivation",
++      "produceCell",
++      "reverse",
++      "training"
++    ],
++    "MPSGraphObject": [],
++    "MPSGraphOperation": [
++      "controlDependencies",
++      "graph",
++      "inputTensors",
++      "name",
++      "outputTensors"
++    ],
++    "MPSGraphPooling2DOpDescriptor": [
++      "descriptorWithKernelWidth:kernelHeight:strideInX:strideInY:dilationRateInX:dilationRateInY:paddingLeft:paddingRight:paddingTop:paddingBottom:paddingStyle:dataLayout:",
++      "descriptorWithKernelWidth:kernelHeight:strideInX:strideInY:paddingStyle:dataLayout:",
++      "setExplicitPaddingWithPaddingLeft:paddingRight:paddingTop:paddingBottom:",
++      "ceilMode",
++      "dataLayout",
++      "dilationRateInX",
++      "dilationRateInY",
++      "includeZeroPadToAverage",
++      "kernelHeight",
++      "kernelWidth",
++      "paddingBottom",
++      "paddingLeft",
++      "paddingRight",
++      "paddingStyle",
++      "paddingTop",
++      "returnIndicesDataType",
++      "returnIndicesMode",
++      "strideInX",
++      "strideInY"
++    ],
++    "MPSGraphPooling4DOpDescriptor": [
++      "descriptorWithKernelSizes:paddingStyle:",
++      "descriptorWithKernelSizes:strides:dilationRates:paddingValues:paddingStyle:",
++      "ceilMode",
++      "dilationRates",
++      "includeZeroPadToAverage",
++      "kernelSizes",
++      "paddingStyle",
++      "paddingValues",
++      "returnIndicesDataType",
++      "returnIndicesMode",
++      "strides"
++    ],
++    "MPSGraphRandomOpDescriptor": [
++      "descriptorWithDistribution:dataType:",
++      "dataType",
++      "distribution",
++      "max",
++      "maxInteger",
++      "mean",
++      "min",
++      "minInteger",
++      "samplingMethod",
++      "standardDeviation"
++    ],
++    "MPSGraphSDPADescriptor": [
++      "descriptorWithScale:",
++      "isCausal",
++      "maskTensor",
++      "scale",
++      "sinksTensor"
++    ],
++    "MPSGraphShapedType": [
++      "initWithShape:dataType:",
++      "isEqualTo:",
++      "dataType",
++      "shape"
++    ],
++    "MPSGraphSingleGateRNNDescriptor": [
++      "descriptor",
++      "activation",
++      "bidirectional",
++      "reverse",
++      "training"
++    ],
++    "MPSGraphStencilOpDescriptor": [
++      "descriptorWithExplicitPadding:",
++      "descriptorWithOffsets:explicitPadding:",
++      "descriptorWithPaddingStyle:",
++      "descriptorWithReductionMode:offsets:strides:dilationRates:explicitPadding:boundaryMode:paddingStyle:paddingConstant:",
++      "boundaryMode",
++      "dilationRates",
++      "explicitPadding",
++      "offsets",
++      "paddingConstant",
++      "paddingStyle",
++      "reductionMode",
++      "strides"
++    ],
++    "MPSGraphTensor": [
++      "dataType",
++      "operation",
++      "shape"
++    ],
++    "MPSGraphTensorData": [
++      "initWithDevice:data:shape:dataType:",
++      "initWithMTLBuffer:shape:dataType:",
++      "initWithMTLBuffer:shape:dataType:rowBytes:",
++      "dataType",
++      "device",
++      "shape"
++    ],
++    "MPSGraphType": [],
++    "MPSGraphVariableOp": [
++      "dataType",
++      "shape"
++    ]
++  },
 +  "NetworkExtension": {
 +    "NEAppPushManager": [
 +      "matchSSIDs",
@@ -268864,6 +271955,35 @@ index 0000000000000000000000000000000000000000..f7bb753a55aaf33ef5c3cb6b307e1200
 +    }
 +  }
 +}
+diff --git a/visionos/simulator-guards.json b/visionos/simulator-guards.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..38660c0bdf5ecb0118e9693106a1795a33c3c07d
+--- /dev/null
++++ b/visionos/simulator-guards.json
+@@ -0,0 +1,23 @@
++{
++  "MetalPerformanceShadersGraph": {
++    "MPSGraphDevice": [
++      "deviceWithMTLDevice:"
++    ],
++    "MPSGraphTensorData": [
++      "initWithMTLBuffer:shape:dataType:",
++      "initWithMTLBuffer:shape:dataType:rowBytes:"
++    ],
++    "MPSGraph": [
++      "runAsyncWithFeeds:targetTensors:targetOperations:executionDescriptor:",
++      "runAsyncWithMTLCommandQueue:feeds:targetOperations:resultsDictionary:executionDescriptor:",
++      "runAsyncWithMTLCommandQueue:feeds:targetTensors:targetOperations:executionDescriptor:",
++      "runWithFeeds:targetTensors:targetOperations:",
++      "runWithMTLCommandQueue:feeds:targetOperations:resultsDictionary:",
++      "runWithMTLCommandQueue:feeds:targetTensors:targetOperations:"
++    ],
++    "MPSGraphExecutable": [
++      "runAsyncWithMTLCommandQueue:inputsArray:resultsArray:executionDescriptor:",
++      "runWithMTLCommandQueue:inputsArray:resultsArray:executionDescriptor:"
++    ]
++  }
++}
 diff --git a/visionos/suggest.py b/visionos/suggest.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..b1f1f75ac4c8e870f0a93784a6e5a2c583c28155
@@ -271480,15 +274600,34 @@ index 0000000000000000000000000000000000000000..b0a1cd81cdab67ea572101fb41665195
 +        check(before, snapshot({'sim': inspect([row], {'$sXvg', '$sXvs'})}))
 diff --git a/visionos/test_device_surface.py b/visionos/test_device_surface.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0d5f1f8804a53efde63eb7160177c8604ee64587
+index 0000000000000000000000000000000000000000..efa838065c89dbff0ee9701e1f9774456314eb8c
 --- /dev/null
 +++ b/visionos/test_device_surface.py
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,63 @@
 +import unittest
-+from device_surface import DEVICE, SIM, selections, validate, verify
++from device_surface import DEVICE, SIM, selections, simulator_selection, validate, verify
 +
 +
 +class DeviceSurfaceTests(unittest.TestCase):
++    def test_runtime_restriction_does_not_change_sdk_availability(self):
++        import copy
++        entry = dict(framework='Kit', name='Graph.execute:', selectors=['execute:'],
++                     id='execute', status='available', kind='method')
++        index = {rid: dict(symbols=[copy.deepcopy(entry)]) for rid in (DEVICE, SIM)}
++        selected = {'Kit': {'Graph': ['compile:', 'execute:']}}
++        guard = {'Kit': {'Graph': ['execute:']}}
++        simulator, blocked = simulator_selection(index, selected, guard)
++        self.assertEqual(selected['Kit']['Graph'], ['compile:', 'execute:'])
++        self.assertEqual(simulator['Kit']['Graph'], ['compile:'])
++        self.assertEqual(blocked, [entry])
++        self.assertEqual(index[SIM]['symbols'][0]['status'], 'available')
++        self.assertIn('unboundReason', index[SIM]['symbols'][0])
++        with self.assertRaisesRegex(ValueError, 'Missing physical-device guard'):
++            verify(blocked, [dict(owner='Graph', selector='execute:', isStatic=False, deviceGuard=False)])
++        index[SIM]['symbols'][0] = dict(entry, status='unavailable')
++        with self.assertRaisesRegex(ValueError, 'Review simulator'):
++            simulator_selection(index, selected, guard)
++
 +    def setUp(self):
 +        self.selection = {'Kit': {'View': ['color']}}
 +        self.extra = {'Kit': {'View': ['descriptor'], 'Descriptor': ['width']}}

@@ -414,6 +414,14 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
             # enum values, availability or projected selectors.
             if (scope == 'headers' and module in allow_new_header_members
                     and kinds[module] <= {'enum', 'enum.case', 'var'}):
+                # A nested public framework can add entire enums to the
+                # umbrella. Existing enums retain their exact case sets.
+                if item.get('kind') == 'enum':
+                    return key.startswith(module + ':c:@E@')
+                if item.get('kind') == 'enum.case':
+                    parent = key.rpartition('@')[0]
+                    return (parent in added and after[parent].get('kind') == 'enum'
+                            and after[parent]['module'] == module)
                 return item.get('kind') in {
                     'class', 'protocol', 'property', 'method', 'type.method', 'type.property',
                     'ivar', 'var', 'macro', 'typealias', 'struct', 'union', 'func'}
