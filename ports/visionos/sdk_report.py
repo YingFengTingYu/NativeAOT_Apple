@@ -607,6 +607,15 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Foundation enumeration stop, predicate, range and nullable completion': [
+        'c:objc(cs)NSAttributedString(im)enumerateAttribute:inRange:options:usingBlock:',
+        'c:objc(cs)NSAttributedString(im)enumerateAttributesInRange:options:usingBlock:',
+        'c:objc(cs)NSDictionary(im)enumerateKeysAndObjectsUsingBlock:',
+        'c:objc(cs)NSDictionary(im)keysOfEntriesPassingTest:',
+        'c:objc(cs)NSIndexSet(im)enumerateIndexesWithOptions:usingBlock:',
+        'c:objc(cs)NSIndexSet(im)enumerateRangesUsingBlock:',
+        'c:objc(cs)NSRegularExpression(im)enumerateMatchesInString:options:range:usingBlock:',
+    ],
     'Foundation strong and weak tables, enumerators and ordered differences': [
         'c:objc(cs)NSArray(im)arrayByApplyingDifference:',
         'c:objc(cs)NSArray(im)differenceFromArray:',
