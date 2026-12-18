@@ -18,6 +18,30 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class ObjectArrayTests(unittest.TestCase):
+    def test_bridge_macios_arrays_and_copy_values_before_suspension(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('CoreML', [
+            item(['Tensor'], 'class', 'class Tensor'),
+            item(['Tensor', 'shape'], 'property', 'var shape: [NSNumber]? { get set }', '[NSNumber]?'),
+            item(['Tensor', 'map(_:)'], 'method', 'func map(_ values: [NSValue]) async throws -> [NSNumber]',
+                 '[NSNumber]', ['[NSValue]']),
+        ], ['Tensor'])
+        native, cs = '\n'.join(emitter.swift), '\n'.join(emitter.managed)
+        self.assertIn('global::Foundation.NSNumber[]? Shape', cs)
+        self.assertIn('SwiftFoundation.PackArray(value)', cs)
+        self.assertIn('data == 0 ? null : global::Foundation.SwiftFoundation.AdoptArray<global::Foundation.NSNumber>(data)', cs)
+        self.assertIn('Unmanaged.passRetained($0 as Foundation.NSArray)', native)
+        self.assertIn('let object0 = Unmanaged<Foundation.NSArray>.fromOpaque(a0).takeUnretainedValue() as! [Foundation.NSValue]', native)
+        self.assertNotIn('vsbUnpackArray(a0, CoreML.NSValue.self)', native)
+
+    def test_foundation_keeps_its_existing_local_wrappers(self):
+        from emit import qualify_platform_types
+        row = item(['Foo', 'all'], 'property', 'var all: [NSNumber] { get }', '[NSNumber]')
+        self.assertEqual(qualify_platform_types(row, 'Foundation')['result'], '[NSNumber]')
+        self.assertEqual(qualify_platform_types(row, 'CoreML')['result'], '[Foundation.NSNumber]')
+
+
 class SwiftAnyTests(unittest.TestCase):
     def test_keep_dynamic_values_in_swift_storage_across_optional_and_collection_calls(self):
         emitter = Emitter('Bridge', set())

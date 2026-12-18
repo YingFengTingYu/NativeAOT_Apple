@@ -1623,6 +1623,16 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'CoreML object arrays, strides, null rejection and graph shapes': [
+        'swift:c:objc(cs)MLMultiArray(im)initWithShape:dataType:error:',
+        'swift:c:objc(cs)MLMultiArray(py)shape',
+        'swift:c:objc(cs)MLMultiArray(py)strides',
+        'swift:c:objc(cs)MLSequence(cm)sequenceWithInt64Array:',
+        'swift:c:objc(cs)MLSequence(py)int64Values',
+        'swift:c:objc(cs)MPSGraph(im)placeholderWithShape:name:',
+        'swift:c:objc(cs)MPSGraph(im)reshapeTensor:withShape:name:',
+        'swift:c:objc(cs)MPSGraphTensor(py)shape',
+    ],
     'Swift dynamic arrays, nil, retained objects and dictionaries': [
         'swift:c:objc(cs)NSArray(im)initWithArray:',
         'swift:c:objc(cs)NSArray(im)objectAtIndex:',

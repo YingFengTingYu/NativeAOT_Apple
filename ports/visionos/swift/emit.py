@@ -295,6 +295,8 @@ def convert_collection(expression, destination, optional):
 
 
 def array_element(typ):
+    if typ.removesuffix('?') in OBJC_ARRAYS:
+        return None
     match = re.fullmatch(r'\[([A-Za-z]\w*(?:\.[A-Za-z]\w*)*)\]\??', typ)
     return match[1] if match else None
 
@@ -1613,6 +1615,21 @@ OBJC_OBJECTS = {
     'Foundation.Bundle': ('global::Foundation.NSBundle', 'Foundation.Bundle', 'AdoptBundle'),
     'Foundation.Data': ('global::Foundation.NSData', 'Foundation.NSData', 'AdoptData'),
 }
+# Foundation arrays are shared with bgen. Copy the container and retain
+# the actual objects instead of boxing Swift wrappers for every element.
+OBJC_ARRAYS = {
+    '[Foundation.' + native + ']': 'global::Foundation.' + managed
+    for native, managed in {
+        'NSNumber': 'NSNumber', 'NSValue': 'NSValue', 'NSSortDescriptor': 'NSSortDescriptor',
+        'NSItemProvider': 'NSItemProvider', 'NSAttributedString': 'NSAttributedString',
+        'IndexPath': 'NSIndexPath', 'Data': 'NSData', 'Date': 'NSDate',
+        'Locale': 'NSLocale', 'DateComponents': 'NSDateComponents',
+    }.items()
+}
+OBJC_OBJECTS.update({
+    key: (managed + '[]', 'Foundation.NSArray', f'AdoptArray<{managed}>')
+    for key, managed in OBJC_ARRAYS.items()
+})
 FILE_TYPE = 'UniformTypeIdentifiers.UTType'
 # These value handles share storage inside the SDK bridge. The public
 # Swift owner is different from the consuming framework.
@@ -1679,6 +1696,8 @@ def qualify_platform_types(row, module):
                    result=optional.get(row['result'], row['result']))
     def qualify(t):
         name = t.removesuffix('?')
+        if module != 'Foundation' and name.startswith('[') and ('[Foundation.' + name[1:]) in OBJC_ARRAYS:
+            return '[Foundation.' + t[1:]
         if name in ('Any', '[Any]', '[String : Any]') and module != 'ObjectiveC':
             return t.replace('Any', 'SwiftAny')
         if t in PROTOCOL_IMPORTS and module in (
@@ -3203,11 +3222,16 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     target = typ.removesuffix('?')
                     borrow = 'BorrowColorSpace' if target == 'CoreGraphics.CGColorSpace' else 'Borrow'
+                    if target in OBJC_ARRAYS:
+                        steps.append(f'using var objects{i} = global::Foundation.SwiftFoundation.PackArray({variable});')
+                        variable = f'objects{i}'
                     call.append(f'global::Foundation.SwiftFoundation.{borrow}({variable})')
                     native = OBJC_OBJECTS[target][1]
                     raw = '$0' if nullable else sw
                     imported = f'Unmanaged<{native}>.fromOpaque({raw}).takeUnretainedValue()'
-                    if target != native:
+                    if target in OBJC_ARRAYS:
+                        imported += f' as! {target}'
+                    elif target != native:
                         imported += f' as {target}'
                     sw = f'{sw}.map {{ {imported} }}' if nullable else imported
                     if asynchronous:

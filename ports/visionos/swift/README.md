@@ -22,6 +22,10 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### 跨框架传递对象数组
+
+CoreML、MetalPerformanceShadersGraph 等框架直接接收 macios 对象数组。例如 `MLMultiArray.CreateShapeDataType` 的形状参数是 `Foundation.NSNumber[]`。输入的数组会被复制，非可选元素为 `null` 时会抛出 `ArgumentException`。可选数组保留 `null` 和空数组的区别，例如 `MPSGraph.Placeholder` 用 `null` 表示未指定维度。
+
 ### Swift 动态值和异构集合
 
 `SwiftBindings.SwiftAny` 由 Swift 持有原始值，适用于 `Any`、`Any?`、`[Any]` 和 `[String: Any]`。用 `FromString`、`FromInt64` 或 `FromObject` 构造输入。读取时，`AsString()`、`AsInt64()` 和 `AsObject()` 在类型不能转换时返回 `null`。可选参数的 `null` 表示 Swift 的 `nil`。接收数组或字典后，需要逐个释放返回的 `SwiftAny`。对象可否作为某个 API 的有效输入仍由该 API 决定，例如 UserDefaults 只能保存支持的属性列表值。
