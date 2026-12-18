@@ -188,6 +188,9 @@ def generate(target, output, module, sources, frameworks, bridge):
                     raise ValueError('Trait observations require the UIKit overlay')
                 import trait_changes
                 reserved.update(trait_changes.NAMES)
+            if spec.get('sceneHosting'):
+                import application_entry
+                reserved.add(application_entry.NAME)
             if spec.get('viewPropertyWrappers'):
                 if name != 'UIKit':
                     raise ValueError('View property wrappers require the UIKit overlay')
@@ -391,6 +394,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                     raise ValueError('Scene hosting requires UIKit')
                 import scene_hosting
                 scene_hosting.append(emitter, rows)
+                import application_entry
+                application_entry.append(emitter, rows)
             if spec.get('traitObservations'):
                 trait_changes.append(emitter, rows)
             if spec.get('viewPropertyWrappers'):

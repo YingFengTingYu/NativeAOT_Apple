@@ -29,9 +29,16 @@ private struct VSBConfiguredLayer: CompositorLayerConfiguration {
     }
 }
 
+// Keep the exact provider that was passed to the SwiftUI scene so that
+// explicit configuration follows the same protocol witness as SwiftUI.
+private struct VSBLayerDefinition {
+    let layer: CompositorLayer
+    let provider: any CompositorLayerConfiguration
+}
+
 @MainActor public func vsblayerspace(_ name: UnsafeRawPointer?, _ count: Int,
                                     _ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
-    let layer = vsbBorrow(raw, CompositorLayer.self).value
+    let layer = vsbBorrow(raw, VSBLayerDefinition.self).value.layer
     let id = vsbString(name, count)
     let space = SwiftUI.ImmersiveSpace<CompositorLayer, Never>(id: id, makeContent: { layer })
     return vsbRetain(VSBSceneDefinition(space, id: id))
@@ -48,10 +55,23 @@ private struct VSBConfiguredLayer: CompositorLayerConfiguration {
     } else {
         provider = VSBConfiguredLayer(callbacks: callbacks)
     }
-    return vsbRetain(CompositorLayer(configuration: provider) { renderer in
+    let layer = CompositorLayer(configuration: provider) { renderer in
         let layer = VSBLayerContext(session: VSBLayerSession(renderer), binding: nil)
         _ = callbacks.invoke(token, 1, vsbRetain(layer), nil)
-    })
+    }
+    return vsbRetain(VSBLayerDefinition(layer: layer, provider: provider))
+}
+
+// wrapper:vsblayermake
+@MainActor public func vsblayermake(_ raw: UnsafeMutableRawPointer,
+        _ caps: UnsafeMutableRawPointer, _ config: UnsafeMutableRawPointer) {
+    let provider = vsbBorrow(raw, VSBLayerDefinition.self).value.provider
+    let destination = vsbBorrow(config, LayerRenderer.Configuration.self)
+    // Keep inout access to a local value during the user callback.
+    var copy = destination.value
+    provider.makeConfiguration(capabilities: vsbBorrow(caps, LayerRenderer.Capabilities.self).value,
+                               configuration: &copy)
+    destination.value = copy
 }
 
 // wrapper:vsbdefaultlayerconfig

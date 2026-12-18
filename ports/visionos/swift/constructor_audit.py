@@ -230,6 +230,8 @@ def check_calls(sil, linked, rows):
     verified.update(reality_ik.audit(functions, linked, rows))
     import scene_hosting
     verified.update(scene_hosting.audit(functions, linked, rows))
+    import application_entry
+    verified.update(application_entry.audit(functions, linked, rows))
     import spatial_input
     verified.update(spatial_input.audit(functions, linked, rows))
     verified.update(compositor_layers.audit(sil, functions, linked, rows))

@@ -10,9 +10,12 @@ from config import FRAMEWORK
 
 BASELINE = HERE / 'sdk-index-baseline.json'
 
-# Only individual selectors with explicit assertions in RegistrarProbe.
+# Only individual entry points with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'Swift registered delegate launch and reentry guard': [
+        's:So21UIApplicationDelegateP5UIKitE4mainyyFZ',
+    ],
     'spatial accessory and stylus discovery': [
         'c:objc(cs)GCDeviceType(cm)deviceTypeWithIdentifier:',
         'c:objc(cs)GCDeviceType(cpy)spatialAccessoryType',
@@ -3955,9 +3958,9 @@ def report(index, obj, output, *, record=False):
     host = read(obj / 'host/coverage.json')
     candidates = {(r['framework'], r['owner'] + '.' + r['selector'], r['isStatic'])
                   for r in read(obj / 'candidates.json')}
-    tested = {'clang': {**exercised(obj), **scene_exercised(obj)},
+    tested = {'clang': scene_exercised(obj),
               'swift': probe_exercised(obj, 'storage', 'StorageProbe', STORAGE_EXERCISES)}
-    for key, marker in window_exercised(obj).items():
+    for key, marker in {**exercised(obj), **window_exercised(obj)}.items():
         language, symbol = window_identity(key)
         tested[language][symbol] = marker
     output.mkdir(exist_ok=True, parents=True)

@@ -109,6 +109,12 @@ MEMBERS['CompositorLayer.init(configuration:renderer:)'] = (
 MEMBERS['CompositorLayerConfiguration.default'] = (
     'nonisolated static var `default`: DefaultCompositorLayerConfiguration { get }',
     'DefaultCompositorLayerConfiguration.Default', {'get': 'vsbdefaultlayerconfig'})
+PROVIDER = 'CompositorLayerConfiguration.makeConfiguration(capabilities:configuration:)'
+WITNESS = '#CompositorLayerConfiguration.makeConfiguration'
+PROVIDER_ID = 's:27_CompositorServices_SwiftUI0A18LayerConfigurationP04makeF012capabilities13configurationySo27CP_OBJECT_cp_layer_rendererC0aB0E12CapabilitiesV_AhIE0F0VztF'
+MEMBERS[PROVIDER] = (
+    '@MainActor @preconcurrency func makeConfiguration(capabilities: LayerRenderer.Capabilities, configuration: inout LayerRenderer.Configuration)',
+    'CompositorLayer.MakeConfiguration', {'call': 'vsblayermake'})
 MEMBERS['DefaultCompositorLayerConfiguration.makeConfiguration(capabilities:configuration:)'] = (
     '@MainActor @preconcurrency func makeConfiguration(capabilities: LayerRenderer.Capabilities, configuration: inout LayerRenderer.Configuration)',
     'DefaultCompositorLayerConfiguration.MakeConfiguration', {'call': 'vsbdefaultlayermake'})
@@ -273,6 +279,8 @@ def raw_values(emitter, rows, types):
 
 
 def native_target(key, role):
+    if key == PROVIDER_ID and role == 'call':
+        return WITNESS
     if key.startswith('c:@F@'):
         name = key[5:]
         if role == 'call' and key in layer_metal.CALLS:
@@ -314,6 +322,12 @@ def contract(ident, name):
     return CONTRACTS.get(name)
 
 
+def calls_provider(body):
+    witnesses = re.findall(r'(%\d+) = witness_method [^\n]+, ' + re.escape(WITNESS) +
+                           r' : [^\n]+\(LayerRenderer\.Capabilities, inout LayerRenderer\.Configuration\) -> \(\)', body)
+    return len(witnesses) == 1 and len(re.findall(r'\bapply ' + witnesses[0] + '<', body)) == 1
+
+
 def audit(sil, functions, linked, rows):
     # Some Clang imports carry an additional selector after their linker name.
     clang = {m[2]: m[1] for m in re.finditer(
@@ -328,7 +342,11 @@ def audit(sil, functions, linked, rows):
             target = native_target(row['id'], role)
             entry = link['entryPoint']
             references = re.findall(r' = function_ref @(\S+) : ', functions.get(entry, ''))
-            if entry not in linked or [clang.get(ref, ref) for ref in references].count(target) != 1:
+            if row['name'] == PROVIDER:
+                dispatch = target == WITNESS and calls_provider(functions.get(entry, ''))
+            else:
+                dispatch = [clang.get(ref, ref) for ref in references].count(target) == 1
+            if entry not in linked or not dispatch:
                 raise ValueError('Unexpected compositor dispatch for ' + key + ' ' + role)
             calls[role] = dict(entryPoint=entry, target=target)
         verify(key, row, calls)
@@ -339,6 +357,8 @@ def audit(sil, functions, linked, rows):
 def verify(key, row, calls):
     signature, member, roles = contract(key.partition(':')[2], row['name'])
     imports = row.get('imports', {})
+    if (row['name'] == PROVIDER) != (key == 'CompositorServices:' + PROVIDER_ID):
+        raise ValueError('Invalid configuration witness: ' + key)
     if (not key.startswith('CompositorServices:') or row['managed'] != 'SwiftBindings.CompositorServices.' + member
             or row['status'] != 'swift-wrapper' or calls.keys() != roles.keys() or imports.keys() != roles.keys()):
         raise ValueError('Incomplete compositor evidence for ' + key)

@@ -19,6 +19,7 @@ def validate(doc):
     sys.path.insert(0, str(HERE.parent / 'swift'))
     try:
         from spatial_storage import QUATERNION, verify_quaternion
+        import application_entry
     finally:
         sys.path.pop(0)
     members = doc['members']
@@ -47,6 +48,13 @@ def validate(doc):
                 elif (access.get('kind') != 'invalid-initializer' or key != 'Foundation:c:objc(cs)NSNotification(im)init'
                         or target['status'] != 'pending' or access.get('header') != 'Foundation/NSNotification.h'):
                     raise ValueError('Unknown public access restriction for ' + key)
+            if 'applicationCall' in target or (key == 'UIKit:' + application_entry.MAIN and target['status'] != 'pending'):
+                call = target.get('applicationCall', {})
+                if (member['module'] != 'UIKit' or key != 'UIKit:' + application_entry.MAIN
+                        or member['name'] != application_entry.NAME or target['status'] != 'swift-wrapper'
+                        or target['detail'] != application_entry.MEMBER or target['declaration'] != application_entry.DECLARATION
+                        or not call.get('entryPoint') or call.get('target') != '$s' + application_entry.MAIN[2:]):
+                    raise ValueError('Invalid UIApplicationDelegate.main evidence for ' + key)
             if 'compositorCalls' in target:
                 sys.path.insert(0, str(HERE.parent / 'swift'))
                 try:
@@ -279,6 +287,10 @@ def swift_inventory(inventories):
                                 or not direct or not matches):
                             raise ValueError('Inconsistent RealityKit scene evidence for ' + key)
                     target['sceneCalls'] = calls
+                if 'applicationCall' in row:
+                    if row['applicationCall'].get('entryPoint') != imports.get('call', {}).get('entryPoint'):
+                        raise ValueError('Inconsistent UIKit entry wrapper for ' + key)
+                    target['applicationCall'] = row['applicationCall']
                 if 'compositorCalls' in row:
                     calls = row['compositorCalls']
                     if calls.keys() != imports.keys() or any(

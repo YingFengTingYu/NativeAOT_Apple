@@ -16,6 +16,24 @@ def decode(html):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_delegate_main_must_reach_exact_uikit_extension(self):
+        doc = inventory('swift-wrapper')
+        row = doc['members'].pop('test')
+        symbol = 'So21UIApplicationDelegateP5UIKitE4mainyyFZ'
+        doc['members']['UIKit:s:' + symbol] = row
+        row.update(module='UIKit', name='UIApplicationDelegate.main()')
+        target = row['targets']['device']
+        target.update(detail='SwiftBindings.UIKit.ApplicationEntry.Main',
+                      declaration='@MainActor @preconcurrency static func main()',
+                      applicationCall=dict(entryPoint='$sWrapper', target='$s' + symbol))
+        catalog.validate(doc)
+        target['applicationCall']['target'] = '$sDifferentMain'
+        with self.assertRaisesRegex(ValueError, 'UIApplicationDelegate'):
+            catalog.validate(doc)
+        del target['applicationCall']
+        with self.assertRaisesRegex(ValueError, 'UIApplicationDelegate'):
+            catalog.validate(doc)
+
     def test_layer_context_end_identifies_which_encoder_overload(self):
         name = 'LayerRenderer.Drawable.RenderContext.endEncoding(commandEncoder:)'
         native = 'cp_drawable_render_context_mtl4_end_encoding'

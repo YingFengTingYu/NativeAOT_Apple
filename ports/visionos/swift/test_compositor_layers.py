@@ -14,6 +14,16 @@ class LayerTests(unittest.TestCase):
                 row.update(status='introduced-later', introduced='26.0.0')
         self.emitter = Emitter('Test', set())
 
+    def test_provider_requires_applied_inout_witness(self):
+        from compositor_layers import calls_provider
+        body = ('%8 = witness_method $T, #CompositorLayerConfiguration.makeConfiguration : '
+                '<Self> (Self) -> (LayerRenderer.Capabilities, inout LayerRenderer.Configuration) -> ()\n'
+                '%9 = apply %8<T>(%1, %7, %6)')
+        self.assertTrue(calls_provider(body))
+        self.assertFalse(calls_provider(body.replace('inout ', '')))
+        self.assertFalse(calls_provider(body.replace('apply %8', 'apply %88')))
+        self.assertFalse(calls_provider(body.replace('witness_method', 'function_ref')))
+
     def test_device_only_metal4_overload_is_distinct(self):
         mask = next(row for row in self.rows if row['name'] == CONTEXT + 'drawMaskOnStencilAttachment(commandEncoder:value:)')
         metal4 = dict(mask, id='c:@F@cp_drawable_render_context_mtl4_draw_mask_on_stencil_attachment',
