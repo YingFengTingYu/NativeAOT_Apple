@@ -38,6 +38,9 @@ def check_calls(sil, linked, rows):
     # disappear from the optimized object's undefined-symbol table.
     functions = {name: body for name, body in re.findall(
         r"^sil [^\n]*?@(\$s\S+) : [^\n]*\{\n(.*?)^\} // end sil function ", sil, re.S | re.M)}
+    from reality_tracked import verify_clocks
+    verify_clocks(functions, linked, rows)
+
     def references(symbol):
         return re.findall(r' = function_ref @(\$s\S+|' + re.escape(modifier_audit.SECTION_ENTRY) +
                           r') : ', functions[symbol])

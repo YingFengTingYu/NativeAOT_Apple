@@ -27,6 +27,28 @@ class TrackedAnchors(unittest.TestCase):
         self.row = dict(name=NAME, id=ID, kind='init', declaration=MEMBERS[NAME][1],
                         status='introduced-later', introduced='2.0.0')
 
+    def test_anchor_protocols_require_declared_conformance(self):
+        from reality_tracked import COORDINATE, TRACKABLE, anchor_groups
+        anchor = dict(name='WorldAnchor', kind='struct', status='available', arkit_anchor=True,
+                      anchorProtocols=[TRACKABLE, COORDINATE])
+        joint = dict(name='HandSkeleton.Joint', kind='struct', status='available', anchorProtocols=[COORDINATE])
+        groups = anchor_groups([anchor, joint])
+        self.assertEqual(groups['IAnchor'], {'WorldAnchor'})
+        self.assertEqual(groups['IARKitCoordinateSpaceProviding'], {'HandSkeleton.Joint', 'WorldAnchor'})
+        with self.assertRaisesRegex(ValueError, 'Unexpected ARKit'):
+            anchor_groups([anchor, dict(joint, anchorProtocols=[TRACKABLE])])
+
+    def test_timestamp_protocol_witness_is_not_the_extension(self):
+        from reality_tracked import CLOCKS, verify_clocks
+        rows = [dict(module='ARKit', name='Anchor.timestamp', id=key, managed='SwiftBindings.ARKit.' + member,
+                     status='swift-wrapper', imports={'get': {'entryPoint': token}})
+                for key, (member, token) in CLOCKS.items()]
+        body = {'vsbanchortime': 'witness_method T, #Anchor.timestamp!getter',
+                'vsbworldtime': 'function_ref @$s5ARKit6AnchorPAAE9timestampSdvg : ...'}
+        verify_clocks(body, set(body), rows)
+        with self.assertRaisesRegex(ValueError, 'timestamp dispatch'):
+            verify_clocks(dict(body, vsbanchortime=body['vsbworldtime']), set(body), rows)
+
     def test_exact_overload_and_compatibility_guard(self):
         peer = dict(self.row, declaration='init(_ target: AnchoringComponent.Target)', id='s:Other')
         device = Emitter('Bridge', {})

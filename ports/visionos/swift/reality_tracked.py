@@ -18,7 +18,7 @@ def anchor_contract(emitter, rows, types):
     if 'WorldAnchor' not in anchors or not set(anchors).issubset(types):
         raise ValueError('Review ARKit Anchor conformances and platform type selection')
     members = ['namespace SwiftBindings.ARKit {',
-               'public interface IAnchor : IDisposable { internal SwiftHandle AnchorHandle { get; } }']
+               'public partial interface IAnchor : IDisposable { internal SwiftHandle AnchorHandle { get; } }']
     for name in anchors:
         members.append(f'public sealed partial class {identifier(name)} : IAnchor {{ '
                        'SwiftHandle IAnchor.AnchorHandle => Handle; }')
@@ -107,3 +107,118 @@ def project_events(rows, types):
                 row['swift_result'] = EVENT_TYPE
         result.append(row)
     return result, sorted(set(types) | {EVENT_BOX})
+
+
+TRACKABLE = 's:5ARKit15TrackableAnchorP'
+COORDINATE = 's:5ARKit0A24CoordinateSpaceProvidingP'
+CLOCKS = {
+    's:5ARKit6AnchorP9timestampSdvp': ('IAnchor.Timestamp', 'vsbanchortime'),
+    's:5ARKit6AnchorPAAE9timestampSdvp': ('WorldAnchor.DefaultTimestamp', 'vsbworldtime'),
+}
+CONTRACTS = {
+    'Anchor.id': ('IAnchor.Id', 'var id: UUID { get }'),
+    'Anchor.originFromAnchorTransform': ('IAnchor.OriginFromAnchorTransform', 'var originFromAnchorTransform: simd_float4x4 { get }'),
+    'TrackableAnchor.isTracked': ('ITrackableAnchor.IsTracked', 'var isTracked: Bool { get }'),
+    'ARKitCoordinateSpaceProviding.coordinateSpace(correction:)': (
+        'IARKitCoordinateSpaceProviding.CoordinateSpace',
+        'func coordinateSpace(correction: ARKitCoordinateSpace.Correction) -> ARKitCoordinateSpace'),
+}
+
+
+def anchor_groups(rows):
+    concrete = [r for r in rows if r['kind'] in ('struct', 'class') and
+                r['status'] in ('available', 'introduced-later')]
+    anchors = {r['name'] for r in concrete if r.get('arkit_anchor')}
+    trackable = {r['name'] for r in concrete if TRACKABLE in r.get('anchorProtocols', ())}
+    providers = {r['name'] for r in concrete if COORDINATE in r.get('anchorProtocols', ())}
+    if not ('WorldAnchor' in trackable and trackable <= anchors and 'WorldAnchor' in providers):
+        raise ValueError('Unexpected ARKit tracked anchor or coordinate space conformances')
+    return {'IAnchor': anchors, 'ITrackableAnchor': trackable, 'IARKitCoordinateSpaceProviding': providers}
+
+
+def anchor_protocols(emitter, rows):
+    groups = anchor_groups(rows)
+    visible = {r['name']: r for r in emitter.report if r['module'] == 'ARKit' and
+               r['status'] == 'swift-wrapper' and r.get('imports')}
+    emitter.managed.append('namespace SwiftBindings.ARKit {')
+    for interface in ('ITrackableAnchor', 'IARKitCoordinateSpaceProviding'):
+        for name in sorted(groups[interface]):
+            alias = identifier(name.replace('.', ''))
+            emitter.managed.append(f'public sealed partial class {alias} : {interface} {{ }}')
+    emitter.managed.append('}')
+    for name, (managed, declaration) in CONTRACTS.items():
+        requirement, = [r for r in rows if r['name'] == name and r['declaration'] == declaration and
+                         r['status'] in ('available', 'introduced-later')]
+        interface, member = managed.split('.')
+        for typ in groups[interface]:
+            witness = visible.get(typ + '.' + name.split('.', 1)[1], {})
+            alias = identifier(typ.replace('.', ''))
+            if witness.get('managed') != f'SwiftBindings.ARKit.{alias}.{member}':
+                raise ValueError('Missing native implementation of ' + name + ' on ' + typ)
+        # Use the already linked concrete Swift import for every conformer.
+        emitter.report.append(dict(module='ARKit', name=name, id=requirement['id'], status='adapter',
+                                   managed='SwiftBindings.ARKit.' + managed))
+    clocks = {row['id']: row for row in rows if row['name'] == 'Anchor.timestamp'
+              and row['status'] == 'introduced-later' and row['declaration'] == 'var timestamp: TimeInterval { get }'}
+    if clocks.keys() != CLOCKS.keys():
+        raise ValueError('Review ARKit timestamp requirement and extension')
+    emitter.managed.append('''namespace SwiftBindings.ARKit {
+public partial interface IAnchor {
+    global::System.Guid Id { get; }
+    global::System.Numerics.Matrix4x4 OriginFromAnchorTransform { get; }
+    /*available:vsbanchortime*/public double Timestamp {
+        get { /*guard:vsbanchortime*/ return AnchorNative.vsbanchortime(AnchorHandle); }
+    }
+}
+public interface ITrackableAnchor : IAnchor { bool IsTracked { get; } }
+public interface IARKitCoordinateSpaceProviding {
+    [global::System.Runtime.Versioning.SupportedOSPlatform("visionos@space@")]
+    ARKitCoordinateSpace CoordinateSpace(ARKitCoordinateSpaceCorrection correction);
+}
+internal static class AnchorNative {
+    [DllImport("__Internal", EntryPoint = "@vsbanchortime@")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    internal static extern double vsbanchortime(SwiftHandle handle);
+}
+public sealed partial class WorldAnchor {
+    [DllImport("__Internal", EntryPoint = "@vsbworldtime@")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    private static extern double vsbworldtime(SwiftHandle handle);
+    /*available:vsbworldtime*/public double DefaultTimestamp {
+        get { /*guard:vsbworldtime*/ return vsbworldtime(Handle); }
+    }
+}
+}'''.replace('@space@', next(r['introduced'] for r in rows if r['id'] == COORDINATE).removesuffix('.0')))
+    bodies = {
+        'vsbanchortime': '''let storage = Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as! any VSBTrackedAnchor
+    return storage.anchor.timestamp''',
+        'vsbworldtime': 'return vsbBorrow(raw, ARKit.WorldAnchor.self).value.timestamp',
+    }
+    for key, (managed, token) in CLOCKS.items():
+        imports = {'get': dict(method=token, entryPoint='@' + token + '@')}
+        row = dict(module='ARKit', name='Anchor.timestamp', id=key, status='swift-wrapper',
+                   managed='SwiftBindings.ARKit.' + managed, imports=imports)
+        emitter.report.append(row)
+        emitter.wrappers[len(emitter.swift)] = token, row, clocks[key]['introduced']
+        emitter.swift.append(f'''public func {token}(_ raw: UnsafeMutableRawPointer) -> Double {{
+    {bodies[token]}
+}}''')
+
+
+def verify_clocks(functions, linked, rows):
+    selectors = {row['id']: row for row in rows if row['module'] == 'ARKit' and
+                 row['name'] == 'Anchor.timestamp' and row['status'] == 'swift-wrapper'}
+    if not selectors:
+        return
+    if selectors.keys() != CLOCKS.keys():
+        raise ValueError('Expected both timestamp accessors')
+    for key, (member, _) in CLOCKS.items():
+        row = selectors[key]
+        entry = row['imports']['get']['entryPoint']
+        body = functions.get(entry, '')
+        witness = sum('witness_method ' in line and '#Anchor.timestamp!getter' in line for line in body.splitlines())
+        extension = body.count('function_ref @$s5ARKit6AnchorPAAE9timestampSdvg ')
+        expected = (1, 0) if member == 'IAnchor.Timestamp' else (0, 1)
+        if (entry not in linked or row['managed'] != 'SwiftBindings.ARKit.' + member or
+                (witness, extension) != expected):
+            raise ValueError('Incorrect Anchor.timestamp dispatch in ' + entry)

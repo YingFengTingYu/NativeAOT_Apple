@@ -240,6 +240,11 @@ def generate(target, output, module, sources, frameworks, bridge):
             if name == 'ARKit' and frameworks.get('RealityKit', {}).get('trackedAnchors'):
                 import reality_tracked
                 reality_tracked.anchor_contract(emitter, rows, types)
+            if name == 'ARKit' and spec.get('anchorProtocols'):
+                if not frameworks.get('RealityKit', {}).get('trackedAnchors'):
+                    raise ValueError('ARKit requires native anchor storage')
+                reserved.update(reality_tracked.CONTRACTS)
+                reserved.add('Anchor.timestamp')
             if name == 'ARKit' and spec.get('anchorUpdateEvents'):
                 import reality_tracked
                 rows, types = reality_tracked.project_events(rows, types)
@@ -279,6 +284,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()), factory_protocols=spec.get('factoryProtocols', ()))
             extension_members.separate(emitter, name, helpers)
+            if name == 'ARKit' and spec.get('anchorProtocols'):
+                reality_tracked.anchor_protocols(emitter, rows)
             if name == 'Symbols':
                 symbol_effects.append_protocols(emitter, rows, types, target)
             if spec.get('symbolEffects'):

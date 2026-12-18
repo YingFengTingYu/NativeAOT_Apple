@@ -78,6 +78,11 @@ def inventory(graph, minimum):
                     if s['pathComponents'] == ['DataProvider'] and graph['module']['name'] == 'ARKit'}
     providers = {r['source'] for r in graph.get('relationships', []) if r['kind'] == 'conformsTo'
                  and r['target'] in provider_ids}
+    anchor_protocols = {}
+    if graph.get('module', {}).get('name') == 'ARKit':
+        for edge in graph.get('relationships', []):
+            if edge['kind'] == 'conformsTo' and not edge.get('swiftConstraints'):
+                anchor_protocols.setdefault(edge['source'], set()).add(edge['target'])
     anchor_ids = {s['identifier']['precise'] for s in graph['symbols']
                   if s['pathComponents'] == ['Anchor'] and graph['module']['name'] == 'ARKit'}
     anchors = {edge['source'] for edge in graph.get('relationships', []) if edge['kind'] == 'conformsTo'
@@ -167,6 +172,8 @@ def inventory(graph, minimum):
             rows[-1]['animationValues'] = [v for v in reality_animation.VALUES if reality_animation.constraints(symbol, v)]
         if framework == 'ARKit' and symbol['identifier']['precise'] in anchors:
             rows[-1]['arkit_anchor'] = True
+        if framework == 'ARKit' and kind in ('struct', 'class'):
+            rows[-1]['anchorProtocols'] = sorted(anchor_protocols.get(rows[-1]['id'], ()))
         if framework == 'Symbols':
             rows[-1]['effect_protocols'] = sorted(effect_protocols.get(rows[-1]['id'], ()))
     owners = {r['path'][0]: r for r in rows if len(r['path']) == 1}

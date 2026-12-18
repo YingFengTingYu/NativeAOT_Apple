@@ -572,6 +572,14 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'ARKit coordinate provider and anchor timestamp paths': [
+        's:5ARKit0A24CoordinateSpaceProvidingP010coordinateC010correctionAA0abC0VAG10CorrectionO_tF',
+        's:5ARKit15TrackableAnchorP9isTrackedSbvp',
+        's:5ARKit6AnchorP010originFromB9TransformSo13simd_float4x4avp',
+        's:5ARKit6AnchorP2id10Foundation4UUIDVvp',
+        's:5ARKit6AnchorP9timestampSdvp',
+        's:5ARKit6AnchorPAAE9timestampSdvp',
+    ],
     'ARKit WorldAnchor update events and native hashing': [
         's:5ARKit12AnchorUpdateV5EventO11descriptionSSvp',
         's:5ARKit12AnchorUpdateV5EventO2eeoiySbAEyx_G_AGtFZ',
