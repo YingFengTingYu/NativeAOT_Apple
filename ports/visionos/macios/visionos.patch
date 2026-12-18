@@ -3918,10 +3918,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..3d1be085712006fa2c3bfe026a12c7a838bfe953
+index 0000000000000000000000000000000000000000..01efd06e8ee45b76e13a9f90238e37e943dba6d8
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,439 @@
+@@ -0,0 +1,441 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4219,6 +4219,8 @@ index 0000000000000000000000000000000000000000..3d1be085712006fa2c3bfe026a12c7a8
 +[列表测试](WindowProbe/Presentations.cs) 逐一挂载 41 个重载，等待 SwiftUI 请求 C# 内容后卸载并检查回调释放。另行验证行重排、写回和删除以及选择集合去重。测试没有模拟用户手势触发所有系统编辑命令。构造器审计保留实际泛型参数和编译器选择的重载，避免把可编辑的绑定集合误解析为只读集合。
 +
 +[URL 加载测试](RegistrarProbe/UrlLoading.cs) 通过本地文件验证临时会话、请求头、转义与重复查询参数、任务身份及异步数据回调。暂停的上传、下载和 WebSocket 任务只检查创建与取消，没有连接外网。系统具体任务类的继承链可能直接指向 `NSURLSessionTask`，因此注册器按原生 `isKindOfClass:` 的结果解析公开任务类型。上传任务也属于数据任务，须先匹配上传类型。模拟器 27.2 的会话快照不包含尚未首次恢复的任务。
++
++SwiftUI 表格通过 `ViewFactory.CreateInt32Table` 等工厂创建单列视图。每个重载使用真实的 `TableColumn` 和 `SortDescriptor`，支持字符串、文本、本地化键和本地化资源标题。15 种排序值都提供可空版本。每个 `TableRow<T>` 的 ID 在快照内必须唯一，内容回调保留原始托管值。日期按时间点排序。浮点键须为有限值。可选值通过 Objective-C 可识别的嵌套键路径传递。测试逐一挂载 120 个重载并验证两行的内容和回调释放，不涵盖多列组合或点击列标题。
 +
 +[Swift 编解码验证](WindowProbe/Coding.cs) 在 Spatial、RealityKit 和 SwiftUI 上逐类型测试 `EncodeJson()` 和静态 `DecodeJson(string)`，同时检查无效输入和非有限坐标的错误传播。两个方法使用 Foundation 的 JSON 编解码器，以 Swift 定义的格式表示数据。C# 侧收到的是 JSON 文本，不能传入自定义的 Swift Encoder 或 Decoder。每个 `codingCall` 记录本地代理的协议实现、实际调用目标和 SDK 公开符号。解码失败时会释放 Swift 错误并抛出 `InvalidOperationException`。
 +
@@ -17699,10 +17701,10 @@ index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874
 +}
 diff --git a/visionos/WindowProbe/Presentations.cs b/visionos/WindowProbe/Presentations.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..282f611aed41613546f460019c2e7cc8b862f970
+index 0000000000000000000000000000000000000000..386ba11d442e1e7856de8ac3cc1654c01b474f20
 --- /dev/null
 +++ b/visionos/WindowProbe/Presentations.cs
-@@ -0,0 +1,1538 @@
+@@ -0,0 +1,1668 @@
 +using System.Runtime.CompilerServices;
 +using CoreGraphics;
 +using SwiftBindings.SwiftUI;
@@ -18498,6 +18500,135 @@ index 0000000000000000000000000000000000000000..282f611aed41613546f460019c2e7cc8
 +        Console.WriteLine ("macios SwiftUI date text and timeline iteration PASS");
 +    }
 +
++    sealed class CellObserver {
++        public bool First, Second;
++        public View Cell<T> (TableRow<T> cell, T expected) {
++            if (cell.Id == long.MaxValue && EqualityComparer<T>.Default.Equals (cell.Value, expected)) First = true;
++            if (cell.Id == long.MinValue && EqualityComparer<T>.Default.Equals (cell.Value, default)) Second = true;
++            return Text.CreateVerbatim (cell.Id.ToString ());
++        }
++    }
++
++    static UIHostingController ShowTable (UIViewController parent, int variant, CellObserver observer) {
++        using var key = LocalizedStringKey.Create ("列");
++        using var resource = new LocalizedStringResource ("列");
++        using var text = Text.CreateVerbatim ("Column");
++
++        AnyView Build<T> (T item,
++            Func<string, TableRow<T>[], Func<TableRow<T>, View>, bool, AnyView> plain,
++            Func<LocalizedStringKey, TableRow<T>[], Func<TableRow<T>, View>, bool, AnyView> localized,
++            Func<LocalizedStringResource, TableRow<T>[], Func<TableRow<T>, View>, bool, AnyView> translated,
++            Func<Text, TableRow<T>[], Func<TableRow<T>, View>, bool, AnyView> styled) {
++            TableRow<T>[] rows = [new (long.MaxValue, item), new (long.MinValue, default!)];
++            View Content (TableRow<T> row) => observer.Cell (row, item);
++            return (variant % 4) switch {
++                0 => plain ("Column", rows, Content, false),
++                1 => localized (key, rows, Content, true),
++                2 => translated (resource, rows, Content, false),
++                _ => styled (text, rows, Content, true)
++            };
++        }
++        using var table = (variant / 4) switch {
++            0 => Build<bool> (true, ViewFactory.CreateBoolTable, ViewFactory.CreateBoolTable,
++                ViewFactory.CreateBoolTable, ViewFactory.CreateBoolTable),
++            1 => Build<bool?> (true, ViewFactory.CreateNullableBoolTable, ViewFactory.CreateNullableBoolTable,
++                ViewFactory.CreateNullableBoolTable, ViewFactory.CreateNullableBoolTable),
++            2 => Build<nint> (nint.MaxValue, ViewFactory.CreateIntTable, ViewFactory.CreateIntTable,
++                ViewFactory.CreateIntTable, ViewFactory.CreateIntTable),
++            3 => Build<nint?> (nint.MaxValue, ViewFactory.CreateNullableIntTable, ViewFactory.CreateNullableIntTable,
++                ViewFactory.CreateNullableIntTable, ViewFactory.CreateNullableIntTable),
++            4 => Build<nuint> (nuint.MaxValue, ViewFactory.CreateUIntTable, ViewFactory.CreateUIntTable,
++                ViewFactory.CreateUIntTable, ViewFactory.CreateUIntTable),
++            5 => Build<nuint?> (nuint.MaxValue, ViewFactory.CreateNullableUIntTable, ViewFactory.CreateNullableUIntTable,
++                ViewFactory.CreateNullableUIntTable, ViewFactory.CreateNullableUIntTable),
++            6 => Build<sbyte> (sbyte.MaxValue, ViewFactory.CreateInt8Table, ViewFactory.CreateInt8Table,
++                ViewFactory.CreateInt8Table, ViewFactory.CreateInt8Table),
++            7 => Build<sbyte?> (sbyte.MaxValue, ViewFactory.CreateNullableInt8Table, ViewFactory.CreateNullableInt8Table,
++                ViewFactory.CreateNullableInt8Table, ViewFactory.CreateNullableInt8Table),
++            8 => Build<byte> (byte.MaxValue, ViewFactory.CreateUInt8Table, ViewFactory.CreateUInt8Table,
++                ViewFactory.CreateUInt8Table, ViewFactory.CreateUInt8Table),
++            9 => Build<byte?> (byte.MaxValue, ViewFactory.CreateNullableUInt8Table, ViewFactory.CreateNullableUInt8Table,
++                ViewFactory.CreateNullableUInt8Table, ViewFactory.CreateNullableUInt8Table),
++            10 => Build<short> (short.MaxValue, ViewFactory.CreateInt16Table, ViewFactory.CreateInt16Table,
++                ViewFactory.CreateInt16Table, ViewFactory.CreateInt16Table),
++            11 => Build<short?> (short.MaxValue, ViewFactory.CreateNullableInt16Table, ViewFactory.CreateNullableInt16Table,
++                ViewFactory.CreateNullableInt16Table, ViewFactory.CreateNullableInt16Table),
++            12 => Build<ushort> (ushort.MaxValue, ViewFactory.CreateUInt16Table, ViewFactory.CreateUInt16Table,
++                ViewFactory.CreateUInt16Table, ViewFactory.CreateUInt16Table),
++            13 => Build<ushort?> (ushort.MaxValue, ViewFactory.CreateNullableUInt16Table, ViewFactory.CreateNullableUInt16Table,
++                ViewFactory.CreateNullableUInt16Table, ViewFactory.CreateNullableUInt16Table),
++            14 => Build<int> (int.MaxValue, ViewFactory.CreateInt32Table, ViewFactory.CreateInt32Table,
++                ViewFactory.CreateInt32Table, ViewFactory.CreateInt32Table),
++            15 => Build<int?> (int.MaxValue, ViewFactory.CreateNullableInt32Table, ViewFactory.CreateNullableInt32Table,
++                ViewFactory.CreateNullableInt32Table, ViewFactory.CreateNullableInt32Table),
++            16 => Build<uint> (uint.MaxValue, ViewFactory.CreateUInt32Table, ViewFactory.CreateUInt32Table,
++                ViewFactory.CreateUInt32Table, ViewFactory.CreateUInt32Table),
++            17 => Build<uint?> (uint.MaxValue, ViewFactory.CreateNullableUInt32Table, ViewFactory.CreateNullableUInt32Table,
++                ViewFactory.CreateNullableUInt32Table, ViewFactory.CreateNullableUInt32Table),
++            18 => Build<long> (long.MaxValue, ViewFactory.CreateInt64Table, ViewFactory.CreateInt64Table,
++                ViewFactory.CreateInt64Table, ViewFactory.CreateInt64Table),
++            19 => Build<long?> (long.MaxValue, ViewFactory.CreateNullableInt64Table, ViewFactory.CreateNullableInt64Table,
++                ViewFactory.CreateNullableInt64Table, ViewFactory.CreateNullableInt64Table),
++            20 => Build<ulong> (ulong.MaxValue, ViewFactory.CreateUInt64Table, ViewFactory.CreateUInt64Table,
++                ViewFactory.CreateUInt64Table, ViewFactory.CreateUInt64Table),
++            21 => Build<ulong?> (ulong.MaxValue, ViewFactory.CreateNullableUInt64Table, ViewFactory.CreateNullableUInt64Table,
++                ViewFactory.CreateNullableUInt64Table, ViewFactory.CreateNullableUInt64Table),
++            22 => Build<float> (-4.5f, ViewFactory.CreateFloatTable, ViewFactory.CreateFloatTable,
++                ViewFactory.CreateFloatTable, ViewFactory.CreateFloatTable),
++            23 => Build<float?> (-4.5f, ViewFactory.CreateNullableFloatTable, ViewFactory.CreateNullableFloatTable,
++                ViewFactory.CreateNullableFloatTable, ViewFactory.CreateNullableFloatTable),
++            24 => Build<double> (4.25, ViewFactory.CreateDoubleTable, ViewFactory.CreateDoubleTable,
++                ViewFactory.CreateDoubleTable, ViewFactory.CreateDoubleTable),
++            25 => Build<double?> (4.25, ViewFactory.CreateNullableDoubleTable, ViewFactory.CreateNullableDoubleTable,
++                ViewFactory.CreateNullableDoubleTable, ViewFactory.CreateNullableDoubleTable),
++            26 => Build<DateTimeOffset> (DateTimeOffset.UnixEpoch.AddDays (123), ViewFactory.CreateDateTable, ViewFactory.CreateDateTable,
++                ViewFactory.CreateDateTable, ViewFactory.CreateDateTable),
++            27 => Build<DateTimeOffset?> (DateTimeOffset.UnixEpoch.AddDays (123), ViewFactory.CreateNullableDateTable, ViewFactory.CreateNullableDateTable,
++                ViewFactory.CreateNullableDateTable, ViewFactory.CreateNullableDateTable),
++            28 => Build<Guid> (new Guid ("12345678-1234-5678-9123-123456789abc"), ViewFactory.CreateUUIDTable, ViewFactory.CreateUUIDTable,
++                ViewFactory.CreateUUIDTable, ViewFactory.CreateUUIDTable),
++            29 => Build<Guid?> (new Guid ("12345678-1234-5678-9123-123456789abc"), ViewFactory.CreateNullableUUIDTable, ViewFactory.CreateNullableUUIDTable,
++                ViewFactory.CreateNullableUUIDTable, ViewFactory.CreateNullableUUIDTable),
++            _ => throw new ArgumentOutOfRangeException (nameof (variant))
++        };
++        var host = new UIHostingController (table);
++        parent.AddChildViewController (host);
++        host.View!.Frame = new CGRect (30, 40, 570, 400);
++        parent.View!.AddSubview (host.View);
++        host.DidMoveToParentViewController (parent);
++        return host;
++    }
++
++    static async Task<WeakReference> ExerciseTable (UIViewController parent, int variant) {
++        var observer = new CellObserver ();
++        UIHostingController host = null!;
++        await MainThread.InvokeAsync (() => host = ShowTable (parent, variant, observer));
++        try {
++            await WaitFor (() => observer.First && observer.Second, $"Table builder {variant} lost row data");
++        } finally {
++            await MainThread.InvokeAsync (() => Remove (host, null));
++        }
++        return new WeakReference (observer);
++    }
++
++    static async Task CheckTables (UIViewController parent) {
++        await MainThread.InvokeAsync (() => {
++            try {
++                using var duplicate = ViewFactory.CreateInt32Table ("Bad", [new (7, 1), new (7, 2)], _ => Text.CreateVerbatim ("Bad"));
++                throw new Exception ("Duplicate table identifiers accepted");
++            } catch (ArgumentException) { }
++            try {
++                using var invalid = ViewFactory.CreateFloatTable ("Bad", [new (7, float.NaN)], _ => Text.CreateVerbatim ("Bad"));
++                throw new Exception ("Nonfinite sort key accepted");
++            } catch (ArgumentOutOfRangeException) { }
++        });
++        var callbacks = new List<WeakReference> ();
++        for (var variant = 0; variant < 120; variant++)
++            callbacks.Add (await ExerciseTable (parent, variant));
++        await WaitFor (() => { Collect (); return callbacks.TrueForAll (item => !item.IsAlive); }, "Table builder retained a callback");
++        Console.WriteLine ("macios SwiftUI 120 mounted sortable table columns with typed cells and release PASS");
++    }
++
 +    sealed class RowObserver {
 +        public ListRowBinding? First;
 +        public bool Added;
@@ -19214,6 +19345,7 @@ index 0000000000000000000000000000000000000000..282f611aed41613546f460019c2e7cc8
 +            await CheckToggleSources (parent);
 +            await CheckDates (parent);
 +            await CheckLists (parent);
++            await CheckTables (parent);
 +            await CheckPickers (parent);
 +            await CheckTabs (parent);
 +            await CheckBuilders (parent);
@@ -23019,10 +23151,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..9cb8696a2b49932560e5ff46c29886640205286b
+index 0000000000000000000000000000000000000000..a870af91cd044ae448ceb2b75243f4676263627a
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,741 @@
+@@ -0,0 +1,743 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -23404,7 +23536,7 @@ index 0000000000000000000000000000000000000000..9cb8696a2b49932560e5ff46c2988664
 +            print(f'Standalone project {tfm} {rid} PASS', flush=True)
 +
 +
-+def run(app, identifier, device, markers=None, log_name='simulator', *, screenshot_delay=1.5, options=()):
++def run(app, identifier, device, markers=None, log_name='simulator', *, screenshot_delay=1.5, options=(), timeout=45):
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
@@ -23427,6 +23559,7 @@ index 0000000000000000000000000000000000000000..9cb8696a2b49932560e5ff46c2988664
 +               'RealityKit blend shape names and empty array', 'RealityKit float action',
 +               'SwiftUI bound toggle update and callback release',
 +               'SwiftUI control image and multi-source toggle overloads', 'SwiftUI independent toggle state observation', 'SwiftUI date text and timeline iteration', 'SwiftUI date picker range overloads and release',
++               'SwiftUI 120 mounted sortable table columns with typed cells and release',
 +               'SwiftUI 41 mounted list and for each callbacks and release', 'SwiftUI list row identity and writeback',
 +               'SwiftUI date picker live update', 'SwiftUI picker source and image overloads', 'SwiftUI independent picker source observation', 'SwiftUI tab content label and role factories', 'SwiftUI tab host and selection changes',
 +               'SwiftUI nested content builders and release', 'SwiftUI progress labels timer range and release', 'string fields and lifetime',
@@ -23439,7 +23572,7 @@ index 0000000000000000000000000000000000000000..9cb8696a2b49932560e5ff46c2988664
 +    subprocess.run([*simctl, 'install', device, app], check=True, timeout=60)
 +    try:
 +        run_console(device, identifier, log, ['macios ' + marker + ' PASS' for marker in markers],
-+                    screenshot=OBJ / (log_name + '.png'), screenshot_delay=screenshot_delay, options=options)
++                    screenshot=OBJ / (log_name + '.png'), screenshot_delay=screenshot_delay, options=options, timeout=timeout)
 +    finally:
 +        subprocess.run([*simctl, 'uninstall', device, identifier], check=True, timeout=60)
 +
@@ -23474,7 +23607,8 @@ index 0000000000000000000000000000000000000000..9cb8696a2b49932560e5ff46c2988664
 +    HOSTING_RECEIPT.unlink(missing_ok=True)
 +    identifier = 'org.nativeaot.macios.p' + uuid.uuid4().hex
 +    simulator = publish('visionossimulator-arm64', env, identifier)
-+    run(simulator, identifier, device)
++    # This suite mounts, checks and tears down 161 independent collection views.
++    run(simulator, identifier, device, timeout=120)
 +    physical = publish('visionos-arm64', env)
 +    verify_anchor_imports(physical, simulator)
 +    digest = hosting_digest()
@@ -206757,13 +206891,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..5da97817f1f711ee7d96b76fb4ebfc9c27f04e39
+index 0000000000000000000000000000000000000000..4ac402b959be0bf05c4135f2d67cd91009c08a9c
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 151
++  "packRevision": 152
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -235539,10 +235673,10 @@ index 0000000000000000000000000000000000000000..b1f1f75ac4c8e870f0a93784a6e5a2c5
 +    suggest(parser.parse_args().classes)
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..1cec066794b31321376b1fed08ce5a619a43d887
+index 0000000000000000000000000000000000000000..84e0a7355921e88dc9e0e37c8352c1d46d356e7d
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,620 @@
+@@ -0,0 +1,624 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import hashlib
@@ -236020,6 +236154,10 @@ index 0000000000000000000000000000000000000000..1cec066794b31321376b1fed08ce5a61
 +            if record['name'].startswith(('List.init(', 'ForEach.init(')):
 +                import list_builders
 +                plan = list_builders.plan(record['name'], text, declaration.get('parameters', []))
++                collection = plan and spec == plan[1] and record['managed'].endswith('.' + plan[0])
++            if record['name'].startswith('TableColumn.init('):
++                import table_builders
++                plan = table_builders.plan(record['name'], text, declaration.get('parameters', []))
 +                collection = plan and spec == plan[1] and record['managed'].endswith('.' + plan[0])
 +            if not swiftui or not (picker or toggle or progress or tab or document or collection) or spec != declaration.get('specialization'):
 +                raise ValueError('Mismatched SwiftUI constructor specialization for ' + key)

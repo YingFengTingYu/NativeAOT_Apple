@@ -344,6 +344,9 @@ def append(emitter, rows, owners):
     /*available:{symbol}*/public static {result} {method}({", ".join(formals)}) {{
         /*guard:{symbol}*/{body}
     }}''')
+    if 'TableColumn' in owners:
+        import table_builders
+        table_builders.append(emitter, rows)
     if 'List' in owners:
         import list_builders
         list_builders.append(emitter, rows)
