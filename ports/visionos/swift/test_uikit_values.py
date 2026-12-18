@@ -2,6 +2,7 @@ import unittest
 
 from emit import Emitter
 import uikit_values as values
+from foundation_keys import collect
 
 
 class UIKitValues(unittest.TestCase):
@@ -9,11 +10,11 @@ class UIKitValues(unittest.TestCase):
         root = dict(id='root', name='Text', path=['Text'], kind='class', generic=False, status='available')
         child = dict(root, id='key', kind='struct', name='Text.Key', path=['Text', 'Key'])
         unrelated = dict(root, id='call', kind='method', name='Text.run', path=['Text', 'run'])
-        rows = values.collect([], [unrelated, child], [root], ['Text'])
+        rows = collect([], [unrelated, child], [root], ['Text'])
         self.assertEqual(rows, [root, child])
         for invalid in (dict(child, generic=True), dict(child, status='unavailable')):
             with self.assertRaisesRegex(ValueError, 'missing nested'):
-                values.collect([], [invalid], [root], ['Text'])
+                collect([], [invalid], [root], ['Text'])
 
     def test_raw_value_uses_initializer_floor_without_an_extra_symbol(self):
         key = dict(name='Text.Key.init(rawValue:)', path=['Text', 'Key', 'init(rawValue:)'],

@@ -3,28 +3,6 @@
 from emit import hash_method
 
 
-def collect(primary, expanded, foundation, parents):
-    additions = []
-    known = {r['id'] for r in primary}
-    for name in parents:
-        root, = [r for r in foundation if r['name'] == name and r['kind'] in ('class', 'struct', 'enum')
-                 and r['status'] == 'available' and not r['generic']]
-        if root['id'] in known:
-            raise ValueError('Review UIKit reexport of ' + name)
-        additions.append(root)
-    # Only bring in value types declared by this overlay. Leave methods
-    # extending the parent itself to its existing macios or Swift projection.
-    children = {tuple(r['path']) for r in expanded if len(r['path']) == 2 and r['path'][0] in parents
-                and r['kind'] in ('struct', 'enum') and r['status'] == 'available' and not r['generic']}
-    if {p[0] for p in children} != set(parents):
-        raise ValueError('Review missing nested UIKit values')
-    for row in expanded:
-        if tuple(row['path'][:2]) in children and row['id'] not in known:
-            additions.append(row)
-            known.add(row['id'])
-    return [*primary, *additions]
-
-
 def raw_values(emitter, rows, parents):
     from foundation_keys import append
     keys = [r['name'].removesuffix('.init(rawValue:)') for r in rows if r['path'][0] in parents

@@ -588,6 +588,21 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Static and instance dispatch, text scopes, highlight round trip and color components': [
+        's:10Foundation15AttributeScopesO13AccessibilityE0D10AttributesV013AdjustedPitchB0O4nameSSvpZ',
+        's:10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV04FontB0O4nameSSvpZ',
+        's:10Foundation15AttributeScopesO8CoreTextE0dE10AttributesV0e9AlignmentB0O4nameSSvpZ',
+        's:10Foundation4DateV026timeIntervalSinceReferenceB0SdvpZ',
+        's:17_StoreKit_SwiftUI012SubscriptionA11ButtonLabelV5priceACvpZ',
+        's:17_StoreKit_SwiftUI012SubscriptionA11ButtonLabelV6actionACvpZ',
+        's:7SwiftUI14SymbolVariantsV4fillACvpZ',
+        's:So26NSTextHighlightColorSchemea8rawValueABSS_tcfc',
+        'swift:c:@NSTextHighlightColorSchemeBlue',
+        'swift:c:objc(cs)CIColor(py)blue',
+        'swift:c:objc(cs)CIColor(py)green',
+        'swift:c:objc(cs)CIColor(py)red',
+        'swift:c:objc(cs)NSThread(py)isMainThread',
+    ],
     'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment': [
         'c:objc(cs)NSURL(cm)URLByResolvingAliasFileAtURL:options:error:',
         'c:objc(cs)NSURL(cm)URLWithDataRepresentation:relativeToURL:',

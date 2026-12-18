@@ -1498,6 +1498,17 @@ def managed_name(typ):
     return typ.replace('.', '')
 
 
+def disambiguate_member(kind, owner, member, prior):
+    if {kind, prior} == {'property', 'type.property'}:
+        return 'Static' + member if kind == 'type.property' else member + 'Value'
+    if prior is None and member in ('Handle', managed_name(owner)):
+        if kind.endswith('property'):
+            return member + 'Value'
+        if kind == 'method':
+            return 'Invoke' + member
+    return None
+
+
 def owner_name(row):
     return '.'.join(row['path'][:-1]) or 'Functions'
 
@@ -2107,7 +2118,7 @@ class Emitter:
         self_aliases = {owner_name(r) for r in rows if r['kind'] == 'typealias' and r['status'] == 'available'
                         and r['declaration'].strip() == 'typealias Element = ' + owner_name(r)}
         by_owner = defaultdict(list)
-        seen = set()
+        seen = {}
         for row in rows:
             if selection is not None and row['name'] not in required and row['id'] not in automatic:
                 continue
@@ -2470,10 +2481,18 @@ class Emitter:
             if row['path'][-1].startswith('convert('):
                 member = 'Convert' + ''.join(pascal(k) for k in labels(row) if k != '_')
                 key = (owner, member, key[-1])
+            # Swift permits a static and instance property of the same
+            # name. Keep the first public spelling stable. Disambiguate
+            # only when dispatch is proven by the receiver's kind.
+            if selection is not None and not (name == 'Spatial' and owner == 'RotationAxis3DFloat'):
+                # The SIMD adapter already owns x/y/z on the float rotation axis.
+                alias = disambiguate_member(row['kind'], owner, member, seen.get(key))
+                if alias and (owner, alias) not in methods and (owner, alias) not in properties:
+                    member, key = alias, (owner, alias, key[-1])
             if key in seen or member in ('Dispose', 'Handle', managed_name(owner)):
                 entry['status'] = 'name-collision'
                 continue
-            seen.add(key)
+            seen[key] = row['kind']
             by_owner[owner].append((row, member, entry))
         if required:
             missing = required - {row['name'] for group in by_owner.values() for row, _, _ in group}

@@ -99,6 +99,7 @@ def generate(target, output, module, sources, frameworks, bridge):
                     or 'RealityKit' not in frameworks):
                 raise ValueError('Spatial input requires Spatial, RealityKit and compositor drawables')
             spatial_modules = dict.fromkeys(spatial_input.SOURCE)
+        foundation = None
         # Collect Spatial value types before frameworks which reference them.
         for name, spec in sorted(frameworks.items(), key=lambda item: item[0] != 'Spatial'):
             if companion := spec.get('valueOverlay'):
@@ -110,11 +111,13 @@ def generate(target, output, module, sources, frameworks, bridge):
             else:
                 rows = target.inspect(spec.get('module', name))
             if parents := spec.get('foundationValueParents'):
-                if name != 'UIKit' or not spec.get('typeDiscovery'):
-                    raise ValueError('Nested UIKit values require type discovery')
-                import uikit_values
-                rows = uikit_values.collect(rows, target.inspect(name, extensions=True),
-                                            target.inspect('Foundation'), parents)
+                if not spec.get('typeDiscovery'):
+                    raise ValueError('Nested Foundation values require type discovery')
+                import foundation_keys
+                if foundation is None:
+                    foundation = target.inspect('Foundation')
+                expanded = target.inspect(spec.get('module', name), extensions=True)
+                rows = foundation_keys.collect(rows, expanded, foundation, parents)
             for extra in spec.get('index', []):
                 rows.extend(target.inspect(extra, extensions=True))
             if spec.get('storageModules'):
@@ -177,7 +180,9 @@ def generate(target, output, module, sources, frameworks, bridge):
             reserved = set(spec.get('adapters', {}))
             if parents:
                 types = [t for t in types if t not in parents]
-                reserved.update(uikit_values.LEGACY)
+                if name == 'UIKit':
+                    import uikit_values
+                    reserved.update(uikit_values.LEGACY)
             if spec.get('traitObservations'):
                 if name != 'UIKit':
                     raise ValueError('Trait observations require the UIKit overlay')
@@ -371,7 +376,14 @@ def generate(target, output, module, sources, frameworks, bridge):
                 symbol_effects.append_protocols(emitter, rows, types, target)
             if spec.get('symbolEffects'):
                 symbol_effects.append_modifiers(emitter, rows)
-            if parents:
+            if parents and name == 'CoreText':
+                # CoreText extends these types but does not re-export
+                # Foundation. Qualify just those receiver paths in Swift.
+                for i in range(first, len(emitter.swift)):
+                    for parent in parents:
+                        emitter.swift[i] = emitter.swift[i].replace('CoreText.' + parent + '.',
+                                                                    'Foundation.' + parent + '.')
+            if parents and name == 'UIKit':
                 uikit_values.raw_values(emitter, rows, parents)
                 uikit_values.legacy_hashes(emitter, rows)
             if spec.get('sceneHosting'):
