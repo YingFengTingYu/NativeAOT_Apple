@@ -9868,10 +9868,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..aaee221b0d640bd6a8e11051e3eb91bc14e060d0
+index 0000000000000000000000000000000000000000..c54d8c25139b1d6f241996c4e1c08c0956cd0303
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2449 @@
+@@ -0,0 +1,2471 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10377,7 +10377,10 @@ index 0000000000000000000000000000000000000000..aaee221b0d640bd6a8e11051e3eb91bc
 +                d.Identifier.Text.StartsWith ("NSTextSelectionDataSourceEnumerate", StringComparison.Ordinal)))
 +            api.WriteLine (ActiveSyntax (callback).NormalizeWhitespace ().ToFullString ());
 +        var delegates = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ();
-+        foreach (var handler in new [] { "UIWindowSceneActivationActionConfigurationProvider",
++        foreach (var handler in new [] { "UIAccessibilityCustomActionHandler", "UITraitMutations",
++                 "UIButtonConfigurationUpdateHandler", "UICollectionViewCellConfigurationUpdateHandler",
++                 "UITableViewCellConfigurationUpdateHandler", "UITableViewHeaderFooterViewConfigurationUpdateHandler",
++                 "UIWindowSceneActivationActionConfigurationProvider",
 +                 "UIWindowSceneActivationInteractionConfigurationProvider", "UIUpdateLinkCallback",
 +                 "UIViewControllerTransitionZoomBarButtonHandler", "UICollectionViewDiffableDataSourceCellProvider",
 +                 "UITableViewDiffableDataSourceCellProvider", "UICollectionViewDiffableDataSourceSupplementaryViewProvider",
@@ -10598,6 +10601,11 @@ index 0000000000000000000000000000000000000000..aaee221b0d640bd6a8e11051e3eb91bc
 +                    SeparatedList (new [] { pars[0], pars[1].WithType (IdentifierName ("IntPtr")),
 +                        pars[2].WithType (IdentifierName ("AVAudioBufferListDeallocator")) }))) };
 +            }
++            // Exclude the obsolete Func<IUIMutableTraits>. Both SDKs
++            // declare a void callback taking the mutable environment.
++            if (nativeName == "UITraitCollection" && selector == "traitCollectionWithTraits:")
++                candidates = new [] { candidates.OfType<MethodDeclarationSyntax> ().Single (m =>
++                    m.ParameterList.Parameters.Single ().Type?.ToString () == "UITraitMutations") };
 +            if (nativeName == "AVAudioChannelLayout" && selector == "initWithLayoutTag:")
 +                candidates = candidates.OfType<MethodDeclarationSyntax> ().Where (m =>
 +                    m.ParameterList.Parameters.Single ().Type?.ToString () == "uint").ToArray ();
@@ -10745,6 +10753,20 @@ index 0000000000000000000000000000000000000000..aaee221b0d640bd6a8e11051e3eb91bc
 +                    var required = alongside.ParameterList.Parameters.Where (p =>
 +                        !p.AttributeLists.SelectMany (l => l.Attributes).Any (a => a.Name.ToString () == "NullAllowed"));
 +                    trimmed = alongside.ReplaceNodes (required, (p, _) => p.AddAttributeLists (optional));
++                }
++                if (trimmed is MethodDeclarationSyntax uiMethod && (
++                    nativeName == "UIAccessibilityCustomAction" && selector.StartsWith ("initWith", StringComparison.Ordinal) ||
++                    nativeName == "UIAlertController" && selector == "addTextFieldWithConfigurationHandler:" ||
++                    nativeName == "UIGestureRecognizer" && selector == "initWithTarget:action:")) {
++                    trimmed = uiMethod.ReplaceNodes (uiMethod.ParameterList.Parameters, (p, _) => {
++                        if (p.Type?.ToString () == "UIAccessibilityCustomActionHandler")
++                            return p.WithAttributeLists (List (p.AttributeLists.Where (l =>
++                                !l.Attributes.Any (a => a.Name.ToString () == "NullAllowed"))));
++                        if ((nativeName != "UIAccessibilityCustomAction" || p.Identifier.Text == "target") &&
++                            !p.AttributeLists.SelectMany (l => l.Attributes).Any (a => a.Name.ToString () == "NullAllowed"))
++                            return p.AddAttributeLists (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed")))));
++                        return p;
++                    });
 +                }
 +                // Both SDKs return UIUpdateLink* from all six factories.
 +                // This macios revision declares UIUpdateInfo or void instead.
@@ -10904,7 +10926,7 @@ index 0000000000000000000000000000000000000000..aaee221b0d640bd6a8e11051e3eb91bc
 +                // UIKeyCommand uses NSString for the discoverability title
 +                // where UICommand uses the managed string projection.
 +                // UITextView also supplies the setter for UIResponder's read-only inputView.
-+                if ((nativeName == "UIKeyCommand" && selector == "discoverabilityTitle") ||
++                if ((nativeName == "UIKeyCommand" && selector is "discoverabilityTitle" or "action") ||
 +                    (nativeName == "UITextView" && selector == "inputView"))
 +                    attributes = attributes.Add (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("New")))));
 +                if (nativeName == "UIAlertController" && selector == "title" ||
@@ -12788,10 +12810,10 @@ index 0000000000000000000000000000000000000000..84a65d490ebebd645f9a5452bb335a2d
 +}
 diff --git a/visionos/UIKit.visionos.cs.in b/visionos/UIKit.visionos.cs.in
 new file mode 100644
-index 0000000000000000000000000000000000000000..208021953932032981956d6dbf2b3d33105bca1f
+index 0000000000000000000000000000000000000000..621221cd3c96207583b43bee76a0ebe2666d489e
 --- /dev/null
 +++ b/visionos/UIKit.visionos.cs.in
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,105 @@
 +// Additions specific to the public visionOS UIKit headers. Partial definitions
 +// augment the upstream macios definitions before the visionOS profile runs bgen.
 +namespace UIKit {
@@ -12806,6 +12828,12 @@ index 0000000000000000000000000000000000000000..208021953932032981956d6dbf2b3d33
 +    delegate UIView UIViewControllerTransitionZoomViewHandler (UIZoomTransitionSourceViewProviderContext context);
 +
 +    delegate void UISceneAudioSessionHandler ([NullAllowed] AVAudioSession session);
++
++    // UIKeyCommand redeclares UICommand.action with a nullable selector.
++    partial interface UIKeyCommand {
++        [NullAllowed, Export ("action")]
++        Selector Action { get; }
++    }
 +
 +    partial interface UIPasteboard {
 +        [NullAllowed, Export ("images", ArgumentSemantic.Copy)]
@@ -24994,10 +25022,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e39ad041cf5f20bc2eb1df8d855ff48a03551223
+index 0000000000000000000000000000000000000000..e31e01a77a24ae3ee7eb91f4e446016c9d9f5d92
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1779 @@
+@@ -0,0 +1,1780 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -25259,6 +25287,7 @@ index 0000000000000000000000000000000000000000..e39ad041cf5f20bc2eb1df8d855ff48a
 +    UIKitHost.Check (scene);
 +    UIKitTransitions.Check (scene, button);
 +    SceneActions.Check ();
++    UIKitActions.Check ();
 +    Console.WriteLine ("macios CoreAnimation and Metal layer PASS");
 +    ControlLifetime.Check (button);
 +    using var nested = new UILabel { Tag = 654, Text = "Subtype" };
@@ -29217,6 +29246,73 @@ index 0000000000000000000000000000000000000000..55d8a6b89f4919b08c346ffdd5f2ac3d
 +        Console.WriteLine ("macios Gamepad snapshot layout, typed text styles, calendar, language and data errors PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/UIKitActions.cs b/visionos/WindowProbe/UIKitActions.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b3fa13c6b1b4462524b2d250245fb9ca9d1da20e
+--- /dev/null
++++ b/visionos/WindowProbe/UIKitActions.cs
+@@ -0,0 +1,61 @@
++using Foundation;
++using ObjCRuntime;
++using UIKit;
++
++static class UIKitActions {
++    internal static void Check () {
++        int invoked = 0;
++        using var item = new UIAccessibilityCustomAction ("Open 🗂", sender => {
++            invoked++;
++            return sender.Name == "Open 🗂";
++        });
++        GC.Collect ();
++        if (item.ActionHandler?.Invoke (item) != true || invoked != 1)
++            throw new Exception ("Missing custom accessibility handler");
++        item.ActionHandler = null;
++        if (item.ActionHandler != null) throw new Exception ("Accessibility handler not removed");
++
++        var remove = new Selector ("removeFromSuperview");
++        using var parent = new UIView ();
++        using var child = new UIView ();
++        parent.AddSubview (child);
++        using var gesture = new UIGestureRecognizer (child, remove);
++        gesture.RemoveTarget (child, remove);
++        gesture.AddTarget (child, remove);
++        gesture.RemoveTarget (null, null);
++        using var action = new UIAccessibilityCustomAction ("Remove", child, remove);
++        if (action.Selector?.Handle != remove.Handle || action.Target?.Handle != child.Handle)
++            throw new Exception ("Wrong accessibility target");
++        using var bar = new UIBarButtonItem ("Remove", UIBarButtonItemStyle.Plain, child, remove);
++        if (bar.Action?.Handle != remove.Handle) throw new Exception ("Bar action mismatch");
++        bar.Action = null;
++        if (bar.Action is not null) throw new Exception ("Bar action not cleared");
++        using var image = UIImage.GetSystemImage ("plus") ?? throw new Exception ("Missing system image");
++        using var button = UIButton.GetSystemButton (image, child, remove);
++        button.SendAction (remove, child, null);
++        if (child.Superview != null) throw new Exception ("Selector dispatch failed");
++        int updates = 0;
++        button.ConfigurationUpdateHandler = sender => {
++            if (sender.Handle == button.Handle) updates++;
++        };
++        button.ConfigurationUpdateHandler?.Invoke (button);
++        button.ConfigurationUpdateHandler = null;
++        if (updates == 0 || button.ConfigurationUpdateHandler != null)
++            throw new Exception ("Button handler round trip");
++
++        using var dark = UITraitCollection.GetTraitCollectionWithTraits (mutable => mutable.UserInterfaceStyle = UIUserInterfaceStyle.Dark);
++        using var light = dark.GetTraitCollectionByModifyingTraits (mutable => mutable.UserInterfaceStyle = UIUserInterfaceStyle.Light);
++        using var dynamicColor = UIColor.FromDynamicProvider (traits =>
++            traits.UserInterfaceStyle == UIUserInterfaceStyle.Dark ? UIColor.White : UIColor.Black);
++        if (dark.UserInterfaceStyle != UIUserInterfaceStyle.Dark || light.UserInterfaceStyle != UIUserInterfaceStyle.Light ||
++            dynamicColor.GetResolvedColor (dark).Handle == dynamicColor.GetResolvedColor (light).Handle)
++            throw new Exception ("Trait mutations or dynamic color resolution failed");
++
++        using var alert = UIAlertController.Create ("Edit", null, UIAlertControllerStyle.Alert);
++        alert.AddTextField (field => field.Text = "🎧");
++        alert.AddTextField (null);
++        if (alert.TextFields is not { Length: 2 } fields || fields [0].Text != "🎧")
++            throw new Exception ("Alert configuration handler");
++        Console.WriteLine ("macios accessibility, selector dispatch, configuration handlers and trait colors PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/UIKitHost.cs b/visionos/WindowProbe/UIKitHost.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..3067c5008bf27088b6bf78b0b52d54342ca58f88
@@ -30927,10 +31023,10 @@ index 0000000000000000000000000000000000000000..e273a01a5e06fb685b0c95c42a59d9bd
 +    audit(parser.parse_args().record)
 diff --git a/visionos/block-contracts.json b/visionos/block-contracts.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..a42c8eb999e7418112109e70828661ab9149adfa
+index 0000000000000000000000000000000000000000..04f93bee7601b134cb3f6da4a61bc8a6379020b9
 --- /dev/null
 +++ b/visionos/block-contracts.json
-@@ -0,0 +1,756 @@
+@@ -0,0 +1,825 @@
 +{
 +  "AUImplementorDisplayNameWithLengthCallback": {
 +    "callback": "global::AudioToolbox.AUImplementorDisplayNameWithLengthCallback",
@@ -31557,6 +31653,17 @@ index 0000000000000000000000000000000000000000..a42c8eb999e7418112109e70828661ab
 +    ],
 +    "returns": "void"
 +  },
++  "UIAccessibilityCustomActionHandler": {
++    "callback": "global::UIKit.UIAccessibilityCustomActionHandler",
++    "encoding": "B@?@",
++    "framework": "UIKit",
++    "native": "_Bool (^)(UIAccessibilityCustomAction *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "byte"
++  },
 +  "UIAccessibilityCustomRotorSearch": {
 +    "callback": "global::UIKit.UIAccessibilityCustomRotorSearch",
 +    "encoding": "@@?@",
@@ -31575,6 +31682,29 @@ index 0000000000000000000000000000000000000000..a42c8eb999e7418112109e70828661ab
 +    "native": "void (^)(__kindof UIAction *)",
 +    "parameters": [
 +      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "UIButtonConfigurationUpdateHandler": {
++    "callback": "global::UIKit.UIButtonConfigurationUpdateHandler",
++    "encoding": "v@?@",
++    "framework": "UIKit",
++    "native": "void (^)(__kindof UIButton *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "UICollectionViewCellConfigurationUpdateHandler": {
++    "callback": "global::UIKit.UICollectionViewCellConfigurationUpdateHandler",
++    "encoding": "v@?@@",
++    "framework": "UIKit",
++    "native": "void (^)(__kindof UICollectionViewCell *, UICellConfigurationState *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
 +      "NativeHandle"
 +    ],
 +    "returns": "void"
@@ -31618,6 +31748,18 @@ index 0000000000000000000000000000000000000000..a42c8eb999e7418112109e70828661ab
 +    ],
 +    "returns": "void"
 +  },
++  "UITableViewCellConfigurationUpdateHandler": {
++    "callback": "global::UIKit.UITableViewCellConfigurationUpdateHandler",
++    "encoding": "v@?@@",
++    "framework": "UIKit",
++    "native": "void (^)(__kindof UITableViewCell *, UICellConfigurationState *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
 +  "UITableViewDiffableDataSourceCellProvider": {
 +    "callback": "global::UIKit.UITableViewDiffableDataSourceCellProvider",
 +    "encoding": "@@?@@@",
@@ -31631,6 +31773,18 @@ index 0000000000000000000000000000000000000000..a42c8eb999e7418112109e70828661ab
 +    ],
 +    "returns": "NativeHandle"
 +  },
++  "UITableViewHeaderFooterViewConfigurationUpdateHandler": {
++    "callback": "global::UIKit.UITableViewHeaderFooterViewConfigurationUpdateHandler",
++    "encoding": "v@?@@",
++    "framework": "UIKit",
++    "native": "void (^)(__kindof UITableViewHeaderFooterView *, UIViewConfigurationState *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
 +  "UITextAttributesConversionHandler": {
 +    "callback": "global::UIKit.UITextAttributesConversionHandler",
 +    "encoding": "@@?@",
@@ -31641,6 +31795,17 @@ index 0000000000000000000000000000000000000000..a42c8eb999e7418112109e70828661ab
 +      "NativeHandle"
 +    ],
 +    "returns": "NativeHandle"
++  },
++  "UITraitMutations": {
++    "callback": "global::UIKit.UITraitMutations",
++    "encoding": "v@?@",
++    "framework": "UIKit",
++    "native": "void (^)(id<UIMutableTraits>)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
 +  },
 +  "UIWindowSceneActivationActionConfigurationProvider": {
 +    "callback": "global::UIKit.UIWindowSceneActivationActionConfigurationProvider",
@@ -32190,7 +32355,7 @@ index 0000000000000000000000000000000000000000..09dbd86ec8f1149da74a11e1cec53e0a
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..108f6405036a39708880130071491ab8bdf8dc18
+index 0000000000000000000000000000000000000000..03d65963d3584d240addf6e7c04aa3e683b93f6a
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -32579,7 +32744,7 @@ index 0000000000000000000000000000000000000000..108f6405036a39708880130071491ab8
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Foundation input stream factories and file URL bytes', 'AVFoundation local URL asset and format queries', 'Core Image QR descriptor and UIKit image orientation', 'Foundation ordered differences and native transform block', 'UIKit diffable item and section identifiers', 'UIKit hierarchical snapshots and expansion', 'UIKit diffable table and collection native cell providers', 'Symbols factories, directions and repeat options', 'UIKit bar item, button and image view symbol transitions', 'UIKit symbol completion context and release', 'Metal layer device and drawable', 'CoreGraphics boolean paths, CTM and pixel readback', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Swift notification names match UIKit and AVFAudio fields', 'Call handles, collaboration options and browser text suggestions', 'Swift actor drawings, camera queries and intent sizes', 'Swift audio decoding, scene activity and Spotlight numbers', 'MIDI network host, audio layout and document camera support', 'RealityKit render camera, texture sampling, cloth, deformation and shader edges', 'Swift level arithmetic, text view, state mirror and gravity vector', 'Typed trait callbacks, targets and unregistration', 'CoreMedia exact epochs, retained ranges, playback and optional time', 'UTF-16 ranges, sentinel and text selection copies', 'Swift MetalKit formats, device identity and delegate removal', 'Swift dynamic arrays, nil, retained objects and dictionaries', 'CoreML object arrays, strides, null rejection and graph shapes', 'MetalKit mip options, asynchronous data and notification keys', 'UIKit invalidation arities, callback release and lazy view loading', 'UIKit mutable traits, focus, native zoom, MapKit overlays and QuickLook', 'Swift audio counts, signed samples, PCM bounds and native type IDs', 'Metal capture scopes, Foundation descriptions and reverse ordering', 'Metal device descriptor simulator rejection', 'Metal protocol calls rejected before native simulator dispatch', 'Metal pointer arrays, nil texture slots and checked resource counts', 'SwiftUI framework modifiers and optional arguments', 'paired Unicode data, layout subitems and local DTMF action', 'Metal byte copy, sample pattern and span guards', 'Metal shader errors, copied callbacks and pipeline reflection', 'Metal library data, shared buffer deallocation and log state result', 'UIKit scene display callbacks, spring completion, layout and release', 'UIKit window placement, zoom, visual effects and update link release', 'scene activation metadata, placement and optional zoom rectangles', 'WebKit script results, completions, search, PDF, archive and release', 'Swift audio and media aliases retain native widths and four-character codes', 'Swift SDK constants, CFString values and Dispatch sentinels', 'Foundation secure object and collection decoding', 'MPS coded Gaussian blur and temporal antialiasing round trip', 'Swift sets preserve native equality, optional titles, calendar components and WebKit names', 'Swift WebKit identifiers after disposing the store', 'Swift string arrays, optional fields and independent UTF8 storage', 'Swift file paths, dispatch clocks, synchronization and XPC containers', 'Gamepad snapshot layout, typed text styles, calendar, language and data errors', 'Swift Foundation date mutation, intervals, binary data and URLs', 'Swift UIKit controls and distinct nested overlay types', 'Swift media times, audio orientation and clean apertures', 'Swift WebKit, Vision coordinates and SceneKit vectors', 'Swift communications, timelines, motion and framework values', 'Swift Metal, audio, controller, network and application services', 'Swift group metadata, transferable scopes, tabletop and graph values', 'StoreKit typed values and asynchronous storefront', 'Spatial SIMD precision, packed lanes and matrix direction', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'audio and controller functions, ranges, geometry and endian conversion', 'typed record constants and native equality', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'Model3D URL, name, catalog, loaded asset, phase and release', 'Stepper 20 initializers, bounds and release', 'numeric TextField 18 initializers, state changes and release', 'text editors, checked UTF16 selection ranges and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit entity protocol, defaults and predicate exceptions', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Swift notification names match UIKit and AVFAudio fields', 'Call handles, collaboration options and browser text suggestions', 'Swift actor drawings, camera queries and intent sizes', 'Swift audio decoding, scene activity and Spotlight numbers', 'MIDI network host, audio layout and document camera support', 'RealityKit render camera, texture sampling, cloth, deformation and shader edges', 'Swift level arithmetic, text view, state mirror and gravity vector', 'Typed trait callbacks, targets and unregistration', 'CoreMedia exact epochs, retained ranges, playback and optional time', 'UTF-16 ranges, sentinel and text selection copies', 'Swift MetalKit formats, device identity and delegate removal', 'Swift dynamic arrays, nil, retained objects and dictionaries', 'CoreML object arrays, strides, null rejection and graph shapes', 'MetalKit mip options, asynchronous data and notification keys', 'UIKit invalidation arities, callback release and lazy view loading', 'UIKit mutable traits, focus, native zoom, MapKit overlays and QuickLook', 'Swift audio counts, signed samples, PCM bounds and native type IDs', 'Metal capture scopes, Foundation descriptions and reverse ordering', 'Metal device descriptor simulator rejection', 'Metal protocol calls rejected before native simulator dispatch', 'Metal pointer arrays, nil texture slots and checked resource counts', 'SwiftUI framework modifiers and optional arguments', 'paired Unicode data, layout subitems and local DTMF action', 'Metal byte copy, sample pattern and span guards', 'Metal shader errors, copied callbacks and pipeline reflection', 'Metal library data, shared buffer deallocation and log state result', 'UIKit scene display callbacks, spring completion, layout and release', 'UIKit window placement, zoom, visual effects and update link release', 'scene activation metadata, placement and optional zoom rectangles', 'accessibility, selector dispatch, configuration handlers and trait colors', 'WebKit script results, completions, search, PDF, archive and release', 'Swift audio and media aliases retain native widths and four-character codes', 'Swift SDK constants, CFString values and Dispatch sentinels', 'Foundation secure object and collection decoding', 'MPS coded Gaussian blur and temporal antialiasing round trip', 'Swift sets preserve native equality, optional titles, calendar components and WebKit names', 'Swift WebKit identifiers after disposing the store', 'Swift string arrays, optional fields and independent UTF8 storage', 'Swift file paths, dispatch clocks, synchronization and XPC containers', 'Gamepad snapshot layout, typed text styles, calendar, language and data errors', 'Swift Foundation date mutation, intervals, binary data and URLs', 'Swift UIKit controls and distinct nested overlay types', 'Swift media times, audio orientation and clean apertures', 'Swift WebKit, Vision coordinates and SceneKit vectors', 'Swift communications, timelines, motion and framework values', 'Swift Metal, audio, controller, network and application services', 'Swift group metadata, transferable scopes, tabletop and graph values', 'StoreKit typed values and asynchronous storefront', 'Spatial SIMD precision, packed lanes and matrix direction', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'audio and controller functions, ranges, geometry and endian conversion', 'typed record constants and native equality', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'Model3D URL, name, catalog, loaded asset, phase and release', 'Stepper 20 initializers, bounds and release', 'numeric TextField 18 initializers, state changes and release', 'text editors, checked UTF16 selection ranges and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit entity protocol, defaults and predicate exceptions', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit WorldAnchor update events and native hashing', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -35619,10 +35784,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceebd8dd3f0d
+index 0000000000000000000000000000000000000000..08025a6f187e9f82b2896dc87aa8cb13d1f0e94c
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,223717 @@
+@@ -0,0 +1,223890 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -121178,6 +121343,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:@T@UIAccessibilityAssistiveTechnologyIdentifier": [
 +    "UIKit.UIAccessibilityAssistiveTechnologyIdentifier"
 +  ],
++  "c:@T@UIAccessibilityCustomActionHandler": [
++    "ObjCRuntime.NativeBlocks.CreateUIAccessibilityCustomActionHandler"
++  ],
 +  "c:@T@UIAccessibilityCustomRotorSearch": [
 +    "ObjCRuntime.NativeBlocks.CreateUIAccessibilityCustomRotorSearch"
 +  ],
@@ -121213,6 +121381,12 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  ],
 +  "c:@T@UIApplicationOpenExternalURLOptionsKey": [
 +    "UIKit.UIApplicationOpenExternalURLOptionsKey"
++  ],
++  "c:@T@UIButtonConfigurationUpdateHandler": [
++    "ObjCRuntime.NativeBlocks.CreateUIButtonConfigurationUpdateHandler"
++  ],
++  "c:@T@UICollectionViewCellConfigurationUpdateHandler": [
++    "ObjCRuntime.NativeBlocks.CreateUICollectionViewCellConfigurationUpdateHandler"
 +  ],
 +  "c:@T@UICollectionViewDiffableDataSourceCellProvider": [
 +    "ObjCRuntime.NativeBlocks.CreateUICollectionViewDiffableDataSourceCellProvider"
@@ -121277,8 +121451,14 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:@T@UISceneSessionRole": [
 +    "UIKit.UISceneSessionRole"
 +  ],
++  "c:@T@UITableViewCellConfigurationUpdateHandler": [
++    "ObjCRuntime.NativeBlocks.CreateUITableViewCellConfigurationUpdateHandler"
++  ],
 +  "c:@T@UITableViewDiffableDataSourceCellProvider": [
 +    "ObjCRuntime.NativeBlocks.CreateUITableViewDiffableDataSourceCellProvider"
++  ],
++  "c:@T@UITableViewHeaderFooterViewConfigurationUpdateHandler": [
++    "ObjCRuntime.NativeBlocks.CreateUITableViewHeaderFooterViewConfigurationUpdateHandler"
 +  ],
 +  "c:@T@UITextAttributesConversionHandler": [
 +    "ObjCRuntime.NativeBlocks.CreateUITextAttributesConversionHandler"
@@ -121300,6 +121480,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  ],
 +  "c:@T@UITextFormattingViewControllerTextList": [
 +    "UIKit.UITextFormattingViewControllerTextList"
++  ],
++  "c:@T@UITraitMutations": [
++    "ObjCRuntime.NativeBlocks.CreateUITraitMutations"
 +  ],
 +  "c:@T@UITransitionContextViewControllerKey": [
 +    "UIKit.UITransitionContextViewControllerKey"
@@ -229814,6 +229997,34 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIAccessibilityCustomAction": [
 +    "UIKit.UIAccessibilityCustomAction"
 +  ],
++  "c:objc(cs)UIAccessibilityCustomAction(im)initWithAttributedName:actionHandler:": [
++    "UIKit.UIAccessibilityCustomAction..ctor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomAction(im)initWithAttributedName:image:actionHandler:": [
++    "UIKit.UIAccessibilityCustomAction..ctor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomAction(im)initWithAttributedName:image:target:selector:": [
++    "UIKit.UIAccessibilityCustomAction..ctor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomAction(im)initWithAttributedName:target:selector:": [
++    "UIKit.UIAccessibilityCustomAction..ctor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomAction(im)initWithName:actionHandler:": [
++    "UIKit.UIAccessibilityCustomAction..ctor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomAction(im)initWithName:image:actionHandler:": [
++    "UIKit.UIAccessibilityCustomAction..ctor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomAction(im)initWithName:image:target:selector:": [
++    "UIKit.UIAccessibilityCustomAction..ctor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomAction(im)initWithName:target:selector:": [
++    "UIKit.UIAccessibilityCustomAction..ctor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomAction(py)actionHandler": [
++    "UIKit.UIAccessibilityCustomAction.get_ActionHandler",
++    "UIKit.UIAccessibilityCustomAction.set_ActionHandler"
++  ],
 +  "c:objc(cs)UIAccessibilityCustomAction(py)attributedName": [
 +    "UIKit.UIAccessibilityCustomAction.get_AttributedName",
 +    "UIKit.UIAccessibilityCustomAction.set_AttributedName"
@@ -229829,6 +230040,10 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIAccessibilityCustomAction(py)name": [
 +    "UIKit.UIAccessibilityCustomAction.get_Name",
 +    "UIKit.UIAccessibilityCustomAction.set_Name"
++  ],
++  "c:objc(cs)UIAccessibilityCustomAction(py)selector": [
++    "UIKit.UIAccessibilityCustomAction.get_Selector",
++    "UIKit.UIAccessibilityCustomAction.set_Selector"
 +  ],
 +  "c:objc(cs)UIAccessibilityCustomAction(py)target": [
 +    "UIKit.UIAccessibilityCustomAction.get_Target",
@@ -230170,6 +230385,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIAlertController(im)addAction:": [
 +    "UIKit.UIAlertController.AddAction"
 +  ],
++  "c:objc(cs)UIAlertController(im)addTextFieldWithConfigurationHandler:": [
++    "UIKit.UIAlertController.AddTextField"
++  ],
 +  "c:objc(cs)UIAlertController(py)actions": [
 +    "UIKit.UIAlertController.get_Actions"
 +  ],
@@ -230382,6 +230600,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIAttachmentBehavior(cm)fixedAttachmentWithItem:attachedToItem:attachmentAnchor:": [
 +    "UIKit.UIAttachmentBehavior.CreateFixedAttachment"
 +  ],
++  "c:objc(cs)UIAttachmentBehavior(cm)limitAttachmentWithItem:offsetFromCenter:attachedToItem:offsetFromCenter:": [
++    "UIKit.UIAttachmentBehavior.CreateLimitAttachment"
++  ],
 +  "c:objc(cs)UIAttachmentBehavior(cm)pinAttachmentWithItem:attachedToItem:attachmentAnchor:": [
 +    "UIKit.UIAttachmentBehavior.CreatePinAttachment"
 +  ],
@@ -230395,6 +230616,12 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +    "UIKit.UIAttachmentBehavior..ctor"
 +  ],
 +  "c:objc(cs)UIAttachmentBehavior(im)initWithItem:attachedToItem:": [
++    "UIKit.UIAttachmentBehavior..ctor"
++  ],
++  "c:objc(cs)UIAttachmentBehavior(im)initWithItem:offsetFromCenter:attachedToAnchor:": [
++    "UIKit.UIAttachmentBehavior..ctor"
++  ],
++  "c:objc(cs)UIAttachmentBehavior(im)initWithItem:offsetFromCenter:attachedToItem:offsetFromCenter:": [
 +    "UIKit.UIAttachmentBehavior..ctor"
 +  ],
 +  "c:objc(cs)UIAttachmentBehavior(py)anchorPoint": [
@@ -230494,6 +230721,10 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +    "UIKit.UIBackgroundConfiguration.get_StrokeWidth",
 +    "UIKit.UIBackgroundConfiguration.set_StrokeWidth"
 +  ],
++  "c:objc(cs)UIBackgroundConfiguration(py)visualEffect": [
++    "UIKit.UIBackgroundConfiguration.get_VisualEffect",
++    "UIKit.UIBackgroundConfiguration.set_VisualEffect"
++  ],
 +  "c:objc(cs)UIBackgroundExtensionView": [
 +    "UIKit.UIBackgroundExtensionView"
 +  ],
@@ -230545,6 +230776,10 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIBarAppearance(py)backgroundColor": [
 +    "UIKit.UIBarAppearance.get_BackgroundColor",
 +    "UIKit.UIBarAppearance.set_BackgroundColor"
++  ],
++  "c:objc(cs)UIBarAppearance(py)backgroundEffect": [
++    "UIKit.UIBarAppearance.get_BackgroundEffect",
++    "UIKit.UIBarAppearance.set_BackgroundEffect"
 +  ],
 +  "c:objc(cs)UIBarAppearance(py)backgroundImage": [
 +    "UIKit.UIBarAppearance.get_BackgroundImage",
@@ -230622,13 +230857,22 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIBarButtonItem(im)initWithBarButtonSystemItem:primaryAction:menu:": [
 +    "UIKit.UIBarButtonItem..ctor"
 +  ],
++  "c:objc(cs)UIBarButtonItem(im)initWithBarButtonSystemItem:target:action:": [
++    "UIKit.UIBarButtonItem..ctor"
++  ],
 +  "c:objc(cs)UIBarButtonItem(im)initWithCoder:": [
 +    "UIKit.UIBarButtonItem..ctor"
 +  ],
 +  "c:objc(cs)UIBarButtonItem(im)initWithCustomView:": [
 +    "UIKit.UIBarButtonItem..ctor"
 +  ],
++  "c:objc(cs)UIBarButtonItem(im)initWithImage:landscapeImagePhone:style:target:action:": [
++    "UIKit.UIBarButtonItem..ctor"
++  ],
 +  "c:objc(cs)UIBarButtonItem(im)initWithImage:menu:": [
++    "UIKit.UIBarButtonItem..ctor"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)initWithImage:style:target:action:": [
 +    "UIKit.UIBarButtonItem..ctor"
 +  ],
 +  "c:objc(cs)UIBarButtonItem(im)initWithPrimaryAction:": [
@@ -230637,7 +230881,13 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIBarButtonItem(im)initWithPrimaryAction:menu:": [
 +    "UIKit.UIBarButtonItem..ctor"
 +  ],
++  "c:objc(cs)UIBarButtonItem(im)initWithTitle:image:target:action:menu:": [
++    "UIKit.UIBarButtonItem..ctor"
++  ],
 +  "c:objc(cs)UIBarButtonItem(im)initWithTitle:menu:": [
++    "UIKit.UIBarButtonItem..ctor"
++  ],
++  "c:objc(cs)UIBarButtonItem(im)initWithTitle:style:target:action:": [
 +    "UIKit.UIBarButtonItem..ctor"
 +  ],
 +  "c:objc(cs)UIBarButtonItem(im)removeAllSymbolEffects": [
@@ -230687,6 +230937,10 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  ],
 +  "c:objc(cs)UIBarButtonItem(im)titlePositionAdjustmentForBarMetrics:": [
 +    "UIKit.UIBarButtonItem.TitlePositionAdjustmentForBarMetrics"
++  ],
++  "c:objc(cs)UIBarButtonItem(py)action": [
++    "UIKit.UIBarButtonItem.get_Action",
++    "UIKit.UIBarButtonItem.set_Action"
 +  ],
 +  "c:objc(cs)UIBarButtonItem(py)axisBehavior": [
 +    "UIKit.UIBarButtonItem.get_AxisBehavior",
@@ -231036,6 +231290,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIButton(cm)buttonWithType:primaryAction:": [
 +    "UIKit.UIButton.FromType"
 +  ],
++  "c:objc(cs)UIButton(cm)systemButtonWithImage:target:action:": [
++    "UIKit.UIButton.GetSystemButton"
++  ],
 +  "c:objc(cs)UIButton(cm)systemButtonWithPrimaryAction:": [
 +    "UIKit.UIButton.GetSystemButton"
 +  ],
@@ -231113,6 +231370,10 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIButton(py)configuration": [
 +    "UIKit.UIButton.get_Configuration",
 +    "UIKit.UIButton.set_Configuration"
++  ],
++  "c:objc(cs)UIButton(py)configurationUpdateHandler": [
++    "UIKit.UIButton.get_ConfigurationUpdateHandler",
++    "UIKit.UIButton.set_ConfigurationUpdateHandler"
 +  ],
 +  "c:objc(cs)UIButton(py)currentAttributedTitle": [
 +    "UIKit.UIButton.get_CurrentAttributedTitle"
@@ -231404,11 +231665,17 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UICalendarViewDecoration(cm)decorationWithColor:size:": [
 +    "UIKit.UICalendarViewDecoration.Create"
 +  ],
++  "c:objc(cs)UICalendarViewDecoration(cm)decorationWithCustomViewProvider:": [
++    "UIKit.UICalendarViewDecoration.Create"
++  ],
 +  "c:objc(cs)UICalendarViewDecoration(cm)decorationWithImage:": [
 +    "UIKit.UICalendarViewDecoration.Create"
 +  ],
 +  "c:objc(cs)UICalendarViewDecoration(cm)decorationWithImage:color:size:": [
 +    "UIKit.UICalendarViewDecoration.Create"
++  ],
++  "c:objc(cs)UICalendarViewDecoration(im)initWithCustomViewProvider:": [
++    "UIKit.UICalendarViewDecoration..ctor"
 +  ],
 +  "c:objc(cs)UICalendarViewDecoration(im)initWithImage:color:size:": [
 +    "UIKit.UICalendarViewDecoration..ctor"
@@ -231904,6 +232171,10 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  ],
 +  "c:objc(cs)UICollectionViewCell(py)configurationState": [
 +    "UIKit.UICollectionViewCell.get_ConfigurationState"
++  ],
++  "c:objc(cs)UICollectionViewCell(py)configurationUpdateHandler": [
++    "UIKit.UICollectionViewCell.get_ConfigurationUpdateHandler",
++    "UIKit.UICollectionViewCell.set_ConfigurationUpdateHandler"
 +  ],
 +  "c:objc(cs)UICollectionViewCell(py)contentConfiguration": [
 +    "UIKit.UICollectionViewCell.get_ContentConfiguration",
@@ -232533,6 +232804,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIColor(cm)colorWithDisplayP3Red:green:blue:alpha:": [
 +    "UIKit.UIColor.FromDisplayP3"
 +  ],
++  "c:objc(cs)UIColor(cm)colorWithDynamicProvider:": [
++    "UIKit.UIColor.FromDynamicProvider"
++  ],
 +  "c:objc(cs)UIColor(cm)colorWithHue:saturation:brightness:alpha:": [
 +    "UIKit.UIColor.FromHSBA"
 +  ],
@@ -232723,6 +232997,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +    "UIKit.UIColor.ApplyProminence"
 +  ],
 +  "c:objc(cs)UIColor(im)initWithCIColor:": [
++    "UIKit.UIColor..ctor"
++  ],
++  "c:objc(cs)UIColor(im)initWithDynamicProvider:": [
 +    "UIKit.UIColor..ctor"
 +  ],
 +  "c:objc(cs)UIColor(im)initWithPatternImage:": [
@@ -233185,6 +233462,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +    "UIKit.UIControl.RemoveTarget"
 +  ],
 +  "c:objc(cs)UIControl(im)sendAction:": [
++    "UIKit.UIControl.SendAction"
++  ],
++  "c:objc(cs)UIControl(im)sendAction:to:forEvent:": [
 +    "UIKit.UIControl.SendAction"
 +  ],
 +  "c:objc(cs)UIControl(im)sendActionsForControlEvents:": [
@@ -233977,6 +234257,10 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIDynamicBehavior(im)willMoveToAnimator:": [
 +    "UIKit.UIDynamicBehavior.WillMoveToAnimator"
 +  ],
++  "c:objc(cs)UIDynamicBehavior(py)action": [
++    "UIKit.UIDynamicBehavior.get_Action",
++    "UIKit.UIDynamicBehavior.set_Action"
++  ],
 +  "c:objc(cs)UIDynamicBehavior(py)childBehaviors": [
 +    "UIKit.UIDynamicBehavior.get_ChildBehaviors"
 +  ],
@@ -234601,6 +234885,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIGestureRecognizer": [
 +    "UIKit.UIGestureRecognizer"
 +  ],
++  "c:objc(cs)UIGestureRecognizer(im)addTarget:action:": [
++    "UIKit.UIGestureRecognizer.AddTarget"
++  ],
 +  "c:objc(cs)UIGestureRecognizer(im)canBePreventedByGestureRecognizer:": [
 +    "UIKit.UIGestureRecognizer.CanBePreventedByGestureRecognizer"
 +  ],
@@ -234614,6 +234901,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +    "UIKit.UIGestureRecognizer.IgnoreTouch"
 +  ],
 +  "c:objc(cs)UIGestureRecognizer(im)initWithCoder:": [
++    "UIKit.UIGestureRecognizer..ctor"
++  ],
++  "c:objc(cs)UIGestureRecognizer(im)initWithTarget:action:": [
 +    "UIKit.UIGestureRecognizer..ctor"
 +  ],
 +  "c:objc(cs)UIGestureRecognizer(im)locationInView:": [
@@ -234633,6 +234923,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  ],
 +  "c:objc(cs)UIGestureRecognizer(im)pressesEnded:withEvent:": [
 +    "UIKit.UIGestureRecognizer.PressesEnded"
++  ],
++  "c:objc(cs)UIGestureRecognizer(im)removeTarget:action:": [
++    "UIKit.UIGestureRecognizer.RemoveTarget"
 +  ],
 +  "c:objc(cs)UIGestureRecognizer(im)requireGestureRecognizerToFail:": [
 +    "UIKit.UIGestureRecognizer.RequireGestureRecognizerToFail"
@@ -235489,6 +235782,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIKeyCommand(im)initWithCoder:": [
 +    "UIKit.UIKeyCommand..ctor"
 +  ],
++  "c:objc(cs)UIKeyCommand(py)action": [
++    "UIKit.UIKeyCommand.get_Action"
++  ],
 +  "c:objc(cs)UIKeyCommand(py)allowsAutomaticLocalization": [
 +    "UIKit.UIKeyCommand.get_AllowsAutomaticLocalization",
 +    "UIKit.UIKeyCommand.set_AllowsAutomaticLocalization"
@@ -235946,6 +236242,10 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIListSeparatorConfiguration(py)topSeparatorVisibility": [
 +    "UIKit.UIListSeparatorConfiguration.get_TopSeparatorVisibility",
 +    "UIKit.UIListSeparatorConfiguration.set_TopSeparatorVisibility"
++  ],
++  "c:objc(cs)UIListSeparatorConfiguration(py)visualEffect": [
++    "UIKit.UIListSeparatorConfiguration.get_VisualEffect",
++    "UIKit.UIListSeparatorConfiguration.set_VisualEffect"
 +  ],
 +  "c:objc(cs)UILocalizedIndexedCollation": [
 +    "UIKit.UILocalizedIndexedCollation"
@@ -237768,11 +238068,23 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIPushBehavior": [
 +    "UIKit.UIPushBehavior"
 +  ],
++  "c:objc(cs)UIPushBehavior(im)addItem:": [
++    "UIKit.UIPushBehavior.AddItem"
++  ],
 +  "c:objc(cs)UIPushBehavior(im)initWithItems:mode:": [
 +    "UIKit.UIPushBehavior..ctor"
 +  ],
++  "c:objc(cs)UIPushBehavior(im)removeItem:": [
++    "UIKit.UIPushBehavior.RemoveItem"
++  ],
 +  "c:objc(cs)UIPushBehavior(im)setAngle:magnitude:": [
 +    "UIKit.UIPushBehavior.SetAngleAndMagnitude"
++  ],
++  "c:objc(cs)UIPushBehavior(im)setTargetOffsetFromCenter:forItem:": [
++    "UIKit.UIPushBehavior.SetTargetOffset"
++  ],
++  "c:objc(cs)UIPushBehavior(im)targetOffsetFromCenterForItem:": [
++    "UIKit.UIPushBehavior.GetTargetOffsetFromCenter"
 +  ],
 +  "c:objc(cs)UIPushBehavior(py)active": [
 +    "UIKit.UIPushBehavior.get_Active",
@@ -240454,6 +240766,10 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +    "UIKit.UITableView.get_SeparatorColor",
 +    "UIKit.UITableView.set_SeparatorColor"
 +  ],
++  "c:objc(cs)UITableView(py)separatorEffect": [
++    "UIKit.UITableView.get_SeparatorEffect",
++    "UIKit.UITableView.set_SeparatorEffect"
++  ],
 +  "c:objc(cs)UITableView(py)separatorInset": [
 +    "UIKit.UITableView.get_SeparatorInset",
 +    "UIKit.UITableView.set_SeparatorInset"
@@ -240548,6 +240864,10 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  ],
 +  "c:objc(cs)UITableViewCell(py)configurationState": [
 +    "UIKit.UITableViewCell.get_ConfigurationState"
++  ],
++  "c:objc(cs)UITableViewCell(py)configurationUpdateHandler": [
++    "UIKit.UITableViewCell.get_ConfigurationUpdateHandler",
++    "UIKit.UITableViewCell.set_ConfigurationUpdateHandler"
 +  ],
 +  "c:objc(cs)UITableViewCell(py)contentConfiguration": [
 +    "UIKit.UITableViewCell.get_ContentConfiguration",
@@ -240753,6 +241073,10 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  ],
 +  "c:objc(cs)UITableViewHeaderFooterView(py)configurationState": [
 +    "UIKit.UITableViewHeaderFooterView.get_ConfigurationState"
++  ],
++  "c:objc(cs)UITableViewHeaderFooterView(py)configurationUpdateHandler": [
++    "UIKit.UITableViewHeaderFooterView.get_ConfigurationUpdateHandler",
++    "UIKit.UITableViewHeaderFooterView.set_ConfigurationUpdateHandler"
 +  ],
 +  "c:objc(cs)UITableViewHeaderFooterView(py)contentConfiguration": [
 +    "UIKit.UITableViewHeaderFooterView.get_ContentConfiguration",
@@ -241823,6 +242147,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UITraitCollection(cm)traitCollectionWithToolbarItemPresentationSize:": [
 +    "UIKit.UITraitCollection.GetTraitCollection"
 +  ],
++  "c:objc(cs)UITraitCollection(cm)traitCollectionWithTraits:": [
++    "UIKit.UITraitCollection.GetTraitCollectionWithTraits"
++  ],
 +  "c:objc(cs)UITraitCollection(cm)traitCollectionWithTypesettingLanguage:": [
 +    "UIKit.UITraitCollection.GetTraitCollection"
 +  ],
@@ -241850,6 +242177,9 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  ],
 +  "c:objc(cs)UITraitCollection(im)performAsCurrentTraitCollection:": [
 +    "UIKit.UITraitCollection.PerformAsCurrentTraitCollection"
++  ],
++  "c:objc(cs)UITraitCollection(im)traitCollectionByModifyingTraits:": [
++    "UIKit.UITraitCollection.GetTraitCollectionByModifyingTraits"
 +  ],
 +  "c:objc(cs)UITraitCollection(py)accessibilityContrast": [
 +    "UIKit.UITraitCollection.get_AccessibilityContrast"
@@ -243541,11 +243871,19 @@ index 0000000000000000000000000000000000000000..e93754f6a927fda24bbf4b6e6446ceeb
 +  "c:objc(cs)UIWritingToolsCoordinatorAnimationParameters": [
 +    "UIKit.UIWritingToolsCoordinatorAnimationParameters"
 +  ],
++  "c:objc(cs)UIWritingToolsCoordinatorAnimationParameters(py)completionHandler": [
++    "UIKit.UIWritingToolsCoordinatorAnimationParameters.get_CompletionHandler",
++    "UIKit.UIWritingToolsCoordinatorAnimationParameters.set_CompletionHandler"
++  ],
 +  "c:objc(cs)UIWritingToolsCoordinatorAnimationParameters(py)delay": [
 +    "UIKit.UIWritingToolsCoordinatorAnimationParameters.get_Delay"
 +  ],
 +  "c:objc(cs)UIWritingToolsCoordinatorAnimationParameters(py)duration": [
 +    "UIKit.UIWritingToolsCoordinatorAnimationParameters.get_Duration"
++  ],
++  "c:objc(cs)UIWritingToolsCoordinatorAnimationParameters(py)progressHandler": [
++    "UIKit.UIWritingToolsCoordinatorAnimationParameters.get_ProgressHandler",
++    "UIKit.UIWritingToolsCoordinatorAnimationParameters.set_ProgressHandler"
 +  ],
 +  "c:objc(cs)UIWritingToolsCoordinatorContext": [
 +    "UIKit.UIWritingToolsCoordinatorContext"
@@ -266452,20 +266790,20 @@ index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..648d8df5892f4149041d2189190cbe9c3af13158
+index 0000000000000000000000000000000000000000..469630cb4ef69ab17c3b9c808d1ed592d2b64e34
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 241
++  "packRevision": 242
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf5409197f39b41
+index 0000000000000000000000000000000000000000..fa22c35b24c28a6c620c44742c82cc0bcc0846c6
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,38601 @@
+@@ -0,0 +1,38648 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -269658,7 +269996,8 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "contextMenuInteraction:configurationForMenuAtLocation:",
 +      "contextMenuInteraction:previewForDismissingMenuWithConfiguration:",
 +      "contextMenuInteraction:previewForHighlightingMenuWithConfiguration:",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "sendAction:to:forEvent:"
 +    ],
 +    "UIButton": [
 +      "buttonWithType:",
@@ -269706,7 +270045,9 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "preferredSymbolConfigurationForImageInState:",
 +      "currentPreferredSymbolConfiguration",
 +      "tintColor",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "systemButtonWithImage:target:action:",
++      "configurationUpdateHandler"
 +    ],
 +    "UIFont": [
 +      "systemFontOfSize:",
@@ -269815,7 +270156,9 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "initWithWhite:alpha:",
 +      "CIColor",
 +      "colorWithCIColor:",
-+      "initWithCIColor:"
++      "initWithCIColor:",
++      "colorWithDynamicProvider:",
++      "initWithDynamicProvider:"
 +    ],
 +    "UILabel": [
 +      "text",
@@ -270012,7 +270355,10 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "pressesChanged:withEvent:",
 +      "pressesEnded:withEvent:",
 +      "pressesCancelled:withEvent:",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "addTarget:action:",
++      "initWithTarget:action:",
++      "removeTarget:action:"
 +    ],
 +    "UITapGestureRecognizer": [
 +      "numberOfTapsRequired",
@@ -270169,7 +270515,9 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "hdrHeadroomUsageLimit",
 +      "traitCollectionWithHDRHeadroomUsageLimit:",
 +      "initWithCoder:",
-+      "performAsCurrentTraitCollection:"
++      "performAsCurrentTraitCollection:",
++      "traitCollectionWithTraits:",
++      "traitCollectionByModifyingTraits:"
 +    ],
 +    "UISceneSessionActivationRequest": [
 +      "request",
@@ -270421,7 +270769,8 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "state",
 +      "alternates",
 +      "discoverabilityTitle",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "action"
 +    ],
 +    "UIBarItem": [
 +      "title",
@@ -270496,7 +270845,13 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "setBackButtonTitlePositionAdjustment:forBarMetrics:",
 +      "setTitlePositionAdjustment:forBarMetrics:",
 +      "titlePositionAdjustmentForBarMetrics:",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "initWithBarButtonSystemItem:target:action:",
++      "initWithImage:landscapeImagePhone:style:target:action:",
++      "initWithImage:style:target:action:",
++      "initWithTitle:image:target:action:menu:",
++      "initWithTitle:style:target:action:",
++      "action"
 +    ],
 +    "UITabBarItem": [
 +      "initWithTitle:image:tag:",
@@ -270982,7 +271337,8 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "preferredStyle",
 +      "title",
 +      "severity",
-+      "textFields"
++      "textFields",
++      "addTextFieldWithConfigurationHandler:"
 +    ],
 +    "UIAlertAction": [
 +      "actionWithTitle:style:handler:",
@@ -271484,7 +271840,17 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "attributedName",
 +      "target",
 +      "image",
-+      "category"
++      "category",
++      "initWithAttributedName:actionHandler:",
++      "initWithAttributedName:image:actionHandler:",
++      "initWithAttributedName:image:target:selector:",
++      "initWithAttributedName:target:selector:",
++      "initWithName:actionHandler:",
++      "initWithName:image:actionHandler:",
++      "initWithName:image:target:selector:",
++      "initWithName:target:selector:",
++      "actionHandler",
++      "selector"
 +    ],
 +    "UIAccessibilityLocationDescriptor": [
 +      "initWithName:view:",
@@ -271557,7 +271923,8 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "listAccompaniedSidebarCellConfiguration",
 +      "listCellConfiguration",
 +      "listHeaderConfiguration",
-+      "listFooterConfiguration"
++      "listFooterConfiguration",
++      "visualEffect"
 +    ],
 +    "UIBackgroundExtensionView": [
 +      "contentView",
@@ -271581,7 +271948,8 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "backgroundImageContentMode",
 +      "shadowColor",
 +      "shadowImage",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "backgroundEffect"
 +    ],
 +    "UIBarButtonItemAppearance": [
 +      "initWithStyle:",
@@ -271706,7 +272074,9 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "initWithImage:color:size:",
 +      "decorationWithColor:size:",
 +      "decorationWithImage:",
-+      "decorationWithImage:color:size:"
++      "decorationWithImage:color:size:",
++      "decorationWithCustomViewProvider:",
++      "initWithCustomViewProvider:"
 +    ],
 +    "UICellAccessory": [
 +      "displayedState",
@@ -272113,7 +272483,8 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "dynamicAnimator",
 +      "willMoveToAnimator:",
 +      "addChildBehavior:",
-+      "removeChildBehavior:"
++      "removeChildBehavior:",
++      "action"
 +    ],
 +    "UIEditMenuConfiguration": [
 +      "sourcePoint",
@@ -272405,7 +272776,8 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "topSeparatorInsets",
 +      "bottomSeparatorInsets",
 +      "color",
-+      "multipleSelectionColor"
++      "multipleSelectionColor",
++      "visualEffect"
 +    ],
 +    "UILocalizedIndexedCollation": [
 +      "sectionTitles",
@@ -273256,7 +273628,8 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "dragDelegate",
 +      "dropDelegate",
 +      "prefetchDataSource",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "separatorEffect"
 +    ],
 +    "UITableViewCell": [
 +      "initWithStyle:reuseIdentifier:",
@@ -273298,7 +273671,8 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "didTransitionToState:",
 +      "editingAccessoryType",
 +      "willTransitionToState:",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "configurationUpdateHandler"
 +    ],
 +    "UITableViewController": [
 +      "initWithStyle:",
@@ -273323,7 +273697,8 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "prepareForReuse",
 +      "defaultContentConfiguration",
 +      "defaultBackgroundConfiguration",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "configurationUpdateHandler"
 +    ],
 +    "UITableViewPlaceholder": [
 +      "initWithInsertionIndexPath:reuseIdentifier:rowHeight:"
@@ -273608,7 +273983,9 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +    ],
 +    "UIWritingToolsCoordinatorAnimationParameters": [
 +      "duration",
-+      "delay"
++      "delay",
++      "completionHandler",
++      "progressHandler"
 +    ],
 +    "UIWritingToolsCoordinatorContext": [
 +      "initWithAttributedString:range:",
@@ -273730,7 +274107,10 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "pinAttachmentWithItem:attachedToItem:attachmentAnchor:",
 +      "slidingAttachmentWithItem:attachedToItem:attachmentAnchor:axisOfTranslation:",
 +      "slidingAttachmentWithItem:attachmentAnchor:axisOfTranslation:",
-+      "attachmentRange"
++      "attachmentRange",
++      "limitAttachmentWithItem:offsetFromCenter:attachedToItem:offsetFromCenter:",
++      "initWithItem:offsetFromCenter:attachedToAnchor:",
++      "initWithItem:offsetFromCenter:attachedToItem:offsetFromCenter:"
 +    ],
 +    "UICalendarSelectionMultiDate": [
 +      "selectedDates",
@@ -273806,7 +274186,8 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "dragStateDidChange:",
 +      "backgroundConfiguration",
 +      "automaticallyUpdatesBackgroundConfiguration",
-+      "defaultBackgroundConfiguration"
++      "defaultBackgroundConfiguration",
++      "configurationUpdateHandler"
 +    ],
 +    "UICollectionViewCompositionalLayout": [
 +      "initWithSection:",
@@ -273977,7 +274358,11 @@ index 0000000000000000000000000000000000000000..a1959226887f6fe608427eb99cf54091
 +      "setAngle:magnitude:",
 +      "pushDirection",
 +      "initWithItems:mode:",
-+      "items"
++      "items",
++      "addItem:",
++      "removeItem:",
++      "setTargetOffsetFromCenter:forItem:",
++      "targetOffsetFromCenterForItem:"
 +    ],
 +    "UISearchTextField": [
 +      "tokens",
