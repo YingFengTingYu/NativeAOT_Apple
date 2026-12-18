@@ -2438,10 +2438,10 @@ index 0000000000000000000000000000000000000000..34137e08b8996a4ea1685096ee9d029b
 +</Project>
 diff --git a/visionos/EnumSurface.cs b/visionos/EnumSurface.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c598747377683f16e45d29c85fd3d1cb893b9697
+index 0000000000000000000000000000000000000000..6cf4cb515e9aa13479f64be5c752bc613405f082
 --- /dev/null
 +++ b/visionos/EnumSurface.cs
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,160 @@
 +// Extend the existing macios enums using shared header values. Preserve
 +// explicit names and options metadata where upstream has a declaration.
 +using System.Collections.Generic;
@@ -2458,7 +2458,7 @@ index 0000000000000000000000000000000000000000..c598747377683f16e45d29c85fd3d1cb
 +static class EnumSurface {
 +    record Field (string symbol, string member, string version, long value);
 +    record Group (string module, string space, string owner, string name, string storage, string version,
-+                  Field[] fields, bool native, bool existing);
++                  Field[] fields, bool native, bool existing, bool physical);
 +    static readonly Dictionary<string, string[]> MoreSources = new () {
 +        ["CloudKit"] = ["CloudKit/Enums", "cloudkit"], ["Intents"] = ["intents"],
 +        ["CoreVideo"] = ["CoreVideo/CVEnums"], ["CoreGraphics"] = ["CoreGraphics/CGEnums", "CoreGraphics/CGImage"],
@@ -2503,6 +2503,7 @@ index 0000000000000000000000000000000000000000..c598747377683f16e45d29c85fd3d1cb
 +                used.Add (native, qualified);
 +                if (!group.existing) {
 +                    output.WriteLine ($"namespace {group.space} {{");
++                    if (group.physical) output.WriteLine ("[ObjCRuntime.UnsupportedSimulator (\"visionos\")]");
 +                    if (group.native) output.WriteLine ("[Native]");
 +                    if (upstream != null && upstream.AttributeLists.SelectMany (a => a.Attributes)
 +                        .Any (a => a.Name.ToString () == "Flags"))
@@ -2595,7 +2596,8 @@ index 0000000000000000000000000000000000000000..c598747377683f16e45d29c85fd3d1cb
 +                var version = Exports.Supported (md, field.GetCustomAttributes ()) ?? minimum;
 +                fields.Add (md.GetString (field.Name), new { value, version });
 +            }
-+            result.Add (name, new { storage, version = minimum, fields });
++            var simulator = Exports.FirstString (md, type.GetCustomAttributes (), "UnsupportedSimulatorAttribute", "ObjCRuntime");
++            result.Add (name, new { storage, version = minimum, fields, simulator });
 +        }
 +        File.WriteAllText (path, JsonSerializer.Serialize (result));
 +    }
@@ -3413,10 +3415,10 @@ index 0000000000000000000000000000000000000000..ec1801019f9e3b023b09481abcbe5e27
 +}
 diff --git a/visionos/Exports.cs b/visionos/Exports.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..562e05b2af726f0a7c3435cc986006ec839cd151
+index 0000000000000000000000000000000000000000..b5385144128fb7a8f72614ff36812019f0706b37
 --- /dev/null
 +++ b/visionos/Exports.cs
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,242 @@
 +// Read the product metadata without loading any target code into the host.
 +using System.Collections.Generic;
 +using System.IO;
@@ -3427,22 +3429,23 @@ index 0000000000000000000000000000000000000000..562e05b2af726f0a7c3435cc986006ec
 +using System.Text.Json;
 +
 +static class Exports {
-+    static CustomAttribute? Find (MetadataReader metadata, CustomAttributeHandleCollection attributes, string expected) {
++    static CustomAttribute? Find (MetadataReader metadata, CustomAttributeHandleCollection attributes, string expected, string ns = "Foundation") {
 +        foreach (var handle in attributes) {
 +            var attr = metadata.GetCustomAttribute (handle);
 +            if (attr.Constructor.Kind != HandleKind.MethodDefinition)
 +                continue;
 +            var ctor = metadata.GetMethodDefinition ((MethodDefinitionHandle) attr.Constructor);
 +            var type = metadata.GetTypeDefinition (ctor.GetDeclaringType ());
-+            if (!metadata.StringComparer.Equals (type.Name, expected) || !metadata.StringComparer.Equals (type.Namespace, "Foundation"))
++            if (!metadata.StringComparer.Equals (type.Name, expected) || !metadata.StringComparer.Equals (type.Namespace, ns))
 +                continue;
 +            return attr;
 +        }
 +        return null;
 +    }
 +
-+    static string? FirstString (MetadataReader md, CustomAttributeHandleCollection attributes, string name) {
-+        if (Find (md, attributes, name) is not CustomAttribute attr) return null;
++    internal static string? FirstString (MetadataReader md, CustomAttributeHandleCollection attributes, string name,
++                                         string ns = "Foundation") {
++        if (Find (md, attributes, name, ns) is not CustomAttribute attr) return null;
 +        var data = md.GetBlobReader (attr.Value);
 +        if (data.ReadUInt16 () != 1) throw new BadImageFormatException (name);
 +        return data.ReadSerializedString ();
@@ -32226,10 +32229,10 @@ index 0000000000000000000000000000000000000000..0f5824e62c6f2acc7e336f79c4c4d11c
 +    return {'XROS_BLOCK_' + name: signature for name, signature in device.items()}
 diff --git a/visionos/audit.py b/visionos/audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..71b04d5898f3fe397f5e4cb320e38c834548cfb9
+index 0000000000000000000000000000000000000000..9bac9b0f5ebe40b04f2a348e507199ae39878a40
 --- /dev/null
 +++ b/visionos/audit.py
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,239 @@
 +"""Cross-check published macios metadata against each Clang symbol graph."""
 +from collections import Counter, defaultdict
 +import json
@@ -32418,6 +32421,7 @@ index 0000000000000000000000000000000000000000..71b04d5898f3fe397f5e4cb320e38c83
 +        catalog, selected, json.loads((HERE / 'simulator-guards.json').read_text()))
 +    device_surface.verify(device + blocked, exports)
 +    ids = {row['id'] for row in device + blocked}
++    ids.update(r['id'] for r in enum_surface.physical_rows(catalog).values())
 +    shared = None
 +    for rid in TARGETS:
 +        rows = catalog[rid]['symbols']
@@ -32435,7 +32439,7 @@ index 0000000000000000000000000000000000000000..71b04d5898f3fe397f5e4cb320e38c83
 +        if len(merged) != len(fields) + len(numbers) + len(constants):
 +            raise ValueError('Conflicting object, numeric or record projections')
 +        projected.update(match_fields(rows, evidence, merged))
-+        projected.update(enum_surface.audit(rows))
++        projected.update(enum_surface.audit(rows, rid))
 +        projected.update(anonymous_constants.audit(rows))
 +        projected.update(records.audit(rows))
 +        projected.update(string_aliases.audit(rows, aliases))
@@ -36268,6 +36272,70 @@ index 0000000000000000000000000000000000000000..1f1a3fd545738be0788ef6c6995b41a9
 +    parser = argparse.ArgumentParser(description=__doc__)
 +    parser.add_argument('--record', action='store_true')
 +    audit_compositor(parser.parse_args().record)
+diff --git a/visionos/device-enums.json b/visionos/device-enums.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..642169ee5641b17e62f1a681787c108c8cda4f96
+--- /dev/null
++++ b/visionos/device-enums.json
+@@ -0,0 +1,58 @@
++{
++  "Metal": [
++    "MTL4AlphaToCoverageState",
++    "MTL4AlphaToOneState",
++    "MTL4BinaryFunctionOptions",
++    "MTL4BlendState",
++    "MTL4CommandQueueError",
++    "MTL4CompilerTaskStatus",
++    "MTL4CounterHeapType",
++    "MTL4IndirectCommandBufferSupportState",
++    "MTL4LogicalToPhysicalColorAttachmentMappingState",
++    "MTL4PipelineDataSetSerializerConfiguration",
++    "MTL4RenderEncoderOptions",
++    "MTL4ShaderReflection",
++    "MTL4TimestampGranularity",
++    "MTL4VisibilityOptions",
++    "MTLBufferSparseTier",
++    "MTLIOCommandQueueType",
++    "MTLIOCompressionMethod",
++    "MTLIOCompressionStatus",
++    "MTLIOError",
++    "MTLIOPriority",
++    "MTLIOStatus",
++    "MTLTensorDataType",
++    "MTLTensorError",
++    "MTLTensorPlaneType",
++    "MTLTensorUsage",
++    "MTLTextureSparseTier",
++    "MTLVisibilityResultType"
++  ],
++  "MetalFX": [
++    "MTLFXSpatialScalerColorProcessingMode"
++  ],
++  "ScreenCaptureKit": [
++    "SCFrameStatus",
++    "SCScreenshotDisplayIntent",
++    "SCScreenshotDynamicRange",
++    "SCShareableContentStyle",
++    "SCStreamErrorCode",
++    "SCStreamOutputType"
++  ],
++  "VideoToolbox": [
++    "VTFrameRateConversionConfigurationQualityPrioritization",
++    "VTFrameRateConversionConfigurationRevision",
++    "VTFrameRateConversionParametersSubmissionMode",
++    "VTMotionBlurConfigurationQualityPrioritization",
++    "VTMotionBlurConfigurationRevision",
++    "VTMotionBlurParametersSubmissionMode",
++    "VTOpticalFlowConfigurationQualityPrioritization",
++    "VTOpticalFlowConfigurationRevision",
++    "VTOpticalFlowParametersSubmissionMode",
++    "VTSuperResolutionScalerConfigurationInputType",
++    "VTSuperResolutionScalerConfigurationModelStatus",
++    "VTSuperResolutionScalerConfigurationQualityPrioritization",
++    "VTSuperResolutionScalerConfigurationRevision",
++    "VTSuperResolutionScalerParametersSubmissionMode"
++  ]
++}
 diff --git a/visionos/device-only.json b/visionos/device-only.json
 new file mode 100644
 index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece9792287cbea
@@ -36966,20 +37034,22 @@ index 0000000000000000000000000000000000000000..fd04f235bd34f1acc5612649ef731e02
 +}
 diff --git a/visionos/enum_surface.py b/visionos/enum_surface.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a0c7643b4cf0fa95b021d7a88539140ebfc4fd57
+index 0000000000000000000000000000000000000000..d9cf05cab527c5bc577117cb46002333be21bd9e
 --- /dev/null
 +++ b/visionos/enum_surface.py
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,260 @@
 +"""Derive public enum coverage from equivalent declarations and values on both targets."""
 +import json
 +import re
 +from build import HERE, OBJ, TARGETS
 +from headers import evaluate
++from device_surface import DEVICE, SIM
 +
 +
 +# extract-api omits the typedef's API_UNAVAILABLE attribute here. The
 +# public umbrella and Clang both reject using the typedef on visionOS.
-+BLOCKED = {('Network', 'nw_ethernet_channel_state_t'): 'clang-unavailable-typedef (ethernet_channel.h)'}
++BLOCKED = {('Network', 'nw_ethernet_channel_state_t'): 'clang-unavailable-typedef (ethernet_channel.h)',
++           ('ARKitCore', 'ARHitTestResultType'): 'clang-undeclared-cases (ARKit/ARKit.h)'}
 +
 +
 +# The same Clang USR is also visible via UIKit. Keep the established
@@ -37027,11 +37097,40 @@ index 0000000000000000000000000000000000000000..a0c7643b4cf0fa95b021d7a88539140e
 +    return f'{a}.{b}' + (f'.{c}' if c else '')
 +
 +
++def physical_enums(device, simulator, spec):
++    owners = {(module, owner) for module, names in spec.items() for owner in names}
++    if len(owners) != sum(map(len, spec.values())):
++        raise ValueError('Duplicate physical enum')
++    cases = set()
++    result = {}
++    for key, row in device.items():
++        module, name = key
++        owner = module, name.partition('.')[0]
++        if owner in owners:
++            result[key] = row
++            if row['kind'] == 'enum.case':
++                cases.add(owner)
++    if cases != owners or any(result.get(key, {}).get('kind') != 'enum' for key in owners):
++        raise ValueError('Missing physical enum or cases')
++    for module, name in simulator:
++        if (module, name.partition('.')[0]) in owners:
++            raise ValueError('Review simulator support for ' + name)
++    return result
++
++
++def physical_rows(catalog):
++    spec = json.loads((HERE / 'device-enums.json').read_text())
++    return physical_enums(available(catalog[DEVICE]), available(catalog[SIM]), spec)
++
++
 +def project():
-+    tables = [available(t) for t in json.loads((OBJ / 'headers-index.json').read_text()).values()]
++    catalog = json.loads((OBJ / 'headers-index.json').read_text())
++    tables = [available(catalog[rid]) for rid in (DEVICE, SIM)]
++    physical = physical_enums(*tables, json.loads((HERE / 'device-enums.json').read_text()))
 +    common = {k: r for k, r in tables[0].items()
 +              if all(k in t and all(t[k][field] == r[field] for field in
 +                     ('id', 'kind', 'status', 'declaration', 'minimum')) for t in tables[1:])}
++    common.update(physical)
 +    types = {k: r for k, r in common.items() if r['kind'] == 'enum'}
 +    groups = {}
 +    for (module, full), row in sorted(common.items()):
@@ -37043,8 +37142,7 @@ index 0000000000000000000000000000000000000000..a0c7643b4cf0fa95b021d7a88539140e
 +    from concurrent.futures import ThreadPoolExecutor
 +    frameworks = json.loads((HERE / 'enum-frameworks.json').read_text())
 +
-+    def resolve(module):
-+        owners = groups[module]
++    def resolve_group(module, owners, targets):
 +        names = {k: v for group in owners.values() for k, v in group.items()}
 +        paths = frameworks.get(module) or [f'{module}/{module}.h']
 +        imports = [f'#import <{path}>' for path in paths]
@@ -37060,15 +37158,27 @@ index 0000000000000000000000000000000000000000..a0c7643b4cf0fa95b021d7a88539140e
 +                raise ValueError('Conflicting probe ' + tag)
 +            names[tag] = version(row)
 +            imports.append(f'#define {tag} (sizeof({base}) * 8 + ((({base})-1 < ({base})0) ? 1 : 0))')
-+        data = [evaluate(imports, sorted(names), rid, minimums={k: v for k, v in names.items() if v}) for rid in TARGETS]
-+        if data[0] != data[1]:
++        data = [evaluate(imports, sorted(names), rid, minimums={k: v for k, v in names.items() if v}) for rid in targets]
++        if any(v != data[0] for v in data[1:]):
 +            raise ValueError(f'Different values or storage across targets for {module}')
 +        print(module, len(owners), len(names) - len(owners))
-+        return module, data[0]
++        return data[0]
++
++    def resolve(module):
++        combined = {}
++        for only, targets in ((False, TARGETS), (True, [DEVICE])):
++            owners = {owner: fields for owner, fields in groups[module].items()
++                      if ((module, owner) in physical) == only}
++            if owners:
++                values = resolve_group(module, owners, targets)
++                if combined.keys() & values.keys():
++                    raise ValueError('Ambiguous physical enum constants in ' + module)
++                combined.update(values)
++        return module, combined
 +
 +    with ThreadPoolExecutor(max_workers=4) as workers:
 +        values = dict(workers.map(resolve, groups))
-+    return groups, values, types
++    return groups, values, types, physical
 +
 +
 +def storage_type(row):
@@ -37084,7 +37194,7 @@ index 0000000000000000000000000000000000000000..a0c7643b4cf0fa95b021d7a88539140e
 +
 +
 +def prepare():
-+    groups, values, types = project()
++    groups, values, types, physical = project()
 +    namespaces = json.loads((HERE / 'namespaces.json').read_text())
 +    existing = json.loads((HERE / 'enums.json').read_text())
 +    catalog = []
@@ -37113,6 +37223,7 @@ index 0000000000000000000000000000000000000000..a0c7643b4cf0fa95b021d7a88539140e
 +                    alias = key
 +                cases.append(dict(symbol=key, member=alias, version=since, value=values[module][key]))
 +            catalog.append(dict(module=module, space=namespaces.get(module, module), owner=owner,
++                                physical=(module, owner) in physical,
 +                                name=managed, storage=STORAGE[values[module]['VisionStorage_' + owner]], version=version(row), fields=cases,
 +                                native=base in ('NSInteger', 'NSUInteger', 'CFIndex', 'CFOptionFlags'),
 +                                existing=owner in names or owner in ('CGImageAlphaInfo', 'CGLineCap', 'CGLineJoin',
@@ -37124,7 +37235,7 @@ index 0000000000000000000000000000000000000000..a0c7643b4cf0fa95b021d7a88539140e
 +         'byte': 'Byte', 'ushort': 'UInt16', 'sbyte': 'SByte', 'short': 'Int16'}
 +
 +
-+def match(rows, catalog, members, metadata):
++def match(rows, catalog, members, metadata, rid=None):
 +    for row in rows:
 +        key = row['framework'], row['name'].partition('.')[0]
 +        if key in BLOCKED:
@@ -37143,6 +37254,13 @@ index 0000000000000000000000000000000000000000..a0c7643b4cf0fa95b021d7a88539140e
 +        key = module + '.' + owner
 +        public = names[key]
 +        record = metadata[public]
++        if group.get('physical'):
++            if rid not in (DEVICE, SIM) or record.get('simulator') != 'visionos':
++                raise ValueError('Missing simulator exclusion on ' + key)
++            if rid == SIM:
++                continue
++        elif record.get('simulator') is not None:
++            raise ValueError('Unexpected simulator exclusion on ' + key)
 +        original = group['existing']
 +        fields = {f['symbol']: f for f in group['fields']}
 +        mismatch = record['storage'] != KINDS[group['storage']]
@@ -37173,9 +37291,9 @@ index 0000000000000000000000000000000000000000..a0c7643b4cf0fa95b021d7a88539140e
 +    return found
 +
 +
-+def audit(rows):
++def audit(rows, rid):
 +    return match(rows, *(json.loads((OBJ / name).read_text()) for name in
-+                         ('enum-surface.json', 'enum-members.json', 'enum-exports.json')))
++                         ('enum-surface.json', 'enum-members.json', 'enum-exports.json')), rid=rid)
 +
 +
 +if __name__ == '__main__':
@@ -37485,10 +37603,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08cb65dfe2
+index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d4ca254dc
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,226482 @@
+@@ -0,0 +1,227100 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -61613,6 +61731,162 @@ index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08
 +  "c:@E@MPShuffleType@MPShuffleTypeOff": [
 +    "MediaPlayer.MPShuffleType.Off"
 +  ],
++  "c:@E@MTL4AlphaToCoverageState": [
++    "Metal.MTL4AlphaToCoverageState"
++  ],
++  "c:@E@MTL4AlphaToCoverageState@MTL4AlphaToCoverageStateDisabled": [
++    "Metal.MTL4AlphaToCoverageState.Disabled"
++  ],
++  "c:@E@MTL4AlphaToCoverageState@MTL4AlphaToCoverageStateEnabled": [
++    "Metal.MTL4AlphaToCoverageState.Enabled"
++  ],
++  "c:@E@MTL4AlphaToOneState": [
++    "Metal.MTL4AlphaToOneState"
++  ],
++  "c:@E@MTL4AlphaToOneState@MTL4AlphaToOneStateDisabled": [
++    "Metal.MTL4AlphaToOneState.Disabled"
++  ],
++  "c:@E@MTL4AlphaToOneState@MTL4AlphaToOneStateEnabled": [
++    "Metal.MTL4AlphaToOneState.Enabled"
++  ],
++  "c:@E@MTL4BinaryFunctionOptions": [
++    "Metal.MTL4BinaryFunctionOptions"
++  ],
++  "c:@E@MTL4BinaryFunctionOptions@MTL4BinaryFunctionOptionNone": [
++    "Metal.MTL4BinaryFunctionOptions.None"
++  ],
++  "c:@E@MTL4BinaryFunctionOptions@MTL4BinaryFunctionOptionPipelineIndependent": [
++    "Metal.MTL4BinaryFunctionOptions.PipelineIndependent"
++  ],
++  "c:@E@MTL4BlendState": [
++    "Metal.MTL4BlendState"
++  ],
++  "c:@E@MTL4BlendState@MTL4BlendStateDisabled": [
++    "Metal.MTL4BlendState.Disabled"
++  ],
++  "c:@E@MTL4BlendState@MTL4BlendStateEnabled": [
++    "Metal.MTL4BlendState.Enabled"
++  ],
++  "c:@E@MTL4BlendState@MTL4BlendStateUnspecialized": [
++    "Metal.MTL4BlendState.Unspecialized"
++  ],
++  "c:@E@MTL4CommandQueueError": [
++    "Metal.MTL4CommandQueueError"
++  ],
++  "c:@E@MTL4CommandQueueError@MTL4CommandQueueErrorAccessRevoked": [
++    "Metal.MTL4CommandQueueError.AccessRevoked"
++  ],
++  "c:@E@MTL4CommandQueueError@MTL4CommandQueueErrorInternal": [
++    "Metal.MTL4CommandQueueError.Internal"
++  ],
++  "c:@E@MTL4CommandQueueError@MTL4CommandQueueErrorNone": [
++    "Metal.MTL4CommandQueueError.None"
++  ],
++  "c:@E@MTL4CommandQueueError@MTL4CommandQueueErrorNotPermitted": [
++    "Metal.MTL4CommandQueueError.NotPermitted"
++  ],
++  "c:@E@MTL4CommandQueueError@MTL4CommandQueueErrorOutOfMemory": [
++    "Metal.MTL4CommandQueueError.OutOfMemory"
++  ],
++  "c:@E@MTL4CommandQueueError@MTL4CommandQueueErrorTimeout": [
++    "Metal.MTL4CommandQueueError.Timeout"
++  ],
++  "c:@E@MTL4CompilerTaskStatus": [
++    "Metal.MTL4CompilerTaskStatus"
++  ],
++  "c:@E@MTL4CompilerTaskStatus@MTL4CompilerTaskStatusCompiling": [
++    "Metal.MTL4CompilerTaskStatus.Compiling"
++  ],
++  "c:@E@MTL4CompilerTaskStatus@MTL4CompilerTaskStatusFinished": [
++    "Metal.MTL4CompilerTaskStatus.Finished"
++  ],
++  "c:@E@MTL4CompilerTaskStatus@MTL4CompilerTaskStatusNone": [
++    "Metal.MTL4CompilerTaskStatus.None"
++  ],
++  "c:@E@MTL4CompilerTaskStatus@MTL4CompilerTaskStatusScheduled": [
++    "Metal.MTL4CompilerTaskStatus.Scheduled"
++  ],
++  "c:@E@MTL4CounterHeapType": [
++    "Metal.MTL4CounterHeapType"
++  ],
++  "c:@E@MTL4CounterHeapType@MTL4CounterHeapTypeInvalid": [
++    "Metal.MTL4CounterHeapType.Invalid"
++  ],
++  "c:@E@MTL4CounterHeapType@MTL4CounterHeapTypeTimestamp": [
++    "Metal.MTL4CounterHeapType.Timestamp"
++  ],
++  "c:@E@MTL4IndirectCommandBufferSupportState": [
++    "Metal.MTL4IndirectCommandBufferSupportState"
++  ],
++  "c:@E@MTL4IndirectCommandBufferSupportState@MTL4IndirectCommandBufferSupportStateDisabled": [
++    "Metal.MTL4IndirectCommandBufferSupportState.Disabled"
++  ],
++  "c:@E@MTL4IndirectCommandBufferSupportState@MTL4IndirectCommandBufferSupportStateEnabled": [
++    "Metal.MTL4IndirectCommandBufferSupportState.Enabled"
++  ],
++  "c:@E@MTL4LogicalToPhysicalColorAttachmentMappingState": [
++    "Metal.MTL4LogicalToPhysicalColorAttachmentMappingState"
++  ],
++  "c:@E@MTL4LogicalToPhysicalColorAttachmentMappingState@MTL4LogicalToPhysicalColorAttachmentMappingStateIdentity": [
++    "Metal.MTL4LogicalToPhysicalColorAttachmentMappingState.Identity"
++  ],
++  "c:@E@MTL4LogicalToPhysicalColorAttachmentMappingState@MTL4LogicalToPhysicalColorAttachmentMappingStateInherited": [
++    "Metal.MTL4LogicalToPhysicalColorAttachmentMappingState.Inherited"
++  ],
++  "c:@E@MTL4PipelineDataSetSerializerConfiguration": [
++    "Metal.MTL4PipelineDataSetSerializerConfiguration"
++  ],
++  "c:@E@MTL4PipelineDataSetSerializerConfiguration@MTL4PipelineDataSetSerializerConfigurationCaptureBinaries": [
++    "Metal.MTL4PipelineDataSetSerializerConfiguration.CaptureBinaries"
++  ],
++  "c:@E@MTL4PipelineDataSetSerializerConfiguration@MTL4PipelineDataSetSerializerConfigurationCaptureDescriptors": [
++    "Metal.MTL4PipelineDataSetSerializerConfiguration.CaptureDescriptors"
++  ],
++  "c:@E@MTL4RenderEncoderOptions": [
++    "Metal.MTL4RenderEncoderOptions"
++  ],
++  "c:@E@MTL4RenderEncoderOptions@MTL4RenderEncoderOptionNone": [
++    "Metal.MTL4RenderEncoderOptions.None"
++  ],
++  "c:@E@MTL4RenderEncoderOptions@MTL4RenderEncoderOptionResuming": [
++    "Metal.MTL4RenderEncoderOptions.Resuming"
++  ],
++  "c:@E@MTL4RenderEncoderOptions@MTL4RenderEncoderOptionSuspending": [
++    "Metal.MTL4RenderEncoderOptions.Suspending"
++  ],
++  "c:@E@MTL4ShaderReflection": [
++    "Metal.MTL4ShaderReflection"
++  ],
++  "c:@E@MTL4ShaderReflection@MTL4ShaderReflectionBindingInfo": [
++    "Metal.MTL4ShaderReflection.BindingInfo"
++  ],
++  "c:@E@MTL4ShaderReflection@MTL4ShaderReflectionBufferTypeInfo": [
++    "Metal.MTL4ShaderReflection.BufferTypeInfo"
++  ],
++  "c:@E@MTL4ShaderReflection@MTL4ShaderReflectionNone": [
++    "Metal.MTL4ShaderReflection.None"
++  ],
++  "c:@E@MTL4TimestampGranularity": [
++    "Metal.MTL4TimestampGranularity"
++  ],
++  "c:@E@MTL4TimestampGranularity@MTL4TimestampGranularityPrecise": [
++    "Metal.MTL4TimestampGranularity.Precise"
++  ],
++  "c:@E@MTL4TimestampGranularity@MTL4TimestampGranularityRelaxed": [
++    "Metal.MTL4TimestampGranularity.Relaxed"
++  ],
++  "c:@E@MTL4VisibilityOptions": [
++    "Metal.MTL4VisibilityOptions"
++  ],
++  "c:@E@MTL4VisibilityOptions@MTL4VisibilityOptionDevice": [
++    "Metal.MTL4VisibilityOptions.Device"
++  ],
++  "c:@E@MTL4VisibilityOptions@MTL4VisibilityOptionNone": [
++    "Metal.MTL4VisibilityOptions.None"
++  ],
++  "c:@E@MTL4VisibilityOptions@MTL4VisibilityOptionResourceAlias": [
++    "Metal.MTL4VisibilityOptions.ResourceAlias"
++  ],
 +  "c:@E@MTLAccelerationStructureInstanceDescriptorType": [
 +    "Metal.MTLAccelerationStructureInstanceDescriptorType"
 +  ],
@@ -62020,6 +62294,15 @@ index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08
 +  ],
 +  "c:@E@MTLBlitOption@MTLBlitOptionStencilFromDepthStencil": [
 +    "Metal.MTLBlitOption.StencilFromDepthStencil"
++  ],
++  "c:@E@MTLBufferSparseTier": [
++    "Metal.MTLBufferSparseTier"
++  ],
++  "c:@E@MTLBufferSparseTier@MTLBufferSparseTier1": [
++    "Metal.MTLBufferSparseTier.MTLBufferSparseTier1"
++  ],
++  "c:@E@MTLBufferSparseTier@MTLBufferSparseTierNone": [
++    "Metal.MTLBufferSparseTier.None"
 +  ],
 +  "c:@E@MTLCPUCacheMode": [
 +    "Metal.MTLCPUCacheMode"
@@ -62612,6 +62895,18 @@ index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08
 +  "c:@E@MTLDynamicLibraryError@MTLDynamicLibraryErrorUnsupported": [
 +    "Metal.MTLDynamicLibraryError.Unsupported"
 +  ],
++  "c:@E@MTLFXSpatialScalerColorProcessingMode": [
++    "MetalFX.MTLFXSpatialScalerColorProcessingMode"
++  ],
++  "c:@E@MTLFXSpatialScalerColorProcessingMode@MTLFXSpatialScalerColorProcessingModeHDR": [
++    "MetalFX.MTLFXSpatialScalerColorProcessingMode.Hdr"
++  ],
++  "c:@E@MTLFXSpatialScalerColorProcessingMode@MTLFXSpatialScalerColorProcessingModeLinear": [
++    "MetalFX.MTLFXSpatialScalerColorProcessingMode.Linear"
++  ],
++  "c:@E@MTLFXSpatialScalerColorProcessingMode@MTLFXSpatialScalerColorProcessingModePerceptual": [
++    "MetalFX.MTLFXSpatialScalerColorProcessingMode.Perceptual"
++  ],
 +  "c:@E@MTLFloatingPointConversionRoundingMode": [
 +    "Metal.MTLFloatingPointConversionRoundingMode"
 +  ],
@@ -62743,6 +63038,78 @@ index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08
 +  ],
 +  "c:@E@MTLHeapType@MTLHeapTypeSparse": [
 +    "Metal.MTLHeapType.Sparse"
++  ],
++  "c:@E@MTLIOCommandQueueType": [
++    "Metal.MTLIOCommandQueueType"
++  ],
++  "c:@E@MTLIOCommandQueueType@MTLIOCommandQueueTypeConcurrent": [
++    "Metal.MTLIOCommandQueueType.Concurrent"
++  ],
++  "c:@E@MTLIOCommandQueueType@MTLIOCommandQueueTypeSerial": [
++    "Metal.MTLIOCommandQueueType.Serial"
++  ],
++  "c:@E@MTLIOCompressionMethod": [
++    "Metal.MTLIOCompressionMethod"
++  ],
++  "c:@E@MTLIOCompressionMethod@MTLIOCompressionMethodLZ4": [
++    "Metal.MTLIOCompressionMethod.Lz4"
++  ],
++  "c:@E@MTLIOCompressionMethod@MTLIOCompressionMethodLZBitmap": [
++    "Metal.MTLIOCompressionMethod.LzBitmap"
++  ],
++  "c:@E@MTLIOCompressionMethod@MTLIOCompressionMethodLZFSE": [
++    "Metal.MTLIOCompressionMethod.Lzfse"
++  ],
++  "c:@E@MTLIOCompressionMethod@MTLIOCompressionMethodLZMA": [
++    "Metal.MTLIOCompressionMethod.Lzma"
++  ],
++  "c:@E@MTLIOCompressionMethod@MTLIOCompressionMethodZlib": [
++    "Metal.MTLIOCompressionMethod.Zlib"
++  ],
++  "c:@E@MTLIOCompressionStatus": [
++    "Metal.MTLIOCompressionStatus"
++  ],
++  "c:@E@MTLIOCompressionStatus@MTLIOCompressionStatusComplete": [
++    "Metal.MTLIOCompressionStatus.Complete"
++  ],
++  "c:@E@MTLIOCompressionStatus@MTLIOCompressionStatusError": [
++    "Metal.MTLIOCompressionStatus.Error"
++  ],
++  "c:@E@MTLIOError": [
++    "Metal.MTLIOError"
++  ],
++  "c:@E@MTLIOError@MTLIOErrorInternal": [
++    "Metal.MTLIOError.Internal"
++  ],
++  "c:@E@MTLIOError@MTLIOErrorURLInvalid": [
++    "Metal.MTLIOError.UrlInvalid"
++  ],
++  "c:@E@MTLIOPriority": [
++    "Metal.MTLIOPriority"
++  ],
++  "c:@E@MTLIOPriority@MTLIOPriorityHigh": [
++    "Metal.MTLIOPriority.High"
++  ],
++  "c:@E@MTLIOPriority@MTLIOPriorityLow": [
++    "Metal.MTLIOPriority.Low"
++  ],
++  "c:@E@MTLIOPriority@MTLIOPriorityNormal": [
++    "Metal.MTLIOPriority.Normal"
++  ],
++  "c:@E@MTLIOStatus": [
++    "Metal.MTLIOStatus"
++  ],
++  "c:@E@MTLIOStatus@MTLIOStatusCancelled": [
++    "Metal.MTLIOStatus.Cancelled"
++  ],
++  "c:@E@MTLIOStatus@MTLIOStatusComplete": [
++    "Metal.MTLIOStatus.Complete"
++  ],
++  "c:@E@MTLIOStatus@MTLIOStatusError": [
++    "Metal.MTLIOStatus.Error"
++  ],
++  "c:@E@MTLIOStatus@MTLIOStatusPending": [
++    "Metal.MTLIOStatus.Pending"
 +  ],
 +  "c:@E@MTLIndexType": [
 +    "Metal.MTLIndexType"
@@ -63821,6 +64188,96 @@ index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08
 +  "c:@E@MTLStoreAction@MTLStoreActionUnknown": [
 +    "Metal.MTLStoreAction.Unknown"
 +  ],
++  "c:@E@MTLTensorDataType": [
++    "Metal.MTLTensorDataType"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeBFloat16": [
++    "Metal.MTLTensorDataType.BFloat16"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeFloat16": [
++    "Metal.MTLTensorDataType.Float16"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeFloat32": [
++    "Metal.MTLTensorDataType.Float32"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeInt16": [
++    "Metal.MTLTensorDataType.Int16"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeInt2": [
++    "Metal.MTLTensorDataType.Int2"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeInt32": [
++    "Metal.MTLTensorDataType.Int32"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeInt4": [
++    "Metal.MTLTensorDataType.Int4"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeInt8": [
++    "Metal.MTLTensorDataType.Int8"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeMetalFloat4E2M1": [
++    "Metal.MTLTensorDataType.MetalFloat4E2M1"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeMetalFloat8E4M3": [
++    "Metal.MTLTensorDataType.MetalFloat8E4M3"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeMetalFloat8E5M2": [
++    "Metal.MTLTensorDataType.MetalFloat8E5M2"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeMetalFloat8UE8M0": [
++    "Metal.MTLTensorDataType.MetalFloat8UE8M0"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeNone": [
++    "Metal.MTLTensorDataType.None"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeUInt16": [
++    "Metal.MTLTensorDataType.UInt16"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeUInt2": [
++    "Metal.MTLTensorDataType.UInt2"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeUInt32": [
++    "Metal.MTLTensorDataType.UInt32"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeUInt4": [
++    "Metal.MTLTensorDataType.UInt4"
++  ],
++  "c:@E@MTLTensorDataType@MTLTensorDataTypeUInt8": [
++    "Metal.MTLTensorDataType.UInt8"
++  ],
++  "c:@E@MTLTensorError": [
++    "Metal.MTLTensorError"
++  ],
++  "c:@E@MTLTensorError@MTLTensorErrorInternalError": [
++    "Metal.MTLTensorError.InternalError"
++  ],
++  "c:@E@MTLTensorError@MTLTensorErrorInvalidDescriptor": [
++    "Metal.MTLTensorError.InvalidDescriptor"
++  ],
++  "c:@E@MTLTensorError@MTLTensorErrorNone": [
++    "Metal.MTLTensorError.None"
++  ],
++  "c:@E@MTLTensorPlaneType": [
++    "Metal.MTLTensorPlaneType"
++  ],
++  "c:@E@MTLTensorPlaneType@MTLTensorPlaneTypeData": [
++    "Metal.MTLTensorPlaneType.Data"
++  ],
++  "c:@E@MTLTensorPlaneType@MTLTensorPlaneTypeScales": [
++    "Metal.MTLTensorPlaneType.Scales"
++  ],
++  "c:@E@MTLTensorUsage": [
++    "Metal.MTLTensorUsage"
++  ],
++  "c:@E@MTLTensorUsage@MTLTensorUsageCompute": [
++    "Metal.MTLTensorUsage.Compute"
++  ],
++  "c:@E@MTLTensorUsage@MTLTensorUsageMachineLearning": [
++    "Metal.MTLTensorUsage.MachineLearning"
++  ],
++  "c:@E@MTLTensorUsage@MTLTensorUsageRender": [
++    "Metal.MTLTensorUsage.Render"
++  ],
 +  "c:@E@MTLTessellationControlPointIndexType": [
 +    "Metal.MTLTessellationControlPointIndexType"
 +  ],
@@ -63877,6 +64334,18 @@ index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08
 +  ],
 +  "c:@E@MTLTextureCompressionType@MTLTextureCompressionTypeLossy": [
 +    "Metal.MTLTextureCompressionType.Lossy"
++  ],
++  "c:@E@MTLTextureSparseTier": [
++    "Metal.MTLTextureSparseTier"
++  ],
++  "c:@E@MTLTextureSparseTier@MTLTextureSparseTier1": [
++    "Metal.MTLTextureSparseTier.MTLTextureSparseTier1"
++  ],
++  "c:@E@MTLTextureSparseTier@MTLTextureSparseTier2": [
++    "Metal.MTLTextureSparseTier.MTLTextureSparseTier2"
++  ],
++  "c:@E@MTLTextureSparseTier@MTLTextureSparseTierNone": [
++    "Metal.MTLTextureSparseTier.None"
 +  ],
 +  "c:@E@MTLTextureSwizzle": [
 +    "Metal.MTLTextureSwizzle"
@@ -64165,6 +64634,15 @@ index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08
 +  ],
 +  "c:@E@MTLVisibilityResultMode@MTLVisibilityResultModeDisabled": [
 +    "Metal.MTLVisibilityResultMode.Disabled"
++  ],
++  "c:@E@MTLVisibilityResultType": [
++    "Metal.MTLVisibilityResultType"
++  ],
++  "c:@E@MTLVisibilityResultType@MTLVisibilityResultTypeAccumulate": [
++    "Metal.MTLVisibilityResultType.Accumulate"
++  ],
++  "c:@E@MTLVisibilityResultType@MTLVisibilityResultTypeReset": [
++    "Metal.MTLVisibilityResultType.Reset"
 +  ],
 +  "c:@E@MTLWinding": [
 +    "Metal.MTLWinding"
@@ -85013,6 +85491,27 @@ index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08
 +  "c:@E@RPSampleBufferType@RPSampleBufferTypeVideo": [
 +    "ReplayKit.RPSampleBufferType.Video"
 +  ],
++  "c:@E@SCFrameStatus": [
++    "ScreenCaptureKit.SCFrameStatus"
++  ],
++  "c:@E@SCFrameStatus@SCFrameStatusBlank": [
++    "ScreenCaptureKit.SCFrameStatus.Blank"
++  ],
++  "c:@E@SCFrameStatus@SCFrameStatusComplete": [
++    "ScreenCaptureKit.SCFrameStatus.Complete"
++  ],
++  "c:@E@SCFrameStatus@SCFrameStatusIdle": [
++    "ScreenCaptureKit.SCFrameStatus.Idle"
++  ],
++  "c:@E@SCFrameStatus@SCFrameStatusStarted": [
++    "ScreenCaptureKit.SCFrameStatus.Started"
++  ],
++  "c:@E@SCFrameStatus@SCFrameStatusStopped": [
++    "ScreenCaptureKit.SCFrameStatus.Stopped"
++  ],
++  "c:@E@SCFrameStatus@SCFrameStatusSuspended": [
++    "ScreenCaptureKit.SCFrameStatus.Suspended"
++  ],
 +  "c:@E@SCNActionTimingMode": [
 +    "SceneKit.SCNActionTimingMode"
 +  ],
@@ -85664,6 +86163,27 @@ index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08
 +  "c:@E@SCNetworkReachabilityFlags@kSCNetworkReachabilityFlagsTransientConnection": [
 +    "SystemConfiguration.SCNetworkReachabilityFlags.TransientConnection"
 +  ],
++  "c:@E@SCScreenshotDisplayIntent": [
++    "ScreenCaptureKit.SCScreenshotDisplayIntent"
++  ],
++  "c:@E@SCScreenshotDisplayIntent@SCScreenshotDisplayIntentCanonical": [
++    "ScreenCaptureKit.SCScreenshotDisplayIntent.Canonical"
++  ],
++  "c:@E@SCScreenshotDisplayIntent@SCScreenshotDisplayIntentLocal": [
++    "ScreenCaptureKit.SCScreenshotDisplayIntent.Local"
++  ],
++  "c:@E@SCScreenshotDynamicRange": [
++    "ScreenCaptureKit.SCScreenshotDynamicRange"
++  ],
++  "c:@E@SCScreenshotDynamicRange@SCScreenshotDynamicRangeHDR": [
++    "ScreenCaptureKit.SCScreenshotDynamicRange.Hdr"
++  ],
++  "c:@E@SCScreenshotDynamicRange@SCScreenshotDynamicRangeSDR": [
++    "ScreenCaptureKit.SCScreenshotDynamicRange.Sdr"
++  ],
++  "c:@E@SCScreenshotDynamicRange@SCScreenshotDynamicRangeSDRAndHDR": [
++    "ScreenCaptureKit.SCScreenshotDynamicRange.SdrAndHdr"
++  ],
 +  "c:@E@SCSensitivityAnalysisPolicy": [
 +    "SensitiveContentAnalysis.SCSensitivityAnalysisPolicy"
 +  ],
@@ -85675,6 +86195,105 @@ index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08
 +  ],
 +  "c:@E@SCSensitivityAnalysisPolicy@SCSensitivityAnalysisPolicySimpleInterventions": [
 +    "SensitiveContentAnalysis.SCSensitivityAnalysisPolicy.SimpleInterventions"
++  ],
++  "c:@E@SCShareableContentStyle": [
++    "ScreenCaptureKit.SCShareableContentStyle"
++  ],
++  "c:@E@SCShareableContentStyle@SCShareableContentStyleDisplay": [
++    "ScreenCaptureKit.SCShareableContentStyle.Display"
++  ],
++  "c:@E@SCShareableContentStyle@SCShareableContentStyleNone": [
++    "ScreenCaptureKit.SCShareableContentStyle.None"
++  ],
++  "c:@E@SCShareableContentStyle@SCShareableContentStyleWindow": [
++    "ScreenCaptureKit.SCShareableContentStyle.Window"
++  ],
++  "c:@E@SCStreamErrorCode": [
++    "ScreenCaptureKit.SCStreamErrorCode"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorAttemptToConfigState": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorAttemptToConfigState"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorAttemptToStartStreamState": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorAttemptToStartStreamState"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorAttemptToStopStreamState": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorAttemptToStopStreamState"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorAttemptToUpdateFilterState": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorAttemptToUpdateFilterState"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorFailedApplicationConnectionInterrupted": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorFailedApplicationConnectionInterrupted"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorFailedApplicationConnectionInvalid": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorFailedApplicationConnectionInvalid"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorFailedNoMatchingApplicationContext": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorFailedNoMatchingApplicationContext"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorFailedToStart": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorFailedToStart"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorFailedToStartAudioCapture": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorFailedToStartAudioCapture"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorFailedToStartMicrophoneCapture": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorFailedToStartMicrophoneCapture"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorFailedToStopAudioCapture": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorFailedToStopAudioCapture"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorInsufficientStorage": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorInsufficientStorage"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorInternalError": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorInternalError"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorInvalidParameter": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorInvalidParameter"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorMissingBackgroundMode": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorMissingBackgroundMode"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorMissingEntitlements": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorMissingEntitlements"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorNoCaptureSource": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorNoCaptureSource"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorNoDisplayList": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorNoDisplayList"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorNoWindowList": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorNoWindowList"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorNotSupported": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorNotSupported"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorRemovingStream": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorRemovingStream"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorSystemStoppedStream": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorSystemStoppedStream"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorUserDeclined": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorUserDeclined"
++  ],
++  "c:@E@SCStreamErrorCode@SCStreamErrorUserStopped": [
++    "ScreenCaptureKit.SCStreamErrorCode.SCStreamErrorUserStopped"
++  ],
++  "c:@E@SCStreamOutputType": [
++    "ScreenCaptureKit.SCStreamOutputType"
++  ],
++  "c:@E@SCStreamOutputType@SCStreamOutputTypeAudio": [
++    "ScreenCaptureKit.SCStreamOutputType.Audio"
++  ],
++  "c:@E@SCStreamOutputType@SCStreamOutputTypeMicrophone": [
++    "ScreenCaptureKit.SCStreamOutputType.Microphone"
++  ],
++  "c:@E@SCStreamOutputType@SCStreamOutputTypeScreen": [
++    "ScreenCaptureKit.SCStreamOutputType.Screen"
 +  ],
 +  "c:@E@SFErrorCode": [
 +    "SafariServices.SFErrorCode"
@@ -92648,6 +93267,57 @@ index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08
 +  "c:@E@VTFrameProcessorError@VTFrameProcessorUnsupportedResolution": [
 +    "VideoToolbox.VTFrameProcessorError.VTFrameProcessorUnsupportedResolution"
 +  ],
++  "c:@E@VTFrameRateConversionConfigurationQualityPrioritization": [
++    "VideoToolbox.VTFrameRateConversionConfigurationQualityPrioritization"
++  ],
++  "c:@E@VTFrameRateConversionConfigurationQualityPrioritization@VTFrameRateConversionConfigurationQualityPrioritizationNormal": [
++    "VideoToolbox.VTFrameRateConversionConfigurationQualityPrioritization.Normal"
++  ],
++  "c:@E@VTFrameRateConversionConfigurationQualityPrioritization@VTFrameRateConversionConfigurationQualityPrioritizationQuality": [
++    "VideoToolbox.VTFrameRateConversionConfigurationQualityPrioritization.Quality"
++  ],
++  "c:@E@VTFrameRateConversionConfigurationRevision": [
++    "VideoToolbox.VTFrameRateConversionConfigurationRevision"
++  ],
++  "c:@E@VTFrameRateConversionConfigurationRevision@VTFrameRateConversionConfigurationRevision1": [
++    "VideoToolbox.VTFrameRateConversionConfigurationRevision.VTFrameRateConversionConfigurationRevision1"
++  ],
++  "c:@E@VTFrameRateConversionParametersSubmissionMode": [
++    "VideoToolbox.VTFrameRateConversionParametersSubmissionMode"
++  ],
++  "c:@E@VTFrameRateConversionParametersSubmissionMode@VTFrameRateConversionParametersSubmissionModeRandom": [
++    "VideoToolbox.VTFrameRateConversionParametersSubmissionMode.Random"
++  ],
++  "c:@E@VTFrameRateConversionParametersSubmissionMode@VTFrameRateConversionParametersSubmissionModeSequential": [
++    "VideoToolbox.VTFrameRateConversionParametersSubmissionMode.Sequential"
++  ],
++  "c:@E@VTFrameRateConversionParametersSubmissionMode@VTFrameRateConversionParametersSubmissionModeSequentialReferencesUnchanged": [
++    "VideoToolbox.VTFrameRateConversionParametersSubmissionMode.SequentialReferencesUnchanged"
++  ],
++  "c:@E@VTMotionBlurConfigurationQualityPrioritization": [
++    "VideoToolbox.VTMotionBlurConfigurationQualityPrioritization"
++  ],
++  "c:@E@VTMotionBlurConfigurationQualityPrioritization@VTMotionBlurConfigurationQualityPrioritizationNormal": [
++    "VideoToolbox.VTMotionBlurConfigurationQualityPrioritization.Normal"
++  ],
++  "c:@E@VTMotionBlurConfigurationQualityPrioritization@VTMotionBlurConfigurationQualityPrioritizationQuality": [
++    "VideoToolbox.VTMotionBlurConfigurationQualityPrioritization.Quality"
++  ],
++  "c:@E@VTMotionBlurConfigurationRevision": [
++    "VideoToolbox.VTMotionBlurConfigurationRevision"
++  ],
++  "c:@E@VTMotionBlurConfigurationRevision@VTMotionBlurConfigurationRevision1": [
++    "VideoToolbox.VTMotionBlurConfigurationRevision.VTMotionBlurConfigurationRevision1"
++  ],
++  "c:@E@VTMotionBlurParametersSubmissionMode": [
++    "VideoToolbox.VTMotionBlurParametersSubmissionMode"
++  ],
++  "c:@E@VTMotionBlurParametersSubmissionMode@VTMotionBlurParametersSubmissionModeRandom": [
++    "VideoToolbox.VTMotionBlurParametersSubmissionMode.Random"
++  ],
++  "c:@E@VTMotionBlurParametersSubmissionMode@VTMotionBlurParametersSubmissionModeSequential": [
++    "VideoToolbox.VTMotionBlurParametersSubmissionMode.Sequential"
++  ],
 +  "c:@E@VTMotionEstimationFrameFlags": [
 +    "VideoToolbox.VTMotionEstimationFrameFlags"
 +  ],
@@ -92659,6 +93329,72 @@ index 0000000000000000000000000000000000000000..c83b9d726ffe62547b0e5a2b8fbc0d08
 +  ],
 +  "c:@E@VTMotionEstimationInfoFlags@kVTMotionEstimationInfoFlags_Reserved0": [
 +    "VideoToolbox.VTMotionEstimationInfoFlags.kVTMotionEstimationInfoFlags_Reserved0"
++  ],
++  "c:@E@VTOpticalFlowConfigurationQualityPrioritization": [
++    "VideoToolbox.VTOpticalFlowConfigurationQualityPrioritization"
++  ],
++  "c:@E@VTOpticalFlowConfigurationQualityPrioritization@VTOpticalFlowConfigurationQualityPrioritizationNormal": [
++    "VideoToolbox.VTOpticalFlowConfigurationQualityPrioritization.Normal"
++  ],
++  "c:@E@VTOpticalFlowConfigurationQualityPrioritization@VTOpticalFlowConfigurationQualityPrioritizationQuality": [
++    "VideoToolbox.VTOpticalFlowConfigurationQualityPrioritization.Quality"
++  ],
++  "c:@E@VTOpticalFlowConfigurationRevision": [
++    "VideoToolbox.VTOpticalFlowConfigurationRevision"
++  ],
++  "c:@E@VTOpticalFlowConfigurationRevision@VTOpticalFlowConfigurationRevision1": [
++    "VideoToolbox.VTOpticalFlowConfigurationRevision.VTOpticalFlowConfigurationRevision1"
++  ],
++  "c:@E@VTOpticalFlowParametersSubmissionMode": [
++    "VideoToolbox.VTOpticalFlowParametersSubmissionMode"
++  ],
++  "c:@E@VTOpticalFlowParametersSubmissionMode@VTOpticalFlowParametersSubmissionModeRandom": [
++    "VideoToolbox.VTOpticalFlowParametersSubmissionMode.Random"
++  ],
++  "c:@E@VTOpticalFlowParametersSubmissionMode@VTOpticalFlowParametersSubmissionModeSequential": [
++    "VideoToolbox.VTOpticalFlowParametersSubmissionMode.Sequential"
++  ],
++  "c:@E@VTSuperResolutionScalerConfigurationInputType": [
++    "VideoToolbox.VTSuperResolutionScalerConfigurationInputType"
++  ],
++  "c:@E@VTSuperResolutionScalerConfigurationInputType@VTSuperResolutionScalerConfigurationInputTypeImage": [
++    "VideoToolbox.VTSuperResolutionScalerConfigurationInputType.Image"
++  ],
++  "c:@E@VTSuperResolutionScalerConfigurationInputType@VTSuperResolutionScalerConfigurationInputTypeVideo": [
++    "VideoToolbox.VTSuperResolutionScalerConfigurationInputType.Video"
++  ],
++  "c:@E@VTSuperResolutionScalerConfigurationModelStatus": [
++    "VideoToolbox.VTSuperResolutionScalerConfigurationModelStatus"
++  ],
++  "c:@E@VTSuperResolutionScalerConfigurationModelStatus@VTSuperResolutionScalerConfigurationModelStatusDownloadRequired": [
++    "VideoToolbox.VTSuperResolutionScalerConfigurationModelStatus.DownloadRequired"
++  ],
++  "c:@E@VTSuperResolutionScalerConfigurationModelStatus@VTSuperResolutionScalerConfigurationModelStatusDownloading": [
++    "VideoToolbox.VTSuperResolutionScalerConfigurationModelStatus.Downloading"
++  ],
++  "c:@E@VTSuperResolutionScalerConfigurationModelStatus@VTSuperResolutionScalerConfigurationModelStatusReady": [
++    "VideoToolbox.VTSuperResolutionScalerConfigurationModelStatus.Ready"
++  ],
++  "c:@E@VTSuperResolutionScalerConfigurationQualityPrioritization": [
++    "VideoToolbox.VTSuperResolutionScalerConfigurationQualityPrioritization"
++  ],
++  "c:@E@VTSuperResolutionScalerConfigurationQualityPrioritization@VTSuperResolutionScalerConfigurationQualityPrioritizationNormal": [
++    "VideoToolbox.VTSuperResolutionScalerConfigurationQualityPrioritization.Normal"
++  ],
++  "c:@E@VTSuperResolutionScalerConfigurationRevision": [
++    "VideoToolbox.VTSuperResolutionScalerConfigurationRevision"
++  ],
++  "c:@E@VTSuperResolutionScalerConfigurationRevision@VTSuperResolutionScalerConfigurationRevision1": [
++    "VideoToolbox.VTSuperResolutionScalerConfigurationRevision.VTSuperResolutionScalerConfigurationRevision1"
++  ],
++  "c:@E@VTSuperResolutionScalerParametersSubmissionMode": [
++    "VideoToolbox.VTSuperResolutionScalerParametersSubmissionMode"
++  ],
++  "c:@E@VTSuperResolutionScalerParametersSubmissionMode@VTSuperResolutionScalerParametersSubmissionModeRandom": [
++    "VideoToolbox.VTSuperResolutionScalerParametersSubmissionMode.Random"
++  ],
++  "c:@E@VTSuperResolutionScalerParametersSubmissionMode@VTSuperResolutionScalerParametersSubmissionModeSequential": [
++    "VideoToolbox.VTSuperResolutionScalerParametersSubmissionMode.Sequential"
 +  ],
 +  "c:@E@WCErrorCode": [
 +    "WatchConnectivity.WCErrorCode"
@@ -271170,13 +271906,13 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e9676a0a2877f6b599c0ea46e6b048941babec13
+index 0000000000000000000000000000000000000000..f61cbd1aea522ead84fae06b91d7e2911e04b8c9
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 269
++  "packRevision": 270
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -322905,13 +323641,13 @@ index 0000000000000000000000000000000000000000..2c1201eb5c1b189a0838468572b78a1d
 +            entry['deviceGuard'] = True
 diff --git a/visionos/test_enum_surface.py b/visionos/test_enum_surface.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..94f8ae3777dd6b467aa2aa67ee35bbc9b77fc5cc
+index 0000000000000000000000000000000000000000..ec23cfbbae286f227aba42694e964b62ff095c29
 --- /dev/null
 +++ b/visionos/test_enum_surface.py
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,99 @@
 +import unittest
 +
-+from enum_surface import available, match, storage_type
++from enum_surface import available, match, storage_type, physical_enums, DEVICE, SIM
 +
 +
 +class EnumSurfaceTests(unittest.TestCase):
@@ -322926,6 +323662,40 @@ index 0000000000000000000000000000000000000000..94f8ae3777dd6b467aa2aa67ee35bbc9
 +
 +    def match(self):
 +        return match(self.rows, self.catalog, self.members, {'Kit.Flags': self.record})
++
++    def test_physical_selection_requires_complete_device_and_absent_simulator(self):
++        device = available(dict(symbols=self.rows))
++        spec = {'Kit': ['Options']}
++        self.assertEqual(physical_enums(device, {}, spec), device)
++        for key in device:
++            with self.assertRaises(ValueError):
++                physical_enums(device, {key: device[key]}, spec)
++            with self.assertRaises(ValueError):
++                physical_enums({key: device[key]}, {}, spec)
++        with self.assertRaises(ValueError):
++            physical_enums(device, {}, {'Kit': ['Options', 'Options']})
++
++    def test_physical_enum_requires_exclusion_in_assembly(self):
++        self.catalog[0]['physical'] = True
++        metadata = {'Kit.Flags': self.record}
++        for marker in (None, 'ios'):
++            self.record['simulator'] = marker
++            with self.assertRaises(ValueError):
++                match(self.rows, self.catalog, self.members, metadata, DEVICE)
++        self.record['simulator'] = 'visionos'
++        self.assertEqual(match([], self.catalog, self.members, metadata, SIM), {})
++        self.assertEqual(match(self.rows, self.catalog, self.members, metadata, DEVICE),
++                         {'e': ['Kit.Flags'], 'c': ['Kit.Flags.All']})
++        self.catalog[0]['physical'] = False
++        with self.assertRaises(ValueError):
++            match(self.rows, self.catalog, self.members, metadata, SIM)
++
++    def test_arkit_hit_tests_not_imported_by_public_umbrella(self):
++        for row in self.rows:
++            row.update(framework='ARKitCore', name=row['name'].replace('Options', 'ARHitTestResultType'))
++        self.assertFalse(available(dict(symbols=self.rows)))
++        self.assertFalse(match(self.rows, [], dict(used={}), {}))
++        self.assertTrue(all('clang-undeclared-cases' in r['unboundReason'] for r in self.rows))
 +
 +    def test_alias_and_unsigned_bit_pattern(self):
 +        self.assertEqual(self.match(), {'e': ['Kit.Flags'], 'c': ['Kit.Flags.All']})
