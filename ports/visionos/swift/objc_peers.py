@@ -7,24 +7,42 @@ import re
 # collections, protocols or Swift structs that may bridge to Objective-C.
 CLASSES = {
     'AVFAudio': 'AVAudioBuffer AVAudioChannelLayout AVAudioEngine AVAudioFormat AVAudioNode AVAudioPCMBuffer '
-                 'AVAudioSession AVAudioTime AVAudioUnit AVMusicTrack AVSpeechUtterance',
+                 'AVAudioSession AVAudioTime AVAudioUnit AVAudioUnitComponent AVMusicTrack AVSpeechUtterance',
     'AVFoundation': 'AVAsset AVAssetTrack AVCaptureSession AVDepthData AVMetadataItem AVPlayer AVPlayerLayer '
-                    'AVPortraitEffectsMatte AVSampleBufferDisplayLayer AVSampleBufferVideoRenderer AVSemanticSegmentationMatte',
+                    'AVVideoCompositionLayerInstruction AVPortraitEffectsMatte AVSampleBufferDisplayLayer AVSampleBufferVideoRenderer AVSemanticSegmentationMatte',
     'Contacts': 'CNContact CNPhoneNumber CNPostalAddress',
     'CoreImage': 'CIBarcodeDescriptor CIColor CIContext CIFilter CIImage',
     'MapKit': 'MKMapItem',
-    'Metal': 'MTLFunctionConstantValues MTLRenderPassDescriptor MTLSamplerDescriptor MTLTextureDescriptor MTLVertexDescriptor',
-    'Photos': 'PHLivePhoto PHPhotoLibrary',
+    'Metal': 'MTLFunctionConstantValues MTLFunctionStitchingFunctionNode MTLRenderPassDescriptor MTLSamplerDescriptor MTLTextureDescriptor MTLVertexDescriptor',
+    'Photos': 'PHCloudIdentifier PHLivePhoto PHPhotoLibrary',
     'QuartzCore': 'CAAnimation CADisplayLink CALayer CAMediaTimingFunction',
-    'SceneKit': 'SCNNode SCNScene',
+    'SceneKit': 'SCNHitTestResult SCNNode SCNScene',
     'SpriteKit': 'SKNode',
-    'UIKit': 'UIBarButtonItem UIBezierPath UIColor UIContextMenuInteraction UIEvent UIEventAttribution UIFindInteraction '
+    'UIKit': 'NSTextListElement NSTextSelection UIAction UITab UICommandAlternate UIBarButtonItem UIBezierPath UIColor UIContextMenuInteraction UIEvent UIEventAttribution UIFindInteraction '
              'UIFont UIGestureRecognizer UIImage UIKey UIKeyCommand UIMenu UIMenuElement UIResponder UIScene UIScrollView '
              'UITextSelectionDisplayInteraction UITraitCollection UIView UIViewController UIWindow UIWindowScene',
     'UserNotifications': 'UNNotificationResponse',
+    'Accessibility': 'AXDataPoint AXDataSeriesDescriptor',
+    'CloudKit': 'CKContainer CKRecord CKRecordZone CKShare CKShareMetadata CKSubscription',
+    'CoreData': 'NSManagedObjectContext NSManagedObjectModel',
+    'CoreHaptics': 'CHHapticEngine',
+    'CoreML': 'MLFeatureValue MLModel MLMultiArray',
+    'CoreSpotlight': 'CSSearchableIndex CSSearchableItemAttributeSet',
+    'EventKit': 'EKEventStore',
+    'GameKit': 'GKPlayer',
+    'HealthKit': 'HKQueryDescriptor',
+    'Intents': 'INIntent INPersonHandle INReservationAction',
+    'JavaScriptCore': 'JSContext',
+    'LinkPresentation': 'LPLinkMetadata',
+    'MetalPerformanceShaders': 'MPSCommandBuffer MPSImage MPSMatrix MPSNDArray MPSVector',
+    'MetalPerformanceShadersGraph': 'MPSGraphOperation MPSGraphTensor MPSGraphTensorData',
+    'ModelIO': 'MDLAsset MDLLight MDLLightProbe MDLMaterialProperty MDLMesh MDLObject MDLSubmesh MDLTexture MDLVertexDescriptor',
+    'PassKit': 'PKPaymentSummaryItem PKShippingMethod',
+    'PDFKit': 'PDFSelection',
+    'PencilKit': 'PKToolPicker',
 }
 NAMESPACES = {'QuartzCore': 'CoreAnimation', 'AVFAudio': 'AVFoundation'}
-ALIASES = {'AVAudioPCMBuffer': 'AVAudioPcmBuffer'}
+ALIASES = {'AVAudioPCMBuffer': 'AVAudioPcmBuffer', 'PDFSelection': 'PdfSelection'}
 MODULES = {name: module for module, names in CLASSES.items() for name in names.split()}
 
 
@@ -33,12 +51,27 @@ def managed(name):
     return NAMESPACES.get(module, module) + '.' + ALIASES.get(name, name)
 
 
+def swift_name(module, name):
+    # The UIKit graph still uses the original Objective-C class name.
+    return module + '.' + {'CKShareMetadata': 'CKShare.Metadata'}.get(name, name)
+
+
 def register(objects):
     for name, module in MODULES.items():
-        qualified = module + '.' + name
+        qualified = swift_name(module, name)
         entry = 'global::' + managed(name), qualified, None
         if objects.setdefault(qualified, entry)[:2] != entry[:2]:
             raise ValueError('Conflicting macios object peer ' + qualified)
+
+
+def register_arrays(arrays):
+    # The NSArray adapter copies a single level of nonoptional NSObject
+    # elements. Do not widen the cast to protocols, structs or nested arrays.
+    for name, module in MODULES.items():
+        key = '[' + swift_name(module, name) + ']'
+        value = 'global::' + managed(name)
+        if arrays.setdefault(key, value) != value:
+            raise ValueError('Conflicting macios array peer ' + key)
 
 
 def lower(row, module):
@@ -48,11 +81,14 @@ def lower(row, module):
 
     def qualify(t):
         name = t.removesuffix('?')
+        if name.startswith('[') and name.endswith(']') and (element := name[1:-1]) in MODULES:
+            used.add(element)
+            return '[' + swift_name(MODULES[element], element) + ']' + t[len(name):]
         origin = MODULES.get(name)
         if not origin or origin == module or {origin, module} == {'AVFAudio', 'AVFoundation'}:
             return t
         used.add(name)
-        return origin + '.' + t
+        return swift_name(origin, name) + t[len(name):]
 
     parameters = [qualify(p) for p in row['parameters']]
     result = qualify(row['result'])

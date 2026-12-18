@@ -1692,6 +1692,7 @@ OBJC_ARRAYS = {
         'Locale': 'NSLocale', 'DateComponents': 'NSDateComponents',
     }.items()
 }
+objc_peers.register_arrays(OBJC_ARRAYS)
 OBJC_OBJECTS.update({
     key: (managed + '[]', 'Foundation.NSArray', f'AdoptArray<{managed}>')
     for key, managed in OBJC_ARRAYS.items()

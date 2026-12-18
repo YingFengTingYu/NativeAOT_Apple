@@ -21,13 +21,34 @@ class ObjectPeers(unittest.TestCase):
         row = dict(parameters=['AVPlayer?', '[UIImage]', 'MTLTextureDescriptor', 'any MTLTexture', 'UIView!'],
                    result='UIImage?', declaration='func sample()')
         result = objc_peers.lower(row, 'RealityKit')
-        self.assertEqual(result['parameters'], ['AVFoundation.AVPlayer?', '[UIImage]', 'Metal.MTLTextureDescriptor',
+        self.assertEqual(result['parameters'], ['AVFoundation.AVPlayer?', '[UIKit.UIImage]', 'Metal.MTLTextureDescriptor',
                                                 'any MTLTexture', 'UIView!'])
         self.assertEqual(result['result'], 'UIKit.UIImage?')
         self.assertEqual(result['objcPeers'], ['AVPlayer', 'MTLTextureDescriptor', 'UIImage'])
         self.assertEqual(objc_peers.lower(row, 'UIKit')['result'], 'UIImage?')
         self.assertEqual(objc_peers.lower(row, 'AVFAudio')['parameters'][0], 'AVPlayer?')
         self.assertEqual(row['result'], 'UIImage?')
+
+    def test_renamed_cloudkit_metadata(self):
+        objects = {}
+        objc_peers.register(objects)
+        row = dict(parameters=[], result='CKShareMetadata?', declaration='var cloudKitShareMetadata: CKShareMetadata?')
+        key = objc_peers.lower(row, 'UIKit')['result']
+        self.assertEqual(key, 'CloudKit.CKShare.Metadata?')
+        self.assertEqual(objects[key[:-1]][0], 'global::CloudKit.CKShareMetadata')
+
+    def test_exact_array_elements_and_nullable_container(self):
+        arrays = {}
+        objc_peers.register_arrays(arrays)
+        self.assertEqual(arrays['[AVFAudio.AVAudioPCMBuffer]'], 'global::AVFoundation.AVAudioPcmBuffer')
+        row = dict(parameters=['[CALayer]?', '[CALayer?]', '[[UIImage]]', '[any MTLTexture]'],
+                   result='[UIMenuElement]', declaration='func sample()')
+        result = objc_peers.lower(row, 'UIKit')
+        self.assertEqual(result['parameters'], ['[QuartzCore.CALayer]?', '[CALayer?]', '[[UIImage]]', '[any MTLTexture]'])
+        self.assertEqual(result['result'], '[UIKit.UIMenuElement]')
+        self.assertEqual(result['objcPeers'], ['CALayer', 'UIMenuElement'])
+        with self.assertRaises(ValueError):
+            objc_peers.register_arrays({'[UIKit.UIView]': 'global::Foundation.NSObject'})
 
     def test_borrow_is_not_a_mutable_or_consuming_argument(self):
         for modifier in ('inout', 'isolated', 'sending', 'borrowing', 'consuming'):

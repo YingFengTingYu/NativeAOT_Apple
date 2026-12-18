@@ -588,6 +588,11 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'MediaPlayer snapshots, SceneKit nullable filters and disposed array guards': [
+        'swift:c:objc(cs)MPNowPlayingSession(im)initWithPlayers:',
+        'swift:c:objc(cs)MPNowPlayingSession(py)players',
+        'swift:c:objc(cs)SCNNode(py)filters',
+    ],
     'SwiftUI image and color, RealityKit player identity and nil roundtrip': [
         's:17RealityFoundation13VideoMaterialV8avPlayerACSo8AVPlayerC_tcfc',
         's:17RealityFoundation13VideoMaterialV8avPlayerSo8AVPlayerCSgvp',
