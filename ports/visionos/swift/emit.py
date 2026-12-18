@@ -1255,12 +1255,16 @@ def gap_reason(row, owner, types, attempted):
 DISTINCT_NESTED = frozenset(['UIWindowScene.ResizingRestrictions', 'AXDataPoint.Value', 'NSManagedObjectContext.ConcurrencyType', 'PHPickerConfiguration.AssetRepresentationMode', 'PHPickerConfiguration.Selection', 'CKSyncEngine.SyncReason'])
 
 
-def foundation_method(owner, member, properties):
+def projected_method(owner, member, properties):
     if member == 'Finalize':
         return 'FinalizeNative'
     if (owner, member) in properties:
         return 'With' + member
     return member
+
+
+def managed_module(module):
+    return 'AppleSystem' if module == 'System' else module
 
 
 def managed_name(typ):
@@ -1658,7 +1662,7 @@ class Emitter:
                prefer_methods=(), view_protocols=(), factory_protocols=()):
         identifier(name)
         self.swift.append('import ' + name)
-        self.managed.append('namespace SwiftBindings.' + name + ' {')
+        self.managed.append('namespace SwiftBindings.' + managed_module(name) + ' {')
         # Only specialize concrete nested types with a known non-generic
         # chain of parents. An open generic parent cannot be named in Swift.
         owners = {}
@@ -1947,7 +1951,7 @@ class Emitter:
                 row = dict(row, result=row['result'].replace('Self', owner))
             if row['name'] in types and row['kind'] in ('struct', 'class', 'enum'):
                 self.report.append(dict(module=name, name=row['name'], id=row['id'], status='type',
-                                        managed=f'SwiftBindings.{name}.{managed_name(row["name"])}'))
+                                        managed=f'SwiftBindings.{managed_module(name)}.{managed_name(row["name"])}'))
                 continue
             if selection is not None and row['status'] == 'introduced-later' and row['introduced']:
                 row = dict(row, status='available', requires=row['introduced'])
@@ -2097,8 +2101,8 @@ class Emitter:
                 key = (owner, member, key[-1])
             # Appending Swift labels can produce another property name:
             # timeZone(separator:) and timeZoneSeparator can coexist in Swift.
-            if name == 'Foundation' and row['kind'].endswith('method'):
-                member = foundation_method(owner, member, properties)
+            if row['kind'].endswith('method') and (name == 'Foundation' or member == 'Finalize'):
+                member = projected_method(owner, member, properties)
                 key = (owner, member, key[-1])
             if key in seen and row['kind'] != 'init':
                 member += ''.join(pascal(k) for k in labels(row) if k != '_')
@@ -2285,7 +2289,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         can_import = (kind == 'func' and not main and not asynchronous and row['id'].startswith('s:') and direct in self.exports
                       and all(p in SCALARS for p in args) and result in (*SCALARS, '()', 'Void'))
         entry.update(status='direct' if can_import else 'swift-wrapper',
-                     managed=f'SwiftBindings.{module}.{managed_name(owner)}.{member}')
+                     managed=f'SwiftBindings.{managed_module(module)}.{managed_name(owner)}.{member}')
         if row.get('associated_case'):
             entry['associatedCase'] = True
         if row.get('pixel_buffer'):

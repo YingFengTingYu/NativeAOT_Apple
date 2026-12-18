@@ -2184,3 +2184,12 @@ Data 的插入和编码以及带转义的 URL 路径做行为检查。
 两端 SDK 的 NSPort.h 将 NSSocketPort 放在条件编译区中。共享程序集只投影两端声明一致的成员，
 差异随 targetComparison.Foundation 输出。NSMutableArray 和 NSMutableDictionary 的旧
 init(contentsOfURL:) 仍列在缺口中，升级 SDK 时重新核对。
+
+### 系统框架和服务
+
+WindowProbe 覆盖 FilePath 的 Unicode 路径规范化和编码、DispatchTime 计算、
+XPC 空容器、ObjCBool、WordPair、原子加载顺序及压缩算法标识往返。
+系统服务的账户、权限、扩展宿主、跨进程通信和实际压缩任务需要另行验证。
+
+Swift 的 System 模块投影为 SwiftBindings.AppleSystem，以免遮蔽 .NET 的 System 命名空间。
+符号图仍以原名读取，桥接编译和 SIL 检查使用同一个模块别名，区分 RealityKit.System 协议。

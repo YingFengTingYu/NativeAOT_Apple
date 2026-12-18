@@ -244,6 +244,9 @@ def audit_overloads(target, output, rows):
         if any('spatialInit' in row for row in rows):
             from spatial_storage import bridge_target
             compile_target = bridge_target(target, Path(work), rows)
+        if any(row['module'] == 'System' for row in rows):
+            import system_module
+            compile_target = system_module.bridge_target(compile_target)
         subprocess.run(['xcrun', 'swiftc', '-module-name', BRIDGE, *compile_target.flags, '-parse-as-library',
                         '-emit-silgen', '-o', path, output / 'Bindings.swift'], check=True)
         sil = path.read_text()

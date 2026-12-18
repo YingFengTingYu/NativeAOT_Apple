@@ -39,8 +39,9 @@ class ImportedAliases(unittest.TestCase):
         self.assertEqual(qualify_platform_types(row, 'UIKit')['parameters'], ['Foundation.Date', 'Double'])
 
     def test_foundation_method_after_argument_label_expansion(self):
-        from emit import foundation_method
+        from emit import projected_method
         props = {('Date', 'TimeZoneSeparator')}
-        self.assertEqual(foundation_method('Date', 'TimeZoneSeparator', props), 'WithTimeZoneSeparator')
-        self.assertEqual(foundation_method('Other', 'TimeZoneSeparator', props), 'TimeZoneSeparator')
-        self.assertEqual(foundation_method('NSProxy', 'Finalize', props), 'FinalizeNative')
+        self.assertEqual(projected_method('Date', 'TimeZoneSeparator', props), 'WithTimeZoneSeparator')
+        self.assertEqual(projected_method('Other', 'TimeZoneSeparator', props), 'TimeZoneSeparator')
+        self.assertEqual(projected_method('NSProxy', 'Finalize', props), 'FinalizeNative')
+        self.assertEqual(projected_method('OutputFilter', 'Finalize', ()), 'FinalizeNative')

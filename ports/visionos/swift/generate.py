@@ -304,9 +304,13 @@ def generate(target, output, module, sources, frameworks, bridge):
                     raise ValueError('IK collections require RealityKit')
                 reserved.update(reality_ik.RESERVED)
                 rows = reality_ik.lower(rows)
+            first = len(emitter.swift)
             emitter.module(name, rows, types, protocols, adapters=reserved,
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()), factory_protocols=spec.get('factoryProtocols', ()))
+            if name == 'System':
+                import system_module
+                system_module.qualify(emitter, first)
             extension_members.separate(emitter, name, helpers)
             if spec.get('simdConversions'):
                 import spatial_simd
@@ -437,6 +441,8 @@ def generate(target, output, module, sources, frameworks, bridge):
         if frameworks.get('RealityKit', {}).get('deviceOnlyTypes'):
             import physical
             physical.guard(emitter, target, frameworks['RealityKit'])
+        if 'System' in frameworks:
+            target = system_module.bridge_target(target)
         glue = work / 'Bindings.swift'
         glue.write_text('\n'.join(emitter.swift) + '\n')
         guards = {}
