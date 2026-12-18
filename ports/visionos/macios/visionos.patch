@@ -701,10 +701,10 @@ index 0000000000000000000000000000000000000000..d7a8466617eae795f74ee148aa503de0
 +}
 diff --git a/visionos/AliasSurface.cs b/visionos/AliasSurface.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d016773bc1723c1f8e40f23874bbc354ae3d3a8f
+index 0000000000000000000000000000000000000000..53d0c3706fa7dc96f1d14e44ed002206fc4cb89c
 --- /dev/null
 +++ b/visionos/AliasSurface.cs
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,38 @@
 +using System;
 +using System.IO;
 +using System.Reflection;
@@ -730,6 +730,18 @@ index 0000000000000000000000000000000000000000..d016773bc1723c1f8e40f23874bbc354
 +        type.GetMethod ("ToNSString", BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes)?.ReturnType != nsString ||
 +        type.GetMethod ("op_Implicit", Static, [type])?.ReturnType != typeof (string))
 +        throw new InvalidDataException ("Invalid NSString alias " + name);
++}
++
++using var fields = JsonDocument.Parse (File.ReadAllBytes (args [2]));
++foreach (var row in fields.RootElement.EnumerateObject ()) {
++    var type = platform.GetType (row.Value.GetProperty ("type").GetString ()!, throwOnError: true)!;
++    var property = type.GetProperty (row.Value.GetProperty ("member").GetString ()!, BindingFlags.Public | BindingFlags.Static);
++    string version = row.Value.GetProperty ("version").GetString ()!;
++    string? expected = version == "" ? null : "visionos" +
++        (version.EndsWith (".0", StringComparison.Ordinal) ? version [..^2] : version);
++    if (property == null || property.PropertyType != type || property.GetMethod?.IsPublic != true ||
++        property.CanWrite || property.GetCustomAttribute<SupportedOSPlatformAttribute> ()?.PlatformName != expected)
++        throw new InvalidDataException ("Invalid typed name " + row.Name);
 +}
 diff --git a/visionos/AppRegistrar.cs b/visionos/AppRegistrar.cs
 new file mode 100644
@@ -4138,10 +4150,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..8ded66fe4a483c5f4cbf17b73a12deededd2b68a
+index 0000000000000000000000000000000000000000..e6007460155d902b6ae96b48d13922e180632fcf
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,557 @@
+@@ -0,0 +1,564 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4699,6 +4711,13 @@ index 0000000000000000000000000000000000000000..8ded66fe4a483c5f4cbf17b73a12deed
 +
 +构建用 [AliasSurface.cs](AliasSurface.cs) 读取最终 DLL 的类型、公开签名和最低版本。生成的模拟器用例逐一验证 Unicode 字符串复制与释放，
 +[专用用例](WindowProbe/StringNames.cs) 另行检查真实通知声音、手柄按钮名、音频会话类别和 MetalKit 字典键。
++
++同一生成步骤会将公开的只读常量关联到声明它的字符串类型上，例如
++`AVAudioSessionCategory.Playback`、`GCInputButtonName.A` 和 `MTKTextureLoaderOption.GenerateMipmaps`。
++解析两个 SDK 中相同的常量声明后，生成器从 bgen 的字段映射取值，保留跨框架键与较晚的可用版本。
++类型名与常量前缀不匹配时保留原生全名。可写的全局变量不生成只读常量。
++最终 DLL 校验器逐一检查静态属性和版本，模拟器逐一比较原生字段的字符串内容。
++`obj/alias-fields.json` 记录这些访问器与原生名称的对应关系。它们与已有字段共用一个 SDK 符号，覆盖表只计一次。
 diff --git a/visionos/RecordSurface.cs b/visionos/RecordSurface.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3dcc8cd6ca
@@ -24486,7 +24505,7 @@ index 0000000000000000000000000000000000000000..efdf2c6d4bec421fd067d92049ef73e2
 +}
 diff --git a/visionos/WindowProbe/StringNames.cs b/visionos/WindowProbe/StringNames.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..722f3017af355a98084159ef6a56f94f3ad0a6c3
+index 0000000000000000000000000000000000000000..5f7cc62199b29af83212c1e11511eacf4d1b6f39
 --- /dev/null
 +++ b/visionos/WindowProbe/StringNames.cs
 @@ -0,0 +1,30 @@
@@ -24501,13 +24520,13 @@ index 0000000000000000000000000000000000000000..722f3017af355a98084159ef6a56f94f
 +        var tone = new UNNotificationSoundName ("welcome.caf");
 +        using var notification = UNNotificationSound.GetSound (tone);
 +        if (notification == null) throw new Exception ("Typed notification sound");
-+        var button = GCInputButtonName.FromNSString (GameControllerConstants.GCInputButtonA);
++        var button = GCInputButtonName.A;
 +        using var buttonName = button.ToNSString ();
 +        if (buttonName.ToString () != GameControllerConstants.GCInputButtonA.ToString ()) throw new Exception ("Game controller key");
-+        var category = AVAudioSessionCategory.FromNSString (AVAudioSession.CategoryPlayback);
++        var category = AVAudioSessionCategory.Playback;
 +        using var playback = category.ToNSString ();
 +        if (playback.ToString () != AVAudioSession.CategoryPlayback.ToString ()) throw new Exception ("Playback category");
-+        var option = MTKTextureLoaderOption.FromNSString (MetalKitConstants.MTKTextureLoaderOptionGenerateMipmaps);
++        var option = MTKTextureLoaderOption.GenerateMipmaps;
 +        using var key = option.ToNSString ();
 +        using var value = NSNumber.FromBoolean (true);
 +        using var options = new NSDictionary<NSString, NSNumber> (key, value);
@@ -26843,7 +26862,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8b0ea70d7bf12d72892655061fb31373d72fccfa
+index 0000000000000000000000000000000000000000..098234770d5f0be296733675d4d10fc89bcc5798
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -27240,7 +27259,7 @@ index 0000000000000000000000000000000000000000..8b0ea70d7bf12d72892655061fb31373
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -247961,7 +247980,7 @@ index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145
 +    return '\n'.join(lines)
 diff --git a/visionos/generate.py b/visionos/generate.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..cfeb27c610aedd3b6bdfbba0b92850ce29093fe0
+index 0000000000000000000000000000000000000000..bbf7881de14b46ea369ef2d472e456275cbae73c
 --- /dev/null
 +++ b/visionos/generate.py
 @@ -0,0 +1,130 @@
@@ -248000,8 +248019,6 @@ index 0000000000000000000000000000000000000000..cfeb27c610aedd3b6bdfbba0b92850ce
 +    prepare()
 +    import value_functions
 +    value_functions.prepare()
-+    import string_aliases
-+    string_aliases.prepare()
 +    libs = [CSC.parent / name for name in ('Microsoft.CodeAnalysis.dll', 'Microsoft.CodeAnalysis.CSharp.dll')]
 +    for lib in libs:
 +        shutil.copyfile(lib, OBJ / lib.name)
@@ -248009,6 +248026,8 @@ index 0000000000000000000000000000000000000000..cfeb27c610aedd3b6bdfbba0b92850ce
 +    compile_cs(tool, [HERE / 'Slice.cs', HERE / 'EnumSurface.cs', HERE / 'RecordSurface.cs', HERE / 'Exports.cs', HERE / 'SwiftExports.cs', SRC / 'ObjCRuntime/Registrar.core.cs'], libs, 'exe', ['-nullable:enable', '-nowarn:1701'])
 +    subprocess.run(['dotnet', 'exec', '--runtimeconfig', BGEN.with_suffix('.runtimeconfig.json'), tool], cwd=HERE, check=True)
 +    write_probe()
++    import string_aliases
++    string_aliases.prepare()
 +
 +
 +BASICS = [SRC / (name + '.cs') for name in (
@@ -253719,13 +253738,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..864f973fd454d170394dbfec209b67f8a17f4562
+index 0000000000000000000000000000000000000000..406386943c7d16f6bcd97be48d283b495b6ea597
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 183
++  "packRevision": 184
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -297022,10 +297041,10 @@ index 0000000000000000000000000000000000000000..1688b6d8da31443b99e54a3a1d45ef13
 +        (HERE / f'obj/{module}.spatial.cs.in').write_text(definitions(module, tables, members[module]))
 diff --git a/visionos/string_aliases.py b/visionos/string_aliases.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..cea7fc0cac695f8011b3f1c626c9c009eade8917
+index 0000000000000000000000000000000000000000..51c152a0f20e0d3886bd018c9196bbc8bf13121d
 --- /dev/null
 +++ b/visionos/string_aliases.py
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,204 @@
 +"""Project only paired immutable NSString typedefs with an audited value conversion."""
 +from collections import Counter
 +import hashlib
@@ -297054,13 +297073,59 @@ index 0000000000000000000000000000000000000000..cea7fc0cac695f8011b3f1c626c9c009
 +    return '.'.join(map(str, row['minimum'])) if row['status'] == 'introduced-later' else ''
 +
 +
-+def emit(row, ns):
++def properties(catalog, aliases, fields):
++    """Match the declared typedef, including imported Foundation keys, before shortening a name."""
++    def candidates(rows):
++        names = {}
++        for row in rows:
++            name = row['name']
++            if (row['kind'] != 'var' or name not in fields or row['id'] != 'c:@' + name
++                    or row['status'] not in ('available', 'introduced-later')):
++                continue
++            decl = re.fullmatch(r'extern (\w+)( const)? ' + re.escape(name) + ';', row['declaration'])
++            if not decl or decl[1] not in aliases:
++                continue
++            owner = aliases[decl[1]]
++            if not decl[2] and '* const ' not in owner['declaration']:
++                continue
++            names[name] = row, decl[1]
++        return names
++    a, b = [candidates(catalog[rid]['symbols']) for rid in TARGETS]
++    result = {}
++    for name, (row, owner) in sorted(a.items()):
++        if b.get(name) != (row, owner):
++            continue
++        prefix = owner.removesuffix('Name') if owner.startswith('GCInput') else owner
++        short = name.removeprefix(prefix)
++        if not re.fullmatch('[A-Z][a-zA-Z0-9_]*', short) or short in {
++                'Value', 'Equals', 'FromNSString', 'ToNSString', 'ToString', 'GetHashCode',
++                'PrintMembers', 'GetType', 'ReferenceEquals', owner}:
++            short = name
++        newest = max((aliases[owner], row), key=lambda r: tuple(r['minimum']))
++        result[name] = dict(owner=owner, member=short, source=fields[name], version=minimum(newest))
++    names = [(v['owner'], v['member']) for v in result.values()]
++    if len(set(names)) != len(names):
++        raise ValueError('Ambiguous typed string member')
++    return result
++
++
++def emit_property(item):
++    attr = guard = ''
++    if version := item['version']:
++        attr = f'    [global::System.Runtime.Versioning.SupportedOSPlatform("visionos{version.removesuffix(".0")}")]\n'
++        guard = f'global::VisionOS.Platform.Require({version.replace(".", ", ")}); '
++    return (attr + f"    public static {item['owner']} {item['member']} {{ get {{ "
++            + guard + f"return FromNSString(global::{item['source']}); }} }}")
++
++
++def emit(row, ns, values=()):
 +    name = row['name']
 +    version = minimum(row)
 +    attribute = guard = ''
 +    if version:
 +        attribute = f'[global::System.Runtime.Versioning.SupportedOSPlatform("visionos{version.removesuffix(".0")}")]\n'
 +        guard = f'global::VisionOS.Platform.Require({version.replace(".", ", ")});\n        '
++    members = '\n'.join(emit_property(item) for item in values)
 +    # The managed value owns no NSObject. Each ToNSString creates an independent,
 +    # disposable string. A native caller can dispose its original after conversion.
 +    return f'''namespace {ns} {{
@@ -297078,6 +297143,7 @@ index 0000000000000000000000000000000000000000..cea7fc0cac695f8011b3f1c626c9c009
 +    public global::Foundation.NSString ToNSString() => new(Value);
 +    public static implicit operator string({name} value) => value.Value;
 +    public override string ToString() => Value;
++{members}
 +}}
 +}}'''
 +
@@ -297087,6 +297153,16 @@ index 0000000000000000000000000000000000000000..cea7fc0cac695f8011b3f1c626c9c009
 +    names = json.loads((HERE / 'namespaces.json').read_text())
 +    headers = json.loads((HERE / 'enum-frameworks.json').read_text())
 +    rows = paired(catalog)
++    aliases = {row['name']: row for row in rows}
++    fields = json.loads((OBJ / 'field-members.json').read_text())
++    props = properties(catalog, aliases, fields)
++    for item in props.values():
++        owner = aliases[item['owner']]
++        item['type'] = names.get(owner['framework'], owner['framework']) + '.' + item['owner']
++    if not props:
++        raise ValueError('Empty typed string property map')
++    (OBJ / 'alias-fields.json').write_text(json.dumps(props, sort_keys=True))
++    print('Typed string properties', len(props), 'owners', len(set(p['owner'] for p in props.values())))
 +    modules = Counter(row['framework'] for row in rows)
 +    native = [f'#import <{h}>' for m in sorted(modules) for h in headers.get(m) or [f'{m}/{m}.h']]
 +    code = ['#nullable enable']
@@ -297094,7 +297170,7 @@ index 0000000000000000000000000000000000000000..cea7fc0cac695f8011b3f1c626c9c009
 +    for row in rows:
 +        name, module = row['name'], row['framework']
 +        namespace = names.get(module, module)
-+        code.append(emit(row, namespace))
++        code.append(emit(row, namespace, (p for p in props.values() if p['owner'] == name)))
 +        members[row['id']] = dict(type=namespace + '.' + name, version=minimum(row))
 +        floor = minimum(row)
 +        available = f' API_AVAILABLE(visionos({floor}))' if floor else ''
@@ -297112,11 +297188,11 @@ index 0000000000000000000000000000000000000000..cea7fc0cac695f8011b3f1c626c9c009
 +                        '-fsyntax-only', '-ferror-limit=0', path], check=True)
 +    (OBJ / 'StringAliases.g.cs').write_text('\n'.join(code) + '\n')
 +    (OBJ / 'alias-members.json').write_text(json.dumps(members, sort_keys=True))
-+    write_probe(members)
++    write_probe(members, props)
 +    print('Typed NSString aliases', len(rows), dict(modules))
 +
 +
-+def write_probe(members):
++def write_probe(members, props):
 +    code = ['using Foundation;', 'static class AliasProbe {',
 +            '    internal static void Check () {', '        const string sample = "visionOS-声音-🌐-e\\u0301";']
 +    for key, item in sorted(members.items()):
@@ -297129,6 +297205,23 @@ index 0000000000000000000000000000000000000000..cea7fc0cac695f8011b3f1c626c9c009
 +                     '            string copy = alias;', '            using var output = alias.ToNSString();',
 +                     f'            if (copy != sample || output.ToString() != sample || alias != new {name}(sample))',
 +                     f'                throw new Exception("{name} value conversion");', '        }'])
++    for i in range(0, len(props), 64):
++        code.append(f'        Keys{i}();')
++    code.append('    }')
++    for i in range(0, len(props), 64):
++        code.append(f'    static void Keys{i}() {{')
++        for key, item in list(props.items())[i:i + 64]:
++            if version := item['version']:
++                code.append(f'        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", {version.replace(".", ", ")})) '
++                            f'throw new PlatformNotSupportedException("{key}");')
++            code.append(f'        if (global::{item["type"]}.{item["member"]}.Value != global::{item["source"]}.ToString()) '
++                        f'throw new Exception("Mismatched typed name {key}");')
++        if i + 64 < len(props):
++            code.append('    }')
++    prop_hash = hashlib.sha256(json.dumps(props, sort_keys=True).encode()).hexdigest()
++    marker = f'typed constants {len(props)} {prop_hash}'
++    (OBJ / 'alias-fields-marker.txt').write_text(marker)
++    code.append(f'        Console.WriteLine ("macios {marker} PASS");')
 +    digest = hashlib.sha256(json.dumps(members, sort_keys=True).encode()).hexdigest()
 +    (OBJ / 'alias-marker.txt').write_text(f'typed strings {len(members)} {digest}')
 +    code.extend([f'        Console.WriteLine ("macios typed strings {len(members)} {digest} PASS");', '    }', '}'])
@@ -297139,7 +297232,7 @@ index 0000000000000000000000000000000000000000..cea7fc0cac695f8011b3f1c626c9c009
 +    tool = OBJ / 'AliasSurface.dll'
 +    compile_cs(tool, [HERE / 'AliasSurface.cs'], target='exe', flags=['-nullable:enable', '-warnaserror+'])
 +    subprocess.run(['dotnet', 'exec', '--runtimeconfig', BGEN.with_suffix('.runtimeconfig.json'), tool,
-+                    OBJ / 'Microsoft.visionOS.dll', OBJ / 'alias-members.json'], check=True)
++                    OBJ / 'Microsoft.visionOS.dll', OBJ / 'alias-members.json', OBJ / 'alias-fields.json'], check=True)
 +    return json.loads((OBJ / 'alias-members.json').read_text())
 +
 +
@@ -300650,12 +300743,12 @@ index 0000000000000000000000000000000000000000..9a87a80337ccda2cf6243a7ec59a7d57
 +                          '- (instancetype) initWithVolume:(CASoundStageSize) soundStageSize;')
 diff --git a/visionos/test_string_aliases.py b/visionos/test_string_aliases.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8b813900970548f092559ed29e00c52f04fce148
+index 0000000000000000000000000000000000000000..6c7e49642431cd33618ecf4fac674395d1933a0a
 --- /dev/null
 +++ b/visionos/test_string_aliases.py
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,67 @@
 +import unittest
-+from string_aliases import alias, audit, emit, paired
++from string_aliases import alias, audit, emit, paired, properties
 +from build import TARGETS
 +
 +
@@ -300691,6 +300784,36 @@ index 0000000000000000000000000000000000000000..8b813900970548f092559ed29e00c52f
 +        for rows in ([], [dict(self.row, status='available')], [dict(self.row), dict(self.row)]):
 +            with self.assertRaises(ValueError):
 +                audit(rows, members)
++
++    def test_cross_module_typed_property_uses_later_floor_and_real_field(self):
++        row = dict(framework='UIKit', name='OptionPayload', id='c:@OptionPayload', kind='var',
++                   status='introduced-later', minimum=[27, 2, 0], declaration='extern Option const OptionPayload;')
++        tables = {rid: dict(symbols=[dict(row)]) for rid in TARGETS}
++        fields = {'OptionPayload': 'UIKit.Names.Payload'}
++        values = properties(tables, {'Option': self.row}, fields)
++        self.assertEqual(values, {'OptionPayload': dict(owner='Option', member='Payload',
++                         source='UIKit.Names.Payload', version='27.2.0')})
++        code = emit(self.row, 'MetalKit', values.values())
++        self.assertIn('Platform.Require(27, 2, 0)', code)
++        self.assertIn('FromNSString(global::UIKit.Names.Payload)', code)
++        self.assertIn('SupportedOSPlatform("visionos27.2")', code)
++        self.assertIn('public static Option Payload', code)
++        self.assertFalse(properties(tables, {'Option': self.row}, {}))
++        for change in (dict(minimum=[2, 4, 0]), dict(status='unavailable'),
++                       dict(declaration='extern Other const OptionPayload;')):
++            next(iter(tables.values()))['symbols'] = [dict(row, **change)]
++            self.assertFalse(properties(tables, {'Option': self.row}, fields))
++
++    def test_mutable_fields_are_excluded_and_reserved_names_are_kept_whole(self):
++        row = dict(framework='MetalKit', name='OptionValue', id='c:@OptionValue', kind='var',
++                   status='available', minimum=[1, 0, 0], declaration='extern Option OptionValue;')
++        tables = {rid: dict(symbols=[row]) for rid in TARGETS}
++        fields = {'OptionValue': 'MetalKit.Names.OptionValue'}
++        self.assertFalse(properties(tables, {'Option': self.row}, fields))
++        row['declaration'] = 'extern Option const OptionValue;'
++        value = properties(tables, {'Option': self.row}, fields)['OptionValue']
++        self.assertEqual(value['member'], 'OptionValue')
++        self.assertEqual(value['version'], '2.4.0')
 diff --git a/visionos/test_suggest.py b/visionos/test_suggest.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..cab3071c730eba3ca53da7794b450e5186682fdb
