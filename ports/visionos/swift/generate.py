@@ -302,7 +302,12 @@ def generate(target, output, module, sources, frameworks, bridge):
                 if name != 'SwiftUI' or not spec.get('scenes'):
                     raise ValueError('Content builders require the SwiftUI callback adapters')
                 import content_builders
-                content_builders.append(emitter, rows, spec['contentBuilders'])
+                if spec.get('selectionFields'):
+                    if not spec.get('textInput') or not spec.get('subviewModifiers'):
+                        raise ValueError('Selection fields require StringBinding and SearchSelectionBinding')
+                    import selection_fields
+                    selection_fields.selections(emitter, rows)
+                content_builders.append(emitter, rows, spec['contentBuilders'], selection=spec.get('selectionFields'))
             if spec.get('resultBuilders'):
                 if name != 'SwiftUI' or 'Tab' not in spec.get('contentBuilders', ()):
                     raise ValueError('SwiftUI result builders require tab storage')

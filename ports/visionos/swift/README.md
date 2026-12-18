@@ -2043,3 +2043,19 @@ number.Value = 1.75;
 
 请在主线程上使用并释放绑定。视图会持有原生可观察状态，托管侧读写通过 Double 的位模式传值，空值与零分开处理。
 这些重载只覆盖上述具体类型。其他 ParseableFormatStyle 实现和任意 V 类型仍须额外的泛型实例化。
+
+### 纯文本编辑器与选区
+
+`SearchSelectionBinding` 持有一个 StringBinding 和对应的 SwiftUI.TextSelection。
+`ViewFactory.CreateTextField` 与 `ViewFactory.CreateTextEditor` 共用这个对象。选区编辑器的版本由 SDK 中 TextSelection 的实际可用性决定。
+`AnyView.SearchSelection` 仍需单独满足搜索修饰器的版本要求。带属性文本和 AttributedTextSelection 属于独立重载。
+
+```csharp
+using var input = new SwiftBindings.SwiftUI.StringBinding ("风🌏雨");
+using var selection = new SwiftBindings.SwiftUI.SearchSelectionBinding (input);
+selection.Value = [1..3];
+using var editor = SwiftBindings.SwiftUI.ViewFactory.CreateTextEditor (selection);
+```
+
+用 System.Index 和 System.Range 表示 UTF-16 偏移，由 Swift 验证完整字符边界。文本编码变化时原选区失效。
+TextSelection.CreateInsertionPoint、CreateRange 和 CreateRanges 可单独构造值。TextSelectionIndices.Selection 和 MultiSelection 构造相应的枚举关联值。只对创建时的同一份文本使用索引。

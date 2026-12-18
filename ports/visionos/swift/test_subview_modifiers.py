@@ -45,6 +45,19 @@ class SubviewModifiers(unittest.TestCase):
         self.assertIn('@available(visionOS 28.1.0, *)', native)
         self.assertEqual(managed.count('SupportedOSPlatform("visionos28.1")'), 2)
 
+    def test_text_selection_can_predate_search(self):
+        for name in ('TextSelection.init(insertionPoint:)', 'TextSelection.init(range:)', 'TextSelection.init(ranges:)',
+                     'TextSelection.indices', 'TextSelection.Indices.selection(_:)', 'TextSelection.Indices.multiSelection(_:)'):
+            self.rows.append(dict(kind='init', name=name, status='introduced-later', introduced='2.0.0'))
+        native, managed = self.generate()
+        self.assertIn('@available(visionOS 2.0.0, *)\n@MainActor private final class VSBSearchSelection', native)
+        self.assertEqual(managed.count('SupportedOSPlatform("visionos26.0")'), 1)
+        self.assertEqual(managed.count('Platform.Require(26, 0, 0)'), 1)
+        self.assertEqual(managed.count('Platform.Require(2, 0, 0)'), 3)
+        self.rows.pop()
+        with self.assertRaises(ValueError):
+            self.generate()
+
     def test_reject_wrong_selection_nullability(self):
         row = self.rows[-1]
         row['declaration'] = row['declaration'].replace('TextSelection?', 'TextSelection')

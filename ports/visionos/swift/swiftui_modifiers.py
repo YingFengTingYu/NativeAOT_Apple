@@ -5,7 +5,7 @@ import re
 HERE = Path(__file__).resolve().parent
 
 
-def append_modifiers(emitter, rows, stem, methods, managed_method=None):
+def append_modifiers(emitter, rows, stem, methods, managed_method=None, *, support_versions=None):
     template = HERE / 'adapters' / stem
     base, *pieces = re.split(r'^// wrapper:(vsb\w+)\n', template.with_suffix('.swift').read_text(), flags=re.M)
     wrappers = dict(zip(pieces[::2], pieces[1::2]))
@@ -27,10 +27,12 @@ def append_modifiers(emitter, rows, stem, methods, managed_method=None):
         if body.count('public func ' + token + '(') != 1:
             raise ValueError('Invalid SwiftUI modifier wrapper ' + token)
         minimum = row['introduced'] if row['status'] == 'introduced-later' else None
-        # Support types use the same graph floor as their modifier. Managed helpers
-        # share its final guard, including any higher version resolved by swiftc.
+        # A shared binding can predate the modifier that originally used it.
+        # Keep the call guarded separately at the modifier's own version.
+        separate = token in (support_versions or {})
+        floor = support_versions[token] if separate else minimum
         base = base.replace('@available(visionOS @' + token + '@, *)',
-                            f'@available(visionOS {minimum}, *)' if minimum else '')
+                            f'@available(visionOS {floor}, *)' if floor else '')
         entry = dict(module='SwiftUI', id=row['id'], name=name, status='swift-wrapper',
                      managed=f'SwiftBindings.SwiftUI.{owner}.{method}',
                      imports={'call': dict(method=token, entryPoint='@' + token + '@')})
@@ -45,8 +47,15 @@ def append_modifiers(emitter, rows, stem, methods, managed_method=None):
                        '/*available:' + token + '*/public ' + owner + ' ' + method + '('):
             if source.count(marker) != 1:
                 raise ValueError(f'Expected one {marker} in {stem}')
-        for marker in ('guard', 'available'):
-            managed = managed.replace(f'/*also-{marker}:{token}*/', f'/*{marker}:{token}*/')
+        if separate:
+            attribute = (f'[global::System.Runtime.Versioning.SupportedOSPlatform("visionos{floor.removesuffix(".0")}") ]'
+                         if floor else '')
+            guard = f'global::VisionOS.Platform.Require({floor.replace(".", ", ")});' if floor else ''
+            managed = managed.replace(f'/*also-available:{token}*/', attribute)
+            managed = managed.replace(f'/*also-guard:{token}*/', guard)
+        else:
+            for marker in ('guard', 'available'):
+                managed = managed.replace(f'/*also-{marker}:{token}*/', f'/*{marker}:{token}*/')
     if '@available(visionOS @' in base or '/*also-' in managed:
         raise ValueError(f'Unresolved availability marker in {stem}')
     emitter.swift[base_index] = base

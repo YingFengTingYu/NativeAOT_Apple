@@ -113,7 +113,7 @@ def shape(row, owners):
     return None
 
 
-def append(emitter, rows, owners):
+def append(emitter, rows, owners, *, selection=False):
     existing = {r['id'] for r in emitter.report if r['module'] == 'SwiftUI' and
                 r['status'] in ('swift-wrapper', 'swift-async', 'adapter', 'direct')}
     names = set()
@@ -121,6 +121,9 @@ def append(emitter, rows, owners):
     if tabs:
         tab_builders.handles(emitter)
     emitter.managed.append('namespace SwiftBindings.SwiftUI { public static class ViewFactory {')
+    if selection:
+        import selection_fields
+        selection_fields.views(emitter, rows)
     for row in rows:
         tab = None
         if tabs and row['kind'] == 'init' and row['status'] in ('available', 'introduced-later'):

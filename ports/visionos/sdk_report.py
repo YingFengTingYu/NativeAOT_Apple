@@ -584,6 +584,18 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'text editors, checked UTF16 selection ranges and release': [
+        's:7SwiftUI10TextEditorV4text9selectionAcA7BindingVySSG_AGyAA0C9SelectionVSgGtcfc',
+        's:7SwiftUI13TextSelectionV14insertionPointACSS5IndexV_tcfc',
+        's:7SwiftUI13TextSelectionV5rangeACSnySS5IndexVG_tcfc',
+        's:7SwiftUI13TextSelectionV6rangesACs8RangeSetVySS5IndexVG_tcfc',
+        's:7SwiftUI13TextSelectionV7IndicesO05multiD0yAEs8RangeSetVySS5IndexVGcAEmF',
+        's:7SwiftUI13TextSelectionV7IndicesO9selectionyAESnySS5IndexVGcAEmF',
+        's:7SwiftUI9TextFieldV4text9selection6prompt4axis5labelACyxGAA7BindingVySSG_AKyAA0C9SelectionVSgGAA0C0VSgAA4AxisOSgxyXEtcfc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_4text9selection6prompt4axisACyAEG10Foundation23LocalizedStringResourceV_AA7BindingVySSGAOyAA0C9SelectionVSgGAESgAA4AxisOSgtcfc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_4text9selection6prompt4axisACyAEGAA18LocalizedStringKeyV_AA7BindingVySSGANyAA0C9SelectionVSgGAESgAA4AxisOSgtcfc',
+        's:7SwiftUI9TextFieldVA2A0C0VRszrlE_4text9selection6prompt4axisACyAEGqd___AA7BindingVySSGALyAA0C9SelectionVSgGAESgAA4AxisOSgtcSyRd__lufc',
+    ],
     'numeric TextField 18 initializers, state changes and release': [
         's:7SwiftUI9TextFieldV5value6format6prompt5labelACyxGAA7BindingVy11FormatInputQyd__G_qd__AA0C0VSgxyXEtc10Foundation09ParseableJ5StyleRd__SS0J6OutputRtd__lufc',
         's:7SwiftUI9TextFieldV5value6format6prompt5labelACyxGAA7BindingVy11FormatInputQyd__SgG_qd__AA0C0VSgxyXEtc10Foundation09ParseableJ5StyleRd__SS0J6OutputRtd__lufc',

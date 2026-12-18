@@ -111,6 +111,20 @@ private extension SwiftUI.ContainerValues {
     vsbBorrow(raw, VSBSearchSelection.self).value.input.value.utf16.count
 }
 
+private func vsbSelectionRanges(_ text: String, _ offsets: UnsafePointer<Int32>?, _ count: Int) -> [Range<String.Index>]? {
+    guard count > 0, let offsets else { return nil }
+    var ranges = [Range<String.Index>]()
+    for i in 0..<count {
+        let start = Int(offsets[i * 2]), length = Int(offsets[i * 2 + 1])
+        guard (length > 0 || count == 1),
+              let range = Range(NSRange(location: start, length: length), in: text),
+              range.lowerBound.samePosition(in: text) != nil,
+              range.upperBound.samePosition(in: text) != nil else { return nil }
+        ranges.append(range)
+    }
+    return ranges
+}
+
 @available(visionOS @vsbsearchselection@, *)
 @MainActor public func vsbwritesearchselection(_ raw: UnsafeMutableRawPointer, _ offsets: UnsafePointer<Int32>?, _ count: Int) -> UInt8 {
     let owner = vsbBorrow(raw, VSBSearchSelection.self).value
@@ -118,17 +132,7 @@ private extension SwiftUI.ContainerValues {
         owner.state.value = nil
         return 1
     }
-    guard let offsets else { return 0 }
-    let text = owner.input.value
-    var ranges = [Range<String.Index>]()
-    for i in 0..<count {
-        let start = Int(offsets[i * 2]), length = Int(offsets[i * 2 + 1])
-        guard (length > 0 || count == 1),
-              let range = Range(NSRange(location: start, length: length), in: text),
-              range.lowerBound.samePosition(in: text) != nil,
-              range.upperBound.samePosition(in: text) != nil else { return 0 }
-        ranges.append(range)
-    }
+    guard let ranges = vsbSelectionRanges(owner.input.value, offsets, count) else { return 0 }
     if count > 1 { owner.state.value = TextSelection(ranges: RangeSet(ranges)) }
     else if ranges[0].isEmpty { owner.state.value = TextSelection(insertionPoint: ranges[0].lowerBound) }
     else { owner.state.value = TextSelection(range: ranges[0]) }
