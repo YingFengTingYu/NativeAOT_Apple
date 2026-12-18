@@ -18,6 +18,25 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class TraitChangeTests(unittest.TestCase):
+    def test_handler_specializations_validate_each_owner_and_overload(self):
+        import trait_changes as tc
+        rows = [item([owner, name], 'method', signature.format(owner=owner))
+                for owner in tc.OWNERS for name, (_, signature) in tc.METHODS.items()]
+        emitter = Emitter('Bridge', set())
+        tc.append(emitter, rows)
+        self.assertEqual(len(set(r['managed'] for r in emitter.report)), 12)
+        self.assertEqual({r['name'] for r in emitter.report}, tc.NAMES)
+        self.assertTrue(all(r['status'] == 'adapter' for r in emitter.report))
+        code = '\n'.join(emitter.managed)
+        self.assertEqual(code.count('observer.UnregisterForTraitChanges(token)'), 3)
+        self.assertIn('Action<global::UIKit.UIWindowScene, global::UIKit.UITraitCollection>', code)
+        for bad in [rows[:-1], rows + rows[:1], [dict(rows[0], status='introduced-later'), *rows[1:]],
+                    [dict(rows[0], declaration='unknown signature'), *rows[1:]]]:
+            with self.assertRaisesRegex(ValueError, 'trait overload'):
+                tc.append(Emitter('Bridge', set()), bad)
+
+
 class WebReplyTests(unittest.TestCase):
     def test_completion_inputs_are_borrowed_before_starting_the_task(self):
         import web_calls

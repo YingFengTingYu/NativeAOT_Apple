@@ -164,6 +164,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                 verify_storage(target, name, spec, 'noncopyableTypes', 'Copyable')
             types = discover_types(common_rows, spec)
             reserved = set(spec.get('adapters', {}))
+            if spec.get('traitObservations'):
+                if name != 'UIKit':
+                    raise ValueError('Trait observations require the UIKit overlay')
+                import trait_changes
+                reserved.update(trait_changes.NAMES)
             if name in spatial_modules:
                 spatial_modules[name] = rows
                 reserved.update(decl[0] for decl in spatial_input.SOURCE[name])
@@ -342,6 +347,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 symbol_effects.append_protocols(emitter, rows, types, target)
             if spec.get('symbolEffects'):
                 symbol_effects.append_modifiers(emitter, rows)
+            if spec.get('traitObservations'):
+                trait_changes.append(emitter, rows)
             if spec.get('adapters'):
                 from adapters import append
                 append(emitter, name, rows, spec['adapters'], types, spec.get('scenes'))

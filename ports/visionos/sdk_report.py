@@ -1623,6 +1623,17 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'Typed trait callbacks, targets and unregistration': [
+        's:So13UIWindowSceneC5UIKitE23registerForTraitChanges_6target6actionSo25UITraitChangeRegistration_pSayAC0J10Definition_pXpG_yp10ObjectiveC8SelectorVtF',
+        's:So13UIWindowSceneC5UIKitE23registerForTraitChanges_7handlerSo25UITraitChangeRegistration_pSayAC0I10Definition_pXpG_yx_So0I10CollectionCtctSo0I11EnvironmentRzlF',
+        's:So13UIWindowSceneC5UIKitE25unregisterForTraitChangesyySo25UITraitChangeRegistration_pF',
+        's:So16UIViewControllerC5UIKitE23registerForTraitChanges_6target6actionSo25UITraitChangeRegistration_pSayAC0J10Definition_pXpG_yp10ObjectiveC8SelectorVtF',
+        's:So16UIViewControllerC5UIKitE23registerForTraitChanges_7handlerSo25UITraitChangeRegistration_pSayAC0I10Definition_pXpG_yx_So0I10CollectionCtctSo0I11EnvironmentRzlF',
+        's:So16UIViewControllerC5UIKitE25unregisterForTraitChangesyySo25UITraitChangeRegistration_pF',
+        's:So6UIViewC5UIKitE23registerForTraitChanges_6target6actionSo25UITraitChangeRegistration_pSayAC0I10Definition_pXpG_yp10ObjectiveC8SelectorVtF',
+        's:So6UIViewC5UIKitE23registerForTraitChanges_7handlerSo25UITraitChangeRegistration_pSayAC0H10Definition_pXpG_yx_So0H10CollectionCtctSo0H11EnvironmentRzlF',
+        's:So6UIViewC5UIKitE25unregisterForTraitChangesyySo25UITraitChangeRegistration_pF',
+    ],
     'WebKit script results, completions, search, PDF, archive and release': [
         's:So9WKWebViewC6WebKitE06createC11ArchiveData17completionHandleryys6ResultOy10Foundation0G0Vs5Error_pGc_tF',
         's:So9WKWebViewC6WebKitE18evaluateJavaScript_2in12contentWorldypSgSS_So11WKFrameInfoCSgSo09WKContentJ0CtYaKF',

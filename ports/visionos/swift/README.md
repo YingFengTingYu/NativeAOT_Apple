@@ -22,6 +22,22 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### UIKit 环境变化
+
+`SwiftBindings.UIKit.UIViewTraits`、`UIViewControllerTraits` 和 `UIWindowSceneTraits` 直接接收 macios 原生对象。注册和注销使用 bgen 生成的 `IUITraitChangeObservable` 方法，参数中的 `Class` 表示 trait 定义。处理函数接收触发变化的对象和旧的 trait 集合。也可以使用 `RegisterTraitAction` 或 `RegisterTraitTarget` 注册 Objective-C selector。
+
+```csharp
+using Traits = SwiftBindings.UIKit.UIViewTraits;
+var style = new ObjCRuntime.Class ("UITraitUserInterfaceStyle");
+using var token = Traits.RegisterForTraitChanges (view, [style],
+    (sender, previous) => Console.WriteLine (previous.UserInterfaceStyle));
+try {
+    // 在主线程上观察 view 的变化。
+} finally {
+    Traits.UnregisterForTraitChanges (view, token);
+}
+```
+
 ### WebKit 脚本和文档
 
 通过 `FromNative` 把 macios 视图交给 Swift 调用。两个包装器引用同一对象，分别释放。需要在主线程创建包装器和启动操作，等待任务时保持 UI 线程可用。以下示例假定 `nativeView` 已加载网页。
