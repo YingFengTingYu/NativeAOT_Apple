@@ -30,14 +30,22 @@ def guard_platform(target, module, source, emitter):
     for index, (_, entry, declared) in emitter.wrappers.items():
         if declared:
             required[index] = version(declared)
-    deprecated = {}
+    rejected = {}
     for diagnostic in check.stderr.splitlines():
         warning = re.search(r'Bindings\.swift:(\d+):\d+: warning: (.*?\bis deprecated\b.*)', diagnostic)
         if warning and int(warning[1]) in lines:
             _, entry, _ = emitter.wrappers[lines[int(warning[1])]]
             key = entry['module'], entry['id']
             if key in emitter.discovered:
-                deprecated[key] = warning[2]
+                rejected[key] = 'compiler-deprecated', warning[2]
+        # Swift's @_const arguments are absent from the public symbol graph.
+        # Never replace a runtime parameter with an arbitrary literal.
+        literal = re.search(r'Bindings\.swift:(\d+):\d+: error: (expect a compile-time constant literal)$', diagnostic)
+        if literal and int(literal[1]) in lines:
+            _, entry, _ = emitter.wrappers[lines[int(literal[1])]]
+            key = entry['module'], entry['id']
+            if key in emitter.discovered:
+                rejected[key] = 'compile-time-literal-required', literal[2]
         match = re.search(r'Bindings\.swift:(\d+):\d+: (?:error|warning): .*?available in visionOS ([\d.]+) or newer', diagnostic)
         if not match:
             continue
@@ -50,12 +58,12 @@ def guard_platform(target, module, source, emitter):
     # existing baseline still rejects any previously published mapping loss.
     for index, (_, entry, _) in list(emitter.wrappers.items()):
         key = entry['module'], entry['id']
-        if key not in deprecated:
+        if key not in rejected:
             continue
         emitter.swift[index] = ''
         for line in emitter.discovered[key]:
             emitter.managed[line] = ''
-        entry.update(status='compiler-deprecated', diagnostic=deprecated[key])
+        entry.update(status=rejected[key][0], diagnostic=rejected[key][1])
         entry.pop('managed', None)
         entry.pop('imports', None)
         required.pop(index, None)

@@ -1160,10 +1160,12 @@ def reason(row, owner, types):
         return 'generic'
     if not re.fullmatch(r'[A-Za-z]\w*', row['path'][-1].split('(')[0], re.ASCII):
         return 'operator'
-    if 'async' in row['declaration'].split():
+    if row.get('isolated_write'):
+        return 'actor-isolated-setter'
+    if row.get('actor_call') or 'async' in row['declaration'].split():
         result = row['result']
         if ('mutating' in row['declaration'].split() or
-                (result not in (*SCALARS, 'Bool', 'String', 'Void', '()') and not value_array(result)
+                (result not in (*SCALARS, 'Bool', 'String', 'String?', 'Void', '()') and not value_array(result)
                  and not (row.get('string_list') and result in ('[String]', '[String]?'))
                  and not boxed(result, types) and result.removesuffix('?') not in OBJC_OBJECTS) or
                 any(p not in (*SCALARS, 'String', 'String?', 'Bool', 'UUID') and not external_value(p)
@@ -1238,6 +1240,22 @@ def reason(row, owner, types):
             and result not in SCALARS and result not in SPECIAL):
         return 'unsupported-result'
     return None
+
+
+def actor_calls(rows):
+    """Cross actor boundaries with the same owned inputs as native async calls."""
+    actors = {r['name'] for r in rows if r['kind'] == 'class' and 'actor' in r['declaration'].split()}
+    def project(r):
+        if r['kind'] not in ('method', 'property') or '.'.join(r['path'][:-1]) not in actors:
+            return r
+        decl = r['declaration'].split()
+        if 'nonisolated' in decl or 'async' in decl:
+            return r
+        # An actor's writable state cannot be assigned across isolation domains.
+        if r['kind'] == 'property' and 'let' not in decl and not r['declaration'].endswith('{ get }'):
+            return dict(r, isolated_write=True)
+        return dict(r, actor_call=True)
+    return [project(r) for r in rows]
 
 
 def gap_reason(row, owner, types, attempted):
@@ -1454,6 +1472,7 @@ TRACKING_INPUTS = {
     'GameController.GCDevice': ('global::GameController.IGCDevice', 'BorrowDevice'),
     'any Metal.MTLTexture': ('global::Metal.IMTLTexture', 'BorrowTexture'),
     'any Metal.MTLBuffer': ('global::Metal.IMTLBuffer', 'BorrowBuffer'),
+    '(any Metal.MTLDevice)?': ('global::Metal.IMTLDevice?', 'BorrowMetalDevice'),
     'any Metal.MTLCommandBuffer': ('global::Metal.IMTLCommandBuffer', 'BorrowCommandBuffer'),
     '(any Metal.MTLBuffer)?': ('global::Metal.IMTLBuffer?', 'BorrowBuffer'),
     '(any Metal.MTLTexture)?': ('global::Metal.IMTLTexture?', 'BorrowTexture'),
@@ -1530,6 +1549,8 @@ def qualify_platform_types(row, module):
     # Only rewrite input positions. A returned CF or protocol object has
     # different ownership and must go through the result adapters.
     inputs = {}
+    if module == 'ImmersiveMediaSupport':
+        inputs['(any MTLDevice)?'] = '(any Metal.MTLDevice)?'
     if module == 'RealityKit' and 'async' in row.get('declaration', '').split():
         inputs = {'CGImageSource': 'ImageIO.CGImageSource',
                   'CGImage': 'CoreGraphics.CGImage', '[CGImage]': '[CoreGraphics.CGImage]',
@@ -2097,7 +2118,7 @@ class Emitter:
                 member = 'CreateProgressive'
             if owner == 'RotationAxis3D' and row['kind'] == 'type.property' and member in ('X', 'Y', 'Z'):
                 member = 'Unit' + member
-            if 'async' in row['declaration'].split():
+            if row.get('actor_call') or 'async' in row['declaration'].split():
                 member = ('Get' if row['kind'].endswith('property') else '') + member + 'Async'
             key = (owner, member, tuple(cs_type(t).rstrip('?') for t in row['parameters']))
             if (owner, member) in methods and row['kind'].endswith('property'):
@@ -2260,7 +2281,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 or row.get('scene_modifier', False) or (module == 'SwiftUI' and owner == 'EnvironmentValues'))
         if module == 'RealityKit' and owner == 'RealityViewEntityCollection':
             main = True
-        asynchronous = 'async' in row['declaration'].split()
+        asynchronous = row.get('actor_call') or 'async' in row['declaration'].split()
         throws = 'throws' in row['declaration'].split()
         result = row['result']
         if kind == 'init':
@@ -3446,7 +3467,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         elif element := value_array(ret):
             value = write_array(element, 'result')
         elif pointer:
-            pack = ('vsbCopy' if ret == 'String' else 'vsbRetain' if ret in ('[String]', '[String]?')
+            pack = ('vsbCopy' if ret in ('String', 'String?') else 'vsbRetain' if ret in ('[String]', '[String]?')
                     else 'vsbPackMap' if map_value(ret)
                     else 'vsbPackArray' if array_element(ret) else 'vsbRetain')
             value = f'result.map {{ {pack}($0) }}' if ret.endswith('?') else f'{pack}(result)'
@@ -3476,6 +3497,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         elif element := value_array(ret):
             result = ('SwiftHandle.ReadIdentifiers(data)' if element == 'UUID'
                       else f'SwiftHandle.ReadValues<{cs_type(element)}>(data)')
+        elif ret == 'String?':
+            result = 'data == 0 ? null : SwiftHandle.Read(data)'
         elif pointer and ret != 'String':
             element = array_element(ret)
             result = (f'SwiftHandle.Unpack(data, static item => new {managed_name(element)}(item))' if element

@@ -22,6 +22,24 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### Swift actor 和默认参数
+
+`ImmersiveMediaSupport.VenueDescriptor` 和 `PencilKit.PKStrokeRecognizer` 的实例操作通过 Swift 任务进入各自的 actor。即使原始声明是同步的，在 C# 跨隔离域读取时也要等待任务。生成器在启动任务前取得 Swift 值和对象的所有权。只读属性以 `Get…Async()` 公开，静态成员和显式 `nonisolated` 成员保留原有调用方式。需要跨 actor 写入属性的声明仍在缺口表中。
+
+```csharp
+using var venue = SwiftBindings.ImmersiveMediaSupport.VenueDescriptor.CreateDevice(null);
+var cameras = await venue.GetCamerasAsync();
+try {
+    Console.WriteLine(cameras.Length);
+} finally {
+    foreach (var camera in cameras) camera.Dispose();
+}
+```
+
+该示例需要 visionOS 26 或更新版本。也可以向 `CreateDevice` 传入 macios 的 `Metal.IMTLDevice`。visionOS 27 起，`SwiftBindings.PencilKit.PKStrokeRecognizer.Create()` 使用 SDK 默认的语言列表。该辅助方法不计作带任意语言参数的构造器绑定。异步返回可空字符串时，Swift 的 nil 映射为 C# 的 `null`。
+
+AppIntents 的 `IntentCollectionSize.init(exactly:)` 和 `init(min:max:)` 要求编译期字面量。报告以 `compile-time-literal-required` 记录编译器诊断，并保留可实际传入数值的 `CreateIntegerLiteral` 重载。
+
 ### 通知名称和属性键
 
 Swift 公开的 `Notification.Name` 和 `NSNotification.Name` 在 C# 中共用 `SwiftBindings.Foundation.NSNotificationName`。UIKit、AVFAudio 等模块返回同一类型，通知本体则使用 `SwiftBindings.Foundation.Notification`。用 `RawValue` 读取原生字符串，用 `CreateRawValue` 创建自定义名称。异常名和富文本属性键保留独立类型，防止混用。

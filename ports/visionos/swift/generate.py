@@ -115,6 +115,9 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('nonescapableTypes'):
                 from move_only import verify
                 verify(target, name, spec['nonescapableTypes'], 'Escapable')
+            if spec.get('actorCalls'):
+                from emit import actor_calls
+                rows = actor_calls(rows)
             if spec.get('writeOnly'):
                 import write_only
                 prop = write_only.verify(target, name, rows)
@@ -311,6 +314,9 @@ def generate(target, output, module, sources, frameworks, bridge):
             if name == 'System':
                 import system_module
                 system_module.qualify(emitter, first)
+            if spec.get('strokeRecognizer'):
+                from stroke_recognizer import append
+                append(emitter, name, rows)
             if spec.get('rawStringKeys'):
                 if name != 'Foundation':
                     raise ValueError('Raw string keys require Foundation')

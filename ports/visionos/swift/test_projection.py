@@ -18,6 +18,51 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class ActorTests(unittest.TestCase):
+    def test_only_isolated_actor_instances_cross_a_task_boundary(self):
+        from emit import actor_calls
+        rows = actor_calls([
+            item(['Model'], 'class', 'final actor Model'),
+            item(['Model', 'title'], 'property', 'final var title: String? { get }', 'String?'),
+            item(['Model', 'reset()'], 'method', 'final func reset() throws'),
+            item(['Model', 'label'], 'property', 'nonisolated final var label: String { get }', 'String'),
+            item(['Model', 'count'], 'type.property', 'static var count: Int { get }', 'Int'),
+            item(['Model', 'level'], 'property', 'final var level: Int { get set }', 'Int'),
+        ])
+        self.assertEqual([r['name'] for r in rows if r.get('actor_call')], ['Model.title', 'Model.reset()'])
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', rows, ['Model'])
+        swift = '\n'.join(emitter.swift)
+        managed = '\n'.join(emitter.managed)
+        self.assertIn('Task<string?> GetTitleAsync()', managed)
+        self.assertIn('Task ResetAsync()', managed)
+        self.assertIn('data == 0 ? null : SwiftHandle.Read(data)', managed)
+        self.assertIn('result.map { vsbCopy($0) }', swift)
+        self.assertIn('try await ', swift)
+        self.assertNotIn(' Level', managed)
+        self.assertEqual(next(r['status'] for r in emitter.report if r['name'] == 'Model.level'),
+                         'actor-isolated-setter')
+
+    @patch('availability.subprocess.run')
+    def test_literal_only_initializer_stays_pending(self, run):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['Size'], 'struct', 'struct Size'),
+            item(['Size', 'init(min:)'], 'init', 'init(min: Int)', args=['Int']),
+            item(['Size', 'init()'], 'init', 'init()'),
+        ], ['Size'])
+        at = next(i for i, (_, entry, _) in emitter.wrappers.items() if entry['name'].endswith('init(min:)'))
+        line = 1 + sum(chunk.count('\n') + 1 for chunk in emitter.swift[:at])
+        run.return_value = SimpleNamespace(stderr=f'Bindings.swift:{line}:1: error: expect a compile-time constant literal')
+        with tempfile.TemporaryDirectory() as folder:
+            guard_platform(SimpleNamespace(flags=[]), 'Bridge', Path(folder) / 'Bindings.swift', emitter)
+        first, = [r for r in emitter.report if r['name'] == 'Size.init(min:)']
+        self.assertEqual(first['status'], 'compile-time-literal-required')
+        self.assertNotIn('managed', first)
+        self.assertNotIn('imports', first)
+        self.assertEqual(len(emitter.wrappers), 1)
+
+
 class StringListTests(unittest.TestCase):
     def test_realitykit_string_lists_use_retained_swift_arrays_only_in_the_sdk(self):
         owner = item(['SkeletalPose'], 'struct', 'struct SkeletalPose')
