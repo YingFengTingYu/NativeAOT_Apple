@@ -588,6 +588,11 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'NSArray selectors sort strings, set label text and detach views': [
+        'c:objc(cs)NSArray(im)makeObjectsPerformSelector:',
+        'c:objc(cs)NSArray(im)makeObjectsPerformSelector:withObject:',
+        'c:objc(cs)NSArray(im)sortedArrayUsingSelector:',
+    ],
     'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime': [
         'c:objc(cs)CIColor(im)initWithRed:green:blue:alpha:colorSpace:',
         'c:objc(cs)CIColor(py)colorSpace',
