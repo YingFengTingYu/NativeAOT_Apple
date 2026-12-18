@@ -18,6 +18,44 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class SetTests(unittest.TestCase):
+    def test_optional_sets_keep_nil_separate_from_empty(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['Account'], 'class', 'class Account'),
+            item(['Key'], 'struct', 'struct Key'),
+            item(['Account', 'peers'], 'property', 'var peers: Set<Key>? { get set }', 'Set<Key>?'),
+            item(['Account', 'words'], 'property', 'var words: Set<String>? { get set }', 'Set<String>?'),
+        ], ['Account', 'Key'])
+        swift, cs = '\n'.join(emitter.swift), '\n'.join(emitter.managed)
+        self.assertEqual(swift.count('map { Swift.Array($0) }'), 2)
+        self.assertEqual(swift.count('map { Swift.Set($0) }'), 2)
+        self.assertIn('vsbUnpackArray($0, Example.Key.self)', swift)
+        self.assertIn('string[]? Words', cs)
+        self.assertIn('Key[]? Peers', cs)
+        self.assertIn('data == 0 ? null :', cs)
+        self.assertIn('list0 ?? SwiftHandle.Nil', cs)
+
+    def test_async_uses_owned_values_and_awaits_before_converting(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['Book'], 'struct', 'struct Book'),
+            item(['Book', 'select(_:)'], 'method',
+                 'func select(_ names: Set<String>) async throws -> Set<String>',
+                 'Set<String>', ['Set<String>']),
+        ], ['Book'])
+        swift = '\n'.join(emitter.swift)
+        self.assertIn('let input0 = vsbBorrow(a0, [String].self).value', swift)
+        self.assertIn('Swift.Array(try await receiver.'+chr(96)+'select'+chr(96)+'(Swift.Set(input0)))', swift)
+        self.assertIn('Task<string[]> SelectAsync(string[] arg0)', '\n'.join(emitter.managed))
+
+    def test_unknown_and_generic_sets_remain_pending(self):
+        from emit import lower_sets
+        row = item(['Book', 'keys'], 'property', 'var keys: Set<Value>', 'Set<Value>')
+        self.assertEqual(lower_sets(row, set()), row)
+        self.assertEqual(lower_sets(dict(row, generic=True), {'Value'})['result'], 'Set<Value>')
+
+
 class UIKitOperatorTests(unittest.TestCase):
     def test_concrete_raw_value_is_local_to_each_owner(self):
         from emit import raw_operands, concrete_operands

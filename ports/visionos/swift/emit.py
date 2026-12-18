@@ -193,6 +193,29 @@ def write_array(element, code):
             + numerics.write(element, 'item') + ' }')
 
 
+def lower_sets(row, types):
+    # Keep the platform's native equality and hashing rules. A set of
+    # wrappers cannot use C# reference identity to deduplicate input.
+    if row['generic'] or row.get('shared_settings') or row.get('view_sets') or row.get('tracking_set'):
+        return row
+    def array(t):
+        match = re.fullmatch(r'Set<([A-Za-z]\w*(?:\.[A-Za-z]\w*)*)>(\??)', t)
+        if not match or (match[1] not in types and match[1] != 'String'):
+            return t
+        return f'[{match[1]}]{match[2]}'
+    args = [array(t) for t in row['parameters']]
+    changed = tuple(i for i, t in enumerate(args) if t != row['parameters'][i])
+    result = array(row['result'])
+    if changed or result != row['result']:
+        return dict(row, parameters=args, result=result, set_inputs=changed, set_result=result != row['result'])
+    return row
+
+
+def convert_collection(expression, destination, optional):
+    return (f'({expression}).map {{ Swift.{destination}($0) }}' if optional else
+            f'Swift.{destination}({expression})')
+
+
 def array_element(typ):
     match = re.fullmatch(r'\[([A-Za-z]\w*(?:\.[A-Za-z]\w*)*)\]\??', typ)
     return match[1] if match else None
@@ -2038,7 +2061,7 @@ class Emitter:
                                 self.swift.append('import ' + framework)
                 if name == 'RealityKit' and row['name'] in mesh_inputs.TARGETS:
                     row = mesh_inputs.lower(row)
-                row = qualify_platform_types(row, name)
+                row = qualify_platform_types(lower_sets(row, types), name)
                 if (name == 'ARKit' and self.pixel_minimum and row['kind'] == 'property'
                         and not row['parameters'] and row['result'].removesuffix('?') == 'CVReadOnlyPixelBuffer'
                         and row['declaration'].endswith(': ' + row['result'] + ' { get }')):
@@ -3197,6 +3220,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     sw = f'UIKit.UIAccessibilityTraits(rawValue: {sw})'
                 if row.get('validateBlend'):
                     sw = 'vsbValidateBlend(' + sw + ')'
+                if (row.get('set_result') if setter else i in row.get('set_inputs', ())):
+                    sw = convert_collection(sw, 'Set', nullable)
                 label = '_' if setter or keyed else labels(row)[i]
                 expr.append(sw if label == '_' else identifier(label) + ': ' + sw)
             if not can_import:
@@ -3240,10 +3265,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 if asynchronous:
                     entry['status'] = 'swift-async'
                     self.async_member(member, symbol, imp, ret, throws, code, copies, swift_params,
-                                      pinvoke_params, formals, call, steps, instance)
+                                      pinvoke_params, formals, call, steps, instance, row.get('set_result'))
                     return
                 if throws:
                     code = 'try ' + code
+                if row.get('set_result') and not setter:
+                    code = convert_collection(code, 'Array', ret.endswith('?'))
                 if fields and not setter:
                     optional = ret.endswith('?')
                     native_ret, pinvoke_ret = ('UInt8', 'byte') if optional else ('Void', 'void')
@@ -3494,7 +3521,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         self.managed.append(f'    /*available:{symbol}*/' + prefix + body)
 
     def async_member(self, member, symbol, imp, ret, throws, code, copies, swift_params,
-                     pinvoke_params, formals, call, steps, instance):
+                     pinvoke_params, formals, call, steps, instance, set_result=False):
         # Use a Swift entry point to start the task and a C callback for exactly one completion.
         # Capture Swift values before returning. No borrowed pointer enters the task.
         void = cs_type(ret) == 'void'
@@ -3504,6 +3531,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             st = 'UnsafeMutableRawPointer?'
         swift_params.extend(['_ context: Int', f'_ reply: @escaping @convention(c) (Int, UnsafeMutableRawPointer?, {st}) -> Void'])
         expression = ('try ' if throws else '') + 'await ' + code
+        if set_result:
+            expression = convert_collection(expression, 'Array', ret.endswith('?'))
         success = expression if void else 'let result = ' + expression
         if ret.removesuffix('?') in OBJC_OBJECTS:
             value = retain_object(ret, 'result')
