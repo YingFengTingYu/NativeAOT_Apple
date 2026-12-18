@@ -1757,6 +1757,46 @@ index 0000000000000000000000000000000000000000..2f4ac38ad1e8bf13069d5becc7bc80ab
 +    [NullAllowed, Export ("MIDIOutputEventListBlock", ArgumentSemantic.Copy)]
 +    AUMidiEventListBlock MidiOutputEventListBlock { get; set; }
 +}
+diff --git a/visionos/BlockSurface.cs b/visionos/BlockSurface.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f97726375ec82f19a8e1edfdd50a8fd6d0790738
+--- /dev/null
++++ b/visionos/BlockSurface.cs
+@@ -0,0 +1,34 @@
++using System;
++using System.IO;
++using System.Reflection;
++using System.Runtime.InteropServices;
++using System.Runtime.Versioning;
++using System.Text.Json;
++
++var platform = Assembly.LoadFrom (args [0]);
++var owner = platform.GetType ("ObjCRuntime.NativeBlocks", throwOnError: true)!;
++var result = platform.GetType ("ObjCRuntime.NativeBlock", throwOnError: true)!;
++if (!owner.IsPublic || !result.IsPublic || !result.IsSealed || !typeof (SafeHandle).IsAssignableFrom (result))
++    throw new InvalidDataException ("Missing native block owner");
++Type Resolve (string name) {
++    name = name.Replace ("global::", "");
++    if (name == "System.Action") return typeof (Action);
++    if (name.StartsWith ("System.Action<", StringComparison.Ordinal) && name.EndsWith ('>'))
++        return typeof (Action<>).MakeGenericType (Resolve (name [14..^1]));
++    if (name == "bool") return typeof (bool);
++    if (name == "NSError") name = "Foundation.NSError";
++    return platform.GetType (name, throwOnError: true)!;
++}
++using var data = JsonDocument.Parse (File.ReadAllBytes (args [1]));
++foreach (var row in data.RootElement.EnumerateObject ()) {
++    string name = row.Value.GetProperty ("name").GetString ()!;
++    string version = row.Value.GetProperty ("version").GetString ()!;
++    string? expected = version == "" ? null : "visionos" +
++        (version.EndsWith (".0", StringComparison.Ordinal) ? version [..^2] : version);
++    Type callback = Resolve (row.Value.GetProperty ("callback").GetString ()!);
++    var method = owner.GetMethod ("Create" + name, BindingFlags.Static | BindingFlags.Public, [callback]);
++    if (!callback.IsVisible || !typeof (MulticastDelegate).IsAssignableFrom (callback) ||
++        method?.ReturnType != result || method.GetCustomAttribute<SupportedOSPlatformAttribute> ()?.PlatformName != expected ||
++        owner.FullName + "." + method.Name != row.Value.GetProperty ("method").GetString ())
++        throw new InvalidDataException ("Invalid block factory for " + name);
++}
 diff --git a/visionos/Blocks.cs b/visionos/Blocks.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..7745ae5d0b337cd77b9fe343fc9436f1e7262495
@@ -4112,6 +4152,42 @@ index 0000000000000000000000000000000000000000..fd0304e632e74092b4a4a2ad9a26dc5d
 +    public override bool IsInvalid => handle == IntPtr.Zero;
 +    protected override bool ReleaseHandle () => MIDIClientDispose ((uint) handle) == 0;
 +}
+diff --git a/visionos/NativeBlock.cs b/visionos/NativeBlock.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..774999ef7a6b9ce62ac87d8389f4699ee4b09008
+--- /dev/null
++++ b/visionos/NativeBlock.cs
+@@ -0,0 +1,30 @@
++#nullable enable
++namespace ObjCRuntime;
++
++/// <summary>Owns a heap copy of a macios block, suitable for a SafeHandle parameter on a native call.</summary>
++/// <remarks>Dispose after the native call. An asynchronous native consumer must copy the block
++/// before returning. Callback exceptions must be handled inside the callback.</remarks>
++public sealed class NativeBlock : SafeHandle {
++    private NativeBlock () : base (IntPtr.Zero, ownsHandle: true) { }
++
++    public override bool IsInvalid => handle == IntPtr.Zero;
++
++    internal static unsafe NativeBlock Copy (BlockLiteral stack) {
++        try {
++            var result = new NativeBlock ();
++            result.SetHandle (BlockLiteral._Block_copy (&stack));
++            if (result.IsInvalid) {
++                result.Dispose ();
++                throw new OutOfMemoryException ();
++            }
++            return result;
++        } finally {
++            stack.Dispose ();
++        }
++    }
++
++    protected override bool ReleaseHandle () {
++        BlockLiteral._Block_release (handle);
++        return true;
++    }
++}
 diff --git a/visionos/PlatformProbe.cs b/visionos/PlatformProbe.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..8c921e246d467f265bde62538ebff09f3714712f
@@ -4150,10 +4226,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..e6007460155d902b6ae96b48d13922e180632fcf
+index 0000000000000000000000000000000000000000..de3c9c7612e7df6cad666ca9e563f43729ec1f67
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,564 @@
+@@ -0,0 +1,579 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4718,6 +4794,21 @@ index 0000000000000000000000000000000000000000..e6007460155d902b6ae96b48d13922e1
 +类型名与常量前缀不匹配时保留原生全名。可写的全局变量不生成只读常量。
 +最终 DLL 校验器逐一检查静态属性和版本，模拟器逐一比较原生字段的字符串内容。
 +`obj/alias-fields.json` 记录这些访问器与原生名称的对应关系。它们与已有字段共用一个 SDK 符号，覆盖表只计一次。
++
++### 原生 block 所有权
++
++已有托管 API 继续直接接受 macios 的委托。需要把回调交给原生库时，可使用
++`using var callback = ObjCRuntime.NativeBlocks.CreateGCControllerButtonValueChangedHandler (...);`
++并将 P/Invoke 参数声明为 `ObjCRuntime.NativeBlock`。调用期间 SafeHandle 持有原生堆副本。
++原生库异步使用时需要在返回前复制 block，结束使用后释放。回调内部需处理异常。
++不要把普通回调用作有实时约束的音频渲染函数。标记 nonblocking 的类型不进入该生成器。
++
++[block_types.py](block_types.py) 核对两个 SDK 的 typedef、参数类型可用版本和
++[已审核的调用约定](block-contracts.json)，再匹配 macios bgen 的委托、入口参数和编码。
++双目标 Clang 静态断言和 [最终 DLL 校验](BlockSurface.cs) 任何一项不符都会停止构建。
++[模拟器用例](WindowProbe/BlockClients.cs) 通过原生测试客户端调用虚拟手柄、MetalKit 纹理加载回调、
++音频参数、播放器和 UIAction。用例检查原生副本存续和释放后的回收。纹理回调使用错误或空数组，
++不代表这里实际加载了纹理。覆盖表仅将真实调用过的 block 标为已测。
 diff --git a/visionos/RecordSurface.cs b/visionos/RecordSurface.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3dcc8cd6ca
@@ -13602,6 +13693,147 @@ index 0000000000000000000000000000000000000000..bca0dd5fdad1f5891d3da4d4f557265e
 +        Console.WriteLine ("macios spatial audio size and anchoring PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/BlockClients.cs b/visionos/WindowProbe/BlockClients.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..cecaeb4ca9b1e0c6239a585410f0ab195be84312
+--- /dev/null
++++ b/visionos/WindowProbe/BlockClients.cs
+@@ -0,0 +1,91 @@
++#if BLOCK_CLIENT_FIXTURE
++using AVFoundation;
++using GameController;
++using ObjCRuntime;
++using System.Runtime.CompilerServices;
++using System.Runtime.InteropServices;
++using static ObjCRuntime.NativeBlocks;
++
++static class BlockClients {
++    [DllImport ("__Internal")] static extern nint VSBKeepCompletion (NativeBlock callback);
++    [DllImport ("__Internal")] static extern void VSBFinishCompletion (nint owned);
++    [DllImport ("__Internal")] static extern void VSBControllerCallbacks (nint pad, NativeBlock button,
++        NativeBlock touch, NativeBlock axis, NativeBlock vector, NativeBlock profile);
++    [DllImport ("__Internal")] static extern void VSBLoaderCallbacks (NativeBlock single, NativeBlock array);
++    [DllImport ("__Internal")] static extern void VSBParameterCallbacks (NativeBlock observe,
++        NativeBlock complete, NativeBlock perform);
++
++    static int completions;
++    sealed class Receiver {
++        public void Complete () => completions++;
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static (WeakReference, nint) Keep () {
++        var receiver = new Receiver ();
++        using var block = CreateAVAudioNodeCompletionHandler (receiver.Complete);
++        nint kept = VSBKeepCompletion (block);
++        if (kept == 0) throw new Exception ("Native copy failed");
++        block.Dispose ();
++        if (!block.IsClosed) throw new Exception ("Open block after Dispose");
++        return (new WeakReference (receiver), kept);
++    }
++
++    internal static void Check () {
++        try {
++            using var empty = CreateAVAudioNodeCompletionHandler (null!);
++            throw new Exception ("Null callback accepted");
++        } catch (ArgumentNullException) { }
++        completions = 0;
++        var (weak, kept) = Keep ();
++        GC.Collect ();
++        GC.WaitForPendingFinalizers ();
++        if (!weak.IsAlive) throw new Exception ("Native copy lost its delegate");
++        VSBFinishCompletion (kept);
++        GC.Collect ();
++        GC.WaitForPendingFinalizers ();
++        GC.Collect ();
++        if (weak.IsAlive || completions != 1) throw new Exception ("Native copy ownership");
++
++        int calls = 0;
++        using var controller = GCController.GetExtendedGamepadController ();
++        var pad = controller.ExtendedGamepad ?? throw new Exception ("Missing virtual gamepad");
++        using var button = CreateGCControllerButtonValueChangedHandler ((sender, value, pressed) => {
++            if (sender.Handle == pad.ButtonA.Handle && value == 0.75f && pressed) calls |= 1;
++        });
++        using var touch = CreateGCControllerButtonTouchedChangedHandler ((sender, value, pressed, touched) => {
++            if (sender.Handle == pad.ButtonA.Handle && value == 0.25f && !pressed && touched) calls |= 2;
++        });
++        using var axis = CreateGCControllerAxisValueChangedHandler ((sender, value) => {
++            if (sender.Handle == pad.LeftThumbstick.XAxis.Handle && value == -0.5f) calls |= 4;
++        });
++        using var vector = CreateGCControllerDirectionPadValueChangedHandler ((sender, x, y) => {
++            if (sender.Handle == pad.LeftThumbstick.Handle && x == 0.375f && y == -0.625f) calls |= 8;
++        });
++        using var profile = CreateGCExtendedGamepadValueChangedHandler ((sender, element) => {
++            if (sender.Handle == pad.Handle && element.Handle == pad.ButtonA.Handle) calls |= 16;
++        });
++        VSBControllerCallbacks (pad.Handle, button, touch, axis, vector, profile);
++        using var single = CreateMTKTextureLoaderCallback ((texture, error) => {
++            if (texture == null && error?.Domain == "visionOS.block" && error.Code == 129) calls |= 32;
++        });
++        using var array = CreateMTKTextureLoaderArrayCallback ((items, error) => {
++            if (items.Length == 0 && error == null) calls |= 64;
++        });
++        VSBLoaderCallbacks (single, array);
++        using var observe = CreateAUParameterObserver ((address, value) => {
++            if (address == 0xfedcba9876543210UL && value == 0.375f) calls |= 128;
++        });
++        using var complete = CreateAVAudioPlayerNodeCompletionHandler (kind => {
++            if (kind == AVAudioPlayerNodeCompletionCallbackType.AVAudioPlayerNodeCompletionDataRendered) calls |= 256;
++        });
++        using var perform = CreateUIActionHandler (action => {
++            if (action.Title == "原生按钮") calls |= 512;
++        });
++        VSBParameterCallbacks (observe, complete, perform);
++        GC.KeepAlive (controller);
++        if (calls != 1023) throw new Exception ("Native block argument mask " + calls);
++        Console.WriteLine ("macios typed block factories, callback ABI, copy and release PASS");
++    }
++}
++#endif
+diff --git a/visionos/WindowProbe/BlockClients.m b/visionos/WindowProbe/BlockClients.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..13571e037cffebe80774a42f2fb903a13b2d9fa2
+--- /dev/null
++++ b/visionos/WindowProbe/BlockClients.m
+@@ -0,0 +1,38 @@
++// Test-only native block clients compiled against both SDKs.
++#import <AVFAudio/AVFAudio.h>
++#import <AudioToolbox/AudioToolbox.h>
++#import <GameController/GameController.h>
++#import <MetalKit/MetalKit.h>
++#import <UIKit/UIKit.h>
++
++void *VSBKeepCompletion(AVAudioNodeCompletionHandler callback) {
++    return (__bridge_retained void *)[callback copy];
++}
++
++void VSBFinishCompletion(void *owned) {
++    AVAudioNodeCompletionHandler callback = (__bridge_transfer AVAudioNodeCompletionHandler)owned;
++    callback();
++}
++
++void VSBControllerCallbacks(GCExtendedGamepad *pad, GCControllerButtonValueChangedHandler button,
++        GCControllerButtonTouchedChangedHandler touch, GCControllerAxisValueChangedHandler axis,
++        GCControllerDirectionPadValueChangedHandler vector, GCExtendedGamepadValueChangedHandler profile) {
++    button(pad.buttonA, 0.75f, YES);
++    touch(pad.buttonA, 0.25f, NO, YES);
++    axis(pad.leftThumbstick.xAxis, -0.5f);
++    vector(pad.leftThumbstick, 0.375f, -0.625f);
++    profile(pad, pad.buttonA);
++}
++
++void VSBLoaderCallbacks(MTKTextureLoaderCallback texture, MTKTextureLoaderArrayCallback textures) {
++    NSError *error = [NSError errorWithDomain:@"visionOS.block" code:129 userInfo:nil];
++    texture(nil, error);
++    textures(@[], nil);
++}
++
++void VSBParameterCallbacks(AUParameterObserver observe, AVAudioPlayerNodeCompletionHandler complete,
++        UIActionHandler perform) {
++    observe(0xfedcba9876543210ULL, 0.375f);
++    complete(AVAudioPlayerNodeCompletionDataRendered);
++    perform([UIAction actionWithTitle:@"原生按钮" image:nil identifier:nil handler:^(__kindof UIAction *action) {}]);
++}
 diff --git a/visionos/WindowProbe/Builders.cs b/visionos/WindowProbe/Builders.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..31da23663a4772c8b252acc389e4227965b7b32c
@@ -22175,10 +22407,10 @@ index 0000000000000000000000000000000000000000..83eda820cd20a3f5f05eb7a319bbf0a6
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b81767e0e0fd4b79fff61b4942855cac41623a49
+index 0000000000000000000000000000000000000000..7128c45202ec436270758c462a75b186e6ca106b
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1724 @@
+@@ -0,0 +1,1727 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -22319,6 +22551,9 @@ index 0000000000000000000000000000000000000000..b81767e0e0fd4b79fff61b4942855cac
 +    FieldProbe.Check ();
 +    AliasProbe.Check ();
 +    StringNames.Check ();
++#if BLOCK_CLIENT_FIXTURE
++    BlockClients.Check ();
++#endif
 +    PayloadProbe.Check ();
 +    CheckMatterOptions ();
 +    _ = CacheProbe.Check ();
@@ -26034,10 +26269,10 @@ index 0000000000000000000000000000000000000000..278937540bfa03129f43b3778717db68
 +}
 diff --git a/visionos/WindowProbe/WindowProbe.csproj b/visionos/WindowProbe/WindowProbe.csproj
 new file mode 100644
-index 0000000000000000000000000000000000000000..165a814d2083b2ad53eb1d89171f76066c91d49e
+index 0000000000000000000000000000000000000000..5b63e451b76a1d55e9991ba4f02c361ca34d33af
 --- /dev/null
 +++ b/visionos/WindowProbe/WindowProbe.csproj
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,20 @@
 +<Project Sdk="Microsoft.NET.Sdk">
 +  <PropertyGroup>
 +    <TargetFramework>$(NativeAOTVisionOSTargetFramework)</TargetFramework>
@@ -26045,10 +26280,11 @@ index 0000000000000000000000000000000000000000..165a814d2083b2ad53eb1d89171f7606
 +    <ImplicitUsings>enable</ImplicitUsings>
 +    <Nullable>enable</Nullable>
 +    <ApplicationTitle>macios Vision</ApplicationTitle>
-+    <DefineConstants>$(DefineConstants);AUDIO_BLOCK_FIXTURE</DefineConstants>
++    <DefineConstants>$(DefineConstants);AUDIO_BLOCK_FIXTURE;BLOCK_CLIENT_FIXTURE</DefineConstants>
 +  </PropertyGroup>
 +  <ItemGroup>
 +    <VisionOSNativeSource Include="AudioBlocks.m" />
++    <VisionOSNativeSource Include="BlockClients.m" />
 +    <Compile Include="../obj/FieldProbe.g.cs" />
 +    <Compile Include="../obj/AliasProbe.g.cs" />
 +    <Compile Include="../obj/PayloadProbe.g.cs" />
@@ -26392,10 +26628,10 @@ index 0000000000000000000000000000000000000000..0f5824e62c6f2acc7e336f79c4c4d11c
 +    return {'XROS_BLOCK_' + name: signature for name, signature in device.items()}
 diff --git a/visionos/audit.py b/visionos/audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..9dd739f4f1b49fd6ff0841e1ae619cd022663fa6
+index 0000000000000000000000000000000000000000..d32fa57fe5dbe1d96eec9da8a71b56227e0661c7
 --- /dev/null
 +++ b/visionos/audit.py
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,219 @@
 +"""Cross-check published macios metadata against each Clang symbol graph."""
 +from collections import Counter, defaultdict
 +import json
@@ -26405,6 +26641,7 @@ index 0000000000000000000000000000000000000000..9dd739f4f1b49fd6ff0841e1ae619cd0
 +import anonymous_constants
 +import value_functions
 +import string_aliases
++import block_types
 +import records
 +
 +PIN = HERE / 'exports-baseline.json'
@@ -26546,6 +26783,7 @@ index 0000000000000000000000000000000000000000..9dd739f4f1b49fd6ff0841e1ae619cd0
 +
 +def audit(update=False):
 +    aliases = string_aliases.verify()
++    blocks = block_types.verify()
 +    value_functions.check_sizes(json.loads((HERE / "value-functions.json").read_text()))
 +    catalog = json.loads((OBJ / 'headers-index.json').read_text())
 +    exports = json.loads((OBJ / 'exports.json').read_text())
@@ -26584,6 +26822,7 @@ index 0000000000000000000000000000000000000000..9dd739f4f1b49fd6ff0841e1ae619cd0
 +        projected.update(anonymous_constants.audit(rows))
 +        projected.update(records.audit(rows))
 +        projected.update(string_aliases.audit(rows, aliases))
++        projected.update(block_types.audit(rows, blocks))
 +        expected = ids if rid == device_surface.DEVICE else set()
 +        if projected.keys() & ids != expected:
 +            raise ValueError('Wrong physical-device export set for ' + rid)
@@ -26612,6 +26851,825 @@ index 0000000000000000000000000000000000000000..9dd739f4f1b49fd6ff0841e1ae619cd0
 +    parser = argparse.ArgumentParser(description=__doc__)
 +    parser.add_argument('--record', action='store_true', help='Record the current reviewed public export set')
 +    audit(parser.parse_args().record)
+diff --git a/visionos/block-contracts.json b/visionos/block-contracts.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..5960487c20e72511f66e6c77be75baafac1afc07
+--- /dev/null
++++ b/visionos/block-contracts.json
+@@ -0,0 +1,671 @@
++{
++  "AUImplementorDisplayNameWithLengthCallback": {
++    "callback": "global::AudioToolbox.AUImplementorDisplayNameWithLengthCallback",
++    "encoding": "@@?@q",
++    "framework": "AudioToolbox",
++    "native": "NSString *(^)(AUParameterNode *, long)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "nint"
++    ],
++    "returns": "NativeHandle"
++  },
++  "AUImplementorStringFromValueCallback": {
++    "callback": "global::AudioToolbox.AUImplementorStringFromValueCallback",
++    "encoding": "@@?@r^f",
++    "framework": "AudioToolbox",
++    "native": "NSString *(^)(AUParameter *, const float *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "nint"
++    ],
++    "returns": "NativeHandle"
++  },
++  "AUImplementorValueFromStringCallback": {
++    "callback": "global::AudioToolbox.AUImplementorValueFromStringCallback",
++    "encoding": "f@?@@",
++    "framework": "AudioToolbox",
++    "native": "float (^)(AUParameter *, NSString *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle"
++    ],
++    "returns": "float"
++  },
++  "AUImplementorValueObserver": {
++    "callback": "global::AudioToolbox.AUImplementorValueObserver",
++    "encoding": "v@?@f",
++    "framework": "AudioToolbox",
++    "native": "void (^)(AUParameter *, float)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "float"
++    ],
++    "returns": "void"
++  },
++  "AUImplementorValueProvider": {
++    "callback": "global::AudioToolbox.AUImplementorValueProvider",
++    "encoding": "f@?@",
++    "framework": "AudioToolbox",
++    "native": "float (^)(AUParameter *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "float"
++  },
++  "AUParameterAutomationObserver": {
++    "callback": "global::AudioToolbox.AUParameterAutomationObserver",
++    "encoding": "v@?qr^{AUParameterAutomationEvent=QQfIQ}",
++    "framework": "AudioToolbox",
++    "native": "void (^)(long, const struct AUParameterAutomationEvent *)",
++    "parameters": [
++      "IntPtr",
++      "nint",
++      "nint"
++    ],
++    "returns": "void"
++  },
++  "AUParameterObserver": {
++    "callback": "global::AudioToolbox.AUParameterObserver",
++    "encoding": "v@?Qf",
++    "framework": "AudioToolbox",
++    "native": "void (^)(unsigned long long, float)",
++    "parameters": [
++      "IntPtr",
++      "ulong",
++      "float"
++    ],
++    "returns": "void"
++  },
++  "AUParameterRecordingObserver": {
++    "callback": "global::AudioToolbox.AUParameterRecordingObserver",
++    "encoding": "v@?qr^{AURecordedParameterEvent=QQf}",
++    "framework": "AudioToolbox",
++    "native": "void (^)(long, const struct AURecordedParameterEvent *)",
++    "parameters": [
++      "IntPtr",
++      "nint",
++      "nint"
++    ],
++    "returns": "void"
++  },
++  "AVAudioConverterInputBlock": {
++    "callback": "global::AVFoundation.AVAudioConverterInputHandler",
++    "encoding": "@@?I^q",
++    "framework": "AVFAudio",
++    "native": "AVAudioBuffer *(^)(unsigned int, enum AVAudioConverterInputStatus *)",
++    "parameters": [
++      "IntPtr",
++      "uint",
++      "global::AVFoundation.AVAudioConverterInputStatus*"
++    ],
++    "returns": "NativeHandle"
++  },
++  "AVAudioEngineManualRenderingBlock": {
++    "callback": "global::AVFoundation.AVAudioEngineManualRenderingBlock",
++    "encoding": "q@?I^{AudioBufferList=I[1{AudioBuffer=II^v}]}^i",
++    "framework": "AVFAudio",
++    "native": "enum AVAudioEngineManualRenderingStatus (^)(unsigned int, struct AudioBufferList *, int *)",
++    "parameters": [
++      "IntPtr",
++      "uint",
++      "nint",
++      "nint"
++    ],
++    "returns": "IntPtr"
++  },
++  "AVAudioIONodeInputBlock": {
++    "callback": "global::AVFoundation.AVAudioIONodeInputBlock",
++    "encoding": "r^{AudioBufferList=I[1{AudioBuffer=II^v}]}@?I",
++    "framework": "AVFAudio",
++    "native": "const struct AudioBufferList *(^)(unsigned int)",
++    "parameters": [
++      "IntPtr",
++      "uint"
++    ],
++    "returns": "nint"
++  },
++  "AVAudioNodeCompletionHandler": {
++    "callback": "global::System.Action",
++    "encoding": "v@?",
++    "framework": "AVFAudio",
++    "native": "void (^)(void)",
++    "parameters": [
++      "IntPtr"
++    ],
++    "returns": "void"
++  },
++  "AVAudioNodeTapBlock": {
++    "callback": "global::AVFoundation.AVAudioNodeTapBlock",
++    "encoding": "v@?@@",
++    "framework": "AVFAudio",
++    "native": "void (^)(AVAudioPCMBuffer *, AVAudioTime *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "AVAudioPlayerNodeCompletionHandler": {
++    "callback": "global::System.Action<global::AVFoundation.AVAudioPlayerNodeCompletionCallbackType>",
++    "encoding": "v@?q",
++    "framework": "AVFAudio",
++    "native": "void (^)(enum AVAudioPlayerNodeCompletionCallbackType)",
++    "parameters": [
++      "IntPtr",
++      "IntPtr"
++    ],
++    "returns": "void"
++  },
++  "AVAudioSequencerUserCallback": {
++    "callback": "global::AVFoundation.AVAudioSequencerUserCallback",
++    "encoding": "v@?@@d",
++    "framework": "AVFAudio",
++    "native": "void (^)(AVMusicTrack *, NSData *, double)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle",
++      "double"
++    ],
++    "returns": "void"
++  },
++  "AVAudioSinkNodeReceiverBlock": {
++    "callback": "global::AVFoundation.AVAudioSinkNodeReceiverHandlerRaw",
++    "encoding": "i@?r^{AudioTimeStamp=dQdQ{SMPTETime=ssIIIssss}II}Ir^{AudioBufferList=I[1{AudioBuffer=II^v}]}",
++    "framework": "AVFAudio",
++    "native": "int (^)(const struct AudioTimeStamp *, unsigned int, const struct AudioBufferList *)",
++    "parameters": [
++      "IntPtr",
++      "nint",
++      "uint",
++      "nint"
++    ],
++    "returns": "int"
++  },
++  "AVAudioSourceNodeRenderBlock": {
++    "callback": "global::AVFoundation.AVAudioSourceNodeRenderHandlerRaw",
++    "encoding": "i@?^Br^{AudioTimeStamp=dQdQ{SMPTETime=ssIIIssss}II}I^{AudioBufferList=I[1{AudioBuffer=II^v}]}",
++    "framework": "AVFAudio",
++    "native": "int (^)(_Bool *, const struct AudioTimeStamp *, unsigned int, struct AudioBufferList *)",
++    "parameters": [
++      "IntPtr",
++      "nint",
++      "nint",
++      "uint",
++      "nint"
++    ],
++    "returns": "int"
++  },
++  "AVMIDIPlayerCompletionHandler": {
++    "callback": "global::System.Action",
++    "encoding": "v@?",
++    "framework": "AVFAudio",
++    "native": "void (^)(void)",
++    "parameters": [
++      "IntPtr"
++    ],
++    "returns": "void"
++  },
++  "AVMusicEventEnumerationBlock": {
++    "callback": "global::AVFoundation.AVMusicEventEnumerationBlock",
++    "encoding": "v@?@^d^B",
++    "framework": "AVFAudio",
++    "native": "void (^)(AVMusicEvent *, double *, _Bool *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "double*",
++      "byte*"
++    ],
++    "returns": "void"
++  },
++  "AVSpeechSynthesisProviderOutputBlock": {
++    "callback": "global::AVFoundation.AVSpeechSynthesisProviderOutputBlock",
++    "encoding": "v@?@@",
++    "framework": "AVFAudio",
++    "native": "void (^)(NSArray<AVSpeechSynthesisMarker *> *, AVSpeechSynthesisProviderRequest *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "AVSpeechSynthesizerBufferCallback": {
++    "callback": "global::AVFoundation.AVSpeechSynthesizerBufferCallback",
++    "encoding": "v@?@",
++    "framework": "AVFAudio",
++    "native": "void (^)(AVAudioBuffer *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "AVSpeechSynthesizerMarkerCallback": {
++    "callback": "global::AVFoundation.AVSpeechSynthesizerMarkerCallback",
++    "encoding": "v@?@",
++    "framework": "AVFAudio",
++    "native": "void (^)(NSArray<AVSpeechSynthesisMarker *> *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "AXVoidReturnBlock": {
++    "callback": "global::System.Action",
++    "encoding": "v@?",
++    "framework": "UIKit",
++    "native": "void (^)(void)",
++    "parameters": [
++      "IntPtr"
++    ],
++    "returns": "void"
++  },
++  "CHHapticAdvancedPatternPlayerCompletionHandler": {
++    "callback": "global::System.Action<NSError>",
++    "encoding": "v@?@",
++    "framework": "CoreHaptics",
++    "native": "void (^)(NSError *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "CHHapticCompletionHandler": {
++    "callback": "global::System.Action<NSError>",
++    "encoding": "v@?@",
++    "framework": "CoreHaptics",
++    "native": "void (^)(NSError *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "CHHapticEngineResetHandler": {
++    "callback": "global::System.Action",
++    "encoding": "v@?",
++    "framework": "CoreHaptics",
++    "native": "void (^)(void)",
++    "parameters": [
++      "IntPtr"
++    ],
++    "returns": "void"
++  },
++  "CallHostBlock": {
++    "callback": "global::AudioToolbox.CallHostBlock",
++    "encoding": "@@?@",
++    "framework": "AudioToolbox",
++    "native": "NSDictionary *(^)(NSDictionary *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "NativeHandle"
++  },
++  "DDErrorHandler": {
++    "callback": "global::System.Action<NSError>",
++    "encoding": "v@?@",
++    "framework": "DeviceDiscoveryExtension",
++    "native": "void (^)(NSError *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "EABluetoothAccessoryPickerCompletion": {
++    "callback": "global::System.Action<NSError>",
++    "encoding": "v@?@",
++    "framework": "ExternalAccessory",
++    "native": "void (^)(NSError *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "GCControllerAxisValueChangedHandler": {
++    "callback": "global::GameController.GCControllerAxisValueChangedHandler",
++    "encoding": "v@?@f",
++    "framework": "GameController",
++    "native": "void (^)(GCControllerAxisInput *, float)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "float"
++    ],
++    "returns": "void"
++  },
++  "GCControllerButtonTouchedChangedHandler": {
++    "callback": "global::GameController.GCControllerButtonTouchedChanged",
++    "encoding": "v@?@fBB",
++    "framework": "GameController",
++    "native": "void (^)(GCControllerButtonInput *, float, _Bool, _Bool)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "float",
++      "byte",
++      "byte"
++    ],
++    "returns": "void"
++  },
++  "GCControllerButtonValueChangedHandler": {
++    "callback": "global::GameController.GCControllerButtonValueChanged",
++    "encoding": "v@?@fB",
++    "framework": "GameController",
++    "native": "void (^)(GCControllerButtonInput *, float, _Bool)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "float",
++      "byte"
++    ],
++    "returns": "void"
++  },
++  "GCControllerDirectionPadValueChangedHandler": {
++    "callback": "global::GameController.GCControllerDirectionPadValueChangedHandler",
++    "encoding": "v@?@ff",
++    "framework": "GameController",
++    "native": "void (^)(GCControllerDirectionPad *, float, float)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "float",
++      "float"
++    ],
++    "returns": "void"
++  },
++  "GCControllerHomeButtonSettingsDidChangeHandler": {
++    "callback": "global::GameController.GCControllerHomeButtonSettingsDidChangeHandler",
++    "encoding": "v@?@",
++    "framework": "GameController",
++    "native": "void (^)(GCControllerHomeButtonSettingsManager *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "GCControllerTouchpadHandler": {
++    "callback": "global::GameController.GCControllerTouchpadHandler",
++    "encoding": "v@?@fffB",
++    "framework": "GameController",
++    "native": "void (^)(GCControllerTouchpad *, float, float, float, _Bool)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "float",
++      "float",
++      "float",
++      "byte"
++    ],
++    "returns": "void"
++  },
++  "GCExtendedGamepadValueChangedHandler": {
++    "callback": "global::GameController.GCExtendedGamepadValueChangedHandler",
++    "encoding": "v@?@@",
++    "framework": "GameController",
++    "native": "void (^)(GCExtendedGamepad *, GCControllerElement *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "GCKeyboardValueChangedHandler": {
++    "callback": "global::GameController.GCKeyboardValueChangedHandler",
++    "encoding": "v@?@@qB",
++    "framework": "GameController",
++    "native": "void (^)(GCKeyboardInput *, GCControllerButtonInput *, long, _Bool)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle",
++      "nint",
++      "byte"
++    ],
++    "returns": "void"
++  },
++  "GCMicroGamepadValueChangedHandler": {
++    "callback": "global::GameController.GCMicroGamepadValueChangedHandler",
++    "encoding": "v@?@@",
++    "framework": "GameController",
++    "native": "void (^)(GCMicroGamepad *, GCControllerElement *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "GCMotionValueChangedHandler": {
++    "callback": "global::System.Action<global::GameController.GCMotion>",
++    "encoding": "v@?@",
++    "framework": "GameController",
++    "native": "void (^)(GCMotion *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "GCMouseMoved": {
++    "callback": "global::GameController.GCMouseMoved",
++    "encoding": "v@?@ff",
++    "framework": "GameController",
++    "native": "void (^)(GCMouseInput *, float, float)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "float",
++      "float"
++    ],
++    "returns": "void"
++  },
++  "HKObserverQueryCompletionHandler": {
++    "callback": "global::System.Action",
++    "encoding": "v@?",
++    "framework": "HealthKit",
++    "native": "void (^)(void)",
++    "parameters": [
++      "IntPtr"
++    ],
++    "returns": "void"
++  },
++  "HMErrorBlock": {
++    "callback": "global::System.Action<NSError>",
++    "encoding": "v@?@",
++    "framework": "HomeKit",
++    "native": "void (^)(NSError *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "MTKTextureLoaderArrayCallback": {
++    "callback": "global::MetalKit.MTKTextureLoaderArrayCallback",
++    "encoding": "v@?@@",
++    "framework": "MetalKit",
++    "native": "void (^)(NSArray<id<MTLTexture>> *, NSError *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "MTKTextureLoaderCallback": {
++    "callback": "global::MetalKit.MTKTextureLoaderCallback",
++    "encoding": "v@?@@",
++    "framework": "MetalKit",
++    "native": "void (^)(id<MTLTexture>, NSError *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "MTRDeviceErrorHandler": {
++    "callback": "global::System.Action<NSError>",
++    "encoding": "v@?@",
++    "framework": "Matter",
++    "native": "void (^)(NSError *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "MTRStatusCompletion": {
++    "callback": "global::Matter.MTRStatusCompletion",
++    "encoding": "v@?@",
++    "framework": "Matter",
++    "native": "void (^)(NSError *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "MTRSubscriptionEstablishedHandler": {
++    "callback": "global::System.Action",
++    "encoding": "v@?",
++    "framework": "Matter",
++    "native": "void (^)(void)",
++    "parameters": [
++      "IntPtr"
++    ],
++    "returns": "void"
++  },
++  "NSProgressUnpublishingHandler": {
++    "callback": "global::System.Action",
++    "encoding": "v@?",
++    "framework": "Foundation",
++    "native": "void (^)(void)",
++    "parameters": [
++      "IntPtr"
++    ],
++    "returns": "void"
++  },
++  "UIAccessibilityCustomRotorSearch": {
++    "callback": "global::UIKit.UIAccessibilityCustomRotorSearch",
++    "encoding": "@@?@",
++    "framework": "UIKit",
++    "native": "UIAccessibilityCustomRotorItemResult *(^)(UIAccessibilityCustomRotorSearchPredicate *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "NativeHandle"
++  },
++  "UIActionHandler": {
++    "callback": "global::UIKit.UIActionHandler",
++    "encoding": "v@?@",
++    "framework": "UIKit",
++    "native": "void (^)(__kindof UIAction *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "UICollectionViewDiffableDataSourceCellProvider": {
++    "callback": "global::UIKit.UICollectionViewDiffableDataSourceCellProvider",
++    "encoding": "@@?@@@",
++    "framework": "UIKit",
++    "native": "UICollectionViewCell *(^)(UICollectionView *, NSIndexPath *, id)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle",
++      "NativeHandle"
++    ],
++    "returns": "NativeHandle"
++  },
++  "UICollectionViewDiffableDataSourceSupplementaryViewProvider": {
++    "callback": "global::UIKit.UICollectionViewDiffableDataSourceSupplementaryViewProvider",
++    "encoding": "@@?@@@",
++    "framework": "UIKit",
++    "native": "UICollectionReusableView *(^)(UICollectionView *, NSString *, NSIndexPath *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle",
++      "NativeHandle"
++    ],
++    "returns": "NativeHandle"
++  },
++  "UIPrintInteractionCompletionHandler": {
++    "callback": "global::UIKit.UIPrintInteractionCompletionHandler",
++    "encoding": "v@?@B@",
++    "framework": "UIKit",
++    "native": "void (^)(UIPrintInteractionController *, _Bool, NSError *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "byte",
++      "NativeHandle"
++    ],
++    "returns": "void"
++  },
++  "UITableViewDiffableDataSourceCellProvider": {
++    "callback": "global::UIKit.UITableViewDiffableDataSourceCellProvider",
++    "encoding": "@@?@@@",
++    "framework": "UIKit",
++    "native": "UITableViewCell *(^)(UITableView *, NSIndexPath *, id)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle",
++      "NativeHandle",
++      "NativeHandle"
++    ],
++    "returns": "NativeHandle"
++  },
++  "UITextAttributesConversionHandler": {
++    "callback": "global::UIKit.UITextAttributesConversionHandler",
++    "encoding": "@@?@",
++    "framework": "UIKit",
++    "native": "NSDictionary<NSString *,id> *(^)(NSDictionary<NSString *,id> *)",
++    "parameters": [
++      "IntPtr",
++      "NativeHandle"
++    ],
++    "returns": "NativeHandle"
++  },
++  "sec_protocol_key_update_complete_t": {
++    "callback": "global::System.Action",
++    "encoding": "v@?",
++    "framework": "Security",
++    "native": "void (^)(void)",
++    "parameters": [
++      "IntPtr"
++    ],
++    "returns": "void"
++  },
++  "sec_protocol_verify_complete_t": {
++    "callback": "global::System.Action<bool>",
++    "encoding": "v@?B",
++    "framework": "Security",
++    "native": "void (^)(_Bool)",
++    "parameters": [
++      "IntPtr",
++      "byte"
++    ],
++    "returns": "void"
++  }
++}
+diff --git a/visionos/block_types.py b/visionos/block_types.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7719fcbc7e1c7f0273aed67539f9f420f856f613
+--- /dev/null
++++ b/visionos/block_types.py
+@@ -0,0 +1,136 @@
++"""Pair public SDK block typedefs with the reviewed macios/bgen NativeAOT trampolines."""
++from collections import Counter
++import json
++import re
++import subprocess
++
++from build import BGEN, HERE, OBJ, TARGETS, compile_cs
++from string_aliases import minimum
++
++
++def trampolines(source):
++    entries = {}
++    for match in re.finditer(r'static internal class (SD\w+) \{(.*?)\} /\* class \1 \*/', source, re.S):
++        name, body = match.groups()
++        callback = re.search(r'internal static unsafe BlockLiteral CreateBlock \((.*?) callback\)', body)
++        signature = re.search(r'internal static unsafe (\S+) Invoke \((.*?)\)', body)
++        encoding = re.search(r'return new BlockLiteral \(trampoline, callback, "([^"]+)"', body)
++        if not (callback and signature and encoding and '[UnmanagedCallersOnly]' in body):
++            continue
++        key = callback[1]
++        if key in entries:
++            raise ValueError('Multiple native block trampolines for ' + key)
++        entries[key] = name, dict(callback=key, returns=signature[1], encoding=encoding[1],
++                                  parameters=[arg.split(' ')[0] for arg in signature[2].split(', ')])
++    return entries
++
++
++def dependencies(rows):
++    return {r['name']: r for r in rows if r['kind'] in ('enum', 'protocol', 'class', 'struct', 'typealias')}
++
++
++def floor(row, types):
++    # Typedefs are sometimes unversioned even when a parameter is a new SDK class.
++    names = set(re.findall(r'\b[A-Z]\w+', row['declaration']))
++    refs = [types[n] for n in names if n in types]
++    if any(r['status'] not in ('available', 'introduced-later') for r in refs):
++        raise ValueError('Unavailable native block parameter for ' + row['name'])
++    return minimum(max([row, *refs], key=lambda r: tuple(r['minimum'])))
++
++
++def match(catalog, contracts, generated):
++    result = {}
++    indexes = [{row['id']: row for row in catalog[rid]['symbols'] if row['kind'] == 'typealias'} for rid in TARGETS]
++    types = [dependencies(catalog[rid]['symbols']) for rid in TARGETS]
++    for name, entry in sorted(contracts.items()):
++        key = 'c:@T@' + name
++        row = indexes[0].get(key)
++        raw = entry['native']
++        if (not row or row != indexes[1].get(key) or row['name'] != name
++                or row['status'] not in ('available', 'introduced-later') or row['framework'] != entry['framework']
++                or '(^)' not in raw or '__attribute__' in raw
++                or row['declaration'] != f'typedef {raw} {name};'):
++            raise ValueError('Block typedef mismatch or unsafe declaration ' + name)
++        version = floor(row, types[0])
++        if version != floor(row, types[1]):
++            raise ValueError('Block parameter availability differs ' + name)
++        callback = entry['callback']
++        selected = generated.get(callback)
++        if not selected or selected[1] != {k: entry[k] for k in ('callback', 'returns', 'parameters', 'encoding')}:
++            raise ValueError('Block trampoline mismatch ' + name)
++        result[key] = dict(name=name, method='ObjCRuntime.NativeBlocks.Create' + name,
++                           callback=callback, trampoline=selected[0], version=version)
++    if not result:
++        raise ValueError('No verified native blocks')
++    return result
++
++
++def emit(item):
++    version = item['version']
++    text = []
++    if version:
++        floor = version.removesuffix('.0')
++        text.append(f'    [SupportedOSPlatform ("visionos{floor}")]')
++    callback = item['callback'].replace('<NSError>', '<NSError?>')
++    text.append(f"    public static NativeBlock Create{item['name']} ({callback} callback) {{")
++    if version:
++        text.append(f'        global::VisionOS.Platform.Require ({version.replace(".", ", ")});')
++    text.extend(['        ArgumentNullException.ThrowIfNull (callback);',
++                 f"        return NativeBlock.Copy (Trampolines.{item['trampoline']}.CreateBlock (callback));",
++                 '    }'])
++    return '\n'.join(text)
++
++
++def prepare():
++    contracts = json.loads((HERE / 'block-contracts.json').read_text())
++    source = (OBJ / 'generated/ObjCRuntime/Trampolines.g.cs').read_text()
++    catalog = json.loads((OBJ / 'headers-index.json').read_text())
++    members = match(catalog, contracts, trampolines(source))
++    modules = Counter(item['framework'] for item in contracts.values())
++    headers = json.loads((HERE / 'enum-frameworks.json').read_text())
++    native = [f'#import <{h}>' for m in sorted(modules) for h in headers.get(m) or [f'{m}/{m}.h']]
++    for item in members.values():
++        name, version = item['name'], item['version']
++        available = f' API_AVAILABLE(visionos({version}))' if version else ''
++        native.extend([f'static inline void Check_{name}(void){available} {{',
++                       f'    _Static_assert(__builtin_types_compatible_p({name}, {contracts[name]["native"]}), "{name}");', '}'])
++    for rid, (sdk, triple) in TARGETS.items():
++        path = OBJ / rid / 'block-types.m'
++        path.write_text('\n'.join(native) + '\n')
++        root = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++        subprocess.run(['xcrun', 'clang', '-target', triple, '-isysroot', root, '-fobjc-arc', '-fblocks', '-fmodules',
++                        '-Werror=unguarded-availability', '-Werror=deprecated-declarations', '-fsyntax-only', path], check=True)
++    code = ['#nullable enable', 'using System.Runtime.Versioning;', 'using Foundation;', 'namespace ObjCRuntime;',
++            'public static class NativeBlocks {', *(emit(item) for item in members.values()), '}']
++    (OBJ / 'NativeBlocks.g.cs').write_text('\n'.join(code) + '\n')
++    (OBJ / 'block-members.json').write_text(json.dumps(members, sort_keys=True))
++    print('Native block factories', len(members), dict(modules))
++
++
++def verify():
++    tool = OBJ / 'BlockSurface.dll'
++    compile_cs(tool, [HERE / 'BlockSurface.cs'], target='exe', flags=['-nullable:enable', '-warnaserror+'])
++    subprocess.run(['dotnet', 'exec', '--runtimeconfig', BGEN.with_suffix('.runtimeconfig.json'), tool,
++                    OBJ / 'Microsoft.visionOS.dll', OBJ / 'block-members.json'], check=True)
++    return json.loads((OBJ / 'block-members.json').read_text())
++
++
++def audit(rows, members):
++    found = {}
++    types = dependencies(rows)
++    contracts = json.loads((HERE / 'block-contracts.json').read_text())
++    for row in rows:
++        key = row['id']
++        if key not in members:
++            continue
++        item = members[key]
++        contract = contracts[row['name']]
++        if (key in found or row.get('exports') or row['kind'] != 'typealias' or floor(row, types) != item['version']
++                or row['status'] not in ('available', 'introduced-later') or item['name'] != row['name']
++                or contract['framework'] != row['framework'] or contract['callback'] != item['callback']
++                or row['declaration'] != f"typedef {contract['native']} {row['name']};"):
++            raise ValueError('Invalid block mapping ' + key)
++        found[key] = row['exports'] = [item['method']]
++    if found.keys() != members.keys() or len(members) != len(contracts):
++        raise ValueError('Incomplete native block factories')
++    return found
 diff --git a/visionos/build.py b/visionos/build.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..7b3e9bab845de597814ef854e963499b34d7cc0b
@@ -26862,7 +27920,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..098234770d5f0be296733675d4d10fc89bcc5798
+index 0000000000000000000000000000000000000000..a439b2d75f909493efcb2674be9df04e07ac8be6
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -27259,7 +28317,7 @@ index 0000000000000000000000000000000000000000..098234770d5f0be296733675d4d10fc8
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -30164,10 +31222,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4eb3471bc
+index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c86800880549
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,217045 @@
+@@ -0,0 +1,217216 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -114235,6 +115293,30 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  "c:@T@ASGeneratedPasswordKind": [
 +    "AuthenticationServices.ASGeneratedPasswordKind"
 +  ],
++  "c:@T@AUImplementorDisplayNameWithLengthCallback": [
++    "ObjCRuntime.NativeBlocks.CreateAUImplementorDisplayNameWithLengthCallback"
++  ],
++  "c:@T@AUImplementorStringFromValueCallback": [
++    "ObjCRuntime.NativeBlocks.CreateAUImplementorStringFromValueCallback"
++  ],
++  "c:@T@AUImplementorValueFromStringCallback": [
++    "ObjCRuntime.NativeBlocks.CreateAUImplementorValueFromStringCallback"
++  ],
++  "c:@T@AUImplementorValueObserver": [
++    "ObjCRuntime.NativeBlocks.CreateAUImplementorValueObserver"
++  ],
++  "c:@T@AUImplementorValueProvider": [
++    "ObjCRuntime.NativeBlocks.CreateAUImplementorValueProvider"
++  ],
++  "c:@T@AUParameterAutomationObserver": [
++    "ObjCRuntime.NativeBlocks.CreateAUParameterAutomationObserver"
++  ],
++  "c:@T@AUParameterObserver": [
++    "ObjCRuntime.NativeBlocks.CreateAUParameterObserver"
++  ],
++  "c:@T@AUParameterRecordingObserver": [
++    "ObjCRuntime.NativeBlocks.CreateAUParameterRecordingObserver"
++  ],
 +  "c:@T@AVAssetDownloadedAssetEvictionPriority": [
 +    "AVFoundation.AVAssetDownloadedAssetEvictionPriority"
 +  ],
@@ -114253,8 +115335,29 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  "c:@T@AVAssetWriterInputMediaDataLocation": [
 +    "AVFoundation.AVAssetWriterInputMediaDataLocation"
 +  ],
++  "c:@T@AVAudioConverterInputBlock": [
++    "ObjCRuntime.NativeBlocks.CreateAVAudioConverterInputBlock"
++  ],
++  "c:@T@AVAudioEngineManualRenderingBlock": [
++    "ObjCRuntime.NativeBlocks.CreateAVAudioEngineManualRenderingBlock"
++  ],
++  "c:@T@AVAudioIONodeInputBlock": [
++    "ObjCRuntime.NativeBlocks.CreateAVAudioIONodeInputBlock"
++  ],
++  "c:@T@AVAudioNodeCompletionHandler": [
++    "ObjCRuntime.NativeBlocks.CreateAVAudioNodeCompletionHandler"
++  ],
++  "c:@T@AVAudioNodeTapBlock": [
++    "ObjCRuntime.NativeBlocks.CreateAVAudioNodeTapBlock"
++  ],
++  "c:@T@AVAudioPlayerNodeCompletionHandler": [
++    "ObjCRuntime.NativeBlocks.CreateAVAudioPlayerNodeCompletionHandler"
++  ],
 +  "c:@T@AVAudioSequencerInfoDictionaryKey": [
 +    "AVFoundation.AVAudioSequencerInfoDictionaryKey"
++  ],
++  "c:@T@AVAudioSequencerUserCallback": [
++    "ObjCRuntime.NativeBlocks.CreateAVAudioSequencerUserCallback"
 +  ],
 +  "c:@T@AVAudioSessionCategory": [
 +    "AVFoundation.AVAudioSessionCategory"
@@ -114276,6 +115379,12 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  ],
 +  "c:@T@AVAudioSessionSpatialExperienceOption": [
 +    "AVFoundation.AVAudioSessionSpatialExperienceOption"
++  ],
++  "c:@T@AVAudioSinkNodeReceiverBlock": [
++    "ObjCRuntime.NativeBlocks.CreateAVAudioSinkNodeReceiverBlock"
++  ],
++  "c:@T@AVAudioSourceNodeRenderBlock": [
++    "ObjCRuntime.NativeBlocks.CreateAVAudioSourceNodeRenderBlock"
 +  ],
 +  "c:@T@AVAudioTimePitchAlgorithm": [
 +    "AVFoundation.AVAudioTimePitchAlgorithm"
@@ -114307,6 +115416,9 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  "c:@T@AVLayerVideoGravity": [
 +    "AVFoundation.AVLayerVideoGravity"
 +  ],
++  "c:@T@AVMIDIPlayerCompletionHandler": [
++    "ObjCRuntime.NativeBlocks.CreateAVMIDIPlayerCompletionHandler"
++  ],
 +  "c:@T@AVMediaCharacteristic": [
 +    "AVFoundation.AVMediaCharacteristic"
 +  ],
@@ -114327,6 +115439,9 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  ],
 +  "c:@T@AVMetadataKeySpace": [
 +    "AVFoundation.AVMetadataKeySpace"
++  ],
++  "c:@T@AVMusicEventEnumerationBlock": [
++    "ObjCRuntime.NativeBlocks.CreateAVMusicEventEnumerationBlock"
 +  ],
 +  "c:@T@AVOutputSettingsPreset": [
 +    "AVFoundation.AVOutputSettingsPreset"
@@ -114349,6 +115464,15 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  "c:@T@AVSemanticSegmentationMatteType": [
 +    "AVFoundation.AVSemanticSegmentationMatteType"
 +  ],
++  "c:@T@AVSpeechSynthesisProviderOutputBlock": [
++    "ObjCRuntime.NativeBlocks.CreateAVSpeechSynthesisProviderOutputBlock"
++  ],
++  "c:@T@AVSpeechSynthesizerBufferCallback": [
++    "ObjCRuntime.NativeBlocks.CreateAVSpeechSynthesizerBufferCallback"
++  ],
++  "c:@T@AVSpeechSynthesizerMarkerCallback": [
++    "ObjCRuntime.NativeBlocks.CreateAVSpeechSynthesizerMarkerCallback"
++  ],
 +  "c:@T@AVTrackAssociationType": [
 +    "AVFoundation.AVTrackAssociationType"
 +  ],
@@ -114366,6 +115490,9 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  ],
 +  "c:@T@AXTechnology": [
 +    "Accessibility.AXTechnology"
++  ],
++  "c:@T@AXVoidReturnBlock": [
++    "ObjCRuntime.NativeBlocks.CreateAXVoidReturnBlock"
 +  ],
 +  "c:@T@CAAnimationCalculationMode": [
 +    "CoreAnimation.CAAnimationCalculationMode"
@@ -114439,11 +115566,20 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  "c:@T@CBConnectionEventMatchingOption": [
 +    "CoreBluetooth.CBConnectionEventMatchingOption"
 +  ],
++  "c:@T@CHHapticAdvancedPatternPlayerCompletionHandler": [
++    "ObjCRuntime.NativeBlocks.CreateCHHapticAdvancedPatternPlayerCompletionHandler"
++  ],
 +  "c:@T@CHHapticAudioResourceKey": [
 +    "CoreHaptics.CHHapticAudioResourceKey"
 +  ],
++  "c:@T@CHHapticCompletionHandler": [
++    "ObjCRuntime.NativeBlocks.CreateCHHapticCompletionHandler"
++  ],
 +  "c:@T@CHHapticDynamicParameterID": [
 +    "CoreHaptics.CHHapticDynamicParameterID"
++  ],
++  "c:@T@CHHapticEngineResetHandler": [
++    "ObjCRuntime.NativeBlocks.CreateCHHapticEngineResetHandler"
 +  ],
 +  "c:@T@CHHapticEventParameterID": [
 +    "CoreHaptics.CHHapticEventParameterID"
@@ -114493,14 +115629,44 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  "c:@T@CLSPredicateKeyPath": [
 +    "ClassKit.CLSPredicateKeyPath"
 +  ],
++  "c:@T@CallHostBlock": [
++    "ObjCRuntime.NativeBlocks.CreateCallHostBlock"
++  ],
 +  "c:@T@DDDeviceProtocolString": [
 +    "DeviceDiscoveryExtension.DDDeviceProtocolString"
++  ],
++  "c:@T@DDErrorHandler": [
++    "ObjCRuntime.NativeBlocks.CreateDDErrorHandler"
++  ],
++  "c:@T@EABluetoothAccessoryPickerCompletion": [
++    "ObjCRuntime.NativeBlocks.CreateEABluetoothAccessoryPickerCompletion"
 +  ],
 +  "c:@T@EKVirtualConferenceRoomTypeIdentifier": [
 +    "EventKit.EKVirtualConferenceRoomTypeIdentifier"
 +  ],
 +  "c:@T@FPUIActionIdentifier": [
 +    "FileProviderUI.FPUIActionIdentifier"
++  ],
++  "c:@T@GCControllerAxisValueChangedHandler": [
++    "ObjCRuntime.NativeBlocks.CreateGCControllerAxisValueChangedHandler"
++  ],
++  "c:@T@GCControllerButtonTouchedChangedHandler": [
++    "ObjCRuntime.NativeBlocks.CreateGCControllerButtonTouchedChangedHandler"
++  ],
++  "c:@T@GCControllerButtonValueChangedHandler": [
++    "ObjCRuntime.NativeBlocks.CreateGCControllerButtonValueChangedHandler"
++  ],
++  "c:@T@GCControllerDirectionPadValueChangedHandler": [
++    "ObjCRuntime.NativeBlocks.CreateGCControllerDirectionPadValueChangedHandler"
++  ],
++  "c:@T@GCControllerHomeButtonSettingsDidChangeHandler": [
++    "ObjCRuntime.NativeBlocks.CreateGCControllerHomeButtonSettingsDidChangeHandler"
++  ],
++  "c:@T@GCControllerTouchpadHandler": [
++    "ObjCRuntime.NativeBlocks.CreateGCControllerTouchpadHandler"
++  ],
++  "c:@T@GCExtendedGamepadValueChangedHandler": [
++    "ObjCRuntime.NativeBlocks.CreateGCExtendedGamepadValueChangedHandler"
 +  ],
 +  "c:@T@GCHapticsLocality": [
 +    "GameController.GCHapticsLocality"
@@ -114519,6 +115685,18 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  ],
 +  "c:@T@GCInputSwitchName": [
 +    "GameController.GCInputSwitchName"
++  ],
++  "c:@T@GCKeyboardValueChangedHandler": [
++    "ObjCRuntime.NativeBlocks.CreateGCKeyboardValueChangedHandler"
++  ],
++  "c:@T@GCMicroGamepadValueChangedHandler": [
++    "ObjCRuntime.NativeBlocks.CreateGCMicroGamepadValueChangedHandler"
++  ],
++  "c:@T@GCMotionValueChangedHandler": [
++    "ObjCRuntime.NativeBlocks.CreateGCMotionValueChangedHandler"
++  ],
++  "c:@T@GCMouseMoved": [
++    "ObjCRuntime.NativeBlocks.CreateGCMouseMoved"
 +  ],
 +  "c:@T@HKCategoryTypeIdentifier": [
 +    "HealthKit.HKCategoryTypeIdentifier"
@@ -114547,6 +115725,9 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  "c:@T@HKMedicationGeneralForm": [
 +    "HealthKit.HKMedicationGeneralForm"
 +  ],
++  "c:@T@HKObserverQueryCompletionHandler": [
++    "ObjCRuntime.NativeBlocks.CreateHKObserverQueryCompletionHandler"
++  ],
 +  "c:@T@HKQuantityTypeIdentifier": [
 +    "HealthKit.HKQuantityTypeIdentifier"
 +  ],
@@ -114558,6 +115739,9 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  ],
 +  "c:@T@HKVerifiableClinicalRecordSourceType": [
 +    "HealthKit.HKVerifiableClinicalRecordSourceType"
++  ],
++  "c:@T@HMErrorBlock": [
++    "ObjCRuntime.NativeBlocks.CreateHMErrorBlock"
 +  ],
 +  "c:@T@HMSignificantEvent": [
 +    "HomeKit.HMSignificantEvent"
@@ -114622,6 +115806,12 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  "c:@T@MTKModelError": [
 +    "MetalKit.MTKModelError"
 +  ],
++  "c:@T@MTKTextureLoaderArrayCallback": [
++    "ObjCRuntime.NativeBlocks.CreateMTKTextureLoaderArrayCallback"
++  ],
++  "c:@T@MTKTextureLoaderCallback": [
++    "ObjCRuntime.NativeBlocks.CreateMTKTextureLoaderCallback"
++  ],
 +  "c:@T@MTKTextureLoaderCubeLayout": [
 +    "MetalKit.MTKTextureLoaderCubeLayout"
 +  ],
@@ -114639,6 +115829,15 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  ],
 +  "c:@T@MTLCommonCounterSet": [
 +    "Metal.MTLCommonCounterSet"
++  ],
++  "c:@T@MTRDeviceErrorHandler": [
++    "ObjCRuntime.NativeBlocks.CreateMTRDeviceErrorHandler"
++  ],
++  "c:@T@MTRStatusCompletion": [
++    "ObjCRuntime.NativeBlocks.CreateMTRStatusCompletion"
++  ],
++  "c:@T@MTRSubscriptionEstablishedHandler": [
++    "ObjCRuntime.NativeBlocks.CreateMTRSubscriptionEstablishedHandler"
 +  ],
 +  "c:@T@NLContextualEmbeddingKey": [
 +    "NaturalLanguage.NLContextualEmbeddingKey"
@@ -114741,6 +115940,9 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  ],
 +  "c:@T@NSProgressKind": [
 +    "Foundation.NSProgressKind"
++  ],
++  "c:@T@NSProgressUnpublishingHandler": [
++    "ObjCRuntime.NativeBlocks.CreateNSProgressUnpublishingHandler"
 +  ],
 +  "c:@T@NSProgressUserInfoKey": [
 +    "Foundation.NSProgressUserInfoKey"
@@ -114955,11 +116157,17 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  "c:@T@UIAccessibilityAssistiveTechnologyIdentifier": [
 +    "UIKit.UIAccessibilityAssistiveTechnologyIdentifier"
 +  ],
++  "c:@T@UIAccessibilityCustomRotorSearch": [
++    "ObjCRuntime.NativeBlocks.CreateUIAccessibilityCustomRotorSearch"
++  ],
 +  "c:@T@UIAccessibilityPriority": [
 +    "UIKit.UIAccessibilityPriority"
 +  ],
 +  "c:@T@UIAccessibilityTextualContext": [
 +    "UIKit.UIAccessibilityTextualContext"
++  ],
++  "c:@T@UIActionHandler": [
++    "ObjCRuntime.NativeBlocks.CreateUIActionHandler"
 +  ],
 +  "c:@T@UIActionIdentifier": [
 +    "UIKit.UIActionIdentifier"
@@ -114984,6 +116192,12 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  ],
 +  "c:@T@UIApplicationOpenExternalURLOptionsKey": [
 +    "UIKit.UIApplicationOpenExternalURLOptionsKey"
++  ],
++  "c:@T@UICollectionViewDiffableDataSourceCellProvider": [
++    "ObjCRuntime.NativeBlocks.CreateUICollectionViewDiffableDataSourceCellProvider"
++  ],
++  "c:@T@UICollectionViewDiffableDataSourceSupplementaryViewProvider": [
++    "ObjCRuntime.NativeBlocks.CreateUICollectionViewDiffableDataSourceSupplementaryViewProvider"
 +  ],
 +  "c:@T@UIConfigurationStateCustomKey": [
 +    "UIKit.UIConfigurationStateCustomKey"
@@ -115036,8 +116250,17 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  "c:@T@UIPasteboardOption": [
 +    "UIKit.UIPasteboardOption"
 +  ],
++  "c:@T@UIPrintInteractionCompletionHandler": [
++    "ObjCRuntime.NativeBlocks.CreateUIPrintInteractionCompletionHandler"
++  ],
 +  "c:@T@UISceneSessionRole": [
 +    "UIKit.UISceneSessionRole"
++  ],
++  "c:@T@UITableViewDiffableDataSourceCellProvider": [
++    "ObjCRuntime.NativeBlocks.CreateUITableViewDiffableDataSourceCellProvider"
++  ],
++  "c:@T@UITextAttributesConversionHandler": [
++    "ObjCRuntime.NativeBlocks.CreateUITextAttributesConversionHandler"
 +  ],
 +  "c:@T@UITextContentType": [
 +    "UIKit.UITextContentType"
@@ -115098,6 +116321,12 @@ index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4
 +  ],
 +  "c:@T@WKWebExtensionPermission": [
 +    "WebKit.WKWebExtensionPermission"
++  ],
++  "c:@T@sec_protocol_key_update_complete_t": [
++    "ObjCRuntime.NativeBlocks.Createsec_protocol_key_update_complete_t"
++  ],
++  "c:@T@sec_protocol_verify_complete_t": [
++    "ObjCRuntime.NativeBlocks.Createsec_protocol_verify_complete_t"
 +  ],
 +  "c:@TKErrorDomain": [
 +    "CryptoTokenKit.CryptoTokenKitConstants.TKErrorDomain"
@@ -247980,10 +249209,10 @@ index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145
 +    return '\n'.join(lines)
 diff --git a/visionos/generate.py b/visionos/generate.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..bbf7881de14b46ea369ef2d472e456275cbae73c
+index 0000000000000000000000000000000000000000..4ee1977f14ebb27ccd050a4023f356b72260066a
 --- /dev/null
 +++ b/visionos/generate.py
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,132 @@
 +"""Extract verified macios definitions, then run the visionOS profile of bgen."""
 +import json
 +import re
@@ -248097,6 +249326,8 @@ index 0000000000000000000000000000000000000000..bbf7881de14b46ea369ef2d472e45627
 +                    '--lib=' + str(REF), '--lib=' + str(OBJ), '--lib=' + str(attributes.parent),
 +                    *('-r:' + str(file) for file in sorted(REF.glob('*.dll')))],
 +                   check=True, env={**ENV, **block_environment})
++    import block_types
++    block_types.prepare()
 +
 +
 +if __name__ == '__main__':
@@ -253738,13 +254969,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..406386943c7d16f6bcd97be48d283b495b6ea597
+index 0000000000000000000000000000000000000000..9a9fd6dfac1608e8b764065a4ea4adcce391442a
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 184
++  "packRevision": 185
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -296267,10 +297498,10 @@ index 0000000000000000000000000000000000000000..bdb210a2c6e85a2050ea76bbcef157b4
 +    print(json.dumps(prepare(False), indent=2))
 diff --git a/visionos/platform_build.py b/visionos/platform_build.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..50b6304c5d645f39e6e438c5c5f647b8e83ed20c
+index 0000000000000000000000000000000000000000..6d184e94c6f3001b59830ceca869c15fef6c6900
 --- /dev/null
 +++ b/visionos/platform_build.py
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,49 @@
 +"""Compile the platform with only .NET base references. No bootstrap metadata enters the product."""
 +import subprocess
 +from pathlib import Path
@@ -296306,6 +297537,7 @@ index 0000000000000000000000000000000000000000..50b6304c5d645f39e6e438c5c5f647b8
 +        'WebKit/WKWindowFeatures')]
 +    compile_cs(OBJ / 'Microsoft.visionOS.dll',
 +               [*BASICS, *shared, *swift_sources(), *sources, HERE / 'Blocks.cs', OBJ / 'Blocks.g.cs',
++                HERE / 'NativeBlock.cs', OBJ / 'NativeBlocks.g.cs',
 +                HERE / 'Arrays.cs', OBJ / 'Arrays.g.cs', OBJ / 'Foundation.g.cs', OBJ / 'OSVersion.cs', OBJ / 'Transform.cs', OBJ / 'Affine.cs', OBJ / 'Insets.cs', OBJ / 'Registrar.g.cs', OBJ / 'Enums.cs',
 +                HERE / 'Global.cs', HERE / 'Runtime.cs', HERE / 'Application.cs', HERE / 'MidiClient.cs', OBJ / 'Geometry.cs', OBJ / 'Constants.g.cs', OBJ / 'Records.g.cs', OBJ / 'NumberFields.g.cs', OBJ / 'ValueFunctions.g.cs', OBJ / 'StringAliases.g.cs', OBJ / 'Accessibility.g.cs'],
 +               flags=['-define:VISIONOS,NET', '-optimize', '-warnaserror+', '-nowarn:8981'])
@@ -299785,6 +301017,71 @@ index 0000000000000000000000000000000000000000..ca03ec1195dc0f826e0aabadc2102d47
 +            self.resolve()
 +        self.row['status'] = 'unsupported-parameter'
 +        self.assertEqual(self.resolve(), {})
+diff --git a/visionos/test_block_types.py b/visionos/test_block_types.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..886451841424f201657bef91ccb6c319dd3f7a40
+--- /dev/null
++++ b/visionos/test_block_types.py
+@@ -0,0 +1,59 @@
++import unittest
++from build import TARGETS
++from block_types import emit, match, trampolines
++
++
++class NativeBlockTests(unittest.TestCase):
++    def setUp(self):
++        self.contract = dict(framework='UIKit', native='void (^)(UIInput *)',
++                             callback='global::UIKit.Handler', returns='void',
++                             parameters=['IntPtr', 'NativeHandle'], encoding='v@?@')
++        self.alias = dict(id='c:@T@Handler', kind='typealias', name='Handler', framework='UIKit',
++                          declaration='typedef void (^)(UIInput *) Handler;',
++                          status='available', minimum=[0, 0, 0])
++        self.dependency = dict(name='UIInput', kind='class', framework='UIKit',
++                               status='introduced-later', minimum=[27, 0, 0])
++        self.tables = {rid: dict(symbols=[dict(self.alias), dict(self.dependency)]) for rid in TARGETS}
++        self.body = """static internal class SDHandler {
++            [UnmanagedCallersOnly]
++            internal static unsafe void Invoke (IntPtr block, NativeHandle sender) { }
++            internal static unsafe BlockLiteral CreateBlock (global::UIKit.Handler callback) {
++                return new BlockLiteral (trampoline, callback, "v@?@");
++            }
++        } /* class SDHandler */"""
++
++    def run_match(self):
++        return match(self.tables, {'Handler': self.contract}, trampolines(self.body))
++
++    def test_parameter_can_raise_an_unversioned_typedef_floor(self):
++        member = self.run_match()['c:@T@Handler']
++        self.assertEqual(member['version'], '27.0.0')
++        code = emit(member)
++        self.assertIn('SupportedOSPlatform ("visionos27.0")', code)
++        self.assertIn('Platform.Require (27, 0, 0)', code)
++        self.assertIn('Trampolines.SDHandler.CreateBlock (callback)', code)
++        self.assertIn('ArgumentNullException.ThrowIfNull', code)
++
++    def test_require_paired_typedef_and_parameter(self):
++        rows = next(iter(self.tables.values()))['symbols']
++        for i, changes in ((0, dict(declaration='typedef void (^)(void) Handler;')),
++                           (1, dict(minimum=[27, 1, 0])), (1, dict(status='unavailable'))):
++            saved = rows[i]
++            rows[i] = dict(saved, **changes)
++            with self.assertRaises(ValueError):
++                self.run_match()
++            rows[i] = saved
++
++    def test_drift_in_generated_abi_blocks_projection(self):
++        body = self.body
++        for token in ('UnmanagedCallersOnly', 'NativeHandle', 'v@?@', 'global::UIKit.Handler', 'void Invoke'):
++            self.body = body.replace(token, 'different')
++            with self.assertRaises(ValueError):
++                self.run_match()
++
++    def test_nonblocking_is_not_managed(self):
++        self.contract['native'] += ' __attribute__((nonblocking))'
++        for item in self.tables.values():
++            item['symbols'][0]['declaration'] = 'typedef ' + self.contract['native'] + ' Handler;'
++        with self.assertRaises(ValueError):
++            self.run_match()
 diff --git a/visionos/test_categories.py b/visionos/test_categories.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..dcda7c14d9266901aa500dee8d699d0813f65030
