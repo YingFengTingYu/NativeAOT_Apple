@@ -9931,10 +9931,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..dcaba69c72832d60f1566feea74287ae0fe14ff9
+index 0000000000000000000000000000000000000000..94d6ce8834a38450a5a3a2fd238eafbb28a1c086
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2600 @@
+@@ -0,0 +1,2603 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10201,6 +10201,8 @@ index 0000000000000000000000000000000000000000..dcaba69c72832d60f1566feea74287ae
 +    var text = File.Exists (path) ? File.ReadAllText (path) : "";
 +    if (module is "AudioToolbox" or "AVFAudio")
 +        text += "\n" + File.ReadAllText ($"obj/{module}.spatial.cs.in");
++    if (module == "Metal")
++        text += "\n" + File.ReadAllText ("obj/Metal.io.cs.in");
 +    if (module == "GameController")
 +        text += "\n" + File.ReadAllText ("obj/GameController.devices.cs.in");
 +    if (module == "CoreImage")
@@ -10410,7 +10412,8 @@ index 0000000000000000000000000000000000000000..dcaba69c72832d60f1566feea74287ae
 +            }
 +            // Other partial declarations can hold platform-specific extensions
 +            // (for example NSBundle on macOS). Merge into the binding owner.
-+            var contract = framework == "GameController" && extra.Identifier.Text == "GCDevicePhysicalInput";
++            var contract = framework == "GameController" && extra.Identifier.Text == "GCDevicePhysicalInput" ||
++                framework == "Metal" && extra.Identifier.Text == "MTLDevice";
 +            var original = interfaces.Single (i => i.Identifier.Text == extra.Identifier.Text &&
 +                Attributes (i).Any (a => a.Name.ToString () == (contract ? "Protocol" : "BaseType")));
 +            interfaces.Remove (original);
@@ -22388,6 +22391,32 @@ index 0000000000000000000000000000000000000000..31a70ac209da79394dd84dfdfd4a19d3
 +        Console.WriteLine ("macios Metal byte copy, sample pattern and span guards PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/MetalIOGuards.cs b/visionos/WindowProbe/MetalIOGuards.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..14ba700d2e509e5f11f170d5eed6254b7fe47254
+--- /dev/null
++++ b/visionos/WindowProbe/MetalIOGuards.cs
+@@ -0,0 +1,20 @@
++using Metal;
++
++static class MetalIOGuards {
++    static void Rejected (Action request) {
++        try { request (); }
++        catch (PlatformNotSupportedException e) when (e.Message.Contains ("physical visionOS device")) { return; }
++        throw new Exception ("Physical I/O API reached simulator");
++    }
++
++    internal static void Check () {
++        if (!VisionOS.Platform.IsSimulator) return;
++        using var device = MTLDevice.SystemDefault ?? throw new Exception ("Missing Metal device");
++        Rejected (() => { using var descriptor = new MTLIOCommandQueueDescriptor (); });
++        Rejected (() => device.CreateIOCommandQueue (null!, out _));
++        Rejected (() => device.CreateIOFileHandle (null!, out _));
++        Rejected (() => device.CreateIOFileHandle (null!, default, out _));
++        using var queue = device.CreateCommandQueue () ?? throw new Exception ("Shared queue failed");
++        Console.WriteLine ("macios Metal I/O descriptor, three device factories and shared queue guards PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/MetalQueueGuards.cs b/visionos/WindowProbe/MetalQueueGuards.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..57edd82302adce080e9487e21ae49adcf5e2bc61
@@ -26154,10 +26183,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..92019e9835b709bff556fcf1fff6da6c445f85a8
+index 0000000000000000000000000000000000000000..e3ca0b62a6c774db77982368d67fac1375fabb90
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1806 @@
+@@ -0,0 +1,1807 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -26442,6 +26471,7 @@ index 0000000000000000000000000000000000000000..92019e9835b709bff556fcf1fff6da6c
 +    NativeVectors.Check ();
 +    MatrixValues.Check ();
 +    TensorGuards.Check ();
++    MetalIOGuards.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -33359,10 +33389,10 @@ index 0000000000000000000000000000000000000000..04f93bee7601b134cb3f6da4a61bc8a6
 +}
 diff --git a/visionos/block_types.py b/visionos/block_types.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..fd97a3e62e9f3688df5c0b2bfc44071fcdbd5652
+index 0000000000000000000000000000000000000000..73bf2db7033e9af636076939d047224944fbf7c5
 --- /dev/null
 +++ b/visionos/block_types.py
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,206 @@
 +"""Pair public SDK block typedefs with the reviewed macios/bgen NativeAOT trampolines."""
 +from collections import Counter
 +import json
@@ -33517,6 +33547,8 @@ index 0000000000000000000000000000000000000000..fd97a3e62e9f3688df5c0b2bfc44071f
 +                              json.loads((OBJ / 'wrappers.json').read_text()),
 +                              json.loads((OBJ / 'paired-callbacks.json').read_text()), generated, source)
 +    verify_metal_storage(generated)
++    from metal_io import verify_callback
++    verify_callback(generated, source)
 +    verify_uikit_links(catalog, generated)
 +    members = match(catalog, contracts, generated)
 +    modules = Counter(item['framework'] for item in contracts.values())
@@ -33640,10 +33672,10 @@ index 0000000000000000000000000000000000000000..7b3e9bab845de597814ef854e963499b
 +    build_generator()
 diff --git a/visionos/categories.py b/visionos/categories.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8caa0c4d938a08a71fcfd7e6b860887d95b35ae7
+index 0000000000000000000000000000000000000000..564d6bed10a1877d555b4f3b95740861b2f0dcf4
 --- /dev/null
 +++ b/visionos/categories.py
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,301 @@
 +"""Generate visionOS-only macios partials from matching Clang categories."""
 +import json
 +import re
@@ -33903,6 +33935,8 @@ index 0000000000000000000000000000000000000000..8caa0c4d938a08a71fcfd7e6b860887d
 +        ast = list(matching_declarations(sdk, triple, 'Metal', 'MTL'))
 +        signatures = protocol_signatures(ast, required)
 +        if rid == DEVICE:
++            from metal_io import write
++            write(ast, extra, OBJ / 'Metal.io.cs.in')
 +            device_signatures = protocol_signatures(ast, physical)
 +            ownership = metal_ownership(ast, device_signatures)
 +            (OBJ / 'metal-ownership.json').write_text(json.dumps(ownership, sort_keys=True))
@@ -33945,7 +33979,7 @@ index 0000000000000000000000000000000000000000..8caa0c4d938a08a71fcfd7e6b860887d
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..1601133aee0943d780c86c09e83edfbe6f5c9559
+index 0000000000000000000000000000000000000000..bf146d9b4dbb8fa89f4b397d9d2fac0685ffcce4
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -34342,7 +34376,7 @@ index 0000000000000000000000000000000000000000..1601133aee0943d780c86c09e83edfbe
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift registered delegate launch and reentry guard', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SwiftUI command builder overloads and scene startup', 'Physical enum values, widths and simulator exclusions', 'Metal tensor, resource view and binary function simulator guards', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -36448,10 +36482,10 @@ index 0000000000000000000000000000000000000000..642169ee5641b17e62f1a681787c108c
 +}
 diff --git a/visionos/device-only.json b/visionos/device-only.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..dcb11b935045bff92a8933521d8d1e4ccad5249c
+index 0000000000000000000000000000000000000000..d27198fdd5c77bfa9073b284de2d1f997a883741
 --- /dev/null
 +++ b/visionos/device-only.json
-@@ -0,0 +1,624 @@
+@@ -0,0 +1,668 @@
 +{
 +  "Metal": {
 +    "MTL4AccelerationStructureBoundingBoxGeometryDescriptor": [
@@ -36912,6 +36946,9 @@ index 0000000000000000000000000000000000000000..dcb11b935045bff92a8933521d8d1e4c
 +      "newCommandBuffer",
 +      "newCompilerWithDescriptor:error:",
 +      "newCounterHeapWithDescriptor:error:",
++      "newIOCommandQueueWithDescriptor:error:",
++      "newIOFileHandleWithURL:compressionMethod:error:",
++      "newIOFileHandleWithURL:error:",
 +      "newMTL4CommandQueue",
 +      "newMTL4CommandQueueWithDescriptor:error:",
 +      "newPipelineDataSetSerializerWithDescriptor:",
@@ -36932,6 +36969,47 @@ index 0000000000000000000000000000000000000000..dcb11b935045bff92a8933521d8d1e4c
 +    ],
 +    "MTLHeapDescriptor": [
 +      "maxCompatiblePlacementSparsePageSize"
++    ],
++    "MTLIOCommandBuffer": [
++      "addBarrier",
++      "addCompletedHandler:",
++      "commit",
++      "copyStatusToBuffer:offset:",
++      "enqueue",
++      "error",
++      "label",
++      "loadBuffer:offset:size:sourceHandle:sourceHandleOffset:",
++      "loadBytes:size:sourceHandle:sourceHandleOffset:",
++      "loadTexture:slice:level:size:sourceBytesPerRow:sourceBytesPerImage:destinationOrigin:sourceHandle:sourceHandleOffset:",
++      "popDebugGroup",
++      "pushDebugGroup:",
++      "signalEvent:value:",
++      "status",
++      "tryCancel",
++      "waitForEvent:value:",
++      "waitUntilCompleted"
++    ],
++    "MTLIOCommandQueue": [
++      "commandBuffer",
++      "commandBufferWithUnretainedReferences",
++      "enqueueBarrier",
++      "label"
++    ],
++    "MTLIOCommandQueueDescriptor": [
++      "maxCommandBufferCount",
++      "maxCommandsInFlight",
++      "priority",
++      "scratchBufferAllocator",
++      "type"
++    ],
++    "MTLIOFileHandle": [
++      "label"
++    ],
++    "MTLIOScratchBuffer": [
++      "buffer"
++    ],
++    "MTLIOScratchBufferAllocator": [
++      "newScratchBufferWithMinimumSize:"
 +    ],
 +    "MTLIndirectCommandBufferDescriptor": [
 +      "inheritDepthStencilState",
@@ -37078,10 +37156,10 @@ index 0000000000000000000000000000000000000000..dcb11b935045bff92a8933521d8d1e4c
 +}
 diff --git a/visionos/device-protocols.json b/visionos/device-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..eaa92dd90a26d1c4b563fae7c0db8fd38f18fcb5
+index 0000000000000000000000000000000000000000..625c6bc60d5fbf99f1ac46f69f4c70b568ed22af
 --- /dev/null
 +++ b/visionos/device-protocols.json
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,30 @@
 +{
 +  "Metal": [
 +    "MTL4Archive",
@@ -37100,6 +37178,11 @@ index 0000000000000000000000000000000000000000..eaa92dd90a26d1c4b563fae7c0db8fd3
 +    "MTL4MachineLearningPipelineState",
 +    "MTL4PipelineDataSetSerializer",
 +    "MTL4RenderCommandEncoder",
++    "MTLIOCommandBuffer",
++    "MTLIOCommandQueue",
++    "MTLIOFileHandle",
++    "MTLIOScratchBuffer",
++    "MTLIOScratchBufferAllocator",
 +    "MTLResourceViewPool",
 +    "MTLTensor",
 +    "MTLTensorAuxiliaryPlane",
@@ -37852,10 +37935,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..19b61027f5944dc3c737b21b502b84c753ced01e
+index 0000000000000000000000000000000000000000..5230ddd681db6cf4b34d8730412c036d02008f25
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,227474 @@
+@@ -0,0 +1,227596 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -175509,6 +175592,29 @@ index 0000000000000000000000000000000000000000..19b61027f5944dc3c737b21b502b84c7
 +    "Metal.MTLHeapDescriptor.get_Type",
 +    "Metal.MTLHeapDescriptor.set_Type"
 +  ],
++  "c:objc(cs)MTLIOCommandQueueDescriptor": [
++    "Metal.MTLIOCommandQueueDescriptor"
++  ],
++  "c:objc(cs)MTLIOCommandQueueDescriptor(py)maxCommandBufferCount": [
++    "Metal.MTLIOCommandQueueDescriptor.get_MaxCommandBufferCount",
++    "Metal.MTLIOCommandQueueDescriptor.set_MaxCommandBufferCount"
++  ],
++  "c:objc(cs)MTLIOCommandQueueDescriptor(py)maxCommandsInFlight": [
++    "Metal.MTLIOCommandQueueDescriptor.get_MaxCommandsInFlight",
++    "Metal.MTLIOCommandQueueDescriptor.set_MaxCommandsInFlight"
++  ],
++  "c:objc(cs)MTLIOCommandQueueDescriptor(py)priority": [
++    "Metal.MTLIOCommandQueueDescriptor.get_Priority",
++    "Metal.MTLIOCommandQueueDescriptor.set_Priority"
++  ],
++  "c:objc(cs)MTLIOCommandQueueDescriptor(py)scratchBufferAllocator": [
++    "Metal.MTLIOCommandQueueDescriptor.get_ScratchBufferAllocator",
++    "Metal.MTLIOCommandQueueDescriptor.set_ScratchBufferAllocator"
++  ],
++  "c:objc(cs)MTLIOCommandQueueDescriptor(py)type": [
++    "Metal.MTLIOCommandQueueDescriptor.get_Type",
++    "Metal.MTLIOCommandQueueDescriptor.set_Type"
++  ],
 +  "c:objc(cs)MTLIndirectCommandBufferDescriptor": [
 +    "Metal.MTLIndirectCommandBufferDescriptor"
 +  ],
@@ -258309,6 +258415,15 @@ index 0000000000000000000000000000000000000000..19b61027f5944dc3c737b21b502b84c7
 +  "c:objc(pl)MTLDevice(im)newHeapWithDescriptor:": [
 +    "Metal.IMTLDevice.CreateHeap"
 +  ],
++  "c:objc(pl)MTLDevice(im)newIOCommandQueueWithDescriptor:error:": [
++    "Metal.IMTLDevice.CreateIOCommandQueue"
++  ],
++  "c:objc(pl)MTLDevice(im)newIOFileHandleWithURL:compressionMethod:error:": [
++    "Metal.IMTLDevice.CreateIOFileHandle"
++  ],
++  "c:objc(pl)MTLDevice(im)newIOFileHandleWithURL:error:": [
++    "Metal.IMTLDevice.CreateIOFileHandle"
++  ],
 +  "c:objc(pl)MTLDevice(im)newIndirectCommandBufferWithDescriptor:maxCommandCount:options:": [
 +    "Metal.IMTLDevice.CreateIndirectCommandBuffer"
 +  ],
@@ -258721,6 +258836,96 @@ index 0000000000000000000000000000000000000000..19b61027f5944dc3c737b21b502b84c7
 +  ],
 +  "c:objc(pl)MTLHeap(py)usedSize": [
 +    "Metal.IMTLHeap.get_UsedSize"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer": [
++    "Metal.IMTLIOCommandBuffer"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)addBarrier": [
++    "Metal.IMTLIOCommandBuffer.AddBarrier"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)addCompletedHandler:": [
++    "Metal.IMTLIOCommandBuffer.AddCompletedHandler"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)commit": [
++    "Metal.IMTLIOCommandBuffer.Commit"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)copyStatusToBuffer:offset:": [
++    "Metal.IMTLIOCommandBuffer.CopyStatusToBuffer"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)enqueue": [
++    "Metal.IMTLIOCommandBuffer.Enqueue"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)loadBuffer:offset:size:sourceHandle:sourceHandleOffset:": [
++    "Metal.IMTLIOCommandBuffer.LoadBuffer"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)loadBytes:size:sourceHandle:sourceHandleOffset:": [
++    "Metal.IMTLIOCommandBuffer.LoadBytes"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)loadTexture:slice:level:size:sourceBytesPerRow:sourceBytesPerImage:destinationOrigin:sourceHandle:sourceHandleOffset:": [
++    "Metal.IMTLIOCommandBuffer.LoadTexture"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)popDebugGroup": [
++    "Metal.IMTLIOCommandBuffer.PopDebugGroup"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)pushDebugGroup:": [
++    "Metal.IMTLIOCommandBuffer.PushDebugGroup"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)signalEvent:value:": [
++    "Metal.IMTLIOCommandBuffer.SignalEvent"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)tryCancel": [
++    "Metal.IMTLIOCommandBuffer.TryCancel"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)waitForEvent:value:": [
++    "Metal.IMTLIOCommandBuffer.WaitForEvent"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(im)waitUntilCompleted": [
++    "Metal.IMTLIOCommandBuffer.WaitUntilCompleted"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(py)error": [
++    "Metal.IMTLIOCommandBuffer.get_Error"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(py)label": [
++    "Metal.IMTLIOCommandBuffer.get_Label",
++    "Metal.IMTLIOCommandBuffer.set_Label"
++  ],
++  "c:objc(pl)MTLIOCommandBuffer(py)status": [
++    "Metal.IMTLIOCommandBuffer.get_Status"
++  ],
++  "c:objc(pl)MTLIOCommandQueue": [
++    "Metal.IMTLIOCommandQueue"
++  ],
++  "c:objc(pl)MTLIOCommandQueue(im)commandBuffer": [
++    "Metal.IMTLIOCommandQueue.CreateCommandBuffer"
++  ],
++  "c:objc(pl)MTLIOCommandQueue(im)commandBufferWithUnretainedReferences": [
++    "Metal.IMTLIOCommandQueue.CreateCommandBufferWithUnretainedReferences"
++  ],
++  "c:objc(pl)MTLIOCommandQueue(im)enqueueBarrier": [
++    "Metal.IMTLIOCommandQueue.EnqueueBarrier"
++  ],
++  "c:objc(pl)MTLIOCommandQueue(py)label": [
++    "Metal.IMTLIOCommandQueue.get_Label",
++    "Metal.IMTLIOCommandQueue.set_Label"
++  ],
++  "c:objc(pl)MTLIOFileHandle": [
++    "Metal.IMTLIOFileHandle"
++  ],
++  "c:objc(pl)MTLIOFileHandle(py)label": [
++    "Metal.IMTLIOFileHandle.get_Label",
++    "Metal.IMTLIOFileHandle.set_Label"
++  ],
++  "c:objc(pl)MTLIOScratchBuffer": [
++    "Metal.IMTLIOScratchBuffer"
++  ],
++  "c:objc(pl)MTLIOScratchBuffer(py)buffer": [
++    "Metal.IMTLIOScratchBuffer.get_Buffer"
++  ],
++  "c:objc(pl)MTLIOScratchBufferAllocator": [
++    "Metal.IMTLIOScratchBufferAllocator"
++  ],
++  "c:objc(pl)MTLIOScratchBufferAllocator(im)newScratchBufferWithMinimumSize:": [
++    "Metal.IMTLIOScratchBufferAllocator.CreateScratchBuffer"
 +  ],
 +  "c:objc(pl)MTLIndirectCommandBuffer": [
 +    "Metal.IMTLIndirectCommandBuffer"
@@ -272531,13 +272736,13 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..c5d61fcae0c9cd4cf0616735c5bb1c2a551b7fc0
+index 0000000000000000000000000000000000000000..3ab14dd9e8a5979e7748bac67326b08d613c493f
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 271
++  "packRevision": 272
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -311878,6 +312083,124 @@ index 0000000000000000000000000000000000000000..e01bed2880ed201b83eecb94190ef3ec
 +    result = paired(targets[DEVICE], targets[SIM], physical)
 +    print('Metal C array signatures', len(targets[DEVICE]), 'device,', len(targets[SIM]), 'simulator')
 +    return result
+diff --git a/visionos/metal_io.py b/visionos/metal_io.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1bb221974d315aaf22b90bcbf4978a507107b34e
+--- /dev/null
++++ b/visionos/metal_io.py
+@@ -0,0 +1,112 @@
++"""Draft the missing macios I/O definitions from the physical Metal AST."""
++import re
++
++# Reject unfamiliar pointer shapes instead of falling back to an IntPtr.
++TYPES = {
++    'void': 'void', 'NSUInteger': 'nuint', 'uint64_t': 'ulong',
++    'MTLSize': 'MTLSize', 'MTLOrigin': 'MTLOrigin', 'MTLIOStatus': 'MTLIOStatus',
++    'MTLIOCommandQueueType': 'MTLIOCommandQueueType', 'MTLIOPriority': 'MTLIOPriority',
++    'MTLIOCompressionMethod': 'MTLIOCompressionMethod',
++    'MTLIOCommandBufferHandler _Nonnull __strong': 'MTLIOCommandBufferHandler',
++    'NSString * _Nonnull __strong': 'string', 'NSString * _Nullable': 'string',
++    'NSError * _Nullable': 'NSError', 'NSURL * _Nonnull __strong': 'NSUrl',
++    'MTLIOCommandQueueDescriptor * _Nonnull __strong': 'MTLIOCommandQueueDescriptor',
++    'NSError *__autoreleasing _Nullable * _Nullable': '[NullAllowed] out NSError',
++    # loadBytes: writes into caller-owned storage until the command completes.
++    'void * _Nonnull': 'IntPtr',
++}
++NAMES = {
++    'newIOCommandQueueWithDescriptor': 'CreateIOCommandQueue',
++    'newIOFileHandleWithURL': 'CreateIOFileHandle',
++    'newScratchBufferWithMinimumSize': 'CreateScratchBuffer',
++    'commandBuffer': 'CreateCommandBuffer',
++    'commandBufferWithUnretainedReferences': 'CreateCommandBufferWithUnretainedReferences',
++}
++
++
++def mapped(spelling):
++    spelling = ' '.join(spelling.split())
++    if spelling in TYPES:
++        return TYPES[spelling]
++    match = re.fullmatch(r'id<(MTL\w+)> _(?:Nonnull|Nullable)(?: __strong)?', spelling)
++    if not match:
++        raise ValueError('Review Metal I/O type ' + spelling)
++    return 'I' + match[1]
++
++
++def definition(node, protocol):
++    selector = node['name']
++    name = selector.split(':')[0]
++    managed = NAMES.get(name, name[0].upper() + name[1:])
++    attributes = ['Abstract'] if protocol else []
++    semantic = ''
++    result = []
++    if node['kind'] == 'ObjCPropertyDecl':
++        native = node['type']['qualType']
++        if '_Nullable' in native:
++            attributes.append('NullAllowed')
++        if node.get('copy') or node.get('retain'):
++            semantic = ', ArgumentSemantic.' + ('Copy' if node.get('copy') else 'Retain')
++        access = 'get;' if node.get('readonly') else 'get; set;'
++        body = f'{mapped(native)} {managed} {{ {access} }}'
++    else:
++        native = node['returnType']['qualType']
++        if '_Nullable' in native:
++            result.append('[return: NullAllowed]')
++        args = []
++        for child in node.get('inner', []):
++            if child['kind'] == 'NSReturnsRetainedAttr':
++                result.append('[return: Release]')
++            if child['kind'] == 'ParmVarDecl':
++                args.append(mapped(child['type']['qualType']) + ' @' + child['name'])
++        if len(args) != selector.count(':') or node.get('variadic') or not node.get('instance'):
++            raise ValueError('Review Metal I/O method ' + selector)
++        body = f'{mapped(native)} {managed} ({", ".join(args)});'
++    attributes.append(f'Export ("{selector}"{semantic})')
++    return ' '.join(['[' + ', '.join(attributes) + ']', *result, body])
++
++
++def write(ast, owners, path):
++    # macios does not yet have Metal I/O protocols. Add only the reviewed
++    # selectors and merge the three factories into the original MTLDevice.
++    selected = {owner: set(names) for owner, names in owners.items() if owner.startswith('MTLIO')}
++    selected['MTLDevice'] = {n for n in owners['MTLDevice'] if n.startswith('newIO')}
++    blocks = [' '.join(d['type']['qualType'].split()) for d in ast
++              if d['kind'] == 'TypedefDecl' and d['name'] == 'MTLIOCommandBufferHandler']
++    if blocks != ['void (^)(id<MTLIOCommandBuffer> _Nonnull __strong)']:
++        raise ValueError('Metal I/O completion changed')
++    lines = ['delegate void MTLIOCommandBufferHandler (IMTLIOCommandBuffer buffer);']
++    for owner, names in sorted(selected.items()):
++        protocol = owner != 'MTLIOCommandQueueDescriptor'
++        kind = 'ObjCProtocolDecl' if protocol else 'ObjCInterfaceDecl'
++        members = {}
++        for decl in ast:
++            if decl['kind'] != kind or decl.get('name') != owner:
++                continue
++            for node in decl.get('inner', []):
++                if node['kind'] not in ('ObjCPropertyDecl', 'ObjCMethodDecl') or node.get('isImplicit'):
++                    continue
++                name = node['name']
++                if name not in names:
++                    continue
++                if name in members:
++                    raise ValueError('Ambiguous I/O selector ' + name)
++                members[name] = definition(node, protocol)
++        if members.keys() != names:
++            raise ValueError('Missing I/O declarations: ' + str(names - members.keys()))
++        prefix = '[Protocol]' if protocol else '[BaseType (typeof (NSObject))]'
++        lines.append(('partial' if owner == 'MTLDevice' else prefix) + ' interface ' + owner + ' {')
++        lines.extend(members[name] for name in sorted(names))
++        lines.append('}')
++    path.write_text('\n'.join(lines) + '\n')
++
++
++def verify_callback(generated, source):
++    name = 'global::Metal.MTLIOCommandBufferHandler'
++    trampoline = 'SDMTLIOCommandBufferHandler'
++    expected = dict(callback=name, returns='void', encoding='v@?@', parameters=['IntPtr', 'NativeHandle'])
++    body = source.partition('static internal class ' + trampoline + ' {')[2].partition('} /* class')[0]
++    if (generated.get(name) != (trampoline, expected) or
++            'del(Runtime.GetINativeObject<Metal.IMTLIOCommandBuffer>(buffer,false)!);'
++            not in body.replace('global::', '').replace(' ', '')):
++        raise ValueError('Incorrect Metal I/O callback ABI or borrowed buffer')
 diff --git a/visionos/namespaces.json b/visionos/namespaces.json
 new file mode 100644
 index 0000000000000000000000000000000000000000..d948058b893ff1dd84c04c02e4fef9101f9a532d
@@ -324932,6 +325255,45 @@ index 0000000000000000000000000000000000000000..077c2f62220fe1602ba45aa3deb3378d
 +            exports[1]['pointerDispatch'] = 'ObjCRuntime.Messaging.' + POINTER_DISPATCH[key]
 +            self.assertEqual(match([owner, row], exports, {}, consumed=selection)['region'],
 +                             ['Metal.IMTLDevice.Convert'])
+diff --git a/visionos/test_metal_io.py b/visionos/test_metal_io.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e46817e5f869b90e8931f9bbec05003036b19334
+--- /dev/null
++++ b/visionos/test_metal_io.py
+@@ -0,0 +1,33 @@
++import unittest
++from metal_io import definition, mapped, verify_callback
++
++
++class MetalIOTests(unittest.TestCase):
++    def test_exact_error_and_pointer_shapes(self):
++        self.assertEqual(mapped('NSError *__autoreleasing  _Nullable * _Nullable'), '[NullAllowed] out NSError')
++        self.assertEqual(mapped('id<MTLIOFileHandle>  _Nonnull __strong'), 'IMTLIOFileHandle')
++        for native in ('void **', 'id<MTLTexture> _Nonnull *', 'const NSUInteger *', 'NSError **'):
++            with self.assertRaises(ValueError):
++                mapped(native)
++
++    def test_create_ownership_and_nullable_result(self):
++        method = dict(name='newScratchBufferWithMinimumSize:', kind='ObjCMethodDecl', instance=True,
++                      returnType={'qualType': 'id<MTLIOScratchBuffer> _Nullable'},
++                      inner=[dict(kind='NSReturnsRetainedAttr'),
++                             dict(kind='ParmVarDecl', name='size', type={'qualType': 'NSUInteger'})])
++        result = definition(method, True)
++        self.assertIn('[return: NullAllowed] [return: Release]', result)
++        self.assertIn('IMTLIOScratchBuffer CreateScratchBuffer (nuint @size)', result)
++        with self.assertRaises(ValueError):
++            definition(dict(method, variadic=True), True)
++
++    def test_command_buffer_callback_is_borrowed(self):
++        name = 'global::Metal.MTLIOCommandBufferHandler'
++        expected = dict(callback=name, returns='void', encoding='v@?@', parameters=['IntPtr', 'NativeHandle'])
++        sd = 'SDMTLIOCommandBufferHandler'
++        body = ('static internal class ' + sd + ' { del (Runtime.GetINativeObject<Metal.IMTLIOCommandBuffer> '
++                '(buffer, false)!); } /* class ' + sd + ' */')
++        verify_callback({name: (sd, expected)}, body)
++        for abi, text in [(dict(expected, encoding='v@?'), body), (expected, body.replace('false', 'true'))]:
++            with self.assertRaises(ValueError):
++                verify_callback({name: (sd, abi)}, text)
 diff --git a/visionos/test_paired_definitions.py b/visionos/test_paired_definitions.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..6cd14c65c8d77054bf45041f75451dfd59b42bff
@@ -325209,6 +325571,35 @@ index 0000000000000000000000000000000000000000..137645b130a6695ec2a159f712b548c3
 +        self.assertIn('obj.NewState = null;', source)
 +        self.assertEqual(set(members), {'class', 'property'})
 +        self.assertIn(f'macios {marker} PASS', source)
+diff --git a/visionos/test_probe_markers.py b/visionos/test_probe_markers.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..75b8b4a44bea143e5b0a20a80b04364da137928c
+--- /dev/null
++++ b/visionos/test_probe_markers.py
+@@ -0,0 +1,23 @@
++"""Check the combined window suite before publishing any NativeAOT test apps."""
++import ast
++import re
++import unittest
++from pathlib import Path
++
++HERE = Path(__file__).parent
++
++
++class ProbeMarkers(unittest.TestCase):
++    def test_window_probe_markers(self):
++        check = ast.parse((HERE / 'check.py').read_text())
++        run, = (node for node in check.body if isinstance(node, ast.FunctionDef) and node.name == 'run')
++        items, = (node.value.values[1].elts for node in run.body if isinstance(node, ast.Assign)
++                  and isinstance(node.targets[0], ast.Name) and node.targets[0].id == 'markers')
++        markers = [item.value for item in items if isinstance(item, ast.Constant)]
++        source = '\n'.join(path.read_text() for path in (HERE / 'WindowProbe').glob('*.cs'))
++        self.assertEqual([item for item in markers if item not in source], [])
++        # Device-only execution and the optional scene geometry check don't
++        # run on every simulator. Dynamic messages have separate assertions.
++        optional = {'MPSGraph device numerical output', 'scene coordinate space round trip'}
++        printed = set(re.findall(r'Console.WriteLine \("macios ([^"\n]+) PASS"\)', source))
++        self.assertEqual(printed - optional - set(markers), set())
 diff --git a/visionos/test_records.py b/visionos/test_records.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..7751f90db3ff7312a2d8ce19743f1c76234fd087
