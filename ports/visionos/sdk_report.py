@@ -1623,6 +1623,16 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'MPS coded Gaussian blur and temporal antialiasing round trip': [
+        'c:objc(cs)MPSImageGaussianBlur(im)initWithCoder:device:',
+        'c:objc(cs)MPSImageGaussianBlur(im)initWithDevice:sigma:',
+        'c:objc(cs)MPSImageGaussianBlur(py)sigma',
+        'c:objc(cs)MPSKernel(py)device',
+        'c:objc(cs)MPSTemporalAA(im)encodeWithCoder:',
+        'c:objc(cs)MPSTemporalAA(im)initWithCoder:device:',
+        'c:objc(cs)MPSTemporalAA(im)initWithDevice:',
+        'c:objc(cs)MPSTemporalAA(py)blendFactor',
+    ],
     'MPS image channel layout round trip': [
         'c:objc(cs)MPSImage(im)initWithDevice:imageDescriptor:',
         'c:objc(cs)MPSImage(im)readBytes:dataLayout:imageIndex:',
