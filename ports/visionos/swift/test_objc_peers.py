@@ -29,6 +29,15 @@ class ObjectPeers(unittest.TestCase):
         self.assertEqual(objc_peers.lower(row, 'AVFAudio')['parameters'][0], 'AVPlayer?')
         self.assertEqual(row['result'], 'UIImage?')
 
+    def test_nominal_foundation_peers_keep_optional_and_value_types_distinct(self):
+        row = dict(parameters=['NSAttributedString?', 'AttributedString', 'any Error', '[NSSortDescriptor]'],
+                   result='NSDecimalNumber?', declaration='func sample()')
+        projected = objc_peers.lower(row, 'UIKit')
+        self.assertEqual(projected['parameters'], ['Foundation.NSAttributedString?', 'AttributedString', 'any Error',
+                                                   '[Foundation.NSSortDescriptor]'])
+        self.assertEqual(projected['result'], 'Foundation.NSDecimalNumber?')
+        self.assertEqual(objc_peers.lower(row, 'Foundation')['parameters'][0], 'NSAttributedString?')
+
     def test_renamed_cloudkit_metadata(self):
         objects = {}
         objc_peers.register(objects)

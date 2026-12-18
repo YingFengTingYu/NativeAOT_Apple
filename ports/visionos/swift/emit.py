@@ -1840,7 +1840,8 @@ def qualify_platform_types(row, module):
         # Foundation owns its Swift value types. For inout operands,
         # borrowing a temporary NSDate conversion would discard the update.
         # Untyped Foundation objects need a reviewed ownership and result contract.
-        if module != 'Foundation' and name not in ('NSObject', 'NSDictionary') and 'Foundation.' + name in OBJC_OBJECTS:
+        if (module != 'Foundation' and name not in ('NSObject', 'NSDictionary')
+                and objc_peers.MODULES.get(name) != 'Foundation' and 'Foundation.' + name in OBJC_OBJECTS):
             return 'Foundation.' + t
         if name in foundation_keys.VALUES:
             return foundation_keys.qualify(t, module)
@@ -3358,7 +3359,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         sw = f'{sw}.map {{ {cast} }}' if optional_metal else cast
                     else:
                         sw = f'Unmanaged<{typ}>.fromOpaque({sw}).takeUnretainedValue()'
-                        if typ == 'Foundation.NSAttributedString':
+                        # Only the RealityKit mesh overload consumes Swift's
+                        # value type. UIKit takes the original NSObject peer.
+                        if typ == 'Foundation.NSAttributedString' and row.get('mesh_text'):
                             sw = f'Foundation.AttributedString({sw})'
                     if asynchronous:
                         copies.append(f'let object{i} = {sw}')

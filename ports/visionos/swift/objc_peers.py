@@ -6,11 +6,14 @@ import re
 # Only object classes. Never erase the ownership rules of CF types, nested
 # collections, protocols or Swift structs that may bridge to Objective-C.
 CLASSES = {
-    'AVFAudio': 'AVAudioBuffer AVAudioChannelLayout AVAudioEngine AVAudioFormat AVAudioNode AVAudioPCMBuffer '
+    'AVFAudio': 'AVAudioBuffer AVAudioConverter AVAudioChannelLayout AVAudioEngine AVAudioFormat AVAudioNode AVAudioPCMBuffer '
                  'AVAudioSession AVAudioTime AVAudioUnit AVAudioUnitComponent AVMusicTrack AVSpeechUtterance',
-    'AVFoundation': 'AVAsset AVAssetTrack AVCaptureSession AVDepthData AVMetadataItem AVPlayer AVPlayerLayer '
+    'AVFoundation': 'AVAsset AVAssetExportSession AVAssetTrack AVAudioMix AVPlayerItem AVCaptureSession AVDepthData AVMetadataItem AVPlayer AVPlayerLayer '
                     'AVVideoCompositionLayerInstruction AVPortraitEffectsMatte AVSampleBufferDisplayLayer AVSampleBufferVideoRenderer AVSemanticSegmentationMatte',
     'Contacts': 'CNContact CNPhoneNumber CNPostalAddress',
+    'Foundation': 'NSAttributedString NSComparisonPredicate NSDecimalNumber NSError NSExpression '
+                  'NSExtensionContext NSFileCoordinator NSItemProvider NSOrderedSet NSOrthography '
+                  'NSSortDescriptor NSTextCheckingResult NSValue',
     'CoreImage': 'CIBarcodeDescriptor CIColor CIContext CIFilter CIImage',
     'CoreLocation': 'CLLocation CLFloor CLLocationSourceInformation',
     'MapKit': 'MKMapItem',
@@ -19,7 +22,7 @@ CLASSES = {
     'QuartzCore': 'CAAnimation CADisplayLink CALayer CAMediaTimingFunction',
     'SceneKit': 'SCNHitTestResult SCNNode SCNScene',
     'SpriteKit': 'SKNode',
-    'UIKit': 'NSTextListElement NSTextSelection UIAction UITab UICommandAlternate UIBarButtonItem UIBezierPath UIColor UIContextMenuInteraction UIEvent UIEventAttribution UIFindInteraction '
+    'UIKit': 'NSTextListElement NSTextSelection UIAccessibilityCustomRotor UIControl UIAction UITab UICommandAlternate UIBarButtonItem UIBezierPath UIColor UIContextMenuInteraction UIEvent UIEventAttribution UIFindInteraction '
              'UIFont UIGestureRecognizer UIImage UIKey UIKeyCommand UIMenu UIMenuElement UIResponder UIScene UIScrollView '
              'UITextSelectionDisplayInteraction UITraitCollection UIView UIViewController UIWindow UIWindowScene',
     'UserNotifications': 'UNNotificationResponse',
@@ -39,11 +42,11 @@ CLASSES = {
     'MetalPerformanceShadersGraph': 'MPSGraphOperation MPSGraphTensor MPSGraphTensorData',
     'ModelIO': 'MDLAsset MDLLight MDLLightProbe MDLMaterialProperty MDLMesh MDLObject MDLSubmesh MDLTexture MDLVertexDescriptor',
     'PassKit': 'PKPaymentSummaryItem PKShippingMethod',
-    'PDFKit': 'PDFSelection',
+    'PDFKit': 'PDFSelection PDFDocument',
     'PencilKit': 'PKToolPicker',
 }
 NAMESPACES = {'QuartzCore': 'CoreAnimation', 'AVFAudio': 'AVFoundation'}
-ALIASES = {'AVAudioPCMBuffer': 'AVAudioPcmBuffer', 'PDFSelection': 'PdfSelection'}
+ALIASES = {'AVAudioPCMBuffer': 'AVAudioPcmBuffer', 'PDFSelection': 'PdfSelection', 'PDFDocument': 'PdfDocument'}
 MODULES = {name: module for module, names in CLASSES.items() for name in names.split()}
 
 

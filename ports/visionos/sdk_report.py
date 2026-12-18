@@ -591,6 +591,18 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Swift attributed text, nil label, native decimal and Core Media errors': [
+        's:So16CMBlockBufferRefa9CoreMediaE5ErrorV18badLengthParameterSo7NSErrorCvpZ',
+        's:So16CMBlockBufferRefa9CoreMediaE5ErrorV18badOffsetParameterSo7NSErrorCvpZ',
+        'swift:c:objc(cs)AVSpeechUtterance(im)initWithAttributedString:',
+        'swift:c:objc(cs)AVSpeechUtterance(py)attributedSpeechString',
+        'swift:c:objc(cs)INCurrencyAmount(im)initWithAmount:currencyCode:',
+        'swift:c:objc(cs)INCurrencyAmount(py)amount',
+        'swift:c:objc(cs)NSTextParagraph(im)initWithAttributedString:',
+        'swift:c:objc(cs)NSTextParagraph(py)attributedString',
+        'swift:c:objc(cs)SKLabelNode(cm)labelNodeWithAttributedText:',
+        'swift:c:objc(cs)SKLabelNode(py)attributedText',
+    ],
     'Foundation object identity, indexed mutation, set algebra and independent filtering': [
         'c:objc(cs)NSArray(im)firstObjectCommonWithArray:',
         'c:objc(cs)NSArray(im)indexOfObjectIdenticalTo:',
