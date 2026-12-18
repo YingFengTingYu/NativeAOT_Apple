@@ -4,6 +4,35 @@ import re
 
 DISPLAY = 'UIWindowScene.displayLink(action:)'
 CONTRACTS = {
+    'UIWindowScene.ActivationInteraction.init(_:errorHandler:)': (
+        'CreateActivationInteraction', 'init(_ configurationProvider: @escaping '
+        'UIWindowScene.ActivationInteraction.ConfigurationProvider, errorHandler: @escaping (any Error) -> Void)',
+        ('new UIKit.UIWindowSceneActivationInteraction..ctor',)),
+    'UIWindowScene.ActivationAction.init(title:subtitle:image:identifier:discoverabilityTitle:attributes:alternate:_:)': (
+        'CreateActivationAction', '@MainActor @preconcurrency convenience init(title: String? = nil, subtitle: String? = nil, '
+        'image: UIImage? = nil, identifier: UIAction.Identifier? = nil, discoverabilityTitle: String? = nil, '
+        'attributes: UIMenuElement.Attributes = [], alternate: UIAction? = nil, '
+        '_ configuration: @escaping UIWindowScene.ActivationAction.ConfigurationProvider)',
+        ('UIWindowSceneActivationAction.Create',)),
+    'UIWindowScene.ActivationRequestOptions.placement': (
+        'Placement', '@MainActor @preconcurrency var placement: (any UIWindowScenePlacement)? { get set }',
+        ('UIWindowSceneActivationRequestOptions.get_Placement', 'UIWindowSceneActivationRequestOptions.set_Placement')),
+    'UIViewController.Transition.zoom(options:sourceViewProvider:)': (
+        'ZoomFromView', 'static func zoom(options: UIViewController.Transition.ZoomOptions? = nil, '
+        'sourceViewProvider: @escaping (UIViewController.Transition.ZoomSourceViewProviderContext) -> UIView?) -> Self',
+        ('UIViewControllerTransition.Zoom',)),
+    'UIViewController.Transition.zoom(options:sourceBarButtonItemProvider:)': (
+        'ZoomFromBarButtonItem', 'static func zoom(options: UIViewController.Transition.ZoomOptions? = nil, '
+        'sourceBarButtonItemProvider: @escaping (UIViewController.Transition.ZoomSourceViewProviderContext) -> UIBarButtonItem?) -> Self',
+        ('UIViewControllerTransition.Zoom',)),
+    'UIViewController.Transition.ZoomOptions.interactiveDismissShouldBegin': (
+        'InteractiveDismissShouldBegin', 'var interactiveDismissShouldBegin: '
+        '((UIViewController.Transition.ZoomOptions.InteractionContext) -> Bool)? { get set }',
+        ('UIZoomTransitionOptions.get_InteractiveDismissShouldBegin', 'UIZoomTransitionOptions.set_InteractiveDismissShouldBegin')),
+    'UIViewController.Transition.ZoomOptions.alignmentRectProvider': (
+        'AlignmentRectProvider', 'var alignmentRectProvider: '
+        '((UIViewController.Transition.ZoomOptions.AlignmentRectContext) -> CGRect?)? { get set }',
+        ('UIZoomTransitionOptions.get_AlignmentRectProvider', 'UIZoomTransitionOptions.set_AlignmentRectProvider')),
     DISPLAY: ('DisplayLink', '@MainActor @preconcurrency func displayLink(action: @escaping @Sendable '
               '(CADisplayLink) -> Void) -> CADisplayLink?', ()),
     'UIApplication.activateSceneSession(for:errorHandler:)': (
@@ -50,8 +79,20 @@ def append(emitter, rows):
     emitter.swift.append(LISTENER)
     emitter.wrappers[len(emitter.swift)] = (TOKEN, display, display.get('requires'))
     emitter.swift.append(WRAPPER)
+    # The Swift overlay lists only iOS availability for these methods.
+    # Enforce the effective floors of the paired UIKit selectors.
+    code = MANAGED
+    for method, floor in [('ZoomFromView', '2.0.0'), ('ZoomFromBarButtonItem', '26.0.0'),
+                          ('AlignmentRectProvider', '2.0.0'), ('InteractiveDismissShouldBegin', '2.0.0')]:
+        item = found[method]
+        if 'requires' in item and item['requires'] != floor:
+            raise ValueError('Review UIKit selector availability ' + method)
+        item['requires'] = floor
+        code = code.replace('@available:' + method + '@',
+                            '[global::System.Runtime.Versioning.SupportedOSPlatform("visionos' + floor.removesuffix('.0') + '")]\n    ')
+        code = code.replace('@guard:' + method + '@', 'global::VisionOS.Platform.Require(' + floor.replace('.', ', ') + '); ')
     minimum = found['Bar']['requires']
-    emitter.managed.append(MANAGED.replace('@version@', minimum.removesuffix('.0'))
+    emitter.managed.append(code.replace('@version@', minimum.removesuffix('.0'))
                            .replace('@floor@', minimum.replace('.', ', ')))
 
 
@@ -82,13 +123,14 @@ def verify(records, declarations, metadata):
                 raise ValueError('No Swift display link dispatch proof ' + key)
         for index, callee in enumerate(callees):
             name = PREFIX + (method if index == 0 else 'Set' + method)
-            bodies = [b for b in metadata['callers'] if b['member'] == name and 'UIKit.' + callee in b['calls']]
-            if len(bodies) != 1 or bodies[0]['calls'].count('UIKit.' + callee) != 1:
+            target = callee if callee.startswith('new ') else 'UIKit.' + callee
+            bodies = [b for b in metadata['callers'] if b['member'] == name and target in b['calls']]
+            if len(bodies) != 1 or bodies[0]['calls'].count(target) != 1:
                 raise ValueError('Expected direct bgen call ' + name + ' -> ' + callee)
             if minimum := row.get('requires'):
                 body, = bodies
                 if (body.get('guard') != minimum or body.get('supported') != 'visionos' + minimum.removesuffix('.0')
-                        or 'VisionOS.Platform.Require' not in body['calls'][:body['calls'].index('UIKit.' + callee)]):
+                        or 'VisionOS.Platform.Require' not in body['calls'][:body['calls'].index(target)]):
                     raise ValueError('Missing UIKit platform guard ' + name)
 
 
@@ -119,6 +161,97 @@ WRAPPER = """@MainActor public func vsbscenedisplaylink(_ raw: UnsafeMutableRawP
 MANAGED = """
 namespace SwiftBindings.UIKit {
 public static class SceneHosting {
+    public static global::UIKit.UIWindowSceneActivationInteraction CreateActivationInteraction(
+            global::UIKit.UIWindowSceneActivationInteractionConfigurationProvider configurationProvider,
+            Action<global::Foundation.NSError> errorHandler) {
+        global::UIKit.MainThread.VerifyAccess();
+        return new global::UIKit.UIWindowSceneActivationInteraction(configurationProvider, errorHandler);
+    }
+
+    public static global::UIKit.UIWindowSceneActivationAction CreateActivationAction(
+            global::UIKit.UIWindowSceneActivationActionConfigurationProvider configuration,
+            string? title = null, string? subtitle = null, global::UIKit.UIImage? image = null, string? identifier = null,
+            string? discoverabilityTitle = null, global::UIKit.UIMenuElementAttributes attributes = default,
+            global::UIKit.UIAction? alternate = null) {
+        global::UIKit.MainThread.VerifyAccess();
+        using var key = identifier is null ? null : new global::Foundation.NSString(identifier);
+        var action = global::UIKit.UIWindowSceneActivationAction.Create(key, alternate, configuration);
+        try {
+            action.Title = title;
+            action.Subtitle = subtitle;
+            action.Image = image;
+            action.DiscoverabilityTitle = discoverabilityTitle;
+            action.Attributes = attributes;
+            return action;
+        } catch {
+            action.Dispose();
+            throw;
+        }
+    }
+
+    public static global::UIKit.UIWindowScenePlacement? Placement(
+            this global::UIKit.UIWindowSceneActivationRequestOptions request) {
+        global::UIKit.MainThread.VerifyAccess();
+        ArgumentNullException.ThrowIfNull(request);
+        return request.Placement;
+    }
+
+    public static void SetPlacement(this global::UIKit.UIWindowSceneActivationRequestOptions request,
+            global::UIKit.UIWindowScenePlacement? placement) {
+        global::UIKit.MainThread.VerifyAccess();
+        ArgumentNullException.ThrowIfNull(request);
+        request.Placement = placement;
+    }
+
+    @available:ZoomFromView@public static global::UIKit.UIViewControllerTransition ZoomFromView(
+            global::UIKit.UIViewControllerTransitionZoomViewHandler sourceViewProvider,
+            global::UIKit.UIZoomTransitionOptions? options = null) {
+        @guard:ZoomFromView@global::UIKit.MainThread.VerifyAccess();
+        return global::UIKit.UIViewControllerTransition.Zoom(options, sourceViewProvider);
+    }
+
+    @available:ZoomFromBarButtonItem@public static global::UIKit.UIViewControllerTransition ZoomFromBarButtonItem(
+            global::UIKit.UIViewControllerTransitionZoomBarButtonHandler sourceBarButtonItemProvider,
+            global::UIKit.UIZoomTransitionOptions? options = null) {
+        @guard:ZoomFromBarButtonItem@global::UIKit.MainThread.VerifyAccess();
+        return global::UIKit.UIViewControllerTransition.Zoom(options, sourceBarButtonItemProvider);
+    }
+
+    @available:InteractiveDismissShouldBegin@public static Func<global::UIKit.UIZoomTransitionInteractionContext, bool>?
+            InteractiveDismissShouldBegin(this global::UIKit.UIZoomTransitionOptions options) {
+        @guard:InteractiveDismissShouldBegin@global::UIKit.MainThread.VerifyAccess();
+        ArgumentNullException.ThrowIfNull(options);
+        return options.InteractiveDismissShouldBegin;
+    }
+
+    @available:InteractiveDismissShouldBegin@public static void SetInteractiveDismissShouldBegin(
+            this global::UIKit.UIZoomTransitionOptions options, Func<global::UIKit.UIZoomTransitionInteractionContext, bool>? handler) {
+        @guard:InteractiveDismissShouldBegin@global::UIKit.MainThread.VerifyAccess();
+        ArgumentNullException.ThrowIfNull(options);
+        options.InteractiveDismissShouldBegin = handler;
+    }
+
+    @available:AlignmentRectProvider@public static Func<global::UIKit.UIZoomTransitionAlignmentRectContext, global::CoreGraphics.CGRect?>?
+            AlignmentRectProvider(this global::UIKit.UIZoomTransitionOptions options) {
+        @guard:AlignmentRectProvider@global::UIKit.MainThread.VerifyAccess();
+        ArgumentNullException.ThrowIfNull(options);
+        var handler = options.AlignmentRectProvider;
+        if (handler == null) return null;
+        return context => {
+            var value = handler(context);
+            return global::CoreGraphics.CoreGraphicsFunctions.CGRectIsNull(value) ? null : value;
+        };
+    }
+
+    @available:AlignmentRectProvider@public static void SetAlignmentRectProvider(this global::UIKit.UIZoomTransitionOptions options,
+            Func<global::UIKit.UIZoomTransitionAlignmentRectContext, global::CoreGraphics.CGRect?>? provider) {
+        @guard:AlignmentRectProvider@global::UIKit.MainThread.VerifyAccess();
+        ArgumentNullException.ThrowIfNull(options);
+        // UIZoomTransitionOptions.h uses CGRectNull to express no preference.
+        options.AlignmentRectProvider = provider == null ? null :
+            context => provider(context) ?? global::CoreGraphics.CoreGraphicsConstants.CGRectNull;
+    }
+
     [DllImport("__Internal", EntryPoint = "@vsbscenedisplaylink@")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
     static extern unsafe nint vsbscenedisplaylink(global::Foundation.ObjCHandle scene, nint token,
