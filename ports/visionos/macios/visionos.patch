@@ -3918,10 +3918,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..07a872d6696029cf27fa65988dc82273594c637a
+index 0000000000000000000000000000000000000000..46b9a0d1cfb91f1245f1efd0bb88edc791c7550c
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,433 @@
+@@ -0,0 +1,437 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4213,6 +4213,10 @@ index 0000000000000000000000000000000000000000..07a872d6696029cf27fa65988dc82273
 +所有生成的 SwiftUI View 和 Scene 修饰器都会对照编译器 SIL 中实际调用的方法。颜色重载 `Tint` 与泛型重载 `TintStyle` 使用独立入口。其他方法使用相同的符号图和可达函数体检查。只出现在无关函数里的引用不能用作重载证据。
 +
 +[依赖类型验证](WindowProbe/DiscoveredTypes.cs) 覆盖向 RealityKit 实体挂载和移除空间音频组件、验证组件副本的独立性，按指定路径插值旋转，在单精度和双精度间转换，以及测量带 SwiftUI 列表修饰器的内容。离线 workload 还会在新建的 UIKit 项目里运行这组测试和编解码测试。
++
++SwiftUI 的 `ViewFactory.CreateList`、`CreateListTree`、`CreateForEach` 及显式 `ById` 重载共用 `ListRow`。行具有全树唯一的 64 位整数 ID、文本和可选子节点。传入数组时复制快照，整数范围在构造时固定，适用于数量不变的内容。Swift 编译器会对传入边界值的四处固定范围构造发出非常量范围警告。需要增删、重排时请使用 `ListRowsBinding`。保留回调传入的 `ListRowBinding` 可按 ID 读写文本，行移除或源释放后读取返回空值，写入返回 false。用完请释放。单选和多选分别使用 `ListSelectionBinding` 和 `ListSelectionsBinding`。
++
++[列表测试](WindowProbe/Presentations.cs) 逐一挂载 41 个重载，等待 SwiftUI 请求 C# 内容后卸载并检查回调释放。另行验证行重排、写回和删除以及选择集合去重。测试没有模拟用户手势触发所有系统编辑命令。构造器审计保留实际泛型参数和编译器选择的重载，避免把可编辑的绑定集合误解析为只读集合。
 +
 +[Swift 编解码验证](WindowProbe/Coding.cs) 在 Spatial、RealityKit 和 SwiftUI 上逐类型测试 `EncodeJson()` 和静态 `DecodeJson(string)`，同时检查无效输入和非有限坐标的错误传播。两个方法使用 Foundation 的 JSON 编解码器，以 Swift 定义的格式表示数据。C# 侧收到的是 JSON 文本，不能传入自定义的 Swift Encoder 或 Decoder。每个 `codingCall` 记录本地代理的协议实现、实际调用目标和 SDK 公开符号。解码失败时会释放 Swift 错误并抛出 `InvalidOperationException`。
 +
@@ -17523,10 +17527,10 @@ index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874
 +}
 diff --git a/visionos/WindowProbe/Presentations.cs b/visionos/WindowProbe/Presentations.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2a88be43fb46cf7e25fca215c79be3ffb82fe9e8
+index 0000000000000000000000000000000000000000..282f611aed41613546f460019c2e7cc8b862f970
 --- /dev/null
 +++ b/visionos/WindowProbe/Presentations.cs
-@@ -0,0 +1,1373 @@
+@@ -0,0 +1,1538 @@
 +using System.Runtime.CompilerServices;
 +using CoreGraphics;
 +using SwiftBindings.SwiftUI;
@@ -18322,6 +18326,170 @@ index 0000000000000000000000000000000000000000..2a88be43fb46cf7e25fca215c79be3ff
 +        Console.WriteLine ("macios SwiftUI date text and timeline iteration PASS");
 +    }
 +
++    sealed class RowObserver {
++        public ListRowBinding? First;
++        public bool Added;
++        public int Changes;
++        public int Calls;
++        public void RowsChanged (ListRow[] rows) => Changes++;
++        View Row (string value) {
++            Calls++;
++            return Text.CreateVerbatim (value);
++        }
++        public View Label () => Row ("Header");
++        public View Index (int index) => Row (index.ToString ());
++        public View Snapshot (ListRow row) => Row (row.Text);
++        public View Edit (ListRowBinding row) {
++            var item = row.Value;
++            if (item?.Id == 1 && First == null) First = row;
++            else row.Dispose ();
++            if (item?.Id == 3) Added = true;
++            return Row (item?.Text ?? "");
++        }
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static WeakReference ListOverloads () {
++        var observer = new RowObserver ();
++        ListRow[] items = [new (1, "A", [new (2, "文🌐\0")]), new (3, "Empty", [])];
++        using var rows = new ListRowsBinding (items, observer.RowsChanged);
++        var copy = rows.Value;
++        copy[0].Children![0] = new (8, "Edit");
++        if (rows.Value[0].Children![0].Text != "文🌐\0" || copy[1].Children?.Length != 0)
++            throw new Exception ("Child snapshot aliasing or empty group mismatch");
++        int singleChanges = 0, setChanges = 0;
++        using var one = new ListSelectionBinding (1, id => singleChanges++);
++        using var many = new ListSelectionsBinding ([1, 1, 2], ids => setChanges++);
++        many.Value = [2, 1];
++        one.Value = null;
++        one.Value = null;
++        if (one.Value != null || many.Value is not [1, 2] || singleChanges != 1 || setChanges != 0)
++            throw new Exception ("List selection did not preserve set and nil semantics");
++        one.Value = long.MaxValue;
++        many.Value = [long.MinValue, 1];
++        if (one.Value != long.MaxValue || many.Value is not [long.MinValue, 1] || singleChanges != 2 || setChanges != 1)
++            throw new Exception ("List selection values lost precision");
++        try {
++            rows.Value = [new (7, "Root", [new (7, "Child")])];
++            throw new Exception ("Accepted duplicate row IDs");
++        } catch (ArgumentException) { }
++        try {
++            using var invalid = ViewFactory.CreateList (4, 2, observer.Index);
++            throw new Exception ("Accepted a reversed range");
++        } catch (ArgumentOutOfRangeException) { }
++        return new WeakReference (observer);
++    }
++
++    static UIHostingController ShowList (UIViewController parent, int variant, RowObserver observer) {
++        ListRow[] items = [new (1, "Alpha"), new (2, "Beta", [new (3, "Child")])];
++        using var rows = new ListRowsBinding (items);
++        using var one = new ListSelectionBinding (1);
++        using var many = new ListSelectionsBinding ([1, 2]);
++        using var list = variant switch {
++            0 => ViewFactory.CreateForEach (items, observer.Snapshot),
++            1 => ViewFactory.CreateForEach (0, 3, observer.Index),
++            2 => ViewFactory.CreateForEach (rows, observer.Edit),
++            3 => ViewFactory.CreateForEachById (rows, observer.Edit),
++            4 => ViewFactory.CreateForEach (rows, ListEdits.All, observer.Edit),
++            5 => ViewFactory.CreateForEachById (rows, ListEdits.All, observer.Edit),
++            6 => ViewFactory.CreateListTree (rows, observer.Edit),
++            7 => ViewFactory.CreateListTree (items, observer.Snapshot),
++            8 => ViewFactory.CreateListTree (rows, many, observer.Edit),
++            9 => ViewFactory.CreateListTree (rows, one, observer.Edit),
++            10 => ViewFactory.CreateListTree (items, many, observer.Snapshot),
++            11 => ViewFactory.CreateListTree (items, one, observer.Snapshot),
++            12 => ViewFactory.CreateList (rows, ListEdits.All, observer.Edit),
++            13 => ViewFactory.CreateList (rows, ListEdits.All, many, observer.Edit),
++            14 => ViewFactory.CreateList (rows, ListEdits.All, one, observer.Edit),
++            15 => ViewFactory.CreateListTreeById (rows, observer.Edit),
++            16 => ViewFactory.CreateListTreeById (items, observer.Snapshot),
++            17 => ViewFactory.CreateListTreeById (rows, many, observer.Edit),
++            18 => ViewFactory.CreateListTreeById (rows, one, observer.Edit),
++            19 => ViewFactory.CreateListTreeById (items, many, observer.Snapshot),
++            20 => ViewFactory.CreateListTreeById (items, one, observer.Snapshot),
++            21 => ViewFactory.CreateListById (rows, ListEdits.All, observer.Edit),
++            22 => ViewFactory.CreateListById (rows, ListEdits.All, many, observer.Edit),
++            23 => ViewFactory.CreateListById (rows, ListEdits.All, one, observer.Edit),
++            24 => ViewFactory.CreateListById (items, observer.Snapshot),
++            25 => ViewFactory.CreateListById (rows, observer.Edit),
++            26 => ViewFactory.CreateListById (items, many, observer.Snapshot),
++            27 => ViewFactory.CreateListById (items, one, observer.Snapshot),
++            28 => ViewFactory.CreateListById (rows, many, observer.Edit),
++            29 => ViewFactory.CreateListById (rows, one, observer.Edit),
++            30 => ViewFactory.CreateList (0, 3, observer.Index),
++            31 => ViewFactory.CreateList (items, observer.Snapshot),
++            32 => ViewFactory.CreateList (rows, observer.Edit),
++            33 => ViewFactory.CreateList (0, 3, many, observer.Index),
++            34 => ViewFactory.CreateList (0, 3, one, observer.Index),
++            35 => ViewFactory.CreateList (items, many, observer.Snapshot),
++            36 => ViewFactory.CreateList (items, one, observer.Snapshot),
++            37 => ViewFactory.CreateList (rows, many, observer.Edit),
++            38 => ViewFactory.CreateList (rows, one, observer.Edit),
++            39 => ViewFactory.CreateList (many, observer.Label),
++            40 => ViewFactory.CreateList (one, observer.Label),
++            _ => throw new ArgumentOutOfRangeException (nameof (variant))
++        };
++        var host = new UIHostingController (list);
++        parent.AddChildViewController (host);
++        host.View!.Frame = new CGRect (30, 40, 570, 400);
++        parent.View!.AddSubview (host.View);
++        host.DidMoveToParentViewController (parent);
++        return host;
++    }
++
++    static async Task<WeakReference> ExerciseList (UIViewController parent, int variant) {
++        var observer = new RowObserver ();
++        UIHostingController host = null!;
++        await MainThread.InvokeAsync (() => host = ShowList (parent, variant, observer));
++        try {
++            await WaitFor (() => observer.Calls > 0, $"List builder {variant} never requested content");
++        } finally {
++            await MainThread.InvokeAsync (() => { Remove (host, null); observer.First?.Dispose (); });
++        }
++        return new WeakReference (observer);
++    }
++
++    static async Task CheckLists (UIViewController parent) {
++        WeakReference previous = null!;
++        await MainThread.InvokeAsync (() => previous = ListOverloads ());
++        var callbacks = new List<WeakReference> { previous };
++        for (var variant = 0; variant < 41; variant++)
++            callbacks.Add (await ExerciseList (parent, variant));
++        await WaitFor (() => { Collect (); return callbacks.TrueForAll (item => !item.IsAlive); }, "List builders retained a callback");
++        Console.WriteLine ("macios SwiftUI 41 mounted list and for each callbacks and release PASS");
++
++        var observer = new RowObserver ();
++        UIHostingController host = null!;
++        ListRowsBinding rows = null!;
++        await MainThread.InvokeAsync (() => {
++            rows = new ListRowsBinding ([new (1, "First"), new (2, "Second")], observer.RowsChanged);
++            using var list = ViewFactory.CreateList (rows, observer.Edit);
++            host = new UIHostingController (list);
++            parent.AddChildViewController (host);
++            host.View!.Frame = new CGRect (30, 40, 570, 400);
++            parent.View!.AddSubview (host.View);
++            host.DidMoveToParentViewController (parent);
++        });
++        try {
++            await WaitFor (() => observer.First != null, "No SwiftUI list row callback");
++            await MainThread.InvokeAsync (() => {
++                rows.Value = [new (2, "Second"), new (1, "Moved"), new (3, "Added")];
++                if (observer.First!.Value?.Text != "Moved" || !observer.First.TrySetText ("编辑") ||
++                    rows.Value[1].Text != "编辑" || rows.Value[0].Text != "Second" || observer.Changes != 2)
++                    throw new Exception ("Reordered row lost its identity");
++            });
++            await WaitFor (() => observer.Added, "SwiftUI never requested the new row");
++            await MainThread.InvokeAsync (() => {
++                rows.Value = [new (2, "Second"), new (3, "Added")];
++                if (observer.First!.Value != null || observer.First.TrySetText ("stale") || observer.Changes != 3)
++                    throw new Exception ("Removed row remained writable");
++            });
++            Console.WriteLine ("macios SwiftUI list row identity and writeback PASS");
++        } finally {
++            await MainThread.InvokeAsync (() => { Remove (host, rows); observer.First?.Dispose (); });
++        }
++    }
++
 +    static async Task CheckDates (UIViewController parent) {
 +        var initial = new DateTimeOffset (2026, 6, 1, 12, 0, 0, TimeSpan.FromHours (8));
 +        WeakReference previous = null!;
@@ -18873,6 +19041,7 @@ index 0000000000000000000000000000000000000000..2a88be43fb46cf7e25fca215c79be3ff
 +            await CheckToolbar (parent, true);
 +            await CheckToggleSources (parent);
 +            await CheckDates (parent);
++            await CheckLists (parent);
 +            await CheckPickers (parent);
 +            await CheckTabs (parent);
 +            await CheckBuilders (parent);
@@ -22678,10 +22847,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d31ab202a0953995adbc212ced42bcef4ad1609e
+index 0000000000000000000000000000000000000000..0f04777d7124a4f51e8c94a0bfeff747d91f2ef2
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,738 @@
+@@ -0,0 +1,739 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -23086,6 +23255,7 @@ index 0000000000000000000000000000000000000000..d31ab202a0953995adbc212ced42bcef
 +               'RealityKit blend shape names and empty array', 'RealityKit float action',
 +               'SwiftUI bound toggle update and callback release',
 +               'SwiftUI control image and multi-source toggle overloads', 'SwiftUI independent toggle state observation', 'SwiftUI date text and timeline iteration', 'SwiftUI date picker range overloads and release',
++               'SwiftUI 41 mounted list and for each callbacks and release', 'SwiftUI list row identity and writeback',
 +               'SwiftUI date picker live update', 'SwiftUI picker source and image overloads', 'SwiftUI independent picker source observation', 'SwiftUI tab content label and role factories', 'SwiftUI tab host and selection changes',
 +               'SwiftUI nested content builders and release', 'SwiftUI progress labels timer range and release', 'string fields and lifetime',
 +               'MetalKit vertex descriptor and format conversions', 'QuartzCore frame ranges matrices and clock',
@@ -204706,13 +204876,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..eb04e364190c449320443814541d48d798d1b209
+index 0000000000000000000000000000000000000000..e2b50238c172b4591102f368c4fc118db7d76757
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 149
++  "packRevision": 150
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -232905,10 +233075,10 @@ index 0000000000000000000000000000000000000000..b1f1f75ac4c8e870f0a93784a6e5a2c5
 +    suggest(parser.parse_args().classes)
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..6c35a7bb1484510f23dd5a176a9d311b29ea41a8
+index 0000000000000000000000000000000000000000..1cec066794b31321376b1fed08ce5a619a43d887
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,615 @@
+@@ -0,0 +1,620 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import hashlib
@@ -233382,7 +233552,12 @@ index 0000000000000000000000000000000000000000..6c35a7bb1484510f23dd5a176a9d311b
 +                        spec == {'D': 'VSBReferenceDataDocument'} and text.strip().endswith('where D : ReferenceFileDocument') and
 +                        'prepareDocument: @escaping () async throws -> D?' in text and
 +                        record['managed'].split('.')[-1].startswith('CreateNewDataDocumentButton'))
-+            if not swiftui or not (picker or toggle or progress or tab or document) or spec != declaration.get('specialization'):
++            collection = False
++            if record['name'].startswith(('List.init(', 'ForEach.init(')):
++                import list_builders
++                plan = list_builders.plan(record['name'], text, declaration.get('parameters', []))
++                collection = plan and spec == plan[1] and record['managed'].endswith('.' + plan[0])
++            if not swiftui or not (picker or toggle or progress or tab or document or collection) or spec != declaration.get('specialization'):
 +                raise ValueError('Mismatched SwiftUI constructor specialization for ' + key)
 +        mesh = record.get('meshElement')
 +        if mesh:

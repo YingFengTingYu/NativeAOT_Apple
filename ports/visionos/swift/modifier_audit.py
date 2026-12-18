@@ -59,6 +59,10 @@ def constructor_targets(name, symbol):
         # The graph omits the unconstrained SwiftUI extension context.
         # A View-constrained or table / attachment builder has a different ABI.
         aliases.add(target.replace('7SwiftUI7ForEachV_2id7content', '7SwiftUI7ForEachVAAE_2id7content', 1))
+    if name in ('ForEach.init(_:editActions:content:)', 'ForEach.init(_:id:editActions:content:)'):
+        # These initializers have the inverse spelling. The symbol graph
+        # includes the extension context and the exported ABI omits it.
+        aliases.add(target.replace('7SwiftUI7ForEachVAAE_', '7SwiftUI7ForEachV_', 1))
     if name == 'VStack.init(alignment:spacing:content:)' or name.startswith('ScrollPosition.init('):
         aliases.add(target.replace('14CoreFoundation7CGFloatV', '12CoreGraphics7CGFloatV'))
     return aliases

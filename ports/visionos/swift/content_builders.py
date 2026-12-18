@@ -344,6 +344,9 @@ def append(emitter, rows, owners):
     /*available:{symbol}*/public static {result} {method}({", ".join(formals)}) {{
         /*guard:{symbol}*/{body}
     }}''')
+    if 'List' in owners:
+        import list_builders
+        list_builders.append(emitter, rows)
     if tabs and 'TabView' in owners:
         tab_builders.append_views(emitter, rows)
     emitter.managed.append('} }')

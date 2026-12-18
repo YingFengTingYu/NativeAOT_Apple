@@ -1,0 +1,199 @@
+namespace SwiftBindings.SwiftUI
+{
+    using System.Collections.Generic;
+    using System.Text.Json;
+
+    /// <summary>List row with a stable, tree-wide ID. Null children mark a leaf.</summary>
+    public sealed record ListRow(long Id, string Text, ListRow[]? Children = null);
+
+    [Flags]
+    public enum ListEdits : byte { None = 0, Delete = 1, Move = 2, All = Delete | Move }
+
+    internal static class ListState
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbnewliststate@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint New(byte kind, [In] byte[] bytes, nint count, SwiftHandle action);
+
+        [DllImport("__Internal", EntryPoint = "@vsbreadliststate@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Get(byte kind, SwiftHandle state);
+
+        [DllImport("__Internal", EntryPoint = "@vsbwriteliststate@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Set(byte kind, SwiftHandle state, [In] byte[] bytes, nint count);
+
+        internal static SwiftHandle Create(byte kind, byte[] bytes, Action<string?>? changed)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            using var callback = ViewAction.Retain(changed);
+            var result = New(kind, bytes, bytes.Length, callback ?? SwiftHandle.Nil);
+            return result == 0 ? throw new ArgumentException("Invalid list state.") : new SwiftHandle(result);
+        }
+
+        internal static string Read(byte kind, SwiftHandle handle)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            return SwiftHandle.Read(Get(kind, handle));
+        }
+
+        internal static void Write(byte kind, SwiftHandle handle, byte[] bytes)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            if (Set(kind, handle, bytes, bytes.Length) == 0) throw new ArgumentException("Invalid list state.");
+        }
+
+        // Avoid reflection-based JSON serialization under NativeAOT.
+        internal static byte[] Rows(ListRow[] rows)
+        {
+            ArgumentNullException.ThrowIfNull(rows);
+            var ids = new HashSet<long>();
+            using var stream = new global::System.IO.MemoryStream();
+            using var output = new Utf8JsonWriter(stream, new JsonWriterOptions { MaxDepth = 64 });
+            void Encode(ListRow[] items)
+            {
+                output.WriteStartArray();
+                foreach (var row in items)
+                {
+                    ArgumentNullException.ThrowIfNull(row);
+                    ArgumentNullException.ThrowIfNull(row.Text);
+                    if (!ids.Add(row.Id)) throw new ArgumentException("List row IDs must be unique.", nameof(rows));
+                    output.WriteStartObject();
+                    output.WriteNumber("id", row.Id);
+                    output.WriteString("text", row.Text);
+                    if (row.Children is { } children)
+                    {
+                        output.WritePropertyName("children");
+                        Encode(children);
+                    }
+                    output.WriteEndObject();
+                }
+                output.WriteEndArray();
+            }
+            Encode(rows);
+            output.Flush();
+            return stream.ToArray();
+        }
+
+        static ListRow[] Decode(JsonElement array)
+        {
+            var items = new ListRow[array.GetArrayLength()];
+            int i = 0;
+            foreach (var item in array.EnumerateArray()) items[i++] = Row(item);
+            return items;
+        }
+
+        static ListRow Row(JsonElement element) => new(element.GetProperty("id").GetInt64(),
+            element.GetProperty("text").GetString()!,
+            element.TryGetProperty("children", out var children) ? Decode(children) : null);
+
+        internal static ListRow Row(string json)
+        {
+            using var doc = JsonDocument.Parse(json);
+            return Row(doc.RootElement);
+        }
+
+        internal static ListRow[] Rows(string json)
+        {
+            using var doc = JsonDocument.Parse(json);
+            return Decode(doc.RootElement);
+        }
+    }
+
+    public sealed class ListRowsBinding : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+
+        public ListRowsBinding(ListRow[] rows, Action<ListRow[]>? changed = null) =>
+            Handle = ListState.Create(0, ListState.Rows(rows), changed is null ? null : json => changed(ListState.Rows(json!)));
+
+        public ListRow[] Value
+        {
+            get => ListState.Rows(ListState.Read(0, Handle));
+            set => ListState.Write(0, Handle, ListState.Rows(value));
+        }
+
+        public void Dispose() => Handle.Dispose();
+    }
+
+    public sealed class ListSelectionBinding : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        static byte[] Encode(long? id) => Encoding.UTF8.GetBytes(id?.ToString(global::System.Globalization.CultureInfo.InvariantCulture) ?? "null");
+        static long? Decode(string json) => json == "null" ? null : long.Parse(json, global::System.Globalization.CultureInfo.InvariantCulture);
+        public ListSelectionBinding(long? initial = null, Action<long?>? changed = null) =>
+            Handle = ListState.Create(1, Encode(initial), changed is null ? null : json => changed(Decode(json!)));
+        public long? Value
+        {
+            get => Decode(ListState.Read(1, Handle));
+            set => ListState.Write(1, Handle, Encode(value));
+        }
+        public void Dispose() => Handle.Dispose();
+    }
+
+    public sealed class ListSelectionsBinding : IDisposable
+    {
+        internal SwiftHandle Handle { get; }
+        static byte[] Encode(long[] ids)
+        {
+            ArgumentNullException.ThrowIfNull(ids);
+            using var stream = new global::System.IO.MemoryStream();
+            using var writer = new Utf8JsonWriter(stream);
+            writer.WriteStartArray();
+            foreach (long id in ids) writer.WriteNumberValue(id);
+            writer.WriteEndArray();
+            writer.Flush();
+            return stream.ToArray();
+        }
+        static long[] Decode(string json)
+        {
+            using var doc = JsonDocument.Parse(json);
+            var ids = new long[doc.RootElement.GetArrayLength()];
+            int i = 0;
+            foreach (var id in doc.RootElement.EnumerateArray()) ids[i++] = id.GetInt64();
+            Array.Sort(ids);
+            return ids;
+        }
+        public ListSelectionsBinding(long[] initial, Action<long[]>? changed = null) =>
+            Handle = ListState.Create(2, Encode(initial), changed is null ? null : json => changed(Decode(json!)));
+        public long[] Value
+        {
+            get => Decode(ListState.Read(2, Handle));
+            set => ListState.Write(2, Handle, Encode(value));
+        }
+        public void Dispose() => Handle.Dispose();
+    }
+
+    /// <summary>Edits follow a row by ID. Removing the row invalidates reads and writes until it returns.</summary>
+    public sealed class ListRowBinding : IDisposable
+    {
+        private readonly SwiftHandle handle;
+        internal ListRowBinding(nint native) => handle = new SwiftHandle(native);
+
+        [DllImport("__Internal", EntryPoint = "@vsbreadlisteditor@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint Get(SwiftHandle editor);
+
+        [DllImport("__Internal", EntryPoint = "@vsbwritelisteditor@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte Set(SwiftHandle editor, [In] byte[] bytes, nint count);
+
+        public ListRow? Value
+        {
+            get
+            {
+                global::UIKit.MainThread.VerifyAccess();
+                nint value = Get(handle);
+                return value == 0 ? null : ListState.Row(SwiftHandle.Read(value));
+            }
+        }
+
+        public bool TrySetText(string text)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            var bytes = Encoding.UTF8.GetBytes(text);
+            return Set(handle, bytes, bytes.Length) != 0;
+        }
+        public void Dispose() => handle.Dispose();
+    }
+}
