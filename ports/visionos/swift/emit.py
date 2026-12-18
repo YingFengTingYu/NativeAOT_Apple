@@ -1658,7 +1658,29 @@ PROTOCOL_IMPORTS = {
     for name in [key.split('.')[1]]
     for spelling, suffix in (('any ' + name, ''), ('(any ' + name + ')?', '?'))
 }
+# Core Foundation references are not NSObject subclasses. Only use
+# nominal types with a CFGetTypeID-checked factory in the macios runtime.
+# A generic CVImageBuffer or CVBuffer cannot stand in for CVPixelBuffer.
+CF_PEERS = {typ.rsplit('.', 1)[1]: typ for typ in (
+    'CoreVideo.CVPixelBuffer', 'CoreMedia.CMFormatDescription', 'CoreGraphics.CGImage',
+    'CoreGraphics.CGColorSpace', 'CoreGraphics.CGColor', 'CoreGraphics.CGPath',
+    'CoreGraphics.CGContext', 'ImageIO.CGImageSource',
+)}
+
+
+def lower_cf_references(row, types):
+    if re.search(r'\b(inout|borrowing|consuming|sending|isolated)\b', row['declaration']):
+        return row
+    def qualify(value):
+        bare = value.removesuffix('?')
+        if bare in types or bare not in CF_PEERS:
+            return value
+        return CF_PEERS[bare] + value[len(bare):]
+    return dict(row, parameters=[qualify(t) for t in row['parameters']], result=qualify(row['result']))
+
+
 OBJC_OBJECTS = {
+    **{name: ('global::' + name, name, None) for name in CF_PEERS.values()},
     HASHABLE_MAP: ('global::Foundation.NSDictionary', 'Foundation.NSDictionary', 'AdoptDictionary'),
     **{key: (managed, 'AnyObject', None) for key, managed in METAL_PROTOCOLS.items()},
     **{'Metal.' + cls: ('global::Metal.' + cls, 'Metal.' + cls, None)
@@ -2360,10 +2382,15 @@ class Emitter:
             if selection is not None and skip in ('unsupported-parameter', 'unsupported-result'):
                 # Preserve all existing value-type projections. Use the paired class
                 # registry only for a previously unrepresentable signature.
-                lowered = objc_peers.lower(row, name)
-                if lowered is not row and not reason(lowered, owners.get(owner), types):
+                lowered = lower_cf_references(objc_peers.lower(row, name), types)
+                if not reason(lowered, owners.get(owner), types):
                     row, skip = lowered, None
-                    for peer in row['objcPeers']:
+                    for typ in [*row['parameters'], row['result']]:
+                        if typ.removesuffix('?') in CF_PEERS.values():
+                            dependency = 'import ' + typ.partition('.')[0]
+                            if dependency not in self.swift:
+                                self.swift.append(dependency)
+                    for peer in row.get('objcPeers', ()):
                         dependency = 'import ' + objc_peers.MODULES[peer]
                         if dependency not in self.swift:
                             self.swift.append(dependency)
@@ -3361,7 +3388,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if not nullable:
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
                     target = typ.removesuffix('?')
-                    borrow = 'BorrowColorSpace' if target == 'CoreGraphics.CGColorSpace' else 'Borrow'
+                    borrow = ('BorrowColorSpace' if target == 'CoreGraphics.CGColorSpace' else
+                              'BorrowCoreFoundation' if target in CF_PEERS.values() else 'Borrow')
                     if target in OBJC_ARRAYS:
                         steps.append(f'using var objects{i} = global::Foundation.SwiftFoundation.PackArray({variable});')
                         variable = f'objects{i}'

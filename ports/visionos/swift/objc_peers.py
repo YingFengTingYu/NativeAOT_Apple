@@ -12,6 +12,7 @@ CLASSES = {
                     'AVVideoCompositionLayerInstruction AVPortraitEffectsMatte AVSampleBufferDisplayLayer AVSampleBufferVideoRenderer AVSemanticSegmentationMatte',
     'Contacts': 'CNContact CNPhoneNumber CNPostalAddress',
     'CoreImage': 'CIBarcodeDescriptor CIColor CIContext CIFilter CIImage',
+    'CoreLocation': 'CLLocation CLFloor CLLocationSourceInformation',
     'MapKit': 'MKMapItem',
     'Metal': 'MTLFunctionConstantValues MTLFunctionStitchingFunctionNode MTLRenderPassDescriptor MTLSamplerDescriptor MTLTextureDescriptor MTLVertexDescriptor',
     'Photos': 'PHCloudIdentifier PHLivePhoto PHPhotoLibrary',

@@ -588,6 +588,18 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location': [
+        's:7SwiftUI4PathV02cgC0So9CGPathRefavp',
+        's:7SwiftUI4PathVyACSo9CGPathRefacfc',
+        'swift:c:objc(cs)CIImage(im)initWithCVPixelBuffer:',
+        'swift:c:objc(cs)CIImage(py)pixelBuffer',
+        'swift:c:objc(cs)CKLocationSortDescriptor(im)initWithKey:relativeLocation:',
+        'swift:c:objc(cs)CKLocationSortDescriptor(py)relativeLocation',
+        'swift:c:objc(cs)MLFeatureValue(cm)featureValueWithPixelBuffer:',
+        'swift:c:objc(cs)MLFeatureValue(py)imageBufferValue',
+        'swift:c:objc(cs)UIBezierPath(cm)bezierPathWithCGPath:',
+        'swift:c:objc(cs)UIBezierPath(py)CGPath',
+    ],
     'CF type IDs match live objects and public type queries': [
         'c:@F@CFAllocatorGetTypeID',
         'c:@F@CFArrayGetTypeID',
