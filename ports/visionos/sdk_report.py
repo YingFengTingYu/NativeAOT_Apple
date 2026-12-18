@@ -607,6 +607,25 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Core Media clocks, sample state and calibrated color spaces': [
+        'c:@F@CGColorSpaceCreateCalibratedGray',
+        'c:@F@CGColorSpaceCreateCalibratedRGB',
+        'c:@F@CGColorSpaceCreateDeviceCMYK',
+        'c:@F@CGColorSpaceCreateLab',
+        'c:@F@CGColorSpaceCreatePattern',
+        'c:@F@CGColorSpaceCreateWithName',
+        'c:@F@CMClockGetHostTimeClock',
+        'c:@F@CMClockGetTime',
+        'c:@F@CMClockMightDrift',
+        'c:@F@CMSampleBufferDataIsReady',
+        'c:@F@CMSampleBufferGetNumSamples',
+        'c:@F@CMSampleBufferGetTotalSampleSize',
+        'c:@F@CMSampleBufferIsValid',
+        'c:@F@CMSyncConvertTime',
+        'c:@F@CMSyncGetRelativeRate',
+        'c:@F@CMSyncGetTime',
+        'c:@F@CMSyncMightDrift',
+    ],
     'UIKit colors, UTF-16 line bounds and Foundation scalar outputs': [
         'c:objc(cs)NSAttributedString(im)attribute:atIndex:effectiveRange:',
         'c:objc(cs)NSAttributedString(im)attributesAtIndex:longestEffectiveRange:inRange:',
