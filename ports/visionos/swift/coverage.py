@@ -145,6 +145,9 @@ if __name__ == '__main__':
         if spec.get('RealityKit', {}).get('trackedAnchors'):
             from reality_tracked import shared
             current = shared(current, rid)
+        if spec.get('RealityKit', {}).get('deviceOnlyTypes'):
+            from physical import require_surface
+            current = require_surface(current, TARGETS[rid][0] == 'xros')
         regressions(previous, current)
         if common is not None and current != common:
             raise ValueError('The two platform imports differ.')

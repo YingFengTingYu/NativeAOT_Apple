@@ -69,6 +69,11 @@ def decorate_managed(emitter, guards):
             if minimum := link.get('requires', row.get('requires')):
                 platform = 'visionos' + minimum.removesuffix('.0')
                 target[link['method']] = f'[global::System.Runtime.Versioning.SupportedOSPlatform("{platform}")]\n    '
+            if row.get('physicalDevice'):
+                method = link['method']
+                target[method] = ('[global::ObjCRuntime.UnsupportedSimulator("visionos")]\n    ' +
+                                  target.get(method, ''))
+                guards[method] = 'global::VisionOS.PhysicalDevice.Require(); ' + guards.get(method, '')
     managed = '\n'.join(emitter.managed) + '\n'
     managed = re.sub(r'/\*access:(vsb\w+)\*/', lambda m: accessors.get(m[1], ''), managed)
     managed = re.sub(r'/\*available:(vsb\w+)\*/', lambda m: attributes.get(m[1], ''), managed)
@@ -116,6 +121,9 @@ def generate(target, output, module, sources, frameworks, bridge):
                 emitter.swift.extend('import ' + identifier(overlay) for overlay in spec.get('crossImports', []))
             import extension_members
             helpers = extension_members.extensions(emitter, target, rows, spec.get('extensionMembers', {}))
+            if spec.get('deviceOnlyTypes'):
+                import physical
+                rows, common = physical.select(target, spec, rows, common)
             common_rows = rows if common is None else [r for r in rows if r['id'] in common]
             types = discover_types(common_rows, spec)
             reserved = set(spec.get('adapters', {}))
@@ -351,6 +359,9 @@ def generate(target, output, module, sources, frameworks, bridge):
         if 'import VSBSpatialStorage' in emitter.swift:
             from spatial_storage import bridge_target
             target = bridge_target(target, work, emitter.report)
+        if frameworks.get('RealityKit', {}).get('deviceOnlyTypes'):
+            import physical
+            physical.guard(emitter, target, frameworks['RealityKit'])
         glue = work / 'Bindings.swift'
         glue.write_text('\n'.join(emitter.swift) + '\n')
         guards = {}

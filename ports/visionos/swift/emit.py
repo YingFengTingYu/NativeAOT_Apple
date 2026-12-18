@@ -1136,6 +1136,10 @@ def hash_method(row):
             re.fullmatch(r'(?:(?:nonisolated|final) )*func hash\(into \w+: inout Hasher\)', row['declaration']) is not None)
 
 
+HARMONICS = '(GaussianSplatResource.BufferDescriptor, GaussianSplatResource.SphericalHarmonicDegree)'
+HARMONIC_TYPES = HARMONICS[1:-1].split(', ')
+
+
 def reason(row, owner, types):
     if row['status'] != 'available':
         return row['status']
@@ -1212,6 +1216,7 @@ def reason(row, owner, types):
            and not ((row.get('scene_modifier') or row.get('shared_settings')) and p in SCENE_TYPES)
            and not (row.get('metric_conversion') and p in METRIC_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
+           and not (p == HARMONICS and set(HARMONIC_TYPES) <= types and row['kind'] == 'init')
            and p not in LINE_ENUMS and not external_value(p) and not value_array(p) and not boxed(p, types)
            and p not in numerics.TYPES and p not in numerics.OPTIONAL and p not in OPTIONAL_SCALARS
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
@@ -1371,7 +1376,7 @@ def concrete_aliases(rows, types):
 # Swift protocol existentials have no stable pointer ABI. Only project
 # read-only results, retaining the underlying Objective-C object once.
 SWIZZLE = 'Metal.MTLTextureSwizzleChannels'
-METAL_ENUMS = {'Metal.MTLVertexFormat', 'Metal.MTLPixelFormat', 'Metal.MTLTextureUsage', 'Metal.MTLTextureType',
+METAL_ENUMS = {'Metal.MTLAttributeFormat', 'Metal.MTLVertexFormat', 'Metal.MTLPixelFormat', 'Metal.MTLTextureUsage', 'Metal.MTLTextureType',
                'Metal.MTLVertexStepFunction', 'Metal.MTLPrimitiveType', 'Metal.MTLIndexType'}
 METAL_RESULTS = {
     'any MTLBuffer': 'Metal.MTLBuffer',
@@ -1379,8 +1384,10 @@ METAL_RESULTS = {
     'any MTLTexture': 'Metal.MTLTexture',
     '(any MTLCommandQueue)?': 'Metal.MTLCommandQueue?',
     'MTLVertexFormat': 'Metal.MTLVertexFormat',
+    'MTLAttributeFormat': 'Metal.MTLAttributeFormat',
 }
 OBJC_OBJECTS = {
+    'CoreGraphics.CGColorSpace': ('global::CoreGraphics.CGColorSpace', 'CoreGraphics.CGColorSpace', 'AdoptColorSpace'),
     'Metal.MTLBuffer': ('global::Metal.IMTLBuffer', 'AnyObject', 'AdoptMetalBuffer'),
     'Metal.MTLTexture': ('global::Metal.IMTLTexture', 'AnyObject', 'AdoptMetalTexture'),
     'Metal.MTLCommandQueue': ('global::Metal.IMTLCommandQueue', 'AnyObject', 'AdoptMetalCommandQueue'),
@@ -1447,6 +1454,8 @@ def tracking_inputs(row):
 def qualify_platform_types(row, module):
     def qualify(t):
         name = t.removesuffix('?')
+        if module == 'RealityKit' and name == 'CGColorSpace':
+            return 'CoreGraphics.' + t
         if module == 'RealityKit' and t == 'MTLTextureSwizzleChannels':
             return SWIZZLE
         if module in ('CompositorServices', 'RealityKit') and 'Metal.' + t in METAL_ENUMS:
@@ -1529,6 +1538,8 @@ def adopt_object(t):
 
 
 def cs_type(typ):
+    if typ == HARMONICS:
+        return '(' + ', '.join(cs_type(t) for t in HARMONIC_TYPES) + ')'
     if typ.removesuffix('?') == DURATION:
         return 'global::SwiftBindings.SwiftDuration' + ('?' if typ.endswith('?') else '')
     if typ in focus.BINDINGS:
@@ -2392,6 +2403,17 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 nullable = typ.endswith('?')
                 if setter and fields:
                     sw = tuple_result.setter(fields, nullable, module, swift_params, pinvoke_params, call, steps)
+                elif typ == HARMONICS:
+                    pair = []
+                    for slot, part in enumerate(HARMONIC_TYPES, 1):
+                        field = f'{sw}_{slot}'
+                        value = f'{variable}.Item{slot}'
+                        steps.append(f'ArgumentNullException.ThrowIfNull({value});')
+                        swift_params.append(f'_ {field}: UnsafeMutableRawPointer')
+                        pinvoke_params.append(f'SwiftHandle {field}')
+                        call.append(value + '.Handle')
+                        pair.append(f'vsbBorrow({field}, RealityKit.{part}.self).value')
+                    sw = '(' + ', '.join(pair) + ')'
                 elif row.get('component_list'):
                     steps.append(f'using var components = EntityComponentSet.PackComponents({variable});')
                     call.append('components')
@@ -2857,8 +2879,9 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'global::Foundation.ObjCHandle {sw}')
                     if not nullable:
                         steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
-                    call.append(f'global::Foundation.SwiftFoundation.Borrow({variable})')
                     target = typ.removesuffix('?')
+                    borrow = 'BorrowColorSpace' if target == 'CoreGraphics.CGColorSpace' else 'Borrow'
+                    call.append(f'global::Foundation.SwiftFoundation.{borrow}({variable})')
                     native = OBJC_OBJECTS[target][1]
                     raw = '$0' if nullable else sw
                     imported = f'Unmanaged<{native}>.fromOpaque({raw}).takeUnretainedValue()'
