@@ -115,6 +115,10 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('nonescapableTypes'):
                 from move_only import verify
                 verify(target, name, spec['nonescapableTypes'], 'Escapable')
+            if spec.get('writeOnly'):
+                import write_only
+                prop = write_only.verify(target, name, rows)
+                rows = [dict(r, write_only=True) if r['id'] == prop else r for r in rows]
             if spec.get('canonicalSelectors'):
                 from selector_forms import renamed
                 aliases = renamed(rows)

@@ -94,6 +94,16 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             catalog.render(current)
 
+    def test_swift_setter_only_evidence_is_not_a_general_escape(self):
+        name = 'UIScrollView.scrollIndicatorInsets'
+        links = dict(set=dict(method='set', entryPoint='$sSet'))
+        value = dict(status='swift-wrapper', module='UIKit', name=name, writeOnly=True,
+                     imports=links, id='c:objc(cs)UIScrollView(py)scrollIndicatorInsets')
+        self.assertTrue(catalog.valid_imports('UIKit', name, value, links))
+        for change in [dict(id='wrong'), dict(writeOnly=False), dict(name='unexpected')]:
+            self.assertFalse(catalog.valid_imports('UIKit', name, {**value, **change}, links))
+        self.assertFalse(catalog.valid_imports('UIKit', name, value, dict(get=links['set'])))
+
     def test_label_difference_needs_two_opposing_pending_reports(self):
         key = 'Kit:c:selector'
 

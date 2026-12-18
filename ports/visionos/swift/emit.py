@@ -1250,7 +1250,14 @@ def gap_reason(row, owner, types, attempted):
     return reason(dict(row, status='available'), owner, types) or 'unselected'
 
 
+# Do not collapse these public Swift nested types into their distinct
+# Clang imports. Preserve the flat spelling of existing nonconflicting APIs.
+DISTINCT_NESTED = frozenset(['UIWindowScene.ResizingRestrictions', 'AXDataPoint.Value', 'NSManagedObjectContext.ConcurrencyType', 'PHPickerConfiguration.AssetRepresentationMode', 'PHPickerConfiguration.Selection', 'CKSyncEngine.SyncReason'])
+
+
 def managed_name(typ):
+    if typ.removesuffix('?') in DISTINCT_NESTED:
+        return typ.replace('.', '_')
     # Swift allows a nested type and instance member of the same name
     # (HandSkeleton.Joint and joint). Keep Swift qualification in the ABI,
     # expose unambiguous top-level C# names and reject flattening collisions.
@@ -1543,7 +1550,7 @@ def adopt_object(t):
     return 'data == 0 ? null : ' + result if t.endswith('?') else result
 
 
-def cs_type(typ, *, mesh_text=False):
+def cs_type(typ, *, mesh_text=False, custom_content=False):
     if typ == HARMONICS:
         return '(' + ', '.join(cs_type(t) for t in HARMONIC_TYPES) + ')'
     if typ.removesuffix('?') == DURATION:
@@ -1578,7 +1585,7 @@ def cs_type(typ, *, mesh_text=False):
         return 'global::SwiftBindings.UniformTypeIdentifiers.UTType[]'
     if typ == '[Foundation.URL]':
         return 'SwiftFoundationUrl[]'
-    if typ == 'AXCustomContent.Importance':
+    if custom_content and typ == 'AXCustomContent.Importance':
         return 'AccessibilityCustomContentImportance'
     if mesh_text and typ in mesh_inputs.TEXT_ENUMS:
         return 'global::CoreText.' + typ
@@ -2300,7 +2307,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             if owner != result:
                 raise ValueError('Unexpected shape style factory result: ' + row['name'])
             callee = f'((.`{swift_name}` as any SwiftUI.ShapeStyle) as! {base})'
-        formals = ', '.join(cs_type(p, mesh_text=row.get('mesh_text')) + f' arg{i}' for i, p in enumerate(args))
+        formals = ', '.join(cs_type(p, mesh_text=row.get('mesh_text'), custom_content=row.get('custom_content')) +
+                            f' arg{i}' for i, p in enumerate(args))
         if row.get('tracking') == 'image':
             formals += ' = global::ImageIO.CGImagePropertyOrientation.Up'
         if row.get('preference'):
@@ -2366,7 +2374,12 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         write = prop and ('get set' in row['declaration'] or
                           ('{' not in row['declaration'] and 'var ' in row['declaration'] and 'private(set)' not in context))
         bodies = []
-        for setter in ([False, True] if write else [False]):
+        only_setter = row.get('write_only', False)
+        if only_setter:
+            if not write or keyed:
+                raise ValueError('Expected a writable ordinary property: ' + row['name'])
+            entry['writeOnly'] = True
+        for setter in ([True] if only_setter else [False, True] if write else [False]):
             key = module + ':' + row['id'] + ('-set' if setter else '')
             symbol = 'vsb' + sha256(key.encode()).hexdigest()[:16]
             imp = direct if can_import else '@' + symbol + '@'
@@ -3374,7 +3387,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             def accessor(role, body):
                 method = entry['imports'][role]['method']
                 return f'/*access:{method}*/{role} ' + body
-            body = '{ ' + accessor('get', bodies[0]) + (' ' + accessor('set', bodies[1]) if write else '') + ' }'
+            if only_setter:
+                body = '{ ' + accessor('set', bodies[0]) + ' }'
+            else:
+                body = '{ ' + accessor('get', bodies[0]) + (' ' + accessor('set', bodies[1]) if write else '') + ' }'
         else:
             body = '(' + formals + ') ' + bodies[0]
         self.managed.append(f'    /*available:{symbol}*/' + prefix + body)

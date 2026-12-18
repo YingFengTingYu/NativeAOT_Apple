@@ -5,7 +5,6 @@ from move_only import interfaces
 GAPS = {
     "s:SC7AVErrorLeV12AVFoundationE6deviceSSSgvp": "obsolete-swift-import",
     "s:SC7AVErrorLeV12AVFoundationE9mediaTypeSSSgvp": "obsolete-swift-import",
-    "s:So27AVSampleBufferVideoRendererC12AVFoundationE27presentationTimeExpectationAbCE012PresentationgH0Ovp": "unavailable-getter"
 }
 
 

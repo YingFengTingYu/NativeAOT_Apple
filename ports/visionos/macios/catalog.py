@@ -107,6 +107,14 @@ def valid_imports(module, name, value, imports):
                 and set(imports) == expected and len({s['entryPoint'] for s in imports.values()}) == len(expected)
                 and all(link['method'] == f'vsbmesh{index}{role.lower()}' and link['method'] in link['entryPoint']
                         for role, link in imports.items()))
+    if value.get('writeOnly') or set(imports) == {'set'}:
+        sys.path.insert(0, str(HERE.parent / 'swift'))
+        try:
+            from write_only import supported
+        finally:
+            sys.path.pop(0)
+        return (value.get('name') == name and value.get('module') == module
+                and value.get('imports') == imports and supported(value))
     return set(imports) in ({'call'}, {'get'}, {'get', 'set'})
 
 
@@ -135,6 +143,9 @@ def swift_inventory(inventories):
                         or value.get('requires') != doc['requires'].get(key)):
                     raise ValueError('Inconsistent Swift binding for ' + key)
                 imports = value.get('imports', {})
+                if value.get('writeOnly'):
+                    if value.get('id') != symbol or row['kind'] != 'property':
+                        raise ValueError('Wrong write-only property ID for ' + key)
                 if not valid_imports(module, name, value, imports):
                     raise ValueError('Incomplete Swift import evidence for ' + key)
                 target.update(status=value['status'], detail=value['managed'], requires=value.get('requires'))

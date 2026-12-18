@@ -39,6 +39,9 @@ def audit(target, output, spec):
     report = json.loads((output / 'swift-bound.json').read_text())
     if (report['target'], report['sdk']) != (target.triple, target.sdk_version):
         raise ValueError('Rebuild the Swift platform bindings for this Xcode SDK.')
+    if any(s.get('writeOnly') for s in spec.values()):
+        from write_only import audit as audit_setters
+        audit_setters(report['symbols'], spec, (output / 'Bindings.swift').read_text())
     managed = imports(report)
     projected = {s['module'] + ':' + s['id']: s['name'] for s in report['symbols'] if s['status'] in BOUND}
     attachments = {s['module'] + ':' + s['id']: s.get('builderSpecialization') for s in report['symbols']
@@ -71,6 +74,9 @@ def audit(target, output, spec):
             import overlay_getters
             omitted = overlay_getters.verify(target, name, rows.values())
         aliases = {}
+        if config.get('writeOnly'):
+            from write_only import verify
+            verify(target, name, rows.values())
         if config.get('canonicalSelectors'):
             from selector_forms import renamed
             aliases = renamed(target.inspect(name))

@@ -2154,10 +2154,22 @@ CVMutablePixelBuffer、CMMutableDataBlockBuffer 与 ObservationTracking.Event �
 
 [属性检查](overlay_getters.py) 保留 AVError.device 与 mediaType 的旧字符串形式为缺口，
 当前 Swift 导入已废弃这两种签名。AVSampleBufferVideoRenderer.presentationTimeExpectation
-只允许写入，现有生成器要求可读属性，暂列 unavailable-getter。若 SDK 的这些约束有变化，构建会要求复核。
+仅能写入，生成只写属性。若 SDK 的这些约束有变化，构建会要求复核。
 本地检查语音文本、空间音频参数、媒体时间和图像区域，不播放音频、不采集麦克风或相机数据。
 
 宿主清单以框架和符号 ID 合并 Swift 与 Clang 的同一选择器。原有原生证据不变，
 swiftImport 保留 Swift 拼写、绑定或缺口。两份语言索引继续分开统计。
 比较首次新增的 Swift 框架时，只有目标、声明、状态及实际导出均与独立 Swift 报告相同的新增宿主成员
 才能随同框架加入。既有成员、目标和可用性仍受回退检查。
+
+### UIKit 和其他 Swift 覆盖层
+
+UIKit、CoreData、CloudKit、Accessibility、PhotosUI 和 Intents 按框架发现公开声明。
+例如 UIWindowScene.ResizingRestrictions 和 UIWindowSceneResizingRestrictions 的原生类型及 ID 不同。
+遇到这些重名类型时，用下划线区分嵌套类型，保留原有的扁平名称。
+AXCustomContent.Importance 的 Swift 包装器与 SwiftUI 修饰符使用的枚举分别处理。
+
+[只写属性](write_only.py) 仅用于两侧 SDK 均确认无 getter 的 UIScrollView.scrollIndicatorInsets 和
+AVSampleBufferVideoRenderer.presentationTimeExpectation。检查公开头文件或 Swift 接口、原生赋值、
+公开属性元数据、托管方法体和 Swift 入口点。额外的模拟器原生验证不算作 C# 调用实测。
+WindowProbe 另行检查 UITextView 的内边距、按钮和列表配置、窗口尺寸限制及重名类型。
