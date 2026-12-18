@@ -2059,3 +2059,11 @@ using var editor = SwiftBindings.SwiftUI.ViewFactory.CreateTextEditor (selection
 
 用 System.Index 和 System.Range 表示 UTF-16 偏移，由 Swift 验证完整字符边界。文本编码变化时原选区失效。
 TextSelection.CreateInsertionPoint、CreateRange 和 CreateRanges 可单独构造值。TextSelectionIndices.Selection 和 MultiSelection 构造相应的枚举关联值。只对创建时的同一份文本使用索引。
+
+### SwiftUI Stepper
+
+[steppers.py](steppers.py) 按签名生成 Stepper 初始化方法。标题可用普通字符串、本地化键、
+本地化资源或托管标签构造器。Create 接受可空的加减回调，CreateNumber 使用 Double 的 NumberBinding，
+CreateFormattedNumber 固定使用 FloatingPointFormatStyle<Double>.number。后两者可选闭区间，
+调用前检查有限数值和上下界。格式、数值类型和标签采用这些具体特化。
+模拟器逐一挂载控件、核对自定义标签、状态更新和取消挂载后的释放。未模拟点按加减按钮。

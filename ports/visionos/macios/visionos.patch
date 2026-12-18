@@ -9169,10 +9169,10 @@ index 0000000000000000000000000000000000000000..3f327a54494a6680aa97c94b2f9f373f
 +}
 diff --git a/visionos/SceneProbe/WebScheme.cs b/visionos/SceneProbe/WebScheme.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ed68c9fcafe375bd39338235776c5564f6280261
+index 0000000000000000000000000000000000000000..89359c7b001120b34c72122a2d8ed5be4f957b47
 --- /dev/null
 +++ b/visionos/SceneProbe/WebScheme.cs
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,140 @@
 +using Foundation;
 +using ObjCRuntime;
 +using UIKit;
@@ -9258,9 +9258,20 @@ index 0000000000000000000000000000000000000000..ed68c9fcafe375bd39338235776c5564
 +        var timeout = TimeSpan.FromSeconds (10);
 +        try {
 +            await navigation!.Loaded.Task.WaitAsync (timeout);
++            // WebKit can publish the updated title after didFinishNavigation.
++            var clock = System.Diagnostics.Stopwatch.StartNew ();
++            const string expectedTitle = "In memory + 注入";
++            while (true) {
++                string? title = null;
++                await MainThread.InvokeAsync (() => { title = view!.Title; });
++                if (title == expectedTitle) break;
++                if (clock.Elapsed >= timeout)
++                    throw new TimeoutException ("Missing custom scheme content or user script: " + title);
++                await Task.Delay (25);
++            }
 +            await MainThread.InvokeAsync (() => {
-+                if (view!.Title != "In memory + 注入" || handler!.responses != 1)
-+                    throw new Exception ("Missing custom scheme content or user script: " + view.Title);
++                if (view!.Title != expectedTitle || handler!.responses != 1)
++                    throw new Exception ("Unexpected scheme title or response count: " + view.Title);
 +                view.Configuration.UserContentController.RemoveAllUserScripts ();
 +                if (view.Configuration.UserContentController.UserScripts.Length != 0)
 +                    throw new Exception ("User script removal failed");
@@ -18441,10 +18452,10 @@ index 0000000000000000000000000000000000000000..f5d234915fa26dd9d3bf89a1fea8d608
 +}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..6d3448ddda2bb9ba10693e2fee14efa9426fdde8
+index 0000000000000000000000000000000000000000..9317a2f43332856fe25b97695808f77cf59c98f8
 --- /dev/null
 +++ b/visionos/WindowProbe/Hosting.cs
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,230 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -18628,6 +18639,7 @@ index 0000000000000000000000000000000000000000..6d3448ddda2bb9ba10693e2fee14efa9
 +                await ScenePreferences.Check (host);
 +                await ModelViews.Check (host);
 +                await NumericFields.Check (host);
++                await Steppers.Check (host);
 +                await SelectionFields.Check (host);
 +                await FocusProbe.Check (host);
 +                await FocusedTextProbe.Check (host);
@@ -24738,6 +24750,114 @@ index 0000000000000000000000000000000000000000..efdf2c6d4bec421fd067d92049ef73e2
 +        Console.WriteLine ("Spatial Float constructors PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/Steppers.cs b/visionos/WindowProbe/Steppers.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2aa5e4f8ff675cf662dbbec9beb271bea2326971
+--- /dev/null
++++ b/visionos/WindowProbe/Steppers.cs
+@@ -0,0 +1,102 @@
++using SwiftBindings.SwiftUI;
++using System.Runtime.CompilerServices;
++using System.Runtime.Versioning;
++using UIKit;
++
++static class Steppers {
++    sealed class Counts {
++        internal int Appeared, Labels;
++        internal readonly List<double> Values = [];
++    }
++
++    sealed class Observer (Counts counts) {
++        internal void Appear () => ++counts.Appeared;
++        internal void Set (double value) => counts.Values.Add (value);
++        internal void Increment () => Set (1);
++        internal void Decrement () => Set (-1);
++        internal void Editing (bool active) { }
++        internal View Label () {
++            ++counts.Labels;
++            return Text.CreateVerbatim ("步长");
++        }
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    [SupportedOSPlatform ("visionos27.0")]
++    static WeakReference Mount (UIHostingController host, int index, Counts counts) {
++        var observer = new Observer (counts);
++        using var key = LocalizedStringKey.Create ("步长");
++        using var title = new LocalizedStringResource ("步长");
++        using var number = new NumberBinding (1.25, observer.Set);
++        if (index == 0) {
++            try {
++                using var invalid = Stepper.CreateNumber ("Bad", number, 2, 1, 0.5, observer.Editing);
++                throw new Exception ("Reversed bounds accepted");
++            } catch (ArgumentOutOfRangeException) { }
++            try {
++                using var invalid = Stepper.CreateFormattedNumber ("Bad", number, double.NaN, observer.Editing);
++                throw new Exception ("NaN stride accepted");
++            } catch (ArgumentOutOfRangeException) { }
++        }
++        using var field = index switch {
++            0 => Stepper.Create ("步长", observer.Increment, observer.Decrement, observer.Editing),
++            1 => Stepper.Create (key, null, observer.Decrement, observer.Editing),
++            2 => Stepper.Create (title, observer.Increment, null, observer.Editing),
++            3 => Stepper.Create (observer.Label, observer.Increment, observer.Decrement, observer.Editing),
++            4 => Stepper.CreateNumber ("步长", number, 0.25, observer.Editing),
++            5 => Stepper.CreateNumber (key, number, 0.25, observer.Editing),
++            6 => Stepper.CreateNumber (title, number, 0.25, observer.Editing),
++            7 => Stepper.CreateNumber (number, 0.25, observer.Label, observer.Editing),
++            8 => Stepper.CreateNumber ("步长", number, -1.25, 7.75, 0.25, observer.Editing),
++            9 => Stepper.CreateNumber (key, number, -1.25, 7.75, 0.25, observer.Editing),
++            10 => Stepper.CreateNumber (title, number, -1.25, 7.75, 0.25, observer.Editing),
++            11 => Stepper.CreateNumber (number, -1.25, 7.75, 0.25, observer.Label, observer.Editing),
++            12 => Stepper.CreateFormattedNumber ("步长", number, 0.25, observer.Editing),
++            13 => Stepper.CreateFormattedNumber (key, number, 0.25, observer.Editing),
++            14 => Stepper.CreateFormattedNumber (title, number, 0.25, observer.Editing),
++            15 => Stepper.CreateFormattedNumber (number, 0.25, observer.Label, observer.Editing),
++            16 => Stepper.CreateFormattedNumber ("步长", number, -1.25, 7.75, 0.25, observer.Editing),
++            17 => Stepper.CreateFormattedNumber (key, number, -1.25, 7.75, 0.25, observer.Editing),
++            18 => Stepper.CreateFormattedNumber (title, number, -1.25, 7.75, 0.25, observer.Editing),
++            19 => Stepper.CreateFormattedNumber (number, -1.25, 7.75, 0.25, observer.Label, observer.Editing),
++            _ => throw new ArgumentOutOfRangeException (nameof (index))
++        };
++        using var observed = field.OnAppear (observer.Appear);
++        host.RootView = observed;
++        number.Value = 2.5;
++        number.Value = 2.5;
++        if (number.Value != 2.5 || !counts.Values.SequenceEqual (new double[] { 2.5 }))
++            throw new Exception ("Stepper number update");
++        return new WeakReference (observer);
++    }
++
++    internal static async Task Check (UIHostingController host) {
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) await Run (host);
++    }
++
++    [SupportedOSPlatform ("visionos27.0")]
++    static async Task Run (UIHostingController host) {
++        var clients = new List<WeakReference> ();
++        for (int index = 0; index < 20; ++index) {
++            var counts = new Counts ();
++            await MainThread.InvokeAsync (() => clients.Add (Mount (host, index, counts)));
++            for (int i = 0; i < 80 && Volatile.Read (ref counts.Appeared) == 0; ++i)
++                await Task.Delay (25);
++            await MainThread.InvokeAsync (() => {
++                if (counts.Appeared == 0 || (index % 4 == 3 && counts.Labels == 0))
++                    throw new Exception ($"Stepper {index} missing appearance or label");
++                using var text = Text.CreateVerbatim ("Next");
++                using var empty = text.AsAnyView ();
++                host.RootView = empty;
++            });
++            await Task.Delay (50);
++        }
++        for (int i = 0; i < 60 && clients.Any (c => c.IsAlive); ++i) {
++            GC.Collect ();
++            GC.WaitForPendingFinalizers ();
++            await Task.Delay (50);
++        }
++        if (clients.Any (c => c.IsAlive)) throw new Exception ("Stepper closure leaked");
++        Console.WriteLine ("macios Stepper 20 initializers, bounds and release PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/StringNames.cs b/visionos/WindowProbe/StringNames.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..5f7cc62199b29af83212c1e11511eacf4d1b6f39
@@ -27920,7 +28040,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a439b2d75f909493efcb2674be9df04e07ac8be6
+index 0000000000000000000000000000000000000000..f58bb0040ac08592197ecec0ca262c6d6a7fab56
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -28309,7 +28429,7 @@ index 0000000000000000000000000000000000000000..a439b2d75f909493efcb2674be9df04e
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Foundation input stream factories and file URL bytes', 'AVFoundation local URL asset and format queries', 'Core Image QR descriptor and UIKit image orientation', 'Foundation ordered differences and native transform block', 'UIKit diffable item and section identifiers', 'UIKit hierarchical snapshots and expansion', 'UIKit diffable table and collection native cell providers', 'Symbols factories, directions and repeat options', 'UIKit bar item, button and image view symbol transitions', 'UIKit symbol completion context and release', 'Metal layer device and drawable', 'CoreGraphics boolean paths, CTM and pixel readback', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'audio and controller functions, ranges, geometry and endian conversion', 'typed record constants and native equality', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'Model3D URL, name, catalog, loaded asset, phase and release', 'numeric TextField 18 initializers, state changes and release', 'text editors, checked UTF16 selection ranges and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'audio and controller functions, ranges, geometry and endian conversion', 'typed record constants and native equality', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'Model3D URL, name, catalog, loaded asset, phase and release', 'Stepper 20 initializers, bounds and release', 'numeric TextField 18 initializers, state changes and release', 'text editors, checked UTF16 selection ranges and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit WorldAnchor update events and native hashing', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -254969,13 +255089,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..9a9fd6dfac1608e8b764065a4ea4adcce391442a
+index 0000000000000000000000000000000000000000..3480b34a887006d6b5c5d244f500183f5c1c8d7a
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 185
++  "packRevision": 186
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -298649,10 +298769,10 @@ index 0000000000000000000000000000000000000000..285920bac841d3c7797ef709db685b47
 +    suggest(parser.parse_args().classes)
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b3fd7a29673c34aabde8d98abe289255e1a5453a
+index 0000000000000000000000000000000000000000..d8c6638b1297c058d1755dd5fd600345dbc1ad0a
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,700 @@
+@@ -0,0 +1,704 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import hashlib
@@ -299106,7 +299226,7 @@ index 0000000000000000000000000000000000000000..b3fd7a29673c34aabde8d98abe289255
 +            record.get('managed', '').startswith('SwiftBindings.SwiftUI.ViewFactory.') or
 +            record['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(', 'ForEach.init(', 'VStack.init(', 'ScrollView.init(',
 +             'ScrollPosition.init(', 'TabViewCustomization.init()',
-+             'Button.init(', 'TextField.init(', 'TextSelection.init(', 'NavigationStack.init(', 'GeometryReader.init(', 'GeometryReader3D.init(')))
++             'Button.init(', 'TextField.init(', 'TextSelection.init(', 'Stepper.init(', 'NavigationStack.init(', 'GeometryReader.init(', 'GeometryReader3D.init(')))
 +        model = key.startswith('RealityKit:') and record['name'].startswith('Model3D.init(')
 +        if model:
 +            import model_views
@@ -299174,6 +299294,10 @@ index 0000000000000000000000000000000000000000..b3fd7a29673c34aabde8d98abe289255
 +                import share_builders
 +                plan = share_builders.plan(record['name'], text, declaration.get('parameters', []), key.partition(':')[2])
 +                collection = plan and spec == plan[1] and record['managed'].endswith('.' + plan[0])
++            if record['name'].startswith('Stepper.init('):
++                import steppers
++                plan = steppers.plan(record['name'], text, declaration.get('parameters', []))
++                collection = plan and spec == plan[1] and record['managed'] == 'SwiftBindings.SwiftUI.Stepper.' + plan[0]
 +            if record['name'].startswith('TextField.init('):
 +                import numeric_fields
 +                plan = numeric_fields.plan(record['name'], text, declaration.get('parameters', []))

@@ -320,6 +320,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                     raise ValueError('Numeric fields require SwiftUI text input')
                 import numeric_fields
                 numeric_fields.append(emitter, rows)
+            if spec.get('steppers'):
+                if name != 'SwiftUI' or not spec.get('numericTextFields'):
+                    raise ValueError('SwiftUI steppers require number bindings')
+                import steppers
+                steppers.append(emitter, rows)
             if spec.get('documentModifiers'):
                 document_modifiers.append(emitter, rows)
             if spec.get('motionModifiers'):
