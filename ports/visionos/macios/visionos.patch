@@ -3343,10 +3343,10 @@ index 0000000000000000000000000000000000000000..ec1801019f9e3b023b09481abcbe5e27
 +}
 diff --git a/visionos/Exports.cs b/visionos/Exports.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9acc566f50c5cf0eae34b1187db78f105b6e766b
+index 0000000000000000000000000000000000000000..787e12c382123879391537787929e2d2dcb4a26a
 --- /dev/null
 +++ b/visionos/Exports.cs
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,231 @@
 +// Read the product metadata without loading any target code into the host.
 +using System.Collections.Generic;
 +using System.IO;
@@ -3521,6 +3521,34 @@ index 0000000000000000000000000000000000000000..9acc566f50c5cf0eae34b1187db78f10
 +                        calls.IndexOf ("ObjCRuntime.Messaging.void_objc_msgSend_NativeHandle_NativeHandle"))
 +                        throw new InvalidOperationException ("Invalid sealed IgnorePress dispatch");
 +                    selector = literals[0];
++                }
++                // Both branches of this sealed array property must send the same
++                // selector, once to self and once via objc_super. The setter must
++                // construct an NSArray and the getter must marshal the result.
++                if (selector == null && !protocol && factory == null &&
++                    (binding.Attributes & (MethodAttributes.Virtual | MethodAttributes.Static)) == 0 &&
++                    managed == "AuthenticationServices.ASAuthorizationPlatformPublicKeyCredentialAssertionRequest" &&
++                    md.GetString (method.Name) is "get_PlatformAllowedCredentials" or "set_PlatformAllowedCredentials") {
++                    bool getter = md.StringComparer.Equals (method.Name, "get_PlatformAllowedCredentials");
++                    string expected = getter ? "allowedCredentials" : "setAllowedCredentials:";
++                    var literals = new List<string> ();
++                    var calls = SwiftExports.Calls (pe, md, binding, out _, selectors: literals);
++                    const string prefix = "ObjCRuntime.Messaging.";
++                    const string lookup = "ObjCRuntime.Selector.GetHandle";
++                    var send = prefix + (getter ? "NativeHandle_objc_msgSend" : "void_objc_msgSend_NativeHandle");
++                    var other = send.Replace ("msgSend", "msgSendSuper");
++                    if (!literals.SequenceEqual (new [] { expected, expected }) ||
++                        calls.Count (c => c == lookup) != 2 ||
++                        calls.Count (c => c.StartsWith (prefix, StringComparison.Ordinal) &&
++                                          c.Contains ("objc_msgSend", StringComparison.Ordinal)) != 2 ||
++                        calls.IndexOf (lookup) >= calls.IndexOf (send) ||
++                        calls.IndexOf (send) >= calls.LastIndexOf (lookup) ||
++                        calls.LastIndexOf (lookup) >= calls.IndexOf (other) ||
++                        (getter ? calls.Count (c => c == "CoreFoundation.CFArray.ArrayFromHandle") != 2
++                                : calls.IndexOf ("Foundation.NSArray.FromNSObjects") < 0 ||
++                                  calls.IndexOf ("Foundation.NSArray.FromNSObjects") >= calls.IndexOf (lookup)))
++                        throw new InvalidOperationException ("Invalid sealed array dispatch " + expected);
++                    selector = expected;
 +                }
 +                if (selector == null)
 +                    continue;
@@ -4226,10 +4254,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..de3c9c7612e7df6cad666ca9e563f43729ec1f67
+index 0000000000000000000000000000000000000000..e64d42e6d354c5e1638afad15b49d37d26353a5e
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,579 @@
+@@ -0,0 +1,591 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4809,6 +4837,18 @@ index 0000000000000000000000000000000000000000..de3c9c7612e7df6cad666ca9e563f437
 +[模拟器用例](WindowProbe/BlockClients.cs) 通过原生测试客户端调用虚拟手柄、MetalKit 纹理加载回调、
 +音频参数、播放器和 UIAction。用例检查原生副本存续和释放后的回收。纹理回调使用错误或空数组，
 +不代表这里实际加载了纹理。覆盖表仅将真实调用过的 block 标为已测。
++
++### 轻量泛型集合
++
++[paired-definitions.json](paired-definitions.json) 按完整原生类型声明选择集合参数和返回值。
++[paired_definitions.py](paired_definitions.py) 不会把未知元素类型、协议限定或嵌套集合归并到已知签名。
++NSString 数组可转换为 string[]，其余对象数组保留对应的托管包装类型。
++NSDictionary 返回底层字典，键和值的泛型约束仍需调用方遵守。原生参数的可空性无法从声明片段确认时，
++调用方应传入非空对象。只提供直接调用所需的成员。
++
++[集合用例](WindowProbe/PairedCollections.cs) 比较对象身份、顺序、可变集合的增删改、Unicode 文件名过滤、
++导航栏与标签栏项目和文本属性。密封的 PlatformAllowedCredentials 保持 macios 的非虚属性声明，
++导出审计会分别核对 getter 和 setter 中的原生选择子、两条消息发送路径与 NSArray 转换。
 diff --git a/visionos/RecordSurface.cs b/visionos/RecordSurface.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3dcc8cd6ca
@@ -12109,10 +12149,10 @@ index 0000000000000000000000000000000000000000..9381b6e195e8acf6bf2a1ae12bff1e00
 +}
 diff --git a/visionos/SwiftExports.cs b/visionos/SwiftExports.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..64f2489f6c7a40c95b75abba34d48349df0b8feb
+index 0000000000000000000000000000000000000000..15feabe018fd9f425d0ffbe1e28fbf1b28b2904d
 --- /dev/null
 +++ b/visionos/SwiftExports.cs
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,195 @@
 +// Inspect the IL of the product, without executing or loading visionOS code.
 +using System.Collections.Generic;
 +using System.IO;
@@ -12174,6 +12214,11 @@ index 0000000000000000000000000000000000000000..64f2489f6c7a40c95b75abba34d48349
 +            if (code == OpCodes.Call.Value ||
 +                (includeConstruction && (code == OpCodes.Callvirt.Value || code == OpCodes.Newobj.Value))) {
 +                var handle = MetadataTokens.EntityHandle (reader.ReadInt32 ());
++                // A typed NSArray conversion is a MethodSpecification over
++                // a method in this assembly. Resolve it for sealed dispatch
++                // checks without changing the regular call graph.
++                if (selectors != null && handle.Kind == HandleKind.MethodSpecification)
++                    handle = md.GetMethodSpecification ((MethodSpecificationHandle) handle).Method;
 +                if (handle.Kind != HandleKind.MethodDefinition) {
 +                    constants.Clear ();
 +                    continue;
@@ -20275,6 +20320,103 @@ index 0000000000000000000000000000000000000000..65bf108ed113a2a2f2e80de11d7ba809
 +            throw new Exception ($"SceneKit vector ({value.X}, {value.Y}, {value.Z}) != ({x}, {y}, {z})");
 +    }
 +}
+diff --git a/visionos/WindowProbe/PairedCollections.cs b/visionos/WindowProbe/PairedCollections.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c4fc6f215a810f60ff0350c8f935fdd6e15a5dc7
+--- /dev/null
++++ b/visionos/WindowProbe/PairedCollections.cs
+@@ -0,0 +1,91 @@
++using Foundation;
++using UIKit;
++
++static class PairedCollections {
++    static void Same (NSObject[]? found, params NSObject[] expected) {
++        if (found == null || !found.Select (o => o.Handle).SequenceEqual (expected.Select (o => o.Handle)))
++            throw new Exception ("Native object array identity or order");
++    }
++
++    static void HasColor (NSDictionary? attributes,
++        [System.Runtime.CompilerServices.CallerArgumentExpression (nameof (attributes))] string? source = null) {
++        if (attributes?[UIKitConstants.NSForegroundColorAttributeName.ToString ()] is not UIColor)
++            throw new Exception ("Text attribute dictionary lost its color at " + source);
++    }
++
++    internal static void Check () {
++        using var first = new NSString ("风.txt");
++        using var second = new NSString ("雨.png");
++        using var third = new NSString ("雪.txt");
++        using var one = new NSIndexSet ((nuint) 1);
++        using var list = new NSMutableArray ();
++        list.SetArray ([first, third]);
++        list.InsertObjectsAtIndexes ([second], one);
++        if (!list.IsEqualToArray ([first, second, third])) throw new Exception ("Array insertion");
++        Same (list.ObjectsAtIndexes (one), second);
++        Same (list.SubarrayWithRange (new NSRange (1, 2)), second, third);
++        Same (list.ArrayByAddingObjectsFromArray ([first]), first, second, third, first);
++        if (list.PathsMatchingExtensions (["txt"]) is not ["风.txt", "雪.txt"])
++            throw new Exception ("Array of native strings");
++        list.ReplaceObjectsAtIndexesWithObjects (one, [first]);
++        if (!list.IsEqualToArray ([first, first, third])) throw new Exception ("Array replacement");
++        list.ReplaceObjectsInRangeWithObjectsFromArray (new NSRange (0, 2), [second]);
++        if (!list.IsEqualToArray ([second, third])) throw new Exception ("Array range replacement");
++        list.ReplaceObjectsInRangeWithObjectsFromArrayRange (new NSRange (0, 1), [third, second, first], new NSRange (1, 2));
++        list.RemoveObjectsInArray ([third]);
++        if (!list.IsEqualToArray ([second, first])) throw new Exception ("Array removal");
++
++        using var ordered = new NSMutableOrderedSet ();
++        ordered.AddObjectsFromArray ([first, third, first]);
++        Same (ordered.Array, first, third);
++        ordered.InsertObjectsAtIndexes ([second], one);
++        Same (ordered.ObjectsAtIndexes (one), second);
++        ordered.RemoveObjectsInArray ([third]);
++        ordered.ReplaceObjectsAtIndexesWithObjects (one, [third]);
++        Same (ordered.Array, first, third);
++        using var set = new NSMutableSet ();
++        set.AddObjectsFromArray ([first, second, first]);
++        if (set.Count != 2 || !set.Contains (first) || !set.Contains (second))
++            throw new Exception ("Array to set");
++        using var attributes = new NSDictionary<NSString, UIColor> (UIKitConstants.NSForegroundColorAttributeName, UIColor.Red);
++        using var map = new NSMutableDictionary ();
++        map.AddEntries (attributes);
++        map.RemoveObjectsForKeys ([UIKitConstants.NSForegroundColorAttributeName]);
++        if (map.Count != 0 || attributes.Count != 1) throw new Exception ("Dictionary mutation leaked into original");
++
++        using var a = new UINavigationItem ("甲");
++        using var b = new UINavigationItem ("乙");
++        using var bar = new UINavigationBar ();
++        bar.Items = [a];
++        Same (bar.Items, a);
++        bar.SetItemsAnimated ([a, b], false);
++        Same (bar.Items, a, b);
++        using var left = new UIBarButtonItem ();
++        using var right = new UIBarButtonItem ();
++        b.SetLeftBarButtonItemsAnimated ([left], false);
++        b.SetRightBarButtonItemsAnimated ([right], false);
++        Same (b.LeftBarButtonItems, left);
++        Same (b.RightBarButtonItems, right);
++        bar.TitleTextAttributes = attributes;
++        bar.LargeTitleTextAttributes = attributes;
++        HasColor (bar.TitleTextAttributes);
++        HasColor (bar.LargeTitleTextAttributes);
++        left.SetTitleTextAttributesForState (attributes, UIControlState.Normal);
++        HasColor (left.TitleTextAttributesForState (UIControlState.Normal));
++        using var tabs = new UITabBar ();
++        using var t1 = new UITabBarItem ("甲", null, 1);
++        using var t2 = new UITabBarItem ("乙", null, 2);
++        tabs.Items = [t1];
++        Same (tabs.Items, t1);
++        tabs.SetItemsAnimated ([t1, t2], false);
++        Same (tabs.Items, t1, t2);
++        t1.SetBadgeTextAttributesForState (attributes, UIControlState.Normal);
++        HasColor (t1.BadgeTextAttributesForState (UIControlState.Normal));
++        // UIKit lazily creates the scope bar. An empty UISearchBar without
++        // segments returns nil from scopeBarButtonTitleTextAttributesForState:.
++        using var search = new UISearchBar { ScopeButtonTitles = ["按钮", "按键"], ShowsScopeBar = true };
++        search.SetScopeBarButtonTitleTextAttributesForState (attributes, UIControlState.Normal);
++        HasColor (search.ScopeBarButtonTitleTextAttributesForState (UIControlState.Normal));
++        Console.WriteLine ("macios paired arrays, text dictionaries and bar items PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/PixelProbe.cs b/visionos/WindowProbe/PixelProbe.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874624aa268
@@ -22419,10 +22561,10 @@ index 0000000000000000000000000000000000000000..83eda820cd20a3f5f05eb7a319bbf0a6
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7128c45202ec436270758c462a75b186e6ca106b
+index 0000000000000000000000000000000000000000..20e91cfba961d88ab983ccdfb191ef74a7cc5bfa
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1727 @@
+@@ -0,0 +1,1728 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -22563,6 +22705,7 @@ index 0000000000000000000000000000000000000000..7128c45202ec436270758c462a75b186
 +    FieldProbe.Check ();
 +    AliasProbe.Check ();
 +    StringNames.Check ();
++    PairedCollections.Check ();
 +#if BLOCK_CLIENT_FIXTURE
 +    BlockClients.Check ();
 +#endif
@@ -28040,7 +28183,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f58bb0040ac08592197ecec0ca262c6d6a7fab56
+index 0000000000000000000000000000000000000000..de20423f9529cff61dac299af8345187a518d72f
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -28437,7 +28580,7 @@ index 0000000000000000000000000000000000000000..f58bb0040ac08592197ecec0ca262c6d
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -31342,10 +31485,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c86800880549
+index 0000000000000000000000000000000000000000..2fbee319b5e78bbe47e1b597ff3fdaa0ad2bffd4
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,217216 @@
+@@ -0,0 +1,217783 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -128288,6 +128431,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)ASAuthorizationAppleIDCredential(py)authorizationCode": [
 +    "AuthenticationServices.ASAuthorizationAppleIdCredential.get_AuthorizationCode"
 +  ],
++  "c:objc(cs)ASAuthorizationAppleIDCredential(py)authorizedScopes": [
++    "AuthenticationServices.ASAuthorizationAppleIdCredential.get_AuthorizedScopes"
++  ],
 +  "c:objc(cs)ASAuthorizationAppleIDCredential(py)email": [
 +    "AuthenticationServices.ASAuthorizationAppleIdCredential.get_Email"
 +  ],
@@ -128331,6 +128477,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)ASAuthorizationController(im)performRequestsWithOptions:": [
 +    "AuthenticationServices.ASAuthorizationController.PerformRequests"
 +  ],
++  "c:objc(cs)ASAuthorizationController(py)authorizationRequests": [
++    "AuthenticationServices.ASAuthorizationController.get_AuthorizationRequests"
++  ],
 +  "c:objc(cs)ASAuthorizationController(py)delegate": [
 +    "AuthenticationServices.ASAuthorizationController.get_WeakDelegate",
 +    "AuthenticationServices.ASAuthorizationController.set_WeakDelegate"
@@ -128345,6 +128494,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)ASAuthorizationOpenIDRequest(py)nonce": [
 +    "AuthenticationServices.ASAuthorizationOpenIdRequest.get_Nonce",
 +    "AuthenticationServices.ASAuthorizationOpenIdRequest.set_Nonce"
++  ],
++  "c:objc(cs)ASAuthorizationOpenIDRequest(py)requestedScopes": [
++    "AuthenticationServices.ASAuthorizationOpenIdRequest.get_RequestedScopes",
++    "AuthenticationServices.ASAuthorizationOpenIdRequest.set_RequestedScopes"
 +  ],
 +  "c:objc(cs)ASAuthorizationOpenIDRequest(py)state": [
 +    "AuthenticationServices.ASAuthorizationOpenIdRequest.get_State",
@@ -128364,6 +128517,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)ASAuthorizationPlatformPublicKeyCredentialAssertionRequest": [
 +    "AuthenticationServices.ASAuthorizationPlatformPublicKeyCredentialAssertionRequest"
++  ],
++  "c:objc(cs)ASAuthorizationPlatformPublicKeyCredentialAssertionRequest(py)allowedCredentials": [
++    "AuthenticationServices.ASAuthorizationPlatformPublicKeyCredentialAssertionRequest.get_PlatformAllowedCredentials",
++    "AuthenticationServices.ASAuthorizationPlatformPublicKeyCredentialAssertionRequest.set_PlatformAllowedCredentials"
 +  ],
 +  "c:objc(cs)ASAuthorizationPlatformPublicKeyCredentialAssertionRequest(py)largeBlob": [
 +    "AuthenticationServices.ASAuthorizationPlatformPublicKeyCredentialAssertionRequest.get_LargeBlob",
@@ -128439,6 +128596,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)ASAuthorizationProviderExtensionAuthorizationRequest(im)completeWithError:": [
 +    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationRequest.Complete"
 +  ],
++  "c:objc(cs)ASAuthorizationProviderExtensionAuthorizationRequest(im)completeWithHTTPAuthorizationHeaders:": [
++    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationRequest.CompleteWithHTTPAuthorizationHeaders"
++  ],
 +  "c:objc(cs)ASAuthorizationProviderExtensionAuthorizationRequest(im)completeWithHTTPResponse:httpBody:": [
 +    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationRequest.Complete"
 +  ],
@@ -128463,6 +128623,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)ASAuthorizationProviderExtensionAuthorizationRequest(py)httpBody": [
 +    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationRequest.get_HttpBody"
 +  ],
++  "c:objc(cs)ASAuthorizationProviderExtensionAuthorizationRequest(py)httpHeaders": [
++    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationRequest.get_HttpHeaders"
++  ],
 +  "c:objc(cs)ASAuthorizationProviderExtensionAuthorizationRequest(py)localizedCallerDisplayName": [
 +    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationRequest.get_LocalizedCallerDisplayName"
 +  ],
@@ -128483,6 +128646,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)ASAuthorizationProviderExtensionAuthorizationResult(im)initWithHTTPResponse:httpBody:": [
 +    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationResult..ctor"
++  ],
++  "c:objc(cs)ASAuthorizationProviderExtensionAuthorizationResult(py)httpAuthorizationHeaders": [
++    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationResult.get_HttpAuthorizationHeaders",
++    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationResult.set_HttpAuthorizationHeaders"
 +  ],
 +  "c:objc(cs)ASAuthorizationProviderExtensionAuthorizationResult(py)httpBody": [
 +    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationResult.get_HttpBody",
@@ -128595,6 +128762,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)ASAuthorizationSingleSignOnCredential(py)authenticatedResponse": [
 +    "AuthenticationServices.ASAuthorizationSingleSignOnCredential.get_AuthenticatedResponse"
++  ],
++  "c:objc(cs)ASAuthorizationSingleSignOnCredential(py)authorizedScopes": [
++    "AuthenticationServices.ASAuthorizationSingleSignOnCredential.get_AuthorizedScopes"
 +  ],
 +  "c:objc(cs)ASAuthorizationSingleSignOnCredential(py)identityToken": [
 +    "AuthenticationServices.ASAuthorizationSingleSignOnCredential.get_IdentityToken"
@@ -129918,6 +130088,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "AVFoundation.AVAssetReaderAudioMixOutput.get_AudioMix",
 +    "AVFoundation.AVAssetReaderAudioMixOutput.set_AudioMix"
 +  ],
++  "c:objc(cs)AVAssetReaderAudioMixOutput(py)audioSettings": [
++    "AVFoundation.AVAssetReaderAudioMixOutput.get_AudioSettings"
++  ],
 +  "c:objc(cs)AVAssetReaderAudioMixOutput(py)audioTimePitchAlgorithm": [
 +    "AVFoundation.AVAssetReaderAudioMixOutput.get_AudioTimePitchAlgorithm",
 +    "AVFoundation.AVAssetReaderAudioMixOutput.set_AudioTimePitchAlgorithm"
@@ -130256,6 +130429,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)AVAssetTrackPlan(py)mediaType": [
 +    "AVFoundation.AVAssetTrackPlan.get_MediaType"
 +  ],
++  "c:objc(cs)AVAssetTrackPlan(py)segmentConfigurations": [
++    "AVFoundation.AVAssetTrackPlan.get_SegmentConfigurations"
++  ],
 +  "c:objc(cs)AVAssetTrackSegment": [
 +    "AVFoundation.AVAssetTrackSegment"
 +  ],
@@ -130429,6 +130605,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)AVAssetWriter(py)inputGroups": [
 +    "AVFoundation.AVAssetWriter.get_InputGroups"
++  ],
++  "c:objc(cs)AVAssetWriter(py)inputs": [
++    "AVFoundation.AVAssetWriter.get_Inputs"
 +  ],
 +  "c:objc(cs)AVAssetWriter(py)metadata": [
 +    "AVFoundation.AVAssetWriter.get_Metadata",
@@ -130613,8 +130792,14 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)AVAssetWriterInputTaggedPixelBufferGroupAdaptor(py)assetWriterInput": [
 +    "AVFoundation.AVAssetWriterInputTaggedPixelBufferGroupAdaptor.get_AssetWriterInput"
 +  ],
++  "c:objc(cs)AVAssetWriterInputTaggedPixelBufferGroupAdaptor(py)sourcePixelBufferAttributes": [
++    "AVFoundation.AVAssetWriterInputTaggedPixelBufferGroupAdaptor.get_SourcePixelBufferAttributes"
++  ],
 +  "c:objc(cs)AVAssetWritingPlanner": [
 +    "AVFoundation.AVAssetWritingPlanner"
++  ],
++  "c:objc(cs)AVAssetWritingPlanner(cm)segmentBoundaryRecommendationsForVideoAVAssetTrack:minimumSegmentDuration:minimumSegmentFrameCount:": [
++    "AVFoundation.AVAssetWritingPlanner.SegmentBoundaryRecommendationsForVideoAVAssetTrackMinimumSegmentDurationMinimumSegmentFrameCount"
 +  ],
 +  "c:objc(cs)AVAssetWritingPlanner(im)initWithDirectoryForTemporaryFiles:": [
 +    "AVFoundation.AVAssetWritingPlanner..ctor"
@@ -130666,6 +130851,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)AVAsynchronousVideoCompositionRequest(py)renderContext": [
 +    "AVFoundation.AVAsynchronousVideoCompositionRequest.get_RenderContext"
++  ],
++  "c:objc(cs)AVAsynchronousVideoCompositionRequest(py)sourceSampleDataTrackIDs": [
++    "AVFoundation.AVAsynchronousVideoCompositionRequest.get_SourceSampleDataTrackIDs"
 +  ],
 +  "c:objc(cs)AVAsynchronousVideoCompositionRequest(py)sourceTrackIDs": [
 +    "AVFoundation.AVAsynchronousVideoCompositionRequest.get_SourceTrackIDs"
@@ -132559,6 +132747,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "AVFoundation.AVCaptureVideoDataOutput.get_AlwaysDiscardsLateVideoFrames",
 +    "AVFoundation.AVCaptureVideoDataOutput.set_AlwaysDiscardsLateVideoFrames"
 +  ],
++  "c:objc(cs)AVCaptureVideoDataOutput(py)availableVideoCVPixelFormatTypes": [
++    "AVFoundation.AVCaptureVideoDataOutput.get_AvailableVideoCVPixelFormatTypes"
++  ],
 +  "c:objc(cs)AVCaptureVideoDataOutput(py)preservesDynamicHDRMetadata": [
 +    "AVFoundation.AVCaptureVideoDataOutput.get_PreservesDynamicHdrMetadata",
 +    "AVFoundation.AVCaptureVideoDataOutput.set_PreservesDynamicHdrMetadata"
@@ -132584,6 +132775,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)AVComposition(im)unusedTrackID": [
 +    "AVFoundation.AVComposition.GetUnusedTrackId"
++  ],
++  "c:objc(cs)AVComposition(py)URLAssetInitializationOptions": [
++    "AVFoundation.AVComposition.get_URLAssetInitializationOptions"
 +  ],
 +  "c:objc(cs)AVComposition(py)naturalSize": [
 +    "AVFoundation.AVComposition.get_NaturalSize"
@@ -132666,6 +132860,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)AVContentKeyRequest(py)initializationData": [
 +    "AVFoundation.AVContentKeyRequest.get_InitializationData"
 +  ],
++  "c:objc(cs)AVContentKeyRequest(py)options": [
++    "AVFoundation.AVContentKeyRequest.get_Options"
++  ],
 +  "c:objc(cs)AVContentKeyRequest(py)originatingRecipient": [
 +    "AVFoundation.AVContentKeyRequest.get_OriginatingRecipient"
 +  ],
@@ -132719,6 +132916,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)AVContentKeySpecifier(py)identifier": [
 +    "AVFoundation.AVContentKeySpecifier.get_Identifier"
++  ],
++  "c:objc(cs)AVContentKeySpecifier(py)options": [
++    "AVFoundation.AVContentKeySpecifier.get_Options"
 +  ],
 +  "c:objc(cs)AVCoordinatedPlaybackParticipant": [
 +    "AVFoundation.AVCoordinatedPlaybackParticipant"
@@ -132790,6 +132990,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)AVCustomRoutingController(im)setActive:forRoute:": [
 +    "AVRouting.AVCustomRoutingController.SetActive"
++  ],
++  "c:objc(cs)AVCustomRoutingController(py)authorizedRoutes": [
++    "AVRouting.AVCustomRoutingController.get_AuthorizedRoutes"
 +  ],
 +  "c:objc(cs)AVCustomRoutingController(py)customActionItems": [
 +    "AVRouting.AVCustomRoutingController.get_CustomActionItems",
@@ -133569,8 +133772,17 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)AVMetricPlayerItemInitialLikelyToKeepUpEvent(py)contentKeyRequestEvents": [
 +    "AVFoundation.AVMetricPlayerItemInitialLikelyToKeepUpEvent.get_ContentKeyRequestEvents"
 +  ],
++  "c:objc(cs)AVMetricPlayerItemInitialLikelyToKeepUpEvent(py)mediaSegmentRequestEvents": [
++    "AVFoundation.AVMetricPlayerItemInitialLikelyToKeepUpEvent.get_MediaSegmentRequestEvents"
++  ],
++  "c:objc(cs)AVMetricPlayerItemInitialLikelyToKeepUpEvent(py)playlistRequestEvents": [
++    "AVFoundation.AVMetricPlayerItemInitialLikelyToKeepUpEvent.get_PlaylistRequestEvents"
++  ],
 +  "c:objc(cs)AVMetricPlayerItemLikelyToKeepUpEvent": [
 +    "AVFoundation.AVMetricPlayerItemLikelyToKeepUpEvent"
++  ],
++  "c:objc(cs)AVMetricPlayerItemLikelyToKeepUpEvent(py)loadedTimeRanges": [
++    "AVFoundation.AVMetricPlayerItemLikelyToKeepUpEvent.get_LoadedTimeRanges"
 +  ],
 +  "c:objc(cs)AVMetricPlayerItemLikelyToKeepUpEvent(py)timeTaken": [
 +    "AVFoundation.AVMetricPlayerItemLikelyToKeepUpEvent.get_TimeTaken"
@@ -133641,6 +133853,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)AVMetricPlayerItemVariantSwitchEvent(py)fromVariant": [
 +    "AVFoundation.AVMetricPlayerItemVariantSwitchEvent.get_FromVariant"
 +  ],
++  "c:objc(cs)AVMetricPlayerItemVariantSwitchEvent(py)loadedTimeRanges": [
++    "AVFoundation.AVMetricPlayerItemVariantSwitchEvent.get_LoadedTimeRanges"
++  ],
 +  "c:objc(cs)AVMetricPlayerItemVariantSwitchEvent(py)subtitleRendition": [
 +    "AVFoundation.AVMetricPlayerItemVariantSwitchEvent.get_SubtitleRendition"
 +  ],
@@ -133658,6 +133873,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)AVMetricPlayerItemVariantSwitchStartEvent(py)fromVariant": [
 +    "AVFoundation.AVMetricPlayerItemVariantSwitchStartEvent.get_FromVariant"
++  ],
++  "c:objc(cs)AVMetricPlayerItemVariantSwitchStartEvent(py)loadedTimeRanges": [
++    "AVFoundation.AVMetricPlayerItemVariantSwitchStartEvent.get_LoadedTimeRanges"
 +  ],
 +  "c:objc(cs)AVMetricPlayerItemVariantSwitchStartEvent(py)subtitleRendition": [
 +    "AVFoundation.AVMetricPlayerItemVariantSwitchStartEvent.get_SubtitleRendition"
@@ -133858,6 +134076,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "AVFoundation.AVMutableComposition.get_NaturalSize",
 +    "AVFoundation.AVMutableComposition.set_NaturalSize"
 +  ],
++  "c:objc(cs)AVMutableComposition(py)tracks": [
++    "AVFoundation.AVMutableComposition.get_Tracks"
++  ],
 +  "c:objc(cs)AVMutableCompositionTrack": [
 +    "AVFoundation.AVMutableCompositionTrack"
 +  ],
@@ -133980,6 +134201,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)AVMutableMovie": [
 +    "AVFoundation.AVMutableMovie"
++  ],
++  "c:objc(cs)AVMutableMovie(im)addMutableTracksCopyingSettingsFromTracks:options:": [
++    "AVFoundation.AVMutableMovie.AddMutableTracksCopyingSettingsFromTracksOptions"
 +  ],
 +  "c:objc(cs)AVMutableMovie(im)chapterMetadataGroupsBestMatchingPreferredLanguages:": [
 +    "AVFoundation.AVMutableMovie.GetChapterMetadataGroups"
@@ -134216,6 +134440,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "AVFoundation.AVMutableVideoComposition.get_RenderSize",
 +    "AVFoundation.AVMutableVideoComposition.set_RenderSize"
 +  ],
++  "c:objc(cs)AVMutableVideoComposition(py)sourceSampleDataTrackIDs": [
++    "AVFoundation.AVMutableVideoComposition.get_SourceSampleDataTrackIDs",
++    "AVFoundation.AVMutableVideoComposition.set_SourceSampleDataTrackIDs"
++  ],
 +  "c:objc(cs)AVMutableVideoComposition(py)sourceTrackIDForFrameTiming": [
 +    "AVFoundation.AVMutableVideoComposition.get_SourceTrackIdForFrameTiming",
 +    "AVFoundation.AVMutableVideoComposition.set_SourceTrackIdForFrameTiming"
@@ -134233,6 +134461,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)AVMutableVideoCompositionInstruction(py)layerInstructions": [
 +    "AVFoundation.AVMutableVideoCompositionInstruction.get_LayerInstructions",
 +    "AVFoundation.AVMutableVideoCompositionInstruction.set_LayerInstructions"
++  ],
++  "c:objc(cs)AVMutableVideoCompositionInstruction(py)requiredSourceSampleDataTrackIDs": [
++    "AVFoundation.AVMutableVideoCompositionInstruction.get_RequiredSourceSampleDataTrackIDs",
++    "AVFoundation.AVMutableVideoCompositionInstruction.set_RequiredSourceSampleDataTrackIDs"
 +  ],
 +  "c:objc(cs)AVMutableVideoCompositionInstruction(py)timeRange": [
 +    "AVFoundation.AVMutableVideoCompositionInstruction.get_TimeRange",
@@ -135082,6 +135314,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)AVPlayerItemErrorLogEvent(py)URI": [
 +    "AVFoundation.AVPlayerItemErrorLogEvent.get_Uri"
 +  ],
++  "c:objc(cs)AVPlayerItemErrorLogEvent(py)allHTTPResponseHeaderFields": [
++    "AVFoundation.AVPlayerItemErrorLogEvent.get_AllHTTPResponseHeaderFields"
++  ],
 +  "c:objc(cs)AVPlayerItemErrorLogEvent(py)date": [
 +    "AVFoundation.AVPlayerItemErrorLogEvent.get_Date"
 +  ],
@@ -135178,6 +135413,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)AVPlayerItemSegment(py)interstitialEvent": [
 +    "AVFoundation.AVPlayerItemSegment.get_InterstitialEvent"
++  ],
++  "c:objc(cs)AVPlayerItemSegment(py)loadedTimeRanges": [
++    "AVFoundation.AVPlayerItemSegment.get_LoadedTimeRanges"
 +  ],
 +  "c:objc(cs)AVPlayerItemSegment(py)segmentType": [
 +    "AVFoundation.AVPlayerItemSegment.get_SegmentType"
@@ -135278,6 +135516,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)AVPlayerMediaSelectionCriteria(py)preferredMediaCharacteristics": [
 +    "AVFoundation.AVPlayerMediaSelectionCriteria.get_PreferredMediaCharacteristics"
++  ],
++  "c:objc(cs)AVPlayerMediaSelectionCriteria(py)principalMediaCharacteristics": [
++    "AVFoundation.AVPlayerMediaSelectionCriteria.get_PrincipalMediaCharacteristics"
 +  ],
 +  "c:objc(cs)AVPlayerPlaybackCoordinator": [
 +    "AVFoundation.AVPlayerPlaybackCoordinator"
@@ -135613,6 +135854,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)AVSampleBufferVideoRenderer(py)hasSufficientMediaDataForReliablePlaybackStart": [
 +    "AVFoundation.AVSampleBufferVideoRenderer.get_HasSufficientMediaDataForReliablePlaybackStart"
++  ],
++  "c:objc(cs)AVSampleBufferVideoRenderer(py)recommendedPixelBufferAttributes": [
++    "AVFoundation.AVSampleBufferVideoRenderer.get_RecommendedPixelBufferAttributes"
 +  ],
 +  "c:objc(cs)AVSampleBufferVideoRenderer(py)requiresFlushToResumeDecoding": [
 +    "AVFoundation.AVSampleBufferVideoRenderer.get_RequiresFlushToResumeDecoding"
@@ -135967,6 +136211,12 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)AVTextStyleRule(cm)propertyListForTextStyleRules:": [
 +    "AVFoundation.AVTextStyleRule.ToPropertyList"
 +  ],
++  "c:objc(cs)AVTextStyleRule(cm)textStyleRuleWithTextMarkupAttributes:": [
++    "AVFoundation.AVTextStyleRule.TextStyleRuleWithTextMarkupAttributes"
++  ],
++  "c:objc(cs)AVTextStyleRule(cm)textStyleRuleWithTextMarkupAttributes:textSelector:": [
++    "AVFoundation.AVTextStyleRule.TextStyleRuleWithTextMarkupAttributesTextSelector"
++  ],
 +  "c:objc(cs)AVTextStyleRule(cm)textStyleRulesFromPropertyList:": [
 +    "AVFoundation.AVTextStyleRule.FromPropertyList"
 +  ],
@@ -136060,6 +136310,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)AVVideoComposition(py)renderSize": [
 +    "AVFoundation.AVVideoComposition.get_RenderSize"
 +  ],
++  "c:objc(cs)AVVideoComposition(py)sourceSampleDataTrackIDs": [
++    "AVFoundation.AVVideoComposition.get_SourceSampleDataTrackIDs"
++  ],
 +  "c:objc(cs)AVVideoComposition(py)spatialVideoConfigurations": [
 +    "AVFoundation.AVVideoComposition.get_SpatialVideoConfigurations"
 +  ],
@@ -136116,6 +136369,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)AVVideoOutputSpecification(im)initWithTagCollections:": [
 +    "AVFoundation.AVVideoOutputSpecification..ctor"
++  ],
++  "c:objc(cs)AVVideoOutputSpecification(py)defaultOutputSettings": [
++    "AVFoundation.AVVideoOutputSpecification.get_DefaultOutputSettings",
++    "AVFoundation.AVVideoOutputSpecification.set_DefaultOutputSettings"
 +  ],
 +  "c:objc(cs)AVVideoOutputSpecification(py)preferredTagCollections": [
 +    "AVFoundation.AVVideoOutputSpecification.get_PreferredTagCollections"
@@ -136194,6 +136451,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)AXBrailleTranslationResult": [
 +    "Accessibility.AXBrailleTranslationResult"
++  ],
++  "c:objc(cs)AXBrailleTranslationResult(py)locationMap": [
++    "Accessibility.AXBrailleTranslationResult.get_LocationMap"
 +  ],
 +  "c:objc(cs)AXBrailleTranslationResult(py)resultString": [
 +    "Accessibility.AXBrailleTranslationResult.get_ResultString"
@@ -137808,8 +138068,20 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)CBCentralManager(im)cancelPeripheralConnection:": [
 +    "CoreBluetooth.CBCentralManager.CancelPeripheralConnection"
 +  ],
++  "c:objc(cs)CBCentralManager(im)connectPeripheral:options:": [
++    "CoreBluetooth.CBCentralManager.ConnectPeripheral"
++  ],
 +  "c:objc(cs)CBCentralManager(im)registerForConnectionEventsWithOptions:": [
 +    "CoreBluetooth.CBCentralManager.RegisterForConnectionEvents"
++  ],
++  "c:objc(cs)CBCentralManager(im)retrieveConnectedPeripheralsWithServices:": [
++    "CoreBluetooth.CBCentralManager.RetrieveConnectedPeripherals"
++  ],
++  "c:objc(cs)CBCentralManager(im)retrievePeripheralsWithIdentifiers:": [
++    "CoreBluetooth.CBCentralManager.RetrievePeripheralsWithIdentifiers"
++  ],
++  "c:objc(cs)CBCentralManager(im)scanForPeripheralsWithServices:options:": [
++    "CoreBluetooth.CBCentralManager.ScanForPeripheralsWithServicesOptions"
 +  ],
 +  "c:objc(cs)CBCentralManager(im)stopScan": [
 +    "CoreBluetooth.CBCentralManager.StopScan"
@@ -137887,6 +138159,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "CoreBluetooth.CBMutableCharacteristic.get_Properties",
 +    "CoreBluetooth.CBMutableCharacteristic.set_Properties"
 +  ],
++  "c:objc(cs)CBMutableCharacteristic(py)subscribedCentrals": [
++    "CoreBluetooth.CBMutableCharacteristic.get_SubscribedCentrals"
++  ],
 +  "c:objc(cs)CBMutableCharacteristic(py)value": [
 +    "CoreBluetooth.CBMutableCharacteristic.get_Value",
 +    "CoreBluetooth.CBMutableCharacteristic.set_Value"
@@ -137911,8 +138186,17 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)CBPeripheral": [
 +    "CoreBluetooth.CBPeripheral"
 +  ],
++  "c:objc(cs)CBPeripheral(im)discoverCharacteristics:forService:": [
++    "CoreBluetooth.CBPeripheral.DiscoverCharacteristicsForService"
++  ],
 +  "c:objc(cs)CBPeripheral(im)discoverDescriptorsForCharacteristic:": [
 +    "CoreBluetooth.CBPeripheral.DiscoverDescriptors"
++  ],
++  "c:objc(cs)CBPeripheral(im)discoverIncludedServices:forService:": [
++    "CoreBluetooth.CBPeripheral.DiscoverIncludedServicesForService"
++  ],
++  "c:objc(cs)CBPeripheral(im)discoverServices:": [
++    "CoreBluetooth.CBPeripheral.DiscoverServices"
 +  ],
 +  "c:objc(cs)CBPeripheral(im)maximumWriteValueLengthForType:": [
 +    "CoreBluetooth.CBPeripheral.GetMaximumWriteValueLength"
@@ -137989,6 +138273,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)CBPeripheralManager(im)unpublishL2CAPChannel:": [
 +    "CoreBluetooth.CBPeripheralManager.UnpublishL2CapChannel"
++  ],
++  "c:objc(cs)CBPeripheralManager(im)updateValue:forCharacteristic:onSubscribedCentrals:": [
++    "CoreBluetooth.CBPeripheralManager.UpdateValue"
 +  ],
 +  "c:objc(cs)CBPeripheralManager(py)delegate": [
 +    "CoreBluetooth.CBPeripheralManager.get_WeakDelegate",
@@ -138416,6 +138703,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)CIContext(cm)contextWithMTLDevice:": [
 +    "CoreImage.CIContext.FromMetalDevice"
 +  ],
++  "c:objc(cs)CIContext(cm)contextWithOptions:": [
++    "CoreImage.CIContext.ContextWithOptions"
++  ],
 +  "c:objc(cs)CIContext(im)calculateHDRStatsForCGImage:": [
 +    "CoreImage.CIContext.CalculateHdrStats"
 +  ],
@@ -138457,6 +138747,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)CIDetector": [
 +    "CoreImage.CIDetector"
++  ],
++  "c:objc(cs)CIDetector(cm)detectorOfType:context:options:": [
++    "CoreImage.CIDetector.DetectorOfTypeContextOptions"
 +  ],
 +  "c:objc(cs)CIDetector(im)featuresInImage:": [
 +    "CoreImage.CIDetector.FeaturesInImage"
@@ -138829,6 +139122,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)CIFilter(cm)falseColorFilter": [
 +    "CoreImage.CIFilter.CreateFalseColorFilter"
++  ],
++  "c:objc(cs)CIFilter(cm)filterNamesInCategories:": [
++    "CoreImage.CIFilter.FilterNamesInCategories"
 +  ],
 +  "c:objc(cs)CIFilter(cm)filterNamesInCategory:": [
 +    "CoreImage.CIFilter.FilterNamesInCategory"
@@ -139386,6 +139682,12 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)CIImage(cpy)yellowImage": [
 +    "CoreImage.CIImage.get_YellowImage"
 +  ],
++  "c:objc(cs)CIImage(im)autoAdjustmentFilters": [
++    "CoreImage.CIImage.AutoAdjustmentFilters"
++  ],
++  "c:objc(cs)CIImage(im)autoAdjustmentFiltersWithOptions:": [
++    "CoreImage.CIImage.AutoAdjustmentFiltersWithOptions"
++  ],
 +  "c:objc(cs)CIImage(im)imageByApplyingCGOrientation:": [
 +    "CoreImage.CIImage.CreateByApplyingOrientation"
 +  ],
@@ -139539,6 +139841,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)CIImage(py)portraitEffectsMatte": [
 +    "CoreImage.CIImage.get_PortraitEffectsMatte"
 +  ],
++  "c:objc(cs)CIImage(py)properties": [
++    "CoreImage.CIImage.get_Properties"
++  ],
 +  "c:objc(cs)CIImage(py)semanticSegmentationMatte": [
 +    "CoreImage.CIImage.get_SemanticSegmentationMatte"
 +  ],
@@ -139569,6 +139874,12 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)CIImageProcessorKernel": [
 +    "CoreImage.CIImageProcessorKernel"
++  ],
++  "c:objc(cs)CIImageProcessorKernel(cm)roiForInput:arguments:outputRect:": [
++    "CoreImage.CIImageProcessorKernel.RoiForInputArgumentsOutputRect"
++  ],
++  "c:objc(cs)CIImageProcessorKernel(cm)roiTileArrayForInput:arguments:outputRect:": [
++    "CoreImage.CIImageProcessorKernel.RoiTileArrayForInputArgumentsOutputRect"
 +  ],
 +  "c:objc(cs)CIImageProcessorKernel(cpy)outputIsOpaque": [
 +    "CoreImage.CIImageProcessorKernel.get_OutputIsOpaque"
@@ -141444,6 +141755,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)CMBatchedSensorManager(py)accelerometerActive": [
 +    "CoreMotion.CMBatchedSensorManager.get_AccelerometerActive"
++  ],
++  "c:objc(cs)CMBatchedSensorManager(py)accelerometerBatch": [
++    "CoreMotion.CMBatchedSensorManager.get_AccelerometerBatch"
 +  ],
 +  "c:objc(cs)CMBatchedSensorManager(py)accelerometerDataFrequency": [
 +    "CoreMotion.CMBatchedSensorManager.get_AccelerometerDataFrequency"
@@ -144415,6 +144729,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)GKAchievementDescription(py)activityIdentifier": [
 +    "GameKit.GKAchievementDescription.get_ActivityIdentifier"
 +  ],
++  "c:objc(cs)GKAchievementDescription(py)activityProperties": [
++    "GameKit.GKAchievementDescription.get_ActivityProperties"
++  ],
 +  "c:objc(cs)GKAchievementDescription(py)groupIdentifier": [
 +    "GameKit.GKAchievementDescription.get_GroupIdentifier"
 +  ],
@@ -144677,6 +144994,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)GKGameActivity(py)partyURL": [
 +    "GameKit.GKGameActivity.get_PartyUrl"
 +  ],
++  "c:objc(cs)GKGameActivity(py)properties": [
++    "GameKit.GKGameActivity.get_Properties",
++    "GameKit.GKGameActivity.set_Properties"
++  ],
 +  "c:objc(cs)GKGameActivity(py)startDate": [
 +    "GameKit.GKGameActivity.get_StartDate"
 +  ],
@@ -144685,6 +145006,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)GKGameActivityDefinition": [
 +    "GameKit.GKGameActivityDefinition"
++  ],
++  "c:objc(cs)GKGameActivityDefinition(py)defaultProperties": [
++    "GameKit.GKGameActivityDefinition.get_DefaultProperties"
 +  ],
 +  "c:objc(cs)GKGameActivityDefinition(py)details": [
 +    "GameKit.GKGameActivityDefinition.get_Details"
@@ -144832,6 +145156,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)GKLeaderboard(py)activityIdentifier": [
 +    "GameKit.GKLeaderboard.get_ActivityIdentifier"
++  ],
++  "c:objc(cs)GKLeaderboard(py)activityProperties": [
++    "GameKit.GKLeaderboard.get_ActivityProperties"
 +  ],
 +  "c:objc(cs)GKLeaderboard(py)baseLeaderboardID": [
 +    "GameKit.GKLeaderboard.get_BaseLeaderboardId"
@@ -145165,6 +145492,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)GKNoise(im)raiseToPowerWithNoise:": [
 +    "GameplayKit.GKNoise.RaiseToPower"
 +  ],
++  "c:objc(cs)GKNoise(im)remapValuesToCurveWithControlPoints:": [
++    "GameplayKit.GKNoise.RemapValuesToCurveWithControlPoints"
++  ],
 +  "c:objc(cs)GKNoise(im)remapValuesToTerracesWithPeaks:terracesInverted:": [
 +    "GameplayKit.GKNoise.RemapValuesToTerraces"
 +  ],
@@ -145468,6 +145798,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)GKTurnBasedMatch": [
 +    "GameKit.GKTurnBasedMatch"
 +  ],
++  "c:objc(cs)GKTurnBasedMatch(im)setLocalizableMessageWithKey:arguments:": [
++    "GameKit.GKTurnBasedMatch.SetLocalizableMessageWithKeyArguments"
++  ],
 +  "c:objc(cs)GKTurnBasedMatch(py)activeExchanges": [
 +    "GameKit.GKTurnBasedMatch.get_ActiveExchanges"
 +  ],
@@ -145656,6 +145989,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)HKAttachment(py)identifier": [
 +    "HealthKit.HKAttachment.get_Identifier"
++  ],
++  "c:objc(cs)HKAttachment(py)metadata": [
++    "HealthKit.HKAttachment.get_Metadata"
 +  ],
 +  "c:objc(cs)HKAttachment(py)name": [
 +    "HealthKit.HKAttachment.get_Name"
@@ -146538,6 +146874,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)HKVerifiableClinicalRecordQuery(py)recordTypes": [
 +    "HealthKit.HKVerifiableClinicalRecordQuery.get_RecordTypes"
 +  ],
++  "c:objc(cs)HKVerifiableClinicalRecordQuery(py)sourceTypes": [
++    "HealthKit.HKVerifiableClinicalRecordQuery.get_SourceTypes"
++  ],
 +  "c:objc(cs)HKVerifiableClinicalRecordSubject": [
 +    "HealthKit.HKVerifiableClinicalRecordSubject"
 +  ],
@@ -146594,6 +146933,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)HKWorkoutActivity(py)endDate": [
 +    "HealthKit.HKWorkoutActivity.get_EndDate"
++  ],
++  "c:objc(cs)HKWorkoutActivity(py)metadata": [
++    "HealthKit.HKWorkoutActivity.get_Metadata"
 +  ],
 +  "c:objc(cs)HKWorkoutActivity(py)startDate": [
 +    "HealthKit.HKWorkoutActivity.get_StartDate"
@@ -146685,6 +147027,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)HKWorkoutSession": [
 +    "HealthKit.HKWorkoutSession"
++  ],
++  "c:objc(cs)HKWorkoutSession(im)beginNewActivityWithConfiguration:date:metadata:": [
++    "HealthKit.HKWorkoutSession.BeginNewActivityWithConfigurationDateMetadata"
 +  ],
 +  "c:objc(cs)HKWorkoutSession(im)end": [
 +    "HealthKit.HKWorkoutSession.End"
@@ -147410,6 +147755,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)ILClassificationResponse(py)action": [
 +    "IdentityLookup.ILClassificationResponse.get_Action"
 +  ],
++  "c:objc(cs)ILClassificationResponse(py)userInfo": [
++    "IdentityLookup.ILClassificationResponse.get_UserInfo",
++    "IdentityLookup.ILClassificationResponse.set_UserInfo"
++  ],
 +  "c:objc(cs)ILClassificationResponse(py)userString": [
 +    "IdentityLookup.ILClassificationResponse.get_UserString",
 +    "IdentityLookup.ILClassificationResponse.set_UserString"
@@ -147740,6 +148089,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)INCar(py)model": [
 +    "Intents.INCar.get_Model"
++  ],
++  "c:objc(cs)INCar(py)supportedChargingConnectors": [
++    "Intents.INCar.get_SupportedChargingConnectors"
 +  ],
 +  "c:objc(cs)INCar(py)year": [
 +    "Intents.INCar.get_Year"
@@ -148308,6 +148660,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)INObject(im)initWithIdentifier:displayString:subtitleString:displayImage:": [
 +    "Intents.INObject..ctor"
++  ],
++  "c:objc(cs)INObject(py)alternativeSpeakableMatches": [
++    "Intents.INObject.get_AlternativeSpeakableMatches",
++    "Intents.INObject.set_AlternativeSpeakableMatches"
 +  ],
 +  "c:objc(cs)INObject(py)displayImage": [
 +    "Intents.INObject.get_DisplayImage",
@@ -151173,6 +151529,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)MDLTransformStack(im)count": [
 +    "ModelIO.MDLTransformStack.get_Count"
 +  ],
++  "c:objc(cs)MDLTransformStack(py)keyTimes": [
++    "ModelIO.MDLTransformStack.get_KeyTimes"
++  ],
 +  "c:objc(cs)MDLTransformStack(py)transformOps": [
 +    "ModelIO.MDLTransformStack.get_TransformOps"
 +  ],
@@ -151392,6 +151751,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)MFMessageComposeViewController(im)insertCollaborationItemProvider:": [
 +    "MessageUI.MFMessageComposeViewController.InsertCollaboration"
++  ],
++  "c:objc(cs)MFMessageComposeViewController(py)attachments": [
++    "MessageUI.MFMessageComposeViewController.GetAttachments"
 +  ],
 +  "c:objc(cs)MFMessageComposeViewController(py)body": [
 +    "MessageUI.MFMessageComposeViewController.get_Body",
@@ -151736,6 +152098,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)MKGradientPolylineRenderer(py)colors": [
 +    "MapKit.MKGradientPolylineRenderer.get_Colors"
 +  ],
++  "c:objc(cs)MKGradientPolylineRenderer(py)locations": [
++    "MapKit.MKGradientPolylineRenderer.get_Locations"
++  ],
 +  "c:objc(cs)MKHybridMapConfiguration": [
 +    "MapKit.MKHybridMapConfiguration"
 +  ],
@@ -152004,6 +152369,12 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)MKMapItem(cm)mapItemForCurrentLocation": [
 +    "MapKit.MKMapItem.MapItemForCurrentLocation"
++  ],
++  "c:objc(cs)MKMapItem(cm)openMapsWithItems:launchOptions:": [
++    "MapKit.MKMapItem.OpenMapsWithItemsLaunchOptions"
++  ],
++  "c:objc(cs)MKMapItem(im)openInMapsWithLaunchOptions:": [
++    "MapKit.MKMapItem.OpenInMapsWithLaunchOptions"
 +  ],
 +  "c:objc(cs)MKMapItem(py)address": [
 +    "MapKit.MKMapItem.get_Address"
@@ -152852,6 +153223,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)MLModelDescription(py)isUpdatable": [
 +    "CoreML.MLModelDescription.get_IsUpdatable"
 +  ],
++  "c:objc(cs)MLModelDescription(py)metadata": [
++    "CoreML.MLModelDescription.get_Metadata"
++  ],
 +  "c:objc(cs)MLModelDescription(py)predictedFeatureName": [
 +    "CoreML.MLModelDescription.get_PredictedFeatureName"
 +  ],
@@ -152963,8 +153337,14 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)MLMultiArray(im)objectAtIndexedSubscript:": [
 +    "CoreML.MLMultiArray.GetObject"
 +  ],
++  "c:objc(cs)MLMultiArray(im)objectForKeyedSubscript:": [
++    "CoreML.MLMultiArray.ObjectForKeyedSubscript"
++  ],
 +  "c:objc(cs)MLMultiArray(im)setObject:atIndexedSubscript:": [
 +    "CoreML.MLMultiArray.SetObject"
++  ],
++  "c:objc(cs)MLMultiArray(im)setObject:forKeyedSubscript:": [
++    "CoreML.MLMultiArray.SetObjectForKeyedSubscript"
 +  ],
 +  "c:objc(cs)MLMultiArray(im)transferToMultiArray:": [
 +    "CoreML.MLMultiArray.TransferToMultiArray"
@@ -152975,11 +153355,20 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)MLMultiArray(py)dataType": [
 +    "CoreML.MLMultiArray.get_DataType"
 +  ],
++  "c:objc(cs)MLMultiArray(py)shape": [
++    "CoreML.MLMultiArray.get_Shape"
++  ],
++  "c:objc(cs)MLMultiArray(py)strides": [
++    "CoreML.MLMultiArray.get_Strides"
++  ],
 +  "c:objc(cs)MLMultiArrayConstraint": [
 +    "CoreML.MLMultiArrayConstraint"
 +  ],
 +  "c:objc(cs)MLMultiArrayConstraint(py)dataType": [
 +    "CoreML.MLMultiArrayConstraint.get_DataType"
++  ],
++  "c:objc(cs)MLMultiArrayConstraint(py)shape": [
++    "CoreML.MLMultiArrayConstraint.get_Shape"
 +  ],
 +  "c:objc(cs)MLMultiArrayConstraint(py)shapeConstraint": [
 +    "CoreML.MLMultiArrayConstraint.get_ShapeConstraint"
@@ -153453,6 +153842,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)MPNowPlayingInfoCenter(cpy)supportedAnimatedArtworkKeys": [
 +    "MediaPlayer.MPNowPlayingInfoCenter.get_SupportedAnimatedArtworkKeys"
++  ],
++  "c:objc(cs)MPNowPlayingInfoCenter(py)nowPlayingInfo": [
++    "MediaPlayer.MPNowPlayingInfoCenter.get_NowPlayingInfo",
++    "MediaPlayer.MPNowPlayingInfoCenter.set_NowPlayingInfo"
 +  ],
 +  "c:objc(cs)MPNowPlayingInfoCenter(py)playbackState": [
 +    "MediaPlayer.MPNowPlayingInfoCenter.get_PlaybackState",
@@ -163171,6 +163564,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)MTLCompileOptions(py)optimizationLevel": [
 +    "Metal.MTLCompileOptions.get_OptimizationLevel",
 +    "Metal.MTLCompileOptions.set_OptimizationLevel"
++  ],
++  "c:objc(cs)MTLCompileOptions(py)preprocessorMacros": [
++    "Metal.MTLCompileOptions.get_PreprocessorMacros",
++    "Metal.MTLCompileOptions.set_PreprocessorMacros"
 +  ],
 +  "c:objc(cs)MTLCompileOptions(py)preserveInvariance": [
 +    "Metal.MTLCompileOptions.get_PreserveInvariance",
@@ -190950,6 +191347,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)MTRDevice(cm)deviceWithNodeID:controller:": [
 +    "Matter.MTRDevice.FromNodeID"
 +  ],
++  "c:objc(cs)MTRDevice(im)readAttributeWithEndpointID:clusterID:attributeID:params:": [
++    "Matter.MTRDevice.ReadAttributeWithEndpointIDClusterIDAttributeIDParams"
++  ],
 +  "c:objc(cs)MTRDevice(py)deviceCachePrimed": [
 +    "Matter.MTRDevice.get_DeviceCachePrimed"
 +  ],
@@ -190974,8 +191374,26 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)MTRDeviceController": [
 +    "Matter.MTRDeviceController"
 +  ],
++  "c:objc(cs)MTRDeviceController(cm)decodeXPCReadParams:": [
++    "Matter.MTRDeviceController.DecodeXPCReadParams"
++  ],
++  "c:objc(cs)MTRDeviceController(cm)decodeXPCSubscribeParams:": [
++    "Matter.MTRDeviceController.DecodeXPCSubscribeParams"
++  ],
++  "c:objc(cs)MTRDeviceController(cm)encodeXPCReadParams:": [
++    "Matter.MTRDeviceController.EncodeXPCReadParams"
++  ],
++  "c:objc(cs)MTRDeviceController(cm)encodeXPCSubscribeParams:": [
++    "Matter.MTRDeviceController.EncodeXPCSubscribeParams"
++  ],
 +  "c:objc(cs)MTRDeviceController(py)controllerNodeID": [
 +    "Matter.MTRDeviceController.get_ControllerNodeID"
++  ],
++  "c:objc(cs)MTRDeviceController(py)devices": [
++    "Matter.MTRDeviceController.get_Devices"
++  ],
++  "c:objc(cs)MTRDeviceController(py)nodesWithStoredData": [
++    "Matter.MTRDeviceController.get_NodesWithStoredData"
 +  ],
 +  "c:objc(cs)MTRDeviceController(py)running": [
 +    "Matter.MTRDeviceController.get_Running"
@@ -198046,6 +198464,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "NetworkExtension.NEAppPushManager.get_ProviderBundleIdentifier",
 +    "NetworkExtension.NEAppPushManager.set_ProviderBundleIdentifier"
 +  ],
++  "c:objc(cs)NEAppPushManager(py)providerConfiguration": [
++    "NetworkExtension.NEAppPushManager.get_ProviderConfiguration",
++    "NetworkExtension.NEAppPushManager.set_ProviderConfiguration"
++  ],
 +  "c:objc(cs)NEAppPushProvider": [
 +    "NetworkExtension.NEAppPushProvider"
 +  ],
@@ -198060,6 +198482,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)NEAppPushProvider(im)start": [
 +    "NetworkExtension.NEAppPushProvider.Start"
++  ],
++  "c:objc(cs)NEAppPushProvider(py)providerConfiguration": [
++    "NetworkExtension.NEAppPushProvider.get_ProviderConfiguration"
 +  ],
 +  "c:objc(cs)NEAppRule": [
 +    "NetworkExtension.NEAppRule"
@@ -198325,6 +198750,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "NetworkExtension.NEFilterProviderConfiguration.get_Username",
 +    "NetworkExtension.NEFilterProviderConfiguration.set_Username"
 +  ],
++  "c:objc(cs)NEFilterProviderConfiguration(py)vendorConfiguration": [
++    "NetworkExtension.NEFilterProviderConfiguration.get_VendorConfiguration",
++    "NetworkExtension.NEFilterProviderConfiguration.set_VendorConfiguration"
++  ],
 +  "c:objc(cs)NEFilterRemediationVerdict": [
 +    "NetworkExtension.NEFilterRemediationVerdict"
 +  ],
@@ -198442,6 +198871,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NEHotspotEAPSettings(py)preferredTLSVersion": [
 +    "NetworkExtension.NEHotspotEapSettings.get_PreferredTLSVersion",
 +    "NetworkExtension.NEHotspotEapSettings.set_PreferredTLSVersion"
++  ],
++  "c:objc(cs)NEHotspotEAPSettings(py)supportedEAPTypes": [
++    "NetworkExtension.NEHotspotEapSettings.get_SupportedEAPTypes",
++    "NetworkExtension.NEHotspotEapSettings.set_SupportedEAPTypes"
 +  ],
 +  "c:objc(cs)NEHotspotEAPSettings(py)tlsClientCertificateRequired": [
 +    "NetworkExtension.NEHotspotEapSettings.get_TlsClientCertificateRequired",
@@ -198770,6 +199203,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "NetworkExtension.NERelay.get_Http3RelayUrl",
 +    "NetworkExtension.NERelay.set_Http3RelayUrl"
 +  ],
++  "c:objc(cs)NERelay(py)additionalHTTPHeaderFields": [
++    "NetworkExtension.NERelay.get_AdditionalHTTPHeaderFields",
++    "NetworkExtension.NERelay.set_AdditionalHTTPHeaderFields"
++  ],
 +  "c:objc(cs)NERelay(py)dnsOverHTTPSURL": [
 +    "NetworkExtension.NERelay.get_DnsOverHttpsUrl",
 +    "NetworkExtension.NERelay.set_DnsOverHttpsUrl"
@@ -198934,6 +199371,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "NetworkExtension.NEVpnIke2SecurityAssociationParameters.get_LifetimeMinutes",
 +    "NetworkExtension.NEVpnIke2SecurityAssociationParameters.set_LifetimeMinutes"
 +  ],
++  "c:objc(cs)NEVPNIKEv2SecurityAssociationParameters(py)postQuantumKeyExchangeMethods": [
++    "NetworkExtension.NEVpnIke2SecurityAssociationParameters.get_PostQuantumKeyExchangeMethods",
++    "NetworkExtension.NEVpnIke2SecurityAssociationParameters.set_PostQuantumKeyExchangeMethods"
++  ],
 +  "c:objc(cs)NEVPNManager": [
 +    "NetworkExtension.NEVpnManager"
 +  ],
@@ -198966,6 +199407,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)NLContextualEmbedding(cm)contextualEmbeddingWithScript:": [
 +    "NaturalLanguage.NLContextualEmbedding.CreateWithScript"
++  ],
++  "c:objc(cs)NLContextualEmbedding(cm)contextualEmbeddingsForValues:": [
++    "NaturalLanguage.NLContextualEmbedding.ContextualEmbeddingsForValues"
 +  ],
 +  "c:objc(cs)NLContextualEmbedding(im)embeddingResultForString:language:error:": [
 +    "NaturalLanguage.NLContextualEmbedding.GetEmbeddingResult"
@@ -199060,6 +199504,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NLEmbedding(im)neighborsForVector:maximumCount:maximumDistance:distanceType:": [
 +    "NaturalLanguage.NLEmbedding.GetNeighbors"
 +  ],
++  "c:objc(cs)NLEmbedding(im)vectorForString:": [
++    "NaturalLanguage.NLEmbedding.VectorForString"
++  ],
 +  "c:objc(cs)NLEmbedding(py)dimension": [
 +    "NaturalLanguage.NLEmbedding.get_Dimension"
 +  ],
@@ -199099,11 +199546,22 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NLLanguageRecognizer(im)init": [
 +    "NaturalLanguage.NLLanguageRecognizer..ctor"
 +  ],
++  "c:objc(cs)NLLanguageRecognizer(im)languageHypothesesWithMaximum:": [
++    "NaturalLanguage.NLLanguageRecognizer.LanguageHypothesesWithMaximum"
++  ],
 +  "c:objc(cs)NLLanguageRecognizer(im)processString:": [
 +    "NaturalLanguage.NLLanguageRecognizer.Process"
 +  ],
 +  "c:objc(cs)NLLanguageRecognizer(im)reset": [
 +    "NaturalLanguage.NLLanguageRecognizer.Reset"
++  ],
++  "c:objc(cs)NLLanguageRecognizer(py)languageConstraints": [
++    "NaturalLanguage.NLLanguageRecognizer.get_LanguageConstraints",
++    "NaturalLanguage.NLLanguageRecognizer.set_LanguageConstraints"
++  ],
++  "c:objc(cs)NLLanguageRecognizer(py)languageHints": [
++    "NaturalLanguage.NLLanguageRecognizer.get_LanguageHints",
++    "NaturalLanguage.NLLanguageRecognizer.set_LanguageHints"
 +  ],
 +  "c:objc(cs)NLModel": [
 +    "NaturalLanguage.NLModel"
@@ -199116,6 +199574,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)NLModel(im)predictedLabelForString:": [
 +    "NaturalLanguage.NLModel.GetPredictedLabel"
++  ],
++  "c:objc(cs)NLModel(im)predictedLabelHypothesesForString:maximumCount:": [
++    "NaturalLanguage.NLModel.PredictedLabelHypothesesForStringMaximumCount"
 +  ],
 +  "c:objc(cs)NLModel(im)predictedLabelsForTokens:": [
 +    "NaturalLanguage.NLModel.GetPredictedLabels"
@@ -199175,6 +199636,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "NaturalLanguage.NLTagger.get_String",
 +    "NaturalLanguage.NLTagger.set_String"
 +  ],
++  "c:objc(cs)NLTagger(py)tagSchemes": [
++    "NaturalLanguage.NLTagger.get_TagSchemes"
++  ],
 +  "c:objc(cs)NLTokenizer": [
 +    "NaturalLanguage.NLTokenizer"
 +  ],
@@ -199218,6 +199682,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSArray": [
 +    "Foundation.NSArray"
 +  ],
++  "c:objc(cs)NSArray(im)arrayByAddingObjectsFromArray:": [
++    "Foundation.NSArray.ArrayByAddingObjectsFromArray"
++  ],
 +  "c:objc(cs)NSArray(im)componentsJoinedByString:": [
 +    "Foundation.NSArray.ComponentsJoinedByString"
 +  ],
@@ -199230,14 +199697,29 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSArray(im)indexOfObject:": [
 +    "Foundation.NSArray.IndexOf"
 +  ],
++  "c:objc(cs)NSArray(im)isEqualToArray:": [
++    "Foundation.NSArray.IsEqualToArray"
++  ],
 +  "c:objc(cs)NSArray(im)objectAtIndex:": [
 +    "Foundation.NSArray.ValueAt"
++  ],
++  "c:objc(cs)NSArray(im)objectsAtIndexes:": [
++    "Foundation.NSArray.ObjectsAtIndexes"
++  ],
++  "c:objc(cs)NSArray(im)pathsMatchingExtensions:": [
++    "Foundation.NSArray.PathsMatchingExtensions"
 +  ],
 +  "c:objc(cs)NSArray(im)removeObserver:forKeyPath:": [
 +    "Foundation.NSArray.RemoveObserverForKeyPath"
 +  ],
 +  "c:objc(cs)NSArray(im)removeObserver:fromObjectsAtIndexes:forKeyPath:": [
 +    "Foundation.NSArray.RemoveObserver"
++  ],
++  "c:objc(cs)NSArray(im)sortedArrayUsingDescriptors:": [
++    "Foundation.NSArray.SortedArrayUsingDescriptors"
++  ],
++  "c:objc(cs)NSArray(im)subarrayWithRange:": [
++    "Foundation.NSArray.SubarrayWithRange"
 +  ],
 +  "c:objc(cs)NSArray(py)count": [
 +    "Foundation.NSArray.get_Count"
@@ -200522,8 +201004,14 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSConstraintConflict(py)constraint": [
 +    "CoreData.NSConstraintConflict.get_Constraint"
 +  ],
++  "c:objc(cs)NSConstraintConflict(py)constraintValues": [
++    "CoreData.NSConstraintConflict.get_ConstraintValues"
++  ],
 +  "c:objc(cs)NSConstraintConflict(py)databaseObject": [
 +    "CoreData.NSConstraintConflict.get_DatabaseObject"
++  ],
++  "c:objc(cs)NSConstraintConflict(py)databaseSnapshot": [
++    "CoreData.NSConstraintConflict.get_DatabaseSnapshot"
 +  ],
 +  "c:objc(cs)NSCoreDataCoreSpotlightDelegate": [
 +    "CoreData.NSCoreDataCoreSpotlightDelegate"
@@ -201666,6 +202154,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSEnumerator(im)nextObject": [
 +    "Foundation.NSEnumerator.NextObject"
 +  ],
++  "c:objc(cs)NSEnumerator(py)allObjects": [
++    "Foundation.NSEnumerator.get_AllObjects"
++  ],
 +  "c:objc(cs)NSError": [
 +    "Foundation.NSError"
 +  ],
@@ -201764,6 +202255,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)NSExpression(im)initWithExpressionType:": [
 +    "Foundation.NSExpression..ctor"
++  ],
++  "c:objc(cs)NSExpression(py)arguments": [
++    "Foundation.NSExpression.get_Arguments"
 +  ],
 +  "c:objc(cs)NSExpression(py)expressionType": [
 +    "Foundation.NSExpression.get_ExpressionType"
@@ -204334,6 +204828,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSMutableArray(im)initWithCapacity:": [
 +    "Foundation.NSMutableArray..ctor"
 +  ],
++  "c:objc(cs)NSMutableArray(im)insertObjects:atIndexes:": [
++    "Foundation.NSMutableArray.InsertObjectsAtIndexes"
++  ],
 +  "c:objc(cs)NSMutableArray(im)removeAllObjects": [
 +    "Foundation.NSMutableArray.RemoveAllObjects"
 +  ],
@@ -204346,8 +204843,26 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSMutableArray(im)removeObjectsAtIndexes:": [
 +    "Foundation.NSMutableArray.RemoveObjectsAtIndexes"
 +  ],
++  "c:objc(cs)NSMutableArray(im)removeObjectsInArray:": [
++    "Foundation.NSMutableArray.RemoveObjectsInArray"
++  ],
 +  "c:objc(cs)NSMutableArray(im)removeObjectsInRange:": [
 +    "Foundation.NSMutableArray.RemoveObjectsInRange"
++  ],
++  "c:objc(cs)NSMutableArray(im)replaceObjectsAtIndexes:withObjects:": [
++    "Foundation.NSMutableArray.ReplaceObjectsAtIndexesWithObjects"
++  ],
++  "c:objc(cs)NSMutableArray(im)replaceObjectsInRange:withObjectsFromArray:": [
++    "Foundation.NSMutableArray.ReplaceObjectsInRangeWithObjectsFromArray"
++  ],
++  "c:objc(cs)NSMutableArray(im)replaceObjectsInRange:withObjectsFromArray:range:": [
++    "Foundation.NSMutableArray.ReplaceObjectsInRangeWithObjectsFromArrayRange"
++  ],
++  "c:objc(cs)NSMutableArray(im)setArray:": [
++    "Foundation.NSMutableArray.SetArray"
++  ],
++  "c:objc(cs)NSMutableArray(im)sortUsingDescriptors:": [
++    "Foundation.NSMutableArray.SortUsingDescriptors"
 +  ],
 +  "c:objc(cs)NSMutableAttributedString": [
 +    "Foundation.NSMutableAttributedString"
@@ -204384,6 +204899,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)NSMutableAttributedString(im)setAttributedString:": [
 +    "Foundation.NSMutableAttributedString.SetString"
++  ],
++  "c:objc(cs)NSMutableAttributedString(im)setAttributes:range:": [
++    "Foundation.NSMutableAttributedString.SetAttributesRange"
 +  ],
 +  "c:objc(cs)NSMutableAttributedString(py)mutableString": [
 +    "Foundation.NSMutableAttributedString.get_MutableString"
@@ -204527,6 +205045,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSMutableDictionary(im)removeAllObjects": [
 +    "Foundation.NSMutableDictionary.RemoveAllObjects"
 +  ],
++  "c:objc(cs)NSMutableDictionary(im)removeObjectsForKeys:": [
++    "Foundation.NSMutableDictionary.RemoveObjectsForKeys"
++  ],
 +  "c:objc(cs)NSMutableIndexSet": [
 +    "Foundation.NSMutableIndexSet"
 +  ],
@@ -204557,6 +205078,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSMutableOrderedSet": [
 +    "Foundation.NSMutableOrderedSet"
 +  ],
++  "c:objc(cs)NSMutableOrderedSet(im)addObjectsFromArray:": [
++    "Foundation.NSMutableOrderedSet.AddObjectsFromArray"
++  ],
 +  "c:objc(cs)NSMutableOrderedSet(im)exchangeObjectAtIndex:withObjectAtIndex:": [
 +    "Foundation.NSMutableOrderedSet.ExchangeObject"
 +  ],
@@ -204565,6 +205089,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)NSMutableOrderedSet(im)initWithCapacity:": [
 +    "Foundation.NSMutableOrderedSet..ctor"
++  ],
++  "c:objc(cs)NSMutableOrderedSet(im)insertObjects:atIndexes:": [
++    "Foundation.NSMutableOrderedSet.InsertObjectsAtIndexes"
 +  ],
 +  "c:objc(cs)NSMutableOrderedSet(im)intersectOrderedSet:": [
 +    "Foundation.NSMutableOrderedSet.Intersect"
@@ -204584,8 +205111,17 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSMutableOrderedSet(im)removeObjectsAtIndexes:": [
 +    "Foundation.NSMutableOrderedSet.RemoveObjects"
 +  ],
++  "c:objc(cs)NSMutableOrderedSet(im)removeObjectsInArray:": [
++    "Foundation.NSMutableOrderedSet.RemoveObjectsInArray"
++  ],
 +  "c:objc(cs)NSMutableOrderedSet(im)removeObjectsInRange:": [
 +    "Foundation.NSMutableOrderedSet.RemoveObjects"
++  ],
++  "c:objc(cs)NSMutableOrderedSet(im)replaceObjectsAtIndexes:withObjects:": [
++    "Foundation.NSMutableOrderedSet.ReplaceObjectsAtIndexesWithObjects"
++  ],
++  "c:objc(cs)NSMutableOrderedSet(im)sortUsingDescriptors:": [
++    "Foundation.NSMutableOrderedSet.SortUsingDescriptors"
 +  ],
 +  "c:objc(cs)NSMutableParagraphStyle": [
 +    "UIKit.NSMutableParagraphStyle"
@@ -204681,6 +205217,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)NSMutableSet": [
 +    "Foundation.NSMutableSet"
++  ],
++  "c:objc(cs)NSMutableSet(im)addObjectsFromArray:": [
++    "Foundation.NSMutableSet.AddObjectsFromArray"
 +  ],
 +  "c:objc(cs)NSMutableSet(im)filterUsingPredicate:": [
 +    "Foundation.NSMutableSet.FilterUsingPredicate"
@@ -205346,6 +205885,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSOperationQueue(im)addOperationWithBlock:": [
 +    "Foundation.NSOperationQueue.AddOperation"
 +  ],
++  "c:objc(cs)NSOperationQueue(im)addOperations:waitUntilFinished:": [
++    "Foundation.NSOperationQueue.AddOperationsWaitUntilFinished"
++  ],
 +  "c:objc(cs)NSOperationQueue(im)cancelAllOperations": [
 +    "Foundation.NSOperationQueue.CancelAllOperations"
 +  ],
@@ -205452,8 +205994,17 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSOrderedSet(im)isSubsetOfSet:": [
 +    "Foundation.NSOrderedSet.IsSubset"
 +  ],
++  "c:objc(cs)NSOrderedSet(im)objectsAtIndexes:": [
++    "Foundation.NSOrderedSet.ObjectsAtIndexes"
++  ],
 +  "c:objc(cs)NSOrderedSet(im)removeObserver:forKeyPath:": [
 +    "Foundation.NSOrderedSet.RemoveObserverForKeyPath"
++  ],
++  "c:objc(cs)NSOrderedSet(im)sortedArrayUsingDescriptors:": [
++    "Foundation.NSOrderedSet.GetSortedArray"
++  ],
++  "c:objc(cs)NSOrderedSet(py)array": [
++    "Foundation.NSOrderedSet.get_Array"
 +  ],
 +  "c:objc(cs)NSOrderedSet(py)count": [
 +    "Foundation.NSOrderedSet.get_Count"
@@ -205861,6 +206412,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "CoreData.NSPersistentStoreDescription.get_Configuration",
 +    "CoreData.NSPersistentStoreDescription.set_Configuration"
 +  ],
++  "c:objc(cs)NSPersistentStoreDescription(py)options": [
++    "CoreData.NSPersistentStoreDescription.get_Options"
++  ],
 +  "c:objc(cs)NSPersistentStoreDescription(py)readOnly": [
 +    "CoreData.NSPersistentStoreDescription.get_IsReadOnly",
 +    "CoreData.NSPersistentStoreDescription.set_IsReadOnly"
@@ -205876,6 +206430,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSPersistentStoreDescription(py)shouldMigrateStoreAutomatically": [
 +    "CoreData.NSPersistentStoreDescription.get_ShouldMigrateStoreAutomatically",
 +    "CoreData.NSPersistentStoreDescription.set_ShouldMigrateStoreAutomatically"
++  ],
++  "c:objc(cs)NSPersistentStoreDescription(py)sqlitePragmas": [
++    "CoreData.NSPersistentStoreDescription.get_SqlitePragmas"
 +  ],
 +  "c:objc(cs)NSPersistentStoreDescription(py)timeout": [
 +    "CoreData.NSPersistentStoreDescription.get_Timeout",
@@ -206555,6 +207112,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)NSSet(im)removeObserver:forKeyPath:": [
 +    "Foundation.NSSet.RemoveObserverForKeyPath"
++  ],
++  "c:objc(cs)NSSet(im)sortedArrayUsingDescriptors:": [
++    "Foundation.NSSet.SortedArrayUsingDescriptors"
 +  ],
 +  "c:objc(cs)NSSet(py)allObjects": [
 +    "Foundation.NSSet.AllObjects"
@@ -207413,6 +207973,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSTextContainer(im)replaceLayoutManager:": [
 +    "UIKit.NSTextContainer.ReplaceLayoutManager"
 +  ],
++  "c:objc(cs)NSTextContainer(py)exclusionPaths": [
++    "UIKit.NSTextContainer.get_ExclusionPaths",
++    "UIKit.NSTextContainer.set_ExclusionPaths"
++  ],
 +  "c:objc(cs)NSTextContainer(py)heightTracksTextView": [
 +    "UIKit.NSTextContainer.get_HeightTracksTextView",
 +    "UIKit.NSTextContainer.set_HeightTracksTextView"
@@ -207601,6 +208165,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSTextLayoutManager": [
 +    "UIKit.NSTextLayoutManager"
 +  ],
++  "c:objc(cs)NSTextLayoutManager(cpy)linkRenderingAttributes": [
++    "UIKit.NSTextLayoutManager.get_LinkRenderingAttributes"
++  ],
 +  "c:objc(cs)NSTextLayoutManager(im)addRenderingAttribute:value:forTextRange:": [
 +    "UIKit.NSTextLayoutManager.AddRenderingAttribute"
 +  ],
@@ -207627,6 +208194,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)NSTextLayoutManager(im)replaceTextContentManager:": [
 +    "UIKit.NSTextLayoutManager.Replace"
++  ],
++  "c:objc(cs)NSTextLayoutManager(im)setRenderingAttributes:forTextRange:": [
++    "UIKit.NSTextLayoutManager.SetRenderingAttributesForTextRange"
 +  ],
 +  "c:objc(cs)NSTextLayoutManager(im)textLayoutFragmentForLocation:": [
 +    "UIKit.NSTextLayoutManager.GetTextLayoutFragment"
@@ -207851,6 +208421,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSTextSelection(py)transient": [
 +    "UIKit.NSTextSelection.get_Transient"
 +  ],
++  "c:objc(cs)NSTextSelection(py)typingAttributes": [
++    "UIKit.NSTextSelection.get_TypingAttributes",
++    "UIKit.NSTextSelection.set_TypingAttributes"
++  ],
 +  "c:objc(cs)NSTextSelectionNavigation": [
 +    "UIKit.NSTextSelectionNavigation"
 +  ],
@@ -208034,6 +208608,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSThread(cm)sleepUntilDate:": [
 +    "Foundation.NSThread.SleepUntil"
 +  ],
++  "c:objc(cs)NSThread(cpy)callStackReturnAddresses": [
++    "Foundation.NSThread.get_CallStackReturnAddresses"
++  ],
 +  "c:objc(cs)NSThread(cpy)callStackSymbols": [
 +    "Foundation.NSThread.get_NativeCallStack"
 +  ],
@@ -208092,6 +208669,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSTimeZone(cpy)defaultTimeZone": [
 +    "Foundation.NSTimeZone.get_DefaultTimeZone",
 +    "Foundation.NSTimeZone.set_DefaultTimeZone"
++  ],
++  "c:objc(cs)NSTimeZone(cpy)knownTimeZoneNames": [
++    "Foundation.NSTimeZone.get_KnownTimeZoneNames"
 +  ],
 +  "c:objc(cs)NSTimeZone(cpy)localTimeZone": [
 +    "Foundation.NSTimeZone.get_LocalTimeZone"
@@ -209398,6 +209978,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)NSUbiquitousKeyValueStore(im)setData:forKey:": [
 +    "Foundation.NSUbiquitousKeyValueStore.SetDataForKey"
 +  ],
++  "c:objc(cs)NSUbiquitousKeyValueStore(im)setDictionary:forKey:": [
++    "Foundation.NSUbiquitousKeyValueStore.SetDictionaryForKey"
++  ],
 +  "c:objc(cs)NSUbiquitousKeyValueStore(im)setDouble:forKey:": [
 +    "Foundation.NSUbiquitousKeyValueStore.SetDoubleForKey"
 +  ],
@@ -209409,6 +209992,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)NSUbiquitousKeyValueStore(im)synchronize": [
 +    "Foundation.NSUbiquitousKeyValueStore.Synchronize"
++  ],
++  "c:objc(cs)NSUbiquitousKeyValueStore(py)dictionaryRepresentation": [
++    "Foundation.NSUbiquitousKeyValueStore.ToDictionary"
 +  ],
 +  "c:objc(cs)NSUndoManager": [
 +    "Foundation.NSUndoManager"
@@ -210685,9 +211271,16 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "PDFKit.PdfAnnotation.get_Page",
 +    "PDFKit.PdfAnnotation.set_Page"
 +  ],
++  "c:objc(cs)PDFAnnotation(py)paths": [
++    "PDFKit.PdfAnnotation.get_Paths"
++  ],
 +  "c:objc(cs)PDFAnnotation(py)popup": [
 +    "PDFKit.PdfAnnotation.get_Popup",
 +    "PDFKit.PdfAnnotation.set_Popup"
++  ],
++  "c:objc(cs)PDFAnnotation(py)quadrilateralPoints": [
++    "PDFKit.PdfAnnotation.get_QuadrilateralPoints",
++    "PDFKit.PdfAnnotation.set_QuadrilateralPoints"
 +  ],
 +  "c:objc(cs)PDFAnnotation(py)radiosInUnison": [
 +    "PDFKit.PdfAnnotation.get_RadiosInUnison",
@@ -212097,6 +212690,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)PHFetchResult(im)objectAtIndex:": [
 +    "Photos.PHFetchResult.ObjectAt"
++  ],
++  "c:objc(cs)PHFetchResult(im)objectsAtIndexes:": [
++    "Photos.PHFetchResult.ObjectsAtIndexes"
 +  ],
 +  "c:objc(cs)PHFetchResult(py)count": [
 +    "Photos.PHFetchResult.get_Count"
@@ -215183,6 +215779,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)SCNGeometry(py)geometryElements": [
 +    "SceneKit.SCNGeometry.get_GeometryElements"
 +  ],
++  "c:objc(cs)SCNGeometry(py)geometrySourceChannels": [
++    "SceneKit.SCNGeometry.get_GeometrySourceChannels"
++  ],
 +  "c:objc(cs)SCNGeometry(py)geometrySources": [
 +    "SceneKit.SCNGeometry.get_GeometrySources"
 +  ],
@@ -215802,6 +216401,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)SCNNode(im)flattenedClone": [
 +    "SceneKit.SCNNode.FlattenedClone"
++  ],
++  "c:objc(cs)SCNNode(im)hitTestWithSegmentFromPoint:toPoint:options:": [
++    "SceneKit.SCNNode.HitTestWithSegmentFromPointToPointOptions"
 +  ],
 +  "c:objc(cs)SCNNode(im)insertChildNode:atIndex:": [
 +    "SceneKit.SCNNode.InsertChildNode"
@@ -216506,6 +217108,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)SCNPhysicsShape(cm)shapeWithNode:options:": [
 +    "SceneKit.SCNPhysicsShape.Create"
 +  ],
++  "c:objc(cs)SCNPhysicsShape(py)options": [
++    "SceneKit.SCNPhysicsShape.get_Options"
++  ],
 +  "c:objc(cs)SCNPhysicsShape(py)sourceObject": [
 +    "SceneKit.SCNPhysicsShape.get_SourceObject"
 +  ],
@@ -216573,6 +217178,12 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)SCNPhysicsWorld(im)contactTestWithBody:options:": [
 +    "SceneKit.SCNPhysicsWorld.ContactTest"
++  ],
++  "c:objc(cs)SCNPhysicsWorld(im)convexSweepTestWithShape:fromTransform:toTransform:options:": [
++    "SceneKit.SCNPhysicsWorld.ConvexSweepTestWithShapeFromTransformToTransformOptions"
++  ],
++  "c:objc(cs)SCNPhysicsWorld(im)rayTestWithSegmentFromPoint:toPoint:options:": [
++    "SceneKit.SCNPhysicsWorld.RayTestWithSegmentFromPointToPointOptions"
 +  ],
 +  "c:objc(cs)SCNPhysicsWorld(im)removeAllBehaviors": [
 +    "SceneKit.SCNPhysicsWorld.RemoveAllBehaviors"
@@ -216904,6 +217515,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)SCNSkinner(py)boneIndices": [
 +    "SceneKit.SCNSkinner.get_BoneIndices"
 +  ],
++  "c:objc(cs)SCNSkinner(py)boneInverseBindTransforms": [
++    "SceneKit.SCNSkinner.get_BoneInverseBindTransforms"
++  ],
 +  "c:objc(cs)SCNSkinner(py)boneWeights": [
 +    "SceneKit.SCNSkinner.get_BoneWeights"
 +  ],
@@ -216940,6 +217554,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)SCNTechnique(cm)techniqueWithDictionary:": [
 +    "SceneKit.SCNTechnique.Create"
++  ],
++  "c:objc(cs)SCNTechnique(py)dictionaryRepresentation": [
++    "SceneKit.SCNTechnique.ToDictionary"
 +  ],
 +  "c:objc(cs)SCNTechnique(py)library": [
 +    "SceneKit.SCNTechnique.get_Library",
@@ -218400,6 +219017,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)SKNode(im)removeAllChildren": [
 +    "SpriteKit.SKNode.RemoveAllChildren"
 +  ],
++  "c:objc(cs)SKNode(im)removeChildrenInArray:": [
++    "SpriteKit.SKNode.RemoveChildrenInArray"
++  ],
 +  "c:objc(cs)SKNode(im)removeFromParent": [
 +    "SpriteKit.SKNode.RemoveFromParent"
 +  ],
@@ -219739,6 +220359,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)SNTimeDurationConstraint(py)durationRange": [
 +    "SoundAnalysis.SNTimeDurationConstraint.get_DurationRange"
 +  ],
++  "c:objc(cs)SNTimeDurationConstraint(py)enumeratedDurations": [
++    "SoundAnalysis.SNTimeDurationConstraint.get_EnumeratedDurations"
++  ],
 +  "c:objc(cs)SNTimeDurationConstraint(py)type": [
 +    "SoundAnalysis.SNTimeDurationConstraint.get_Type"
 +  ],
@@ -220008,6 +220631,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)TKSmartCardATR(py)historicalRecords": [
 +    "CryptoTokenKit.TKSmartCardAtr.get_HistoricalRecords"
++  ],
++  "c:objc(cs)TKSmartCardATR(py)protocols": [
++    "CryptoTokenKit.TKSmartCardAtr.get_Protocols"
 +  ],
 +  "c:objc(cs)TKSmartCardATRInterfaceGroup": [
 +    "CryptoTokenKit.TKSmartCardAtrInterfaceGroup"
@@ -220305,6 +220931,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)TKTokenKeychainItem(im)initWithObjectID:": [
 +    "CryptoTokenKit.TKTokenKeychainItem..ctor"
++  ],
++  "c:objc(cs)TKTokenKeychainItem(py)constraints": [
++    "CryptoTokenKit.TKTokenKeychainItem.get_Constraints",
++    "CryptoTokenKit.TKTokenKeychainItem.set_Constraints"
 +  ],
 +  "c:objc(cs)TKTokenKeychainItem(py)label": [
 +    "CryptoTokenKit.TKTokenKeychainItem.get_Label",
@@ -221430,8 +222060,18 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "UIKit.UIBarButtonItemStateAppearance.get_TitlePositionAdjustment",
 +    "UIKit.UIBarButtonItemStateAppearance.set_TitlePositionAdjustment"
 +  ],
++  "c:objc(cs)UIBarButtonItemStateAppearance(py)titleTextAttributes": [
++    "UIKit.UIBarButtonItemStateAppearance.get_TitleTextAttributes",
++    "UIKit.UIBarButtonItemStateAppearance.set_TitleTextAttributes"
++  ],
 +  "c:objc(cs)UIBarItem": [
 +    "UIKit.UIBarItem"
++  ],
++  "c:objc(cs)UIBarItem(im)setTitleTextAttributes:forState:": [
++    "UIKit.UIBarItem.SetTitleTextAttributesForState"
++  ],
++  "c:objc(cs)UIBarItem(im)titleTextAttributesForState:": [
++    "UIKit.UIBarItem.TitleTextAttributesForState"
 +  ],
 +  "c:objc(cs)UIBarItem(py)enabled": [
 +    "UIKit.UIBarItem.get_Enabled",
@@ -226629,6 +227269,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)UIMotionEffect(im)init": [
 +    "UIKit.UIMotionEffect..ctor"
 +  ],
++  "c:objc(cs)UIMotionEffect(im)keyPathsAndRelativeValuesForViewerOffset:": [
++    "UIKit.UIMotionEffect.KeyPathsAndRelativeValuesForViewerOffset"
++  ],
 +  "c:objc(cs)UIMotionEffectGroup": [
 +    "UIKit.UIMotionEffectGroup"
 +  ],
@@ -226680,6 +227323,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)UINavigationBar(im)setBackgroundImage:forBarPosition:barMetrics:": [
 +    "UIKit.UINavigationBar.SetBackgroundImage"
 +  ],
++  "c:objc(cs)UINavigationBar(im)setItems:animated:": [
++    "UIKit.UINavigationBar.SetItemsAnimated"
++  ],
 +  "c:objc(cs)UINavigationBar(im)setTitleVerticalPositionAdjustment:forBarMetrics:": [
 +    "UIKit.UINavigationBar.SetTitleVerticalPositionAdjustment"
 +  ],
@@ -226723,6 +227369,14 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +    "UIKit.UINavigationBar.get_WeakDelegate",
 +    "UIKit.UINavigationBar.set_WeakDelegate"
 +  ],
++  "c:objc(cs)UINavigationBar(py)items": [
++    "UIKit.UINavigationBar.get_Items",
++    "UIKit.UINavigationBar.set_Items"
++  ],
++  "c:objc(cs)UINavigationBar(py)largeTitleTextAttributes": [
++    "UIKit.UINavigationBar.get_LargeTitleTextAttributes",
++    "UIKit.UINavigationBar.set_LargeTitleTextAttributes"
++  ],
 +  "c:objc(cs)UINavigationBar(py)preferredBehavioralStyle": [
 +    "UIKit.UINavigationBar.get_PreferredBehavioralStyle",
 +    "UIKit.UINavigationBar.set_PreferredBehavioralStyle"
@@ -226746,6 +227400,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)UINavigationBar(py)tintColor": [
 +    "UIKit.UINavigationBar.get_TintColor",
 +    "UIKit.UINavigationBar.set_TintColor"
++  ],
++  "c:objc(cs)UINavigationBar(py)titleTextAttributes": [
++    "UIKit.UINavigationBar.get_TitleTextAttributes",
++    "UIKit.UINavigationBar.set_TitleTextAttributes"
 +  ],
 +  "c:objc(cs)UINavigationBar(py)topItem": [
 +    "UIKit.UINavigationBar.get_TopItem"
@@ -226888,8 +227546,14 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)UINavigationItem(im)setLeftBarButtonItem:animated:": [
 +    "UIKit.UINavigationItem.SetLeftBarButtonItemAnimated"
 +  ],
++  "c:objc(cs)UINavigationItem(im)setLeftBarButtonItems:animated:": [
++    "UIKit.UINavigationItem.SetLeftBarButtonItemsAnimated"
++  ],
 +  "c:objc(cs)UINavigationItem(im)setRightBarButtonItem:animated:": [
 +    "UIKit.UINavigationItem.SetRightBarButtonItemAnimated"
++  ],
++  "c:objc(cs)UINavigationItem(im)setRightBarButtonItems:animated:": [
++    "UIKit.UINavigationItem.SetRightBarButtonItemsAnimated"
 +  ],
 +  "c:objc(cs)UINavigationItem(py)additionalOverflowItems": [
 +    "UIKit.UINavigationItem.get_AdditionalOverflowItems",
@@ -228919,6 +229583,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)UISearchBar(im)scopeBarButtonDividerImageForLeftSegmentState:rightSegmentState:": [
 +    "UIKit.UISearchBar.GetScopeBarButtonDividerImage"
 +  ],
++  "c:objc(cs)UISearchBar(im)scopeBarButtonTitleTextAttributesForState:": [
++    "UIKit.UISearchBar.ScopeBarButtonTitleTextAttributesForState"
++  ],
 +  "c:objc(cs)UISearchBar(im)searchFieldBackgroundImageForState:": [
 +    "UIKit.UISearchBar.GetSearchFieldBackgroundImage"
 +  ],
@@ -228936,6 +229603,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)UISearchBar(im)setScopeBarButtonDividerImage:forLeftSegmentState:rightSegmentState:": [
 +    "UIKit.UISearchBar.SetScopeBarButtonDividerImage"
++  ],
++  "c:objc(cs)UISearchBar(im)setScopeBarButtonTitleTextAttributes:forState:": [
++    "UIKit.UISearchBar.SetScopeBarButtonTitleTextAttributesForState"
 +  ],
 +  "c:objc(cs)UISearchBar(im)setSearchFieldBackgroundImage:forState:": [
 +    "UIKit.UISearchBar.SetSearchFieldBackgroundImage"
@@ -230109,6 +230779,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)UITabBar": [
 +    "UIKit.UITabBar"
 +  ],
++  "c:objc(cs)UITabBar(im)setItems:animated:": [
++    "UIKit.UITabBar.SetItemsAnimated"
++  ],
 +  "c:objc(cs)UITabBar(py)backgroundImage": [
 +    "UIKit.UITabBar.get_BackgroundImage",
 +    "UIKit.UITabBar.set_BackgroundImage"
@@ -230136,6 +230809,10 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)UITabBar(py)itemWidth": [
 +    "UIKit.UITabBar.get_ItemWidth",
 +    "UIKit.UITabBar.set_ItemWidth"
++  ],
++  "c:objc(cs)UITabBar(py)items": [
++    "UIKit.UITabBar.get_Items",
++    "UIKit.UITabBar.set_Items"
 +  ],
 +  "c:objc(cs)UITabBar(py)scrollEdgeAppearance": [
 +    "UIKit.UITabBar.get_ScrollEdgeAppearance",
@@ -230325,6 +231002,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)UITabBarItem": [
 +    "UIKit.UITabBarItem"
 +  ],
++  "c:objc(cs)UITabBarItem(im)badgeTextAttributesForState:": [
++    "UIKit.UITabBarItem.BadgeTextAttributesForState"
++  ],
 +  "c:objc(cs)UITabBarItem(im)initWithTabBarSystemItem:tag:": [
 +    "UIKit.UITabBarItem..ctor"
 +  ],
@@ -230333,6 +231013,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)UITabBarItem(im)initWithTitle:image:tag:": [
 +    "UIKit.UITabBarItem..ctor"
++  ],
++  "c:objc(cs)UITabBarItem(im)setBadgeTextAttributes:forState:": [
++    "UIKit.UITabBarItem.SetBadgeTextAttributesForState"
 +  ],
 +  "c:objc(cs)UITabBarItem(py)badgeColor": [
 +    "UIKit.UITabBarItem.get_BadgeColor",
@@ -234689,8 +235372,20 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)WCSession(im)activateSession": [
 +    "WatchConnectivity.WCSession.ActivateSession"
 +  ],
++  "c:objc(cs)WCSession(im)transferCurrentComplicationUserInfo:": [
++    "WatchConnectivity.WCSession.TransferCurrentComplicationUserInfo"
++  ],
++  "c:objc(cs)WCSession(im)transferFile:metadata:": [
++    "WatchConnectivity.WCSession.TransferFileMetadata"
++  ],
++  "c:objc(cs)WCSession(im)transferUserInfo:": [
++    "WatchConnectivity.WCSession.TransferUserInfo"
++  ],
 +  "c:objc(cs)WCSession(py)activationState": [
 +    "WatchConnectivity.WCSession.get_ActivationState"
++  ],
++  "c:objc(cs)WCSession(py)applicationContext": [
++    "WatchConnectivity.WCSession.get_ApplicationContext"
 +  ],
 +  "c:objc(cs)WCSession(py)complicationEnabled": [
 +    "WatchConnectivity.WCSession.get_ComplicationEnabled"
@@ -234710,6 +235405,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)WCSession(py)reachable": [
 +    "WatchConnectivity.WCSession.get_Reachable"
 +  ],
++  "c:objc(cs)WCSession(py)receivedApplicationContext": [
++    "WatchConnectivity.WCSession.get_ReceivedApplicationContext"
++  ],
 +  "c:objc(cs)WCSession(py)remainingComplicationUserInfoTransfers": [
 +    "WatchConnectivity.WCSession.get_RemainingComplicationUserInfoTransfers"
 +  ],
@@ -234724,6 +235422,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)WCSessionFile(py)fileURL": [
 +    "WatchConnectivity.WCSessionFile.get_FileUrl"
++  ],
++  "c:objc(cs)WCSessionFile(py)metadata": [
++    "WatchConnectivity.WCSessionFile.get_Metadata"
 +  ],
 +  "c:objc(cs)WCSessionFileTransfer": [
 +    "WatchConnectivity.WCSessionFileTransfer"
@@ -234751,6 +235452,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)WCSessionUserInfoTransfer(py)transferring": [
 +    "WatchConnectivity.WCSessionUserInfoTransfer.get_Transferring"
++  ],
++  "c:objc(cs)WCSessionUserInfoTransfer(py)userInfo": [
++    "WatchConnectivity.WCSessionUserInfoTransfer.get_UserInfo"
 +  ],
 +  "c:objc(cs)WKBackForwardList": [
 +    "WebKit.WKBackForwardList"
@@ -235244,6 +235948,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  "c:objc(cs)WKWebExtension(py)hasPersistentBackgroundContent": [
 +    "WebKit.WKWebExtension.get_HasPersistentBackgroundContent"
 +  ],
++  "c:objc(cs)WKWebExtension(py)manifest": [
++    "WebKit.WKWebExtension.get_Manifest"
++  ],
 +  "c:objc(cs)WKWebExtension(py)manifestVersion": [
 +    "WebKit.WKWebExtension.get_ManifestVersion"
 +  ],
@@ -235290,6 +235997,9 @@ index 0000000000000000000000000000000000000000..7c4844e4eb2aaf6c211612dc8ed6c868
 +  ],
 +  "c:objc(cs)WKWebExtensionAction(py)label": [
 +    "WebKit.WKWebExtensionAction.get_Label"
++  ],
++  "c:objc(cs)WKWebExtensionAction(py)menuItems": [
++    "WebKit.WKWebExtensionAction.get_MenuItems"
 +  ],
 +  "c:objc(cs)WKWebExtensionAction(py)popupViewController": [
 +    "WebKit.WKWebExtensionAction.get_PopupViewController"
@@ -255089,20 +255799,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3480b34a887006d6b5c5d244f500183f5c1c8d7a
+index 0000000000000000000000000000000000000000..28561d33cd144619ddae0d22b1dd3dc271f1bc65
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 186
++  "packRevision": 187
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98bd94e4ff
+index 0000000000000000000000000000000000000000..6426a256b8a7036c5a70d6b7b3d9056bc614c381
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,36870 @@
+@@ -0,0 +1,37050 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -255230,7 +255940,13 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "componentsJoinedByString:",
 +      "removeObserver:forKeyPath:",
 +      "removeObserver:fromObjectsAtIndexes:forKeyPath:",
-+      "sortedArrayHint"
++      "sortedArrayHint",
++      "arrayByAddingObjectsFromArray:",
++      "isEqualToArray:",
++      "objectsAtIndexes:",
++      "pathsMatchingExtensions:",
++      "sortedArrayUsingDescriptors:",
++      "subarrayWithRange:"
 +    ],
 +    "NSDictionary": [
 +      "count",
@@ -255508,7 +256224,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "suspended",
 +      "qualityOfService",
 +      "addOperation:",
-+      "progress"
++      "progress",
++      "addOperations:waitUntilFinished:"
 +    ],
 +    "NSNotificationCenter": [
 +      "defaultCenter",
@@ -255610,7 +256327,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "isEqualToSet:",
 +      "isSubsetOfSet:",
 +      "intersectsSet:",
-+      "removeObserver:forKeyPath:"
++      "removeObserver:forKeyPath:",
++      "sortedArrayUsingDescriptors:"
 +    ],
 +    "NSData": [
 +      "dataWithContentsOfURL:",
@@ -255937,7 +256655,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "localizedName:locale:",
 +      "daylightSavingTimeOffset",
 +      "isEqualToTimeZone:",
-+      "nextDaylightSavingTimeTransition"
++      "nextDaylightSavingTimeTransition",
++      "knownTimeZoneNames"
 +    ],
 +    "NSCalendar": [
 +      "initWithCalendarIdentifier:",
@@ -256184,7 +256903,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "setAttributedString:",
 +      "beginEditing",
 +      "endEditing",
-+      "mutableString"
++      "mutableString",
++      "setAttributes:range:"
 +    ],
 +    "NSAttributedStringMarkdownParsingOptions": [
 +      "allowsExtendedAttributes",
@@ -256275,7 +256995,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "unitStringFromValue:unit:"
 +    ],
 +    "NSEnumerator": [
-+      "nextObject"
++      "nextObject",
++      "allObjects"
 +    ],
 +    "NSExtensionItem": [
 +      "attributedTitle",
@@ -256550,7 +257271,14 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "arrayWithContentsOfURL:",
 +      "exchangeObjectAtIndex:withObjectAtIndex:",
 +      "filterUsingPredicate:",
-+      "removeObjectsInRange:"
++      "removeObjectsInRange:",
++      "insertObjects:atIndexes:",
++      "removeObjectsInArray:",
++      "replaceObjectsAtIndexes:withObjects:",
++      "replaceObjectsInRange:withObjectsFromArray:",
++      "replaceObjectsInRange:withObjectsFromArray:range:",
++      "setArray:",
++      "sortUsingDescriptors:"
 +    ],
 +    "NSMutableCharacterSet": [
 +      "addCharactersInRange:",
@@ -256599,12 +257327,14 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "initWithContentsOfURL:",
 +      "dictionaryWithSharedKeySet:",
 +      "addEntriesFromDictionary:",
-+      "removeAllObjects"
++      "removeAllObjects",
++      "removeObjectsForKeys:"
 +    ],
 +    "NSMutableSet": [
 +      "initWithCapacity:",
 +      "removeAllObjects",
-+      "filterUsingPredicate:"
++      "filterUsingPredicate:",
++      "addObjectsFromArray:"
 +    ],
 +    "NSMutableString": [
 +      "initWithCapacity:",
@@ -256709,7 +257439,10 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "intersectsSet:",
 +      "isSubsetOfOrderedSet:",
 +      "isSubsetOfSet:",
-+      "removeObserver:forKeyPath:"
++      "removeObserver:forKeyPath:",
++      "objectsAtIndexes:",
++      "sortedArrayUsingDescriptors:",
++      "array"
 +    ],
 +    "NSOrthography": [
 +      "dominantScript",
@@ -256865,7 +257598,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "setBool:forKey:",
 +      "setData:forKey:",
 +      "setDouble:forKey:",
-+      "setString:forKey:"
++      "setString:forKey:",
++      "setDictionary:forKey:",
++      "dictionaryRepresentation"
 +    ],
 +    "NSUnitAcceleration": [
 +      "metersPerSecondSquared",
@@ -257142,7 +257877,12 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "removeAllObjects",
 +      "intersectOrderedSet:",
 +      "intersectSet:",
-+      "filterUsingPredicate:"
++      "filterUsingPredicate:",
++      "addObjectsFromArray:",
++      "insertObjects:atIndexes:",
++      "removeObjectsInArray:",
++      "replaceObjectsAtIndexes:withObjects:",
++      "sortUsingDescriptors:"
 +    ],
 +    "NSUnitConverterLinear": [
 +      "coefficient",
@@ -257245,7 +257985,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "predicate",
 +      "rightExpression",
 +      "trueExpression",
-+      "variable"
++      "variable",
++      "arguments"
 +    ],
 +    "NSHTTPCookie": [
 +      "comment",
@@ -257353,7 +258094,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "sleepUntilDate:",
 +      "stackSize",
 +      "start",
-+      "threadDictionary"
++      "threadDictionary",
++      "callStackReturnAddresses"
 +    ],
 +    "NSURLCache": [
 +      "cachedResponseForRequest:",
@@ -258649,7 +259391,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    ],
 +    "UISceneDestructionRequestOptions": [],
 +    "UIMotionEffect": [
-+      "init"
++      "init",
++      "keyPathsAndRelativeValuesForViewerOffset:"
 +    ],
 +    "UIActivityItemsConfiguration": [
 +      "initWithItemProviders:",
@@ -258887,7 +259630,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "landscapeImagePhone",
 +      "landscapeImagePhoneInsets",
 +      "largeContentSizeImage",
-+      "largeContentSizeImageInsets"
++      "largeContentSizeImageInsets",
++      "setTitleTextAttributes:forState:",
++      "titleTextAttributesForState:"
 +    ],
 +    "UIBarButtonItem": [
 +      "initWithCustomView:",
@@ -258958,7 +259703,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "initWithTabBarSystemItem:tag:",
 +      "standardAppearance",
 +      "scrollEdgeAppearance",
-+      "titlePositionAdjustment"
++      "titlePositionAdjustment",
++      "badgeTextAttributesForState:",
++      "setBadgeTextAttributes:forState:"
 +    ],
 +    "UINavigationItem": [
 +      "initWithTitle:",
@@ -258998,7 +259745,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "navigationBarMinimization",
 +      "overflowPresentationSource",
 +      "setLeftBarButtonItem:animated:",
-+      "setRightBarButtonItem:animated:"
++      "setRightBarButtonItem:animated:",
++      "setLeftBarButtonItems:animated:",
++      "setRightBarButtonItems:animated:"
 +    ],
 +    "UINavigationController": [
 +      "initWithRootViewController:",
@@ -259491,7 +260240,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "replaceLayoutManager:",
 +      "simpleRectangularTextContainer",
 +      "textLayoutManager",
-+      "lineBreakMode"
++      "lineBreakMode",
++      "exclusionPaths"
 +    ],
 +    "NSLayoutManager": [
 +      "textContainers",
@@ -259592,7 +260342,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "replaceContentsInRange:withTextElements:",
 +      "replaceContentsInRange:withAttributedString:",
 +      "resolvesNaturalAlignmentWithBaseWritingDirection",
-+      "textLayoutFragmentForLocation:"
++      "textLayoutFragmentForLocation:",
++      "linkRenderingAttributes",
++      "setRenderingAttributes:forTextRange:"
 +    ],
 +    "NSTextContentManager": [
 +      "init",
@@ -259689,7 +260441,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "logical",
 +      "textSelectionWithTextRanges:",
 +      "initWithLocation:affinity:",
-+      "secondarySelectionLocation"
++      "secondarySelectionLocation",
++      "typingAttributes"
 +    ],
 +    "NSTextSelectionNavigation": [
 +      "textSelectionDataSource",
@@ -260014,7 +260767,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    "UIBarButtonItemStateAppearance": [
 +      "backgroundImage",
 +      "backgroundImagePositionAdjustment",
-+      "titlePositionAdjustment"
++      "titlePositionAdjustment",
++      "titleTextAttributes"
 +    ],
 +    "UIBarMinimization": [
 +      "minimizationBehavior",
@@ -260864,7 +261618,11 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "behavioralStyle",
 +      "popNavigationItemAnimated:",
 +      "pushNavigationItem:animated:",
-+      "tintColor"
++      "tintColor",
++      "setItems:animated:",
++      "items",
++      "largeTitleTextAttributes",
++      "titleTextAttributes"
 +    ],
 +    "UIOverlayArrangementViewProperties": [
 +      "init",
@@ -261197,7 +261955,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "searchFieldBackgroundPositionAdjustment",
 +      "searchTextPositionAdjustment",
 +      "setPositionAdjustment:forSearchBarIcon:",
-+      "tintColor"
++      "tintColor",
++      "scopeBarButtonTitleTextAttributesForState:",
++      "setScopeBarButtonTitleTextAttributes:forState:"
 +    ],
 +    "UISearchContainerViewController": [
 +      "searchController",
@@ -261466,7 +262226,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "unselectedItemTintColor",
 +      "standardAppearance",
 +      "scrollEdgeAppearance",
-+      "tintColor"
++      "tintColor",
++      "setItems:animated:",
++      "items"
 +    ],
 +    "UITabBarControllerSidebar": [
 +      "delegate",
@@ -263335,7 +264097,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "hasOptionsPage",
 +      "hasOverrideNewTabPage",
 +      "hasCommands",
-+      "hasContentModificationRules"
++      "hasContentModificationRules",
++      "manifest"
 +    ],
 +    "WKWebExtensionAction": [
 +      "webExtensionContext",
@@ -263349,7 +264112,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "popupViewController",
 +      "popupWebView",
 +      "closePopup",
-+      "associatedTab"
++      "associatedTab",
++      "menuItems"
 +    ],
 +    "WKWebExtensionCommand": [
 +      "webExtensionContext",
@@ -263620,7 +264384,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "year",
 +      "make",
 +      "model",
-+      "headUnit"
++      "headUnit",
++      "supportedChargingConnectors"
 +    ],
 +    "INCarHeadUnit": [
 +      "initWithBluetoothIdentifier:iAP2Identifier:",
@@ -263810,7 +264575,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "subtitleString",
 +      "displayImage",
 +      "identifier",
-+      "pronunciationHint"
++      "pronunciationHint",
++      "alternativeSpeakableMatches"
 +    ],
 +    "INParameter": [
 +      "parameterForClass:keyPath:",
@@ -265790,7 +266556,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "mathMode",
 +      "mathFloatingPointFunctions",
 +      "enableLogging",
-+      "floatingPointConversionRoundingMode"
++      "floatingPointConversionRoundingMode",
++      "preprocessorMacros"
 +    ],
 +    "MTLComputePassDescriptor": [
 +      "computePassDescriptor",
@@ -266836,7 +267603,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    ],
 +    "AVAssetTrackPlan": [
 +      "assemblyTrackID",
-+      "mediaType"
++      "mediaType",
++      "segmentConfigurations"
 +    ],
 +    "AVAssetTrackSegment": [
 +      "empty",
@@ -266910,7 +267678,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "movieFragmentInterval",
 +      "overallDurationHint",
 +      "preferredOutputSegmentInterval",
-+      "startSessionAtSourceTime:"
++      "startSessionAtSourceTime:",
++      "inputs"
 +    ],
 +    "AVAssetWriterInput": [
 +      "mediaType",
@@ -266954,11 +267723,13 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "initWithAssetWriterInput:sourcePixelBufferAttributes:"
 +    ],
 +    "AVAssetWriterInputTaggedPixelBufferGroupAdaptor": [
-+      "assetWriterInput"
++      "assetWriterInput",
++      "sourcePixelBufferAttributes"
 +    ],
 +    "AVAssetWritingPlanner": [
 +      "initWithDirectoryForTemporaryFiles:",
-+      "progress"
++      "progress",
++      "segmentBoundaryRecommendationsForVideoAVAssetTrack:minimumSegmentDuration:minimumSegmentFrameCount:"
 +    ],
 +    "AVAssetWritingPlannerProgress": [
 +      "progressForTrack:",
@@ -266978,7 +267749,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "finishWithError:",
 +      "finishCancelledRequest",
 +      "sourceTimedMetadataByTrackID:",
-+      "compositionTime"
++      "compositionTime",
++      "sourceSampleDataTrackIDs"
 +    ],
 +    "AVAudioMix": [
 +      "inputParameters"
@@ -267073,7 +267845,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "contentKeySpecifier",
 +      "contentKey",
 +      "originatingRecipient",
-+      "renewsExpiringResponseData"
++      "renewsExpiringResponseData",
++      "options"
 +    ],
 +    "AVContentKeyResponse": [
 +      "contentKeyResponseWithClearKeyData:initializationVector:"
@@ -267091,7 +267864,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "delegate"
 +    ],
 +    "AVContentKeySpecifier": [
-+      "identifier"
++      "identifier",
++      "options"
 +    ],
 +    "AVCoordinatedPlaybackParticipant": [
 +      "suspensionReasons",
@@ -267453,7 +268227,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "playbackSessionID",
 +      "errorStatusCode",
 +      "errorDomain",
-+      "errorComment"
++      "errorComment",
++      "allHTTPResponseHeaderFields"
 +    ],
 +    "AVPlayerItemIntegratedTimeline": [
 +      "currentSnapshot",
@@ -267475,7 +268250,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "segmentType",
 +      "startDate",
 +      "interstitialEvent",
-+      "timeMapping"
++      "timeMapping",
++      "loadedTimeRanges"
 +    ],
 +    "AVPlayerItemTrack": [
 +      "enabled",
@@ -267504,7 +268280,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "preferredLanguages",
 +      "preferredMediaCharacteristics",
 +      "initWithPreferredLanguages:preferredMediaCharacteristics:",
-+      "initWithPrincipalMediaCharacteristics:preferredLanguages:preferredMediaCharacteristics:"
++      "initWithPrincipalMediaCharacteristics:preferredLanguages:preferredMediaCharacteristics:",
++      "principalMediaCharacteristics"
 +    ],
 +    "AVPlayerVideoOutput": [
 +      "initWithSpecification:"
@@ -267579,7 +268356,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "expectMinimumUpcomingSampleBufferPresentationTime:",
 +      "flush",
 +      "hasSufficientMediaDataForReliablePlaybackStart",
-+      "stopRequestingMediaData"
++      "stopRequestingMediaData",
++      "recommendedPixelBufferAttributes"
 +    ],
 +    "AVSampleCursor": [
 +      "stepInDecodeOrderByCount:",
@@ -267621,7 +268399,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "propertyListForTextStyleRules:",
 +      "textStyleRulesFromPropertyList:",
 +      "initWithTextMarkupAttributes:",
-+      "initWithTextMarkupAttributes:textSelector:"
++      "initWithTextMarkupAttributes:textSelector:",
++      "textStyleRuleWithTextMarkupAttributes:",
++      "textStyleRuleWithTextMarkupAttributes:textSelector:"
 +    ],
 +    "AVVideoComposition": [
 +      "renderSize",
@@ -267635,7 +268415,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "perFrameHDRDisplayMetadataPolicy",
 +      "outputBufferDescription",
 +      "spatialVideoConfigurations",
-+      "frameDuration"
++      "frameDuration",
++      "sourceSampleDataTrackIDs"
 +    ],
 +    "AVVideoCompositionCoreAnimationTool": [
 +      "videoCompositionCoreAnimationToolWithAdditionalLayer:asTrackID:",
@@ -267660,7 +268441,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    ],
 +    "AVVideoOutputSpecification": [
 +      "initWithTagCollections:",
-+      "preferredTagCollections"
++      "preferredTagCollections",
++      "defaultOutputSettings"
 +    ],
 +    "AVVideoPerformanceMetrics": [
 +      "totalNumberOfFrames",
@@ -267673,7 +268455,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "audioTracks",
 +      "audioMix",
 +      "initWithAudioTracks:audioSettings:",
-+      "audioTimePitchAlgorithm"
++      "audioTimePitchAlgorithm",
++      "audioSettings"
 +    ],
 +    "AVAssetReaderSampleReferenceOutput": [
 +      "initWithTrack:",
@@ -267705,7 +268488,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    "AVCaptureVideoDataOutput": [
 +      "videoSettings",
 +      "alwaysDiscardsLateVideoFrames",
-+      "preservesDynamicHDRMetadata"
++      "preservesDynamicHDRMetadata",
++      "availableVideoCVPixelFormatTypes"
 +    ],
 +    "AVComposition": [
 +      "tracks",
@@ -267714,7 +268498,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "chapterMetadataGroupsWithTitleLocale:containingItemsWithCommonKeys:",
 +      "chapterMetadataGroupsBestMatchingPreferredLanguages:",
 +      "mediaSelectionGroupForMediaCharacteristic:",
-+      "unusedTrackID"
++      "unusedTrackID",
++      "URLAssetInitializationOptions"
 +    ],
 +    "AVCompositionTrack": [
 +      "segments",
@@ -267800,7 +268585,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    ],
 +    "AVMetricPlayerItemLikelyToKeepUpEvent": [
 +      "variant",
-+      "timeTaken"
++      "timeTaken",
++      "loadedTimeRanges"
 +    ],
 +    "AVMetricPlayerItemPlaybackSummaryEvent": [
 +      "errorEvent",
@@ -267825,14 +268611,16 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "didSucceed",
 +      "videoRendition",
 +      "audioRendition",
-+      "subtitleRendition"
++      "subtitleRendition",
++      "loadedTimeRanges"
 +    ],
 +    "AVMetricPlayerItemVariantSwitchStartEvent": [
 +      "fromVariant",
 +      "toVariant",
 +      "videoRendition",
 +      "audioRendition",
-+      "subtitleRendition"
++      "subtitleRendition",
++      "loadedTimeRanges"
 +    ],
 +    "AVMovie": [
 +      "movieTypes",
@@ -267894,13 +268682,15 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "sourceTrackIDForFrameTiming",
 +      "perFrameHDRDisplayMetadataPolicy",
 +      "outputBufferDescription",
-+      "frameDuration"
++      "frameDuration",
++      "sourceSampleDataTrackIDs"
 +    ],
 +    "AVMutableVideoCompositionInstruction": [
 +      "enablePostProcessing",
 +      "layerInstructions",
 +      "videoCompositionInstruction",
-+      "timeRange"
++      "timeRange",
++      "requiredSourceSampleDataTrackIDs"
 +    ],
 +    "AVMutableVideoCompositionLayerInstruction": [
 +      "trackID",
@@ -267964,7 +268754,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "timeRange"
 +    ],
 +    "AVMetricPlayerItemInitialLikelyToKeepUpEvent": [
-+      "contentKeyRequestEvents"
++      "contentKeyRequestEvents",
++      "mediaSegmentRequestEvents",
++      "playlistRequestEvents"
 +    ],
 +    "AVMetricPlayerItemSeekDidCompleteEvent": [
 +      "didSeekInBuffer"
@@ -267977,7 +268769,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "naturalSize",
 +      "insertEmptyTimeRange:",
 +      "removeTimeRange:",
-+      "scaleTimeRange:toDuration:"
++      "scaleTimeRange:toDuration:",
++      "tracks"
 +    ],
 +    "AVMutableCompositionTrack": [
 +      "segments",
@@ -268018,7 +268811,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "mutableTrackCompatibleWithTrack:",
 +      "removeTimeRange:",
 +      "removeTrack:",
-+      "scaleTimeRange:toDuration:"
++      "scaleTimeRange:toDuration:",
++      "addMutableTracksCopyingSettingsFromTracks:options:"
 +    ],
 +    "AVMutableMovieTrack": [
 +      "mediaDataStorage",
@@ -268462,7 +269256,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "deviceMotionActive",
 +      "deviceMotionBatch",
 +      "startDeviceMotionUpdates",
-+      "stopDeviceMotionUpdates"
++      "stopDeviceMotionUpdates",
++      "accelerometerBatch"
 +    ],
 +    "CMLogItem": [
 +      "timestamp"
@@ -268711,7 +269506,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "indexOfObject:inRange:",
 +      "firstObject",
 +      "lastObject",
-+      "countOfAssetsWithMediaType:"
++      "countOfAssetsWithMediaType:",
++      "objectsAtIndexes:"
 +    ],
 +    "PHFetchResultChangeDetails": [
 +      "fetchResultBeforeChanges",
@@ -268905,11 +269701,13 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "clearCaches",
 +      "contextWithMTLCommandQueue:",
 +      "calculateHDRStatsForCGImage:",
-+      "calculateHDRStatsForImage:"
++      "calculateHDRStatsForImage:",
++      "contextWithOptions:"
 +    ],
 +    "CIDetector": [
 +      "featuresInImage:",
-+      "featuresInImage:options:"
++      "featuresInImage:options:",
++      "detectorOfType:context:options:"
 +    ],
 +    "CIFeature": [
 +      "type",
@@ -269166,7 +269964,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "vortexDistortionFilter",
 +      "whitePointAdjustFilter",
 +      "xRayFilter",
-+      "zoomBlurFilter"
++      "zoomBlurFilter",
++      "filterNamesInCategories:"
 +    ],
 +    "CIFilterShape": [
 +      "shapeWithRect:",
@@ -269256,7 +270055,10 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "imageBySettingContentAverageLightLevel:",
 +      "contentAverageLightLevel",
 +      "imageByApplyingOrientation:",
-+      "imageTransformForOrientation:"
++      "imageTransformForOrientation:",
++      "autoAdjustmentFilters",
++      "autoAdjustmentFiltersWithOptions:",
++      "properties"
 +    ],
 +    "CIImageAccumulator": [
 +      "extent",
@@ -269268,7 +270070,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    ],
 +    "CIImageProcessorKernel": [
 +      "synchronizeInputs",
-+      "outputIsOpaque"
++      "outputIsOpaque",
++      "roiForInput:arguments:outputRect:",
++      "roiTileArrayForInput:arguments:outputRect:"
 +    ],
 +    "CIKernel": [
 +      "kernelsWithMetalString:error:",
@@ -269516,7 +270320,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "constraint",
 +      "databaseObject",
 +      "conflictingObjects",
-+      "conflictingSnapshots"
++      "conflictingSnapshots",
++      "constraintValues",
++      "databaseSnapshot"
 +    ],
 +    "NSCoreDataCoreSpotlightDelegate": [
 +      "initForStoreWithDescription:coordinator:",
@@ -269862,7 +270668,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "shouldMigrateStoreAutomatically",
 +      "shouldInferMappingModelAutomatically",
 +      "initWithURL:",
-+      "cloudKitContainerOptions"
++      "cloudKitContainerOptions",
++      "options",
++      "sqlitePragmas"
 +    ],
 +    "NSPersistentStoreRequest": [
 +      "requestType",
@@ -270323,7 +271131,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "addRotateZOp:inverse:",
 +      "animatedValueWithName:",
 +      "count",
-+      "transformOps"
++      "transformOps",
++      "keyTimes"
 +    ],
 +    "MDLUtility": [
 +      "convertToUSDZ:writeToURL:"
@@ -270548,7 +271357,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "customActionItems",
 +      "invalidateAuthorizationForRoute:",
 +      "isRouteActive:",
-+      "setActive:forRoute:"
++      "setActive:forRoute:",
++      "authorizedRoutes"
 +    ],
 +    "AVCustomRoutingEvent": [
 +      "reason",
@@ -270592,7 +271402,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "email",
 +      "fullName",
 +      "realUserStatus",
-+      "userAgeRange"
++      "userAgeRange",
++      "authorizedScopes"
 +    ],
 +    "ASAuthorizationController": [
 +      "delegate",
@@ -270600,7 +271411,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "performRequests",
 +      "performAutoFillAssistedRequests",
 +      "performRequestsWithOptions:",
-+      "cancel"
++      "cancel",
++      "authorizationRequests"
 +    ],
 +    "ASAuthorizationPlatformPublicKeyCredentialAssertion": [
 +      "attachment",
@@ -270639,12 +271451,15 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "callerTeamIdentifier",
 +      "localizedCallerDisplayName",
 +      "userInterfaceEnabled",
-+      "completeWithHTTPResponse:httpBody:"
++      "completeWithHTTPResponse:httpBody:",
++      "completeWithHTTPAuthorizationHeaders:",
++      "httpHeaders"
 +    ],
 +    "ASAuthorizationProviderExtensionAuthorizationResult": [
 +      "httpBody",
 +      "httpResponse",
-+      "initWithHTTPResponse:httpBody:"
++      "initWithHTTPResponse:httpBody:",
++      "httpAuthorizationHeaders"
 +    ],
 +    "ASAuthorizationPublicKeyCredentialLargeBlobAssertionInput": [
 +      "initWithOperation:",
@@ -270689,7 +271504,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "state",
 +      "accessToken",
 +      "identityToken",
-+      "authenticatedResponse"
++      "authenticatedResponse",
++      "authorizedScopes"
 +    ],
 +    "ASAuthorizationSingleSignOnProvider": [
 +      "authorizationProviderWithIdentityProviderURL:",
@@ -270873,11 +271689,13 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    "ASAuthorizationRequest": [],
 +    "ASAuthorizationOpenIDRequest": [
 +      "nonce",
-+      "state"
++      "state",
++      "requestedScopes"
 +    ],
 +    "ASAuthorizationPlatformPublicKeyCredentialAssertionRequest": [
 +      "largeBlob",
-+      "prf"
++      "prf",
++      "allowedCredentials"
 +    ],
 +    "ASAuthorizationPlatformPublicKeyCredentialRegistrationRequest": [
 +      "largeBlob",
@@ -270936,7 +271754,11 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "isScanning",
 +      "supportsFeatures:",
 +      "registerForConnectionEventsWithOptions:",
-+      "cancelPeripheralConnection:"
++      "cancelPeripheralConnection:",
++      "connectPeripheral:options:",
++      "retrieveConnectedPeripheralsWithServices:",
++      "retrievePeripheralsWithIdentifiers:",
++      "scanForPeripheralsWithServices:options:"
 +    ],
 +    "CBCharacteristic": [
 +      "properties",
@@ -270961,7 +271783,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "stopAdvertising",
 +      "publishL2CAPChannelWithEncryption:",
 +      "unpublishL2CAPChannel:",
-+      "setDesiredConnectionLatency:forCentral:"
++      "setDesiredConnectionLatency:forCentral:",
++      "updateValue:forCharacteristic:onSubscribedCentrals:"
 +    ],
 +    "CBService": [
 +      "isPrimary",
@@ -270972,7 +271795,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "permissions",
 +      "properties",
 +      "value",
-+      "descriptors"
++      "descriptors",
++      "subscribedCentrals"
 +    ],
 +    "CBMutableService": [
 +      "includedServices",
@@ -270999,7 +271823,10 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "setNotifyValue:forCharacteristic:",
 +      "state",
 +      "writeValue:forCharacteristic:type:",
-+      "writeValue:forDescriptor:"
++      "writeValue:forDescriptor:",
++      "discoverCharacteristics:forService:",
++      "discoverIncludedServices:forService:",
++      "discoverServices:"
 +    ]
 +  },
 +  "CoreML": {
@@ -271098,7 +271925,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "predictedFeatureName",
 +      "predictedProbabilitiesName",
 +      "classLabels",
-+      "isUpdatable"
++      "isUpdatable",
++      "metadata"
 +    ],
 +    "MLModelStructure": [
 +      "neuralNetwork",
@@ -271148,11 +271976,16 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "objectAtIndexedSubscript:",
 +      "setObject:atIndexedSubscript:",
 +      "multiArrayByConcatenatingMultiArrays:alongAxis:dataType:",
-+      "transferToMultiArray:"
++      "transferToMultiArray:",
++      "objectForKeyedSubscript:",
++      "setObject:forKeyedSubscript:",
++      "shape",
++      "strides"
 +    ],
 +    "MLMultiArrayConstraint": [
 +      "dataType",
-+      "shapeConstraint"
++      "shapeConstraint",
++      "shape"
 +    ],
 +    "MLMultiArrayShapeConstraint": [
 +      "type",
@@ -271587,7 +272420,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "placeholderCompletedAchievementImage",
 +      "rarityPercent",
 +      "releaseState",
-+      "activityIdentifier"
++      "activityIdentifier",
++      "activityProperties"
 +    ],
 +    "GKBasePlayer": [
 +      "displayName"
@@ -271632,7 +272466,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "setAchievementCompleted:",
 +      "getProgressOnAchievement:",
 +      "removeAchievements:",
-+      "makeMatchRequest"
++      "makeMatchRequest",
++      "properties"
 +    ],
 +    "GKGameActivityDefinition": [
 +      "identifier",
@@ -271645,7 +272480,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "playStyle",
 +      "releaseState",
 +      "maxPlayers",
-+      "minPlayers"
++      "minPlayers",
++      "defaultProperties"
 +    ],
 +    "GKInvite": [
 +      "hosted",
@@ -271664,7 +272500,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "leaderboardDescription",
 +      "releaseState",
 +      "activityIdentifier",
-+      "isHidden"
++      "isHidden",
++      "activityProperties"
 +    ],
 +    "GKLeaderboardEntry": [
 +      "player",
@@ -271762,7 +272599,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "activeExchanges",
 +      "completedExchanges",
 +      "exchangeDataMaximumSize",
-+      "exchangeMaxInitiatedExchangesPerPlayer"
++      "exchangeMaxInitiatedExchangesPerPlayer",
++      "setLocalizableMessageWithKey:arguments:"
 +    ],
 +    "GKTurnBasedMatchmakerViewController": [
 +      "showExistingMatches",
@@ -271878,7 +272716,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "minimumWithNoise:",
 +      "maximumWithNoise:",
 +      "raiseToPowerWithNoise:",
-+      "displaceXWithNoise:yWithNoise:zWithNoise:"
++      "displaceXWithNoise:yWithNoise:zWithNoise:",
++      "remapValuesToCurveWithControlPoints:"
 +    ],
 +    "GKNoiseMap": [
 +      "seamless",
@@ -272024,7 +272863,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "size",
 +      "creationDate",
 +      "contentType",
-+      "identifier"
++      "identifier",
++      "metadata"
 +    ],
 +    "HKAttachmentStore": [
 +      "initWithHealthStore:"
@@ -272340,7 +273180,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "endDate",
 +      "duration",
 +      "workoutEvents",
-+      "UUID"
++      "UUID",
++      "metadata"
 +    ],
 +    "HKWorkoutBuilder": [
 +      "device",
@@ -272385,7 +273226,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "resume",
 +      "endCurrentActivityOnDate:",
 +      "currentActivity",
-+      "type"
++      "type",
++      "beginNewActivityWithConfiguration:date:metadata:"
 +    ],
 +    "HKContactsLensSpecification": [
 +      "initWithSphere:cylinder:axis:addPower:baseCurve:diameter:",
@@ -272425,7 +273267,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "intervalComponents"
 +    ],
 +    "HKVerifiableClinicalRecordQuery": [
-+      "recordTypes"
++      "recordTypes",
++      "sourceTypes"
 +    ],
 +    "HKWorkoutRouteBuilder": [
 +      "initWithHealthStore:device:"
@@ -272704,7 +273547,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "identifier",
 +      "alternateIdentifiers",
 +      "address",
-+      "addressRepresentations"
++      "addressRepresentations",
++      "openMapsWithItems:launchOptions:",
++      "openInMapsWithLaunchOptions:"
 +    ],
 +    "MKMapItemAnnotation": [
 +      "initWithMapItem:",
@@ -272910,7 +273755,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    ],
 +    "MKGradientPolylineRenderer": [
 +      "colors",
-+      "setColors:atLocations:"
++      "setColors:atLocations:",
++      "locations"
 +    ]
 +  },
 +  "NaturalLanguage": {
@@ -272927,7 +273773,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "loadWithError:",
 +      "unload",
 +      "embeddingResultForString:language:error:",
-+      "hasAvailableAssets"
++      "hasAvailableAssets",
++      "contextualEmbeddingsForValues:"
 +    ],
 +    "NLContextualEmbeddingResult": [
 +      "string",
@@ -272953,7 +273800,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "currentSentenceEmbeddingRevisionForLanguage:",
 +      "sentenceEmbeddingForLanguage:",
 +      "sentenceEmbeddingForLanguage:revision:",
-+      "supportedSentenceEmbeddingRevisionsForLanguage:"
++      "supportedSentenceEmbeddingRevisionsForLanguage:",
++      "vectorForString:"
 +    ],
 +    "NLGazetteer": [
 +      "gazetteerWithContentsOfURL:error:",
@@ -272967,14 +273815,18 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    "NLLanguageRecognizer": [
 +      "init",
 +      "processString:",
-+      "reset"
++      "reset",
++      "languageHypothesesWithMaximum:",
++      "languageConstraints",
++      "languageHints"
 +    ],
 +    "NLModel": [
 +      "modelWithContentsOfURL:error:",
 +      "modelWithMLModel:error:",
 +      "configuration",
 +      "predictedLabelForString:",
-+      "predictedLabelsForTokens:"
++      "predictedLabelsForTokens:",
++      "predictedLabelHypothesesForString:maximumCount:"
 +    ],
 +    "NLModelConfiguration": [
 +      "type",
@@ -272993,7 +273845,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "modelsForTagScheme:",
 +      "setGazetteers:forTagScheme:",
 +      "gazetteersForTagScheme:",
-+      "tokenRangeForRange:unit:"
++      "tokenRangeForRange:unit:",
++      "tagSchemes"
 +    ],
 +    "NLTokenizer": [
 +      "initWithUnit:",
@@ -273061,7 +273914,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "nameForLineStyle:",
 +      "removeBezierPath:",
 +      "startLineStyle",
-+      "widgetControlType"
++      "widgetControlType",
++      "paths",
++      "quadrilateralPoints"
 +    ],
 +    "PDFAppearanceCharacteristics": [
 +      "rotation",
@@ -273456,7 +274311,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    "SNTimeDurationConstraint": [
 +      "initWithEnumeratedDurations:",
 +      "type",
-+      "durationRange"
++      "durationRange",
++      "enumeratedDurations"
 +    ]
 +  },
 +  "SpriteKit": {
@@ -273635,7 +274491,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "moveToParent:",
 +      "addChild:",
 +      "insertChild:atIndex:",
-+      "removeAllChildren"
++      "removeAllChildren",
++      "removeChildrenInArray:"
 +    ],
 +    "SKPhysicsBody": [
 +      "bodyWithBodies:",
@@ -274264,7 +275121,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "initWithIdentifier:"
 +    ],
 +    "AXBrailleTranslationResult": [
-+      "resultString"
++      "resultString",
++      "locationMap"
 +    ],
 +    "AXBrailleTranslator": [
 +      "initWithBrailleTable:",
@@ -274505,7 +275363,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "interfaceGroupAtIndex:",
 +      "interfaceGroupForProtocol:",
 +      "historicalBytes",
-+      "historicalRecords"
++      "historicalRecords",
++      "protocols"
 +    ],
 +    "TKSmartCardATRInterfaceGroup": [
 +      "TA",
@@ -274603,7 +275462,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    "TKTokenKeychainItem": [
 +      "initWithObjectID:",
 +      "objectID",
-+      "label"
++      "label",
++      "constraints"
 +    ],
 +    "TKTokenSession": [
 +      "initWithToken:",
@@ -275050,7 +275910,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    "ILClassificationResponse": [
 +      "action",
 +      "userString",
-+      "initWithClassificationAction:"
++      "initWithClassificationAction:",
++      "userInfo"
 +    ],
 +    "ILMessageFilterQueryRequest": [
 +      "sender",
@@ -275320,7 +276181,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    "MPNowPlayingInfoCenter": [
 +      "defaultCenter",
 +      "playbackState",
-+      "supportedAnimatedArtworkKeys"
++      "supportedAnimatedArtworkKeys",
++      "nowPlayingInfo"
 +    ],
 +    "MPNowPlayingInfoLanguageOption": [
 +      "initWithType:languageTag:characteristics:displayName:identifier:",
@@ -275470,7 +276332,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "addAttachmentURL:withAlternateFilename:",
 +      "addAttachmentData:typeIdentifier:filename:",
 +      "insertCollaborationItemProvider:",
-+      "disableUserAttachments"
++      "disableUserAttachments",
++      "attachments"
 +    ]
 +  },
 +  "MetalPerformanceShadersGraph": {
@@ -276131,7 +276994,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "localizedDescription",
 +      "enabled",
 +      "active",
-+      "matchPrivateLTENetworks"
++      "matchPrivateLTENetworks",
++      "providerConfiguration"
 +    ],
 +    "NEAppRule": [
 +      "initWithSigningIdentifier:",
@@ -276188,7 +277052,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "organization",
 +      "passwordReference",
 +      "identityReference",
-+      "filterBrowsers"
++      "filterBrowsers",
++      "vendorConfiguration"
 +    ],
 +    "NEFilterReport": [
 +      "flow",
@@ -276226,7 +277091,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "tlsClientCertificateRequired",
 +      "setTrustedServerCertificates:",
 +      "preferredTLSVersion",
-+      "ttlsInnerAuthenticationType"
++      "ttlsInnerAuthenticationType",
++      "supportedEAPTypes"
 +    ],
 +    "NEHotspotHS20Settings": [
 +      "domainName",
@@ -276332,7 +277198,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "syntheticDNSAnswerIPv6Prefix",
 +      "rawPublicKeys",
 +      "identityData",
-+      "identityDataPassword"
++      "identityDataPassword",
++      "additionalHTTPHeaderFields"
 +    ],
 +    "NERelayManager": [
 +      "sharedManager",
@@ -276369,7 +277236,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "lifetimeMinutes",
 +      "diffieHellmanGroup",
 +      "encryptionAlgorithm",
-+      "integrityAlgorithm"
++      "integrityAlgorithm",
++      "postQuantumKeyExchangeMethods"
 +    ],
 +    "NEVPNManager": [
 +      "onDemandEnabled",
@@ -276382,7 +277250,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "reportIncomingCallWithUserInfo:",
 +      "reportPushToTalkMessageWithUserInfo:",
 +      "handleTimerEvent",
-+      "start"
++      "start",
++      "providerConfiguration"
 +    ],
 +    "NEDNSOverHTTPSSettings": [
 +      "serverURL",
@@ -277433,7 +278302,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "edgeCreasesSource",
 +      "wantsAdaptiveSubdivision",
 +      "geometryWithMDLMesh:",
-+      "tessellator"
++      "tessellator",
++      "geometrySourceChannels"
 +    ],
 +    "SCNGeometryElement": [
 +      "data",
@@ -277660,7 +278530,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "worldPosition",
 +      "worldRight",
 +      "worldTransform",
-+      "worldUp"
++      "worldUp",
++      "hitTestWithSegmentFromPoint:toPoint:options:"
 +    ],
 +    "SCNParticlePropertyController": [
 +      "controllerWithAnimation:",
@@ -277814,7 +278685,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "shapeWithGeometry:options:",
 +      "shapeWithNode:options:",
 +      "sourceObject",
-+      "transforms"
++      "transforms",
++      "options"
 +    ],
 +    "SCNPhysicsVehicleWheel": [
 +      "wheelWithNode:",
@@ -277839,7 +278711,9 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "contactTestBetweenBody:andBody:options:",
 +      "contactTestWithBody:options:",
 +      "updateCollisionPairs",
-+      "gravity"
++      "gravity",
++      "convexSweepTestWithShape:fromTransform:toTransform:options:",
++      "rayTestWithSegmentFromPoint:toPoint:options:"
 +    ],
 +    "SCNProgram": [
 +      "vertexShader",
@@ -277907,12 +278781,14 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "bones",
 +      "boneWeights",
 +      "boneIndices",
-+      "baseGeometryBindTransform"
++      "baseGeometryBindTransform",
++      "boneInverseBindTransforms"
 +    ],
 +    "SCNTechnique": [
 +      "techniqueWithDictionary:",
 +      "techniqueBySequencingTechniques:",
-+      "library"
++      "library",
++      "dictionaryRepresentation"
 +    ],
 +    "SCNTimingFunction": [
 +      "functionWithTimingMode:",
@@ -278258,10 +279134,16 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "outstandingFileTransfers",
 +      "activationState",
 +      "hasContentPending",
-+      "remainingComplicationUserInfoTransfers"
++      "remainingComplicationUserInfoTransfers",
++      "transferCurrentComplicationUserInfo:",
++      "transferFile:metadata:",
++      "transferUserInfo:",
++      "applicationContext",
++      "receivedApplicationContext"
 +    ],
 +    "WCSessionFile": [
-+      "fileURL"
++      "fileURL",
++      "metadata"
 +    ],
 +    "WCSessionFileTransfer": [
 +      "file",
@@ -278272,7 +279154,8 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +    "WCSessionUserInfoTransfer": [
 +      "currentComplicationInfo",
 +      "transferring",
-+      "cancel"
++      "cancel",
++      "userInfo"
 +    ]
 +  },
 +  "Matter": {
@@ -289459,13 +290342,20 @@ index 0000000000000000000000000000000000000000..4bebc1822cce3f819c03b06da8690d98
 +      "estimatedSubscriptionLatency",
 +      "nodeID",
 +      "productID",
-+      "vendorID"
++      "vendorID",
++      "readAttributeWithEndpointID:clusterID:attributeID:params:"
 +    ],
 +    "MTRDeviceController": [
 +      "controllerNodeID",
 +      "running",
 +      "suspended",
-+      "uniqueIdentifier"
++      "uniqueIdentifier",
++      "decodeXPCReadParams:",
++      "decodeXPCSubscribeParams:",
++      "encodeXPCReadParams:",
++      "encodeXPCSubscribeParams:",
++      "devices",
++      "nodesWithStoredData"
 +    ],
 +    "MTRGenericBaseCluster": [],
 +    "MTRGenericCluster": [
@@ -296410,10 +297300,10 @@ index 0000000000000000000000000000000000000000..788a2e35c9b45a11a4c52ff66b9cbba0
 +}
 diff --git a/visionos/paired-definitions.json b/visionos/paired-definitions.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a654f5eb48
+index 0000000000000000000000000000000000000000..a0b8ba23eac015283fbc00f3221d089b450d910c
 --- /dev/null
 +++ b/visionos/paired-definitions.json
-@@ -0,0 +1,883 @@
+@@ -0,0 +1,1119 @@
 +{
 +  "members": [
 +    "AVFoundation.AVAsset.duration",
@@ -296423,29 +297313,39 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "AVFoundation.AVAssetImageGenerator.requestedTimeToleranceAfter",
 +    "AVFoundation.AVAssetImageGenerator.requestedTimeToleranceBefore",
 +    "AVFoundation.AVAssetReader.timeRange",
++    "AVFoundation.AVAssetReaderAudioMixOutput.audioSettings",
 +    "AVFoundation.AVAssetSegmentReportSampleInformation.presentationTimeStamp",
 +    "AVFoundation.AVAssetSegmentTrackReport.duration",
 +    "AVFoundation.AVAssetSegmentTrackReport.earliestPresentationTimeStamp",
 +    "AVFoundation.AVAssetTrack.makeSampleCursorWithPresentationTimeStamp:",
 +    "AVFoundation.AVAssetTrack.minFrameDuration",
 +    "AVFoundation.AVAssetTrack.timeRange",
++    "AVFoundation.AVAssetTrackPlan.segmentConfigurations",
 +    "AVFoundation.AVAssetTrackSegment.timeMapping",
 +    "AVFoundation.AVAssetVariantQualifier.predicateForChannelCount:mediaSelectionOption:operatorType:",
 +    "AVFoundation.AVAssetVariantQualifier.predicateForPresentationHeight:operatorType:",
 +    "AVFoundation.AVAssetVariantQualifier.predicateForPresentationWidth:operatorType:",
 +    "AVFoundation.AVAssetWriter.endSessionAtSourceTime:",
++    "AVFoundation.AVAssetWriter.inputs",
 +    "AVFoundation.AVAssetWriter.movieFragmentInterval",
 +    "AVFoundation.AVAssetWriter.overallDurationHint",
 +    "AVFoundation.AVAssetWriter.preferredOutputSegmentInterval",
 +    "AVFoundation.AVAssetWriter.startSessionAtSourceTime:",
 +    "AVFoundation.AVAssetWriterInput.preferredMediaChunkDuration",
++    "AVFoundation.AVAssetWriterInputTaggedPixelBufferGroupAdaptor.sourcePixelBufferAttributes",
++    "AVFoundation.AVAssetWritingPlanner.segmentBoundaryRecommendationsForVideoAVAssetTrack:minimumSegmentDuration:minimumSegmentFrameCount:",
 +    "AVFoundation.AVAsynchronousCIImageFilteringRequest.compositionTime",
 +    "AVFoundation.AVAsynchronousVideoCompositionRequest.compositionTime",
++    "AVFoundation.AVAsynchronousVideoCompositionRequest.sourceSampleDataTrackIDs",
 +    "AVFoundation.AVCaptureDevice.activeVideoMaxFrameDuration",
 +    "AVFoundation.AVCaptureDevice.activeVideoMinFrameDuration",
++    "AVFoundation.AVCaptureVideoDataOutput.availableVideoCVPixelFormatTypes",
++    "AVFoundation.AVComposition.URLAssetInitializationOptions",
 +    "AVFoundation.AVCompositionTrack.samplePresentationTimeForTrackTime:",
 +    "AVFoundation.AVCompositionTrack.segmentForTrackTime:",
++    "AVFoundation.AVContentKeyRequest.options",
 +    "AVFoundation.AVContentKeyRequest.renewsExpiringResponseData",
++    "AVFoundation.AVContentKeySpecifier.options",
 +    "AVFoundation.AVCoordinatedPlaybackSuspension.endProposingNewTime:",
 +    "AVFoundation.AVDelegatingPlaybackCoordinator.coordinateSeekToTime:options:",
 +    "AVFoundation.AVDelegatingPlaybackCoordinatorPlayCommand.hostClockTime",
@@ -296456,6 +297356,11 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "AVFoundation.AVMetadataItem.duration",
 +    "AVFoundation.AVMetadataItem.time",
 +    "AVFoundation.AVMetricEvent.mediaTime",
++    "AVFoundation.AVMetricPlayerItemInitialLikelyToKeepUpEvent.mediaSegmentRequestEvents",
++    "AVFoundation.AVMetricPlayerItemInitialLikelyToKeepUpEvent.playlistRequestEvents",
++    "AVFoundation.AVMetricPlayerItemLikelyToKeepUpEvent.loadedTimeRanges",
++    "AVFoundation.AVMetricPlayerItemVariantSwitchEvent.loadedTimeRanges",
++    "AVFoundation.AVMetricPlayerItemVariantSwitchStartEvent.loadedTimeRanges",
 +    "AVFoundation.AVMovieTrack.mediaDecodeTimeRange",
 +    "AVFoundation.AVMovieTrack.mediaPresentationTimeRange",
 +    "AVFoundation.AVMutableAudioMixInputParameters.setVolume:atTime:",
@@ -296463,11 +297368,13 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "AVFoundation.AVMutableComposition.insertEmptyTimeRange:",
 +    "AVFoundation.AVMutableComposition.removeTimeRange:",
 +    "AVFoundation.AVMutableComposition.scaleTimeRange:toDuration:",
++    "AVFoundation.AVMutableComposition.tracks",
 +    "AVFoundation.AVMutableCompositionTrack.insertEmptyTimeRange:",
 +    "AVFoundation.AVMutableCompositionTrack.removeTimeRange:",
 +    "AVFoundation.AVMutableCompositionTrack.scaleTimeRange:toDuration:",
 +    "AVFoundation.AVMutableMetadataItem.duration",
 +    "AVFoundation.AVMutableMetadataItem.time",
++    "AVFoundation.AVMutableMovie.addMutableTracksCopyingSettingsFromTracks:options:",
 +    "AVFoundation.AVMutableMovie.insertEmptyTimeRange:",
 +    "AVFoundation.AVMutableMovie.interleavingPeriod",
 +    "AVFoundation.AVMutableMovie.mutableTrackCompatibleWithTrack:",
@@ -296483,6 +297390,8 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "AVFoundation.AVMutableMovieTrack.segmentForTrackTime:",
 +    "AVFoundation.AVMutableTimedMetadataGroup.timeRange",
 +    "AVFoundation.AVMutableVideoComposition.frameDuration",
++    "AVFoundation.AVMutableVideoComposition.sourceSampleDataTrackIDs",
++    "AVFoundation.AVMutableVideoCompositionInstruction.requiredSourceSampleDataTrackIDs",
 +    "AVFoundation.AVMutableVideoCompositionInstruction.timeRange",
 +    "AVFoundation.AVMutableVideoCompositionLayerInstruction.setCropRectangle:atTime:",
 +    "AVFoundation.AVMutableVideoCompositionLayerInstruction.setCropRectangleRampFromStartCropRectangle:toEndCropRectangle:timeRange:",
@@ -296517,12 +297426,15 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "AVFoundation.AVPlayerItem.removeOutput:",
 +    "AVFoundation.AVPlayerItem.reversePlaybackEndTime",
 +    "AVFoundation.AVPlayerItem.templatePlayerItem",
++    "AVFoundation.AVPlayerItemErrorLogEvent.allHTTPResponseHeaderFields",
 +    "AVFoundation.AVPlayerItemIntegratedTimeline.currentTime",
 +    "AVFoundation.AVPlayerItemIntegratedTimelineSnapshot.currentTime",
 +    "AVFoundation.AVPlayerItemIntegratedTimelineSnapshot.duration",
 +    "AVFoundation.AVPlayerItemOutput.itemTimeForMachAbsoluteTime:",
++    "AVFoundation.AVPlayerItemSegment.loadedTimeRanges",
 +    "AVFoundation.AVPlayerItemSegment.timeMapping",
 +    "AVFoundation.AVPlayerItemVideoOutput.hasNewPixelBufferForItemTime:",
++    "AVFoundation.AVPlayerMediaSelectionCriteria.principalMediaCharacteristics",
 +    "AVFoundation.AVPlayerVideoOutputConfiguration.activationTime",
 +    "AVFoundation.AVSampleBufferAudioRenderer.flush",
 +    "AVFoundation.AVSampleBufferAudioRenderer.hasSufficientMediaDataForReliablePlaybackStart",
@@ -296537,6 +297449,7 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "AVFoundation.AVSampleBufferVideoRenderer.expectMinimumUpcomingSampleBufferPresentationTime:",
 +    "AVFoundation.AVSampleBufferVideoRenderer.flush",
 +    "AVFoundation.AVSampleBufferVideoRenderer.hasSufficientMediaDataForReliablePlaybackStart",
++    "AVFoundation.AVSampleBufferVideoRenderer.recommendedPixelBufferAttributes",
 +    "AVFoundation.AVSampleBufferVideoRenderer.stopRequestingMediaData",
 +    "AVFoundation.AVSampleCursor.currentChunkInfo",
 +    "AVFoundation.AVSampleCursor.currentChunkStorageRange",
@@ -296550,43 +297463,85 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "AVFoundation.AVSpatialVideoConfiguration.cameraSystemBaseline",
 +    "AVFoundation.AVSpatialVideoConfiguration.disparityAdjustment",
 +    "AVFoundation.AVSpatialVideoConfiguration.horizontalFieldOfView",
++    "AVFoundation.AVTextStyleRule.textStyleRuleWithTextMarkupAttributes:",
++    "AVFoundation.AVTextStyleRule.textStyleRuleWithTextMarkupAttributes:textSelector:",
 +    "AVFoundation.AVTimedMetadataGroup.timeRange",
 +    "AVFoundation.AVURLAsset.mayRequireContentKeysForMediaDataProcessing",
 +    "AVFoundation.AVVideoComposition.frameDuration",
++    "AVFoundation.AVVideoComposition.sourceSampleDataTrackIDs",
 +    "AVFoundation.AVVideoCompositionRenderContext.edgeWidths",
 +    "AVFoundation.AVVideoCompositionRenderContext.pixelAspectRatio",
++    "AVFoundation.AVVideoOutputSpecification.defaultOutputSettings",
 +    "AVKit.AVLegibleMediaOptionsMenuController.menuState",
 +    "AVKit.AVPlayerViewController.canBeginTrimming",
 +    "AVKit.AVPlayerViewController.contextualActionsInfoView",
 +    "AVKit.AVPlayerViewController.contextualActionsPreviewImage",
 +    "AVKit.AVPlayerViewController.requiresMonoscopicViewingMode",
++    "AVRouting.AVCustomRoutingController.authorizedRoutes",
 +    "AVRouting.AVCustomRoutingController.invalidateAuthorizationForRoute:",
 +    "AVRouting.AVCustomRoutingController.isRouteActive:",
 +    "AVRouting.AVCustomRoutingController.setActive:forRoute:",
 +    "AVRouting.AVCustomRoutingEvent.route",
++    "Accessibility.AXBrailleTranslationResult.locationMap",
++    "AuthenticationServices.ASAuthorizationAppleIDCredential.authorizedScopes",
++    "AuthenticationServices.ASAuthorizationController.authorizationRequests",
++    "AuthenticationServices.ASAuthorizationOpenIDRequest.requestedScopes",
 +    "AuthenticationServices.ASAuthorizationPlatformPublicKeyCredentialAssertion.largeBlob",
++    "AuthenticationServices.ASAuthorizationPlatformPublicKeyCredentialAssertionRequest.allowedCredentials",
 +    "AuthenticationServices.ASAuthorizationPlatformPublicKeyCredentialProvider.createCredentialAssertionRequestWithChallenge:",
 +    "AuthenticationServices.ASAuthorizationPlatformPublicKeyCredentialProvider.createCredentialRegistrationRequestWithChallenge:name:userID:",
++    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationRequest.completeWithHTTPAuthorizationHeaders:",
++    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationRequest.httpHeaders",
++    "AuthenticationServices.ASAuthorizationProviderExtensionAuthorizationResult.httpAuthorizationHeaders",
++    "AuthenticationServices.ASAuthorizationSingleSignOnCredential.authorizedScopes",
 +    "AuthenticationServices.ASAuthorizationSingleSignOnProvider.createRequest",
 +    "CoreBluetooth.CBATTRequest.central",
 +    "CoreBluetooth.CBCentralManager.cancelPeripheralConnection:",
++    "CoreBluetooth.CBCentralManager.connectPeripheral:options:",
++    "CoreBluetooth.CBCentralManager.retrieveConnectedPeripheralsWithServices:",
++    "CoreBluetooth.CBCentralManager.retrievePeripheralsWithIdentifiers:",
++    "CoreBluetooth.CBCentralManager.scanForPeripheralsWithServices:options:",
 +    "CoreBluetooth.CBL2CAPChannel.peer",
 +    "CoreBluetooth.CBManager.authorization",
++    "CoreBluetooth.CBMutableCharacteristic.subscribedCentrals",
++    "CoreBluetooth.CBPeripheral.discoverCharacteristics:forService:",
++    "CoreBluetooth.CBPeripheral.discoverIncludedServices:forService:",
++    "CoreBluetooth.CBPeripheral.discoverServices:",
 +    "CoreBluetooth.CBPeripheralManager.setDesiredConnectionLatency:forCentral:",
++    "CoreBluetooth.CBPeripheralManager.updateValue:forCharacteristic:onSubscribedCentrals:",
++    "CoreData.NSConstraintConflict.constraintValues",
++    "CoreData.NSConstraintConflict.databaseSnapshot",
 +    "CoreData.NSFetchRequestExpression.expressionForFetch:context:countOnly:",
++    "CoreData.NSPersistentStoreDescription.options",
++    "CoreData.NSPersistentStoreDescription.sqlitePragmas",
 +    "CoreHaptics.CHHapticEngine.intendedSpatialExperience",
 +    "CoreImage.CIColor.stringRepresentation",
++    "CoreImage.CIContext.contextWithOptions:",
 +    "CoreImage.CIDataMatrixCodeDescriptor.eccVersion",
++    "CoreImage.CIDetector.detectorOfType:context:options:",
++    "CoreImage.CIFilter.filterNamesInCategories:",
++    "CoreImage.CIImage.autoAdjustmentFilters",
++    "CoreImage.CIImage.autoAdjustmentFiltersWithOptions:",
 +    "CoreImage.CIImage.imageByApplyingOrientation:",
 +    "CoreImage.CIImage.imageTransformForOrientation:",
++    "CoreImage.CIImage.properties",
 +    "CoreImage.CIImageAccumulator.image",
 +    "CoreImage.CIImageAccumulator.setImage:",
++    "CoreImage.CIImageProcessorKernel.roiForInput:arguments:outputRect:",
++    "CoreImage.CIImageProcessorKernel.roiTileArrayForInput:arguments:outputRect:",
 +    "CoreImage.CIQRCodeFeature.symbolDescriptor",
 +    "CoreImage.CIVector.stringRepresentation",
 +    "CoreLocation.CLLocationManager.authorizationStatus",
++    "CoreML.MLModelDescription.metadata",
++    "CoreML.MLMultiArray.objectForKeyedSubscript:",
++    "CoreML.MLMultiArray.setObject:forKeyedSubscript:",
++    "CoreML.MLMultiArray.shape",
++    "CoreML.MLMultiArray.strides",
++    "CoreML.MLMultiArrayConstraint.shape",
 +    "CoreMotion.CMAccelerometerData.acceleration",
 +    "CoreMotion.CMAttitude.quaternion",
 +    "CoreMotion.CMAttitude.rotationMatrix",
++    "CoreMotion.CMBatchedSensorManager.accelerometerBatch",
 +    "CoreMotion.CMDeviceMotion.gravity",
 +    "CoreMotion.CMDeviceMotion.magneticField",
 +    "CoreMotion.CMDeviceMotion.rotationRate",
@@ -296594,14 +297549,22 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "CoreMotion.CMMotionManager.accelerometerData",
 +    "CoreMotion.CMRotationRateData.rotationRate",
 +    "CoreSpotlight.CSSearchableIndex.beginIndexBatch",
++    "CryptoTokenKit.TKSmartCardATR.protocols",
 +    "CryptoTokenKit.TKSmartCardPINFormat.PINJustification",
 +    "CryptoTokenKit.TKSmartCardPINFormat.charset",
 +    "CryptoTokenKit.TKSmartCardPINFormat.encoding",
 +    "CryptoTokenKit.TKSmartCardUserInteractionForPINOperation.PINCompletion",
++    "CryptoTokenKit.TKTokenKeychainItem.constraints",
++    "Foundation.NSArray.arrayByAddingObjectsFromArray:",
 +    "Foundation.NSArray.componentsJoinedByString:",
++    "Foundation.NSArray.isEqualToArray:",
++    "Foundation.NSArray.objectsAtIndexes:",
++    "Foundation.NSArray.pathsMatchingExtensions:",
 +    "Foundation.NSArray.removeObserver:forKeyPath:",
 +    "Foundation.NSArray.removeObserver:fromObjectsAtIndexes:forKeyPath:",
 +    "Foundation.NSArray.sortedArrayHint",
++    "Foundation.NSArray.sortedArrayUsingDescriptors:",
++    "Foundation.NSArray.subarrayWithRange:",
 +    "Foundation.NSAttributedString.attributedSubstringFromRange:",
 +    "Foundation.NSAttributedString.string",
 +    "Foundation.NSCalendar.autoupdatingCurrentCalendar",
@@ -296628,6 +297591,8 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "Foundation.NSDictionary.fileSystemNumber",
 +    "Foundation.NSDictionary.fileType",
 +    "Foundation.NSDirectoryEnumerator.skipDescendants",
++    "Foundation.NSEnumerator.allObjects",
++    "Foundation.NSExpression.arguments",
 +    "Foundation.NSExpression.falseExpression",
 +    "Foundation.NSExpression.function",
 +    "Foundation.NSExpression.keyPath",
@@ -296692,10 +297657,25 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "Foundation.NSLocale.windowsLocaleCodeFromLocaleIdentifier:",
 +    "Foundation.NSMutableArray.exchangeObjectAtIndex:withObjectAtIndex:",
 +    "Foundation.NSMutableArray.filterUsingPredicate:",
++    "Foundation.NSMutableArray.insertObjects:atIndexes:",
++    "Foundation.NSMutableArray.removeObjectsInArray:",
 +    "Foundation.NSMutableArray.removeObjectsInRange:",
++    "Foundation.NSMutableArray.replaceObjectsAtIndexes:withObjects:",
++    "Foundation.NSMutableArray.replaceObjectsInRange:withObjectsFromArray:",
++    "Foundation.NSMutableArray.replaceObjectsInRange:withObjectsFromArray:range:",
++    "Foundation.NSMutableArray.setArray:",
++    "Foundation.NSMutableArray.sortUsingDescriptors:",
++    "Foundation.NSMutableAttributedString.setAttributes:range:",
 +    "Foundation.NSMutableData.increaseLengthBy:",
 +    "Foundation.NSMutableDictionary.removeAllObjects",
++    "Foundation.NSMutableDictionary.removeObjectsForKeys:",
++    "Foundation.NSMutableOrderedSet.addObjectsFromArray:",
 +    "Foundation.NSMutableOrderedSet.filterUsingPredicate:",
++    "Foundation.NSMutableOrderedSet.insertObjects:atIndexes:",
++    "Foundation.NSMutableOrderedSet.removeObjectsInArray:",
++    "Foundation.NSMutableOrderedSet.replaceObjectsAtIndexes:withObjects:",
++    "Foundation.NSMutableOrderedSet.sortUsingDescriptors:",
++    "Foundation.NSMutableSet.addObjectsFromArray:",
 +    "Foundation.NSMutableSet.filterUsingPredicate:",
 +    "Foundation.NSMutableString.stringWithCapacity:",
 +    "Foundation.NSMutableURLRequest.addValue:forHTTPHeaderField:",
@@ -296708,14 +297688,19 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "Foundation.NSOperation.addDependency:",
 +    "Foundation.NSOperation.removeDependency:",
 +    "Foundation.NSOperationQueue.addOperation:",
++    "Foundation.NSOperationQueue.addOperations:waitUntilFinished:",
 +    "Foundation.NSOperationQueue.progress",
++    "Foundation.NSOrderedSet.array",
++    "Foundation.NSOrderedSet.objectsAtIndexes:",
 +    "Foundation.NSOrderedSet.removeObserver:forKeyPath:",
++    "Foundation.NSOrderedSet.sortedArrayUsingDescriptors:",
 +    "Foundation.NSPort.reservedSpaceLength",
 +    "Foundation.NSProgress.estimatedTimeRemaining",
 +    "Foundation.NSProgress.fileCompletedCount",
 +    "Foundation.NSProgress.fileTotalCount",
 +    "Foundation.NSProgress.throughput",
 +    "Foundation.NSSet.removeObserver:forKeyPath:",
++    "Foundation.NSSet.sortedArrayUsingDescriptors:",
 +    "Foundation.NSString.boolValue",
 +    "Foundation.NSString.capitalizedString",
 +    "Foundation.NSString.caseInsensitiveCompare:",
@@ -296754,9 +297739,11 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "Foundation.NSString.substringWithRange:",
 +    "Foundation.NSString.uppercaseString",
 +    "Foundation.NSTextCheckingResult.regularExpression",
++    "Foundation.NSThread.callStackReturnAddresses",
 +    "Foundation.NSThread.threadDictionary",
 +    "Foundation.NSTimeZone.daylightSavingTimeOffset",
 +    "Foundation.NSTimeZone.isEqualToTimeZone:",
++    "Foundation.NSTimeZone.knownTimeZoneNames",
 +    "Foundation.NSTimeZone.nextDaylightSavingTimeTransition",
 +    "Foundation.NSURLProtocol.canInitWithTask:",
 +    "Foundation.NSURLProtocol.task",
@@ -296765,25 +297752,38 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "Foundation.NSURLSessionConfiguration.TLSMaximumSupportedProtocolVersion",
 +    "Foundation.NSURLSessionConfiguration.TLSMinimumSupportedProtocolVersion",
 +    "Foundation.NSURLSessionTask.progress",
++    "Foundation.NSUbiquitousKeyValueStore.dictionaryRepresentation",
 +    "Foundation.NSUbiquitousKeyValueStore.setBool:forKey:",
 +    "Foundation.NSUbiquitousKeyValueStore.setData:forKey:",
++    "Foundation.NSUbiquitousKeyValueStore.setDictionary:forKey:",
 +    "Foundation.NSUbiquitousKeyValueStore.setDouble:forKey:",
 +    "Foundation.NSUbiquitousKeyValueStore.setString:forKey:",
++    "GameKit.GKAchievementDescription.activityProperties",
++    "GameKit.GKGameActivity.properties",
++    "GameKit.GKGameActivityDefinition.defaultProperties",
 +    "GameKit.GKGameActivityDefinition.maxPlayers",
 +    "GameKit.GKGameActivityDefinition.minPlayers",
++    "GameKit.GKLeaderboard.activityProperties",
++    "GameKit.GKTurnBasedMatch.setLocalizableMessageWithKey:arguments:",
 +    "GameplayKit.GKBehavior.objectAtIndexedSubscript:",
 +    "GameplayKit.GKBehavior.objectForKeyedSubscript:",
 +    "GameplayKit.GKBehavior.setObject:forKeyedSubscript:",
 +    "GameplayKit.GKCompositeBehavior.objectAtIndexedSubscript:",
 +    "GameplayKit.GKCompositeBehavior.objectForKeyedSubscript:",
 +    "GameplayKit.GKCompositeBehavior.setObject:forKeyedSubscript:",
++    "GameplayKit.GKNoise.remapValuesToCurveWithControlPoints:",
 +    "GameplayKit.GKRandomDistribution.nextBool",
 +    "GameplayKit.GKRandomDistribution.nextInt",
 +    "GameplayKit.GKRandomDistribution.nextIntWithUpperBound:",
 +    "GameplayKit.GKRandomDistribution.nextUniform",
++    "HealthKit.HKAttachment.metadata",
++    "HealthKit.HKVerifiableClinicalRecordQuery.sourceTypes",
++    "HealthKit.HKWorkoutActivity.metadata",
++    "HealthKit.HKWorkoutSession.beginNewActivityWithConfiguration:date:metadata:",
 +    "HomeKit.HMActionSet.actionSetType",
 +    "HomeKit.HMCharacteristicMetadata.format",
 +    "HomeKit.HMCharacteristicMetadata.units",
++    "IdentityLookup.ILClassificationResponse.userInfo",
 +    "ImageCaptureCore.ICCameraDevice.iCloudPhotosEnabled",
 +    "ImageCaptureCore.ICCameraDevice.mediaPresentation",
 +    "ImageCaptureCore.ICDevice.productKind",
@@ -296793,11 +297793,13 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "ImageCaptureCore.ICDeviceBrowser.browsedDeviceTypeMask",
 +    "Intents.INCallRecord.isCallerIdBlocked",
 +    "Intents.INCallRecord.numberOfCalls",
++    "Intents.INCar.supportedChargingConnectors",
 +    "Intents.INFocusStatus.isFocused",
 +    "Intents.INLodgingReservation.numberOfAdults",
 +    "Intents.INLodgingReservation.numberOfChildren",
 +    "Intents.INMediaUserContext.numberOfLibraryItems",
 +    "Intents.INMessage.numberOfAttachments",
++    "Intents.INObject.alternativeSpeakableMatches",
 +    "Intents.INObject.identifier",
 +    "Intents.INObject.pronunciationHint",
 +    "Intents.INPlayMediaIntent.playShuffled",
@@ -296809,6 +297811,9 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "Intents.INSetCarLockStatusIntent.locked",
 +    "Intents.INStartWorkoutIntent.isOpenEnded",
 +    "JavaScriptCore.JSValue.objectAtIndexedSubscript:",
++    "MapKit.MKGradientPolylineRenderer.locations",
++    "MapKit.MKMapItem.openInMapsWithLaunchOptions:",
++    "MapKit.MKMapItem.openMapsWithItems:launchOptions:",
 +    "MapKit.MKMapSnapshotOptions.mapRect",
 +    "MapKit.MKMapView.mapRectThatFits:",
 +    "MapKit.MKMapView.mapRectThatFits:edgePadding:",
@@ -296824,9 +297829,19 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "MapKit.MKOverlayRenderer.rectForMapRect:",
 +    "MapKit.MKOverlayRenderer.setNeedsDisplayInMapRect:",
 +    "MapKit.MKTileOverlay.URLForTilePath:",
++    "Matter.MTRDevice.readAttributeWithEndpointID:clusterID:attributeID:params:",
++    "Matter.MTRDeviceController.decodeXPCReadParams:",
++    "Matter.MTRDeviceController.decodeXPCSubscribeParams:",
++    "Matter.MTRDeviceController.devices",
++    "Matter.MTRDeviceController.encodeXPCReadParams:",
++    "Matter.MTRDeviceController.encodeXPCSubscribeParams:",
++    "Matter.MTRDeviceController.nodesWithStoredData",
++    "MediaPlayer.MPNowPlayingInfoCenter.nowPlayingInfo",
 +    "MediaPlayer.MPVolumeView.setMinimumVolumeSliderImage:forState:",
 +    "MediaPlayer.MPVolumeView.showsVolumeSlider",
++    "MessageUI.MFMessageComposeViewController.attachments",
 +    "Metal.MTLArgumentDescriptor.access",
++    "Metal.MTLCompileOptions.preprocessorMacros",
 +    "Metal.MTLHeapDescriptor.cpuCacheMode",
 +    "Metal.MTLPointerType.access",
 +    "Metal.MTLTextureDescriptor.cpuCacheMode",
@@ -296848,14 +297863,28 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "ModelIO.MDLTransformRotateXOp.name",
 +    "ModelIO.MDLTransformRotateYOp.name",
 +    "ModelIO.MDLTransformRotateZOp.name",
++    "ModelIO.MDLTransformStack.keyTimes",
++    "NaturalLanguage.NLContextualEmbedding.contextualEmbeddingsForValues:",
++    "NaturalLanguage.NLEmbedding.vectorForString:",
++    "NaturalLanguage.NLLanguageRecognizer.languageConstraints",
++    "NaturalLanguage.NLLanguageRecognizer.languageHints",
++    "NaturalLanguage.NLLanguageRecognizer.languageHypothesesWithMaximum:",
++    "NaturalLanguage.NLModel.predictedLabelHypothesesForString:maximumCount:",
++    "NaturalLanguage.NLTagger.tagSchemes",
++    "NetworkExtension.NEAppPushManager.providerConfiguration",
++    "NetworkExtension.NEAppPushProvider.providerConfiguration",
 +    "NetworkExtension.NEDNSSettings.dnsProtocol",
 +    "NetworkExtension.NEFilterProviderConfiguration.filterBrowsers",
++    "NetworkExtension.NEFilterProviderConfiguration.vendorConfiguration",
 +    "NetworkExtension.NEHotspotEAPSettings.preferredTLSVersion",
++    "NetworkExtension.NEHotspotEAPSettings.supportedEAPTypes",
 +    "NetworkExtension.NEHotspotEAPSettings.ttlsInnerAuthenticationType",
++    "NetworkExtension.NERelay.additionalHTTPHeaderFields",
 +    "NetworkExtension.NEVPNConnection.status",
 +    "NetworkExtension.NEVPNIKEv2SecurityAssociationParameters.diffieHellmanGroup",
 +    "NetworkExtension.NEVPNIKEv2SecurityAssociationParameters.encryptionAlgorithm",
 +    "NetworkExtension.NEVPNIKEv2SecurityAssociationParameters.integrityAlgorithm",
++    "NetworkExtension.NEVPNIKEv2SecurityAssociationParameters.postQuantumKeyExchangeMethods",
 +    "PDFKit.PDFAnnotation.addBezierPath:",
 +    "PDFKit.PDFAnnotation.alignment",
 +    "PDFKit.PDFAnnotation.backgroundColor",
@@ -296869,6 +297898,8 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "PDFKit.PDFAnnotation.lineStyleFromName:",
 +    "PDFKit.PDFAnnotation.markupType",
 +    "PDFKit.PDFAnnotation.nameForLineStyle:",
++    "PDFKit.PDFAnnotation.paths",
++    "PDFKit.PDFAnnotation.quadrilateralPoints",
 +    "PDFKit.PDFAnnotation.removeBezierPath:",
 +    "PDFKit.PDFAnnotation.startLineStyle",
 +    "PDFKit.PDFAnnotation.widgetControlType",
@@ -296911,6 +297942,7 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "PencilKit.PKToolPicker.prefersDismissControlVisible",
 +    "Photos.PHAssetResource.dataSize",
 +    "Photos.PHContentEditingInput.fullSizeImageOrientation",
++    "Photos.PHFetchResult.objectsAtIndexes:",
 +    "Photos.PHLivePhotoEditingContext.duration",
 +    "Photos.PHLivePhotoEditingContext.photoTime",
 +    "SceneKit.SCNAction.moveBy:duration:",
@@ -296921,6 +297953,7 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "SceneKit.SCNCamera.projectionTransformWithViewportSize:",
 +    "SceneKit.SCNCameraController.target",
 +    "SceneKit.SCNCameraController.worldUp",
++    "SceneKit.SCNGeometry.geometrySourceChannels",
 +    "SceneKit.SCNHitTestResult.localCoordinates",
 +    "SceneKit.SCNHitTestResult.localNormal",
 +    "SceneKit.SCNHitTestResult.modelTransform",
@@ -296934,6 +297967,7 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "SceneKit.SCNNode.convertVector:fromNode:",
 +    "SceneKit.SCNNode.convertVector:toNode:",
 +    "SceneKit.SCNNode.eulerAngles",
++    "SceneKit.SCNNode.hitTestWithSegmentFromPoint:toPoint:options:",
 +    "SceneKit.SCNNode.localFront",
 +    "SceneKit.SCNNode.localRight",
 +    "SceneKit.SCNNode.localTranslateBy:",
@@ -296970,25 +298004,32 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "SceneKit.SCNPhysicsField.direction",
 +    "SceneKit.SCNPhysicsField.halfExtent",
 +    "SceneKit.SCNPhysicsField.offset",
++    "SceneKit.SCNPhysicsShape.options",
 +    "SceneKit.SCNPhysicsVehicleWheel.axle",
 +    "SceneKit.SCNPhysicsVehicleWheel.connectionPosition",
 +    "SceneKit.SCNPhysicsVehicleWheel.steeringAxis",
++    "SceneKit.SCNPhysicsWorld.convexSweepTestWithShape:fromTransform:toTransform:options:",
 +    "SceneKit.SCNPhysicsWorld.gravity",
++    "SceneKit.SCNPhysicsWorld.rayTestWithSegmentFromPoint:toPoint:options:",
 +    "SceneKit.SCNRenderer.scene",
 +    "SceneKit.SCNScene.addParticleSystem:withTransform:",
 +    "SceneKit.SCNShape.chamferProfile",
 +    "SceneKit.SCNShape.path",
 +    "SceneKit.SCNSkinner.baseGeometryBindTransform",
++    "SceneKit.SCNSkinner.boneInverseBindTransforms",
++    "SceneKit.SCNTechnique.dictionaryRepresentation",
 +    "SceneKit.SCNText.chamferProfile",
 +    "SceneKit.SCNText.font",
 +    "SharedWithYou.SWHighlightChangeEvent.highlightURL",
 +    "SoundAnalysis.SNClassificationResult.timeRange",
 +    "SoundAnalysis.SNClassifySoundRequest.windowDuration",
 +    "SoundAnalysis.SNTimeDurationConstraint.durationRange",
++    "SoundAnalysis.SNTimeDurationConstraint.enumeratedDurations",
 +    "Speech.SFSpeechLanguageModelConfiguration.weight",
 +    "SpriteKit.SKNode.addChild:",
 +    "SpriteKit.SKNode.insertChild:atIndex:",
 +    "SpriteKit.SKNode.removeAllChildren",
++    "SpriteKit.SKNode.removeChildrenInArray:",
 +    "SpriteKit.SKShapeNode.lineCap",
 +    "SpriteKit.SKShapeNode.lineJoin",
 +    "UIKit.NSCollectionLayoutSection.orthogonalScrollingBehavior",
@@ -297006,7 +298047,11 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "UIKit.NSTextBlock.setWidth:type:forLayer:rectEdge:",
 +    "UIKit.NSTextBlock.widthForLayer:rectEdge:",
 +    "UIKit.NSTextBlock.widthValueTypeForLayer:rectEdge:",
++    "UIKit.NSTextContainer.exclusionPaths",
 +    "UIKit.NSTextContainer.lineBreakMode",
++    "UIKit.NSTextLayoutManager.linkRenderingAttributes",
++    "UIKit.NSTextLayoutManager.setRenderingAttributes:forTextRange:",
++    "UIKit.NSTextSelection.typingAttributes",
 +    "UIKit.NSTextStorage.addLayoutManager:",
 +    "UIKit.NSTextStorage.removeLayoutManager:",
 +    "UIKit.NSTextTab.alignment",
@@ -297018,6 +298063,9 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "UIKit.UIBarButtonItem.titlePositionAdjustmentForBarMetrics:",
 +    "UIKit.UIBarButtonItemStateAppearance.backgroundImagePositionAdjustment",
 +    "UIKit.UIBarButtonItemStateAppearance.titlePositionAdjustment",
++    "UIKit.UIBarButtonItemStateAppearance.titleTextAttributes",
++    "UIKit.UIBarItem.setTitleTextAttributes:forState:",
++    "UIKit.UIBarItem.titleTextAttributesForState:",
 +    "UIKit.UIBezierPath.fillWithBlendMode:alpha:",
 +    "UIKit.UIBezierPath.lineCapStyle",
 +    "UIKit.UIBezierPath.lineJoinStyle",
@@ -297049,12 +298097,19 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "UIKit.UILabel.lineBreakMode",
 +    "UIKit.UIListContentConfiguration.axesPreservingSuperviewLayoutMargins",
 +    "UIKit.UIListContentTextProperties.lineBreakMode",
++    "UIKit.UIMotionEffect.keyPathsAndRelativeValuesForViewerOffset:",
++    "UIKit.UINavigationBar.items",
++    "UIKit.UINavigationBar.largeTitleTextAttributes",
 +    "UIKit.UINavigationBar.popNavigationItemAnimated:",
 +    "UIKit.UINavigationBar.pushNavigationItem:animated:",
++    "UIKit.UINavigationBar.setItems:animated:",
 +    "UIKit.UINavigationBar.tintColor",
++    "UIKit.UINavigationBar.titleTextAttributes",
 +    "UIKit.UINavigationBarAppearance.titlePositionAdjustment",
 +    "UIKit.UINavigationItem.setLeftBarButtonItem:animated:",
++    "UIKit.UINavigationItem.setLeftBarButtonItems:animated:",
 +    "UIKit.UINavigationItem.setRightBarButtonItem:animated:",
++    "UIKit.UINavigationItem.setRightBarButtonItems:animated:",
 +    "UIKit.UIPointerAccessory.position",
 +    "UIKit.UIPointerRegion.latchingAxes",
 +    "UIKit.UIPresentationController.adaptivePresentationStyle",
@@ -297063,9 +298118,11 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "UIKit.UIScrollView.directionalPressGestureRecognizer",
 +    "UIKit.UIScrollView.lookToScrollAxes",
 +    "UIKit.UISearchBar.positionAdjustmentForSearchBarIcon:",
++    "UIKit.UISearchBar.scopeBarButtonTitleTextAttributesForState:",
 +    "UIKit.UISearchBar.searchFieldBackgroundPositionAdjustment",
 +    "UIKit.UISearchBar.searchTextPositionAdjustment",
 +    "UIKit.UISearchBar.setPositionAdjustment:forSearchBarIcon:",
++    "UIKit.UISearchBar.setScopeBarButtonTitleTextAttributes:forState:",
 +    "UIKit.UISearchBar.tintColor",
 +    "UIKit.UISearchSuggestionItem.iconImage",
 +    "UIKit.UISearchSuggestionItem.localizedDescription",
@@ -297079,7 +298136,11 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "UIKit.UISlider.setMaximumTrackImage:forState:",
 +    "UIKit.UISlider.setMinimumTrackImage:forState:",
 +    "UIKit.UISlider.setThumbImage:forState:",
++    "UIKit.UITabBar.items",
++    "UIKit.UITabBar.setItems:animated:",
 +    "UIKit.UITabBar.tintColor",
++    "UIKit.UITabBarItem.badgeTextAttributesForState:",
++    "UIKit.UITabBarItem.setBadgeTextAttributes:forState:",
 +    "UIKit.UITabBarItem.titlePositionAdjustment",
 +    "UIKit.UITabBarItemStateAppearance.badgePositionAdjustment",
 +    "UIKit.UITabBarItemStateAppearance.badgeTitlePositionAdjustment",
@@ -297099,7 +298160,16 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "UIKit.UIWritingToolsCoordinator.showGrammarPresentationForRange:inContext:",
 +    "UIKit.UIWritingToolsCoordinator.startTextAnimation:forRange:inContext:writingDirection:",
 +    "UIKit.UIWritingToolsCoordinator.updateRange:withText:reason:forContextWithIdentifier:",
++    "WatchConnectivity.WCSession.applicationContext",
++    "WatchConnectivity.WCSession.receivedApplicationContext",
++    "WatchConnectivity.WCSession.transferCurrentComplicationUserInfo:",
++    "WatchConnectivity.WCSession.transferFile:metadata:",
++    "WatchConnectivity.WCSession.transferUserInfo:",
++    "WatchConnectivity.WCSessionFile.metadata",
++    "WatchConnectivity.WCSessionUserInfoTransfer.userInfo",
 +    "WebKit.WKPreferences.isLookToScrollEnabled",
++    "WebKit.WKWebExtension.manifest",
++    "WebKit.WKWebExtensionAction.menuItems",
 +    "WebKit.WKWebExtensionCommand.keyCommand",
 +    "WebKit.WKWebExtensionCommand.menuItem",
 +    "WebKit.WKWebExtensionCommand.modifierFlags",
@@ -297132,17 +298202,22 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "AVSampleCursorDependencyInfo": "AVSampleCursorDependencyInfo",
 +    "AVSampleCursorStorageRange": "AVSampleCursorStorageRange",
 +    "AVSampleCursorSyncInfo": "AVSampleCursorSyncInfo",
++    "AVTextStyleRule *": "AVTextStyleRule",
 +    "CASpatialAudioExperience *": "CASpatialAudioExperience",
 +    "CBCentral *": "CBCentral",
 +    "CBManagerAuthorization": "CBManagerAuthorization",
++    "CBMutableCharacteristic *": "CBMutableCharacteristic",
 +    "CBPeer *": "CBPeer",
 +    "CBPeripheral *": "CBPeripheral",
 +    "CBPeripheralManagerConnectionLatency": "CBPeripheralManagerConnectionLatency",
++    "CBService *": "CBService",
 +    "CGBlendMode": "CGBlendMode",
 +    "CGLineCap": "CGLineCap",
 +    "CGLineJoin": "CGLineJoin",
 +    "CGRectEdge": "CGRectEdge",
++    "CIContext *": "CIContext",
 +    "CIDataMatrixCodeECCVersion": "CIDataMatrixCodeECCVersion",
++    "CIDetector *": "CIDetector",
 +    "CIImage *": "CIImage",
 +    "CIQRCodeDescriptor *": "CIQRCodeDescriptor",
 +    "CLAuthorizationStatus": "CLAuthorizationStatus",
@@ -297157,6 +298232,7 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "CMTimeRange": "CMTimeRange",
 +    "GKBehavior *": "GKBehavior",
 +    "GKGoal *": "GKGoal",
++    "HKWorkoutConfiguration *": "HKWorkoutConfiguration",
 +    "ICDeviceTypeMask": "ICDeviceTypeMask",
 +    "ICMediaPresentation": "ICMediaPresentation",
 +    "JSValue *": "JSValue",
@@ -297170,6 +298246,8 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "MPSNNTrainingStyle": "MPSNNTrainingStyle",
 +    "MTLBindingAccess": "MTLBindingAccess",
 +    "MTLCPUCacheMode": "MTLCPUCacheMode",
++    "MTRReadParams *": "MTRReadParams",
++    "MTRSubscribeParams *": "MTRSubscribeParams",
 +    "NEDNSProtocol": "NEDNSProtocol",
 +    "NEHotspotConfigurationEAPTLSVersion": "NEHotspotConfigurationEAPTLSVersion",
 +    "NEHotspotConfigurationTTLSInnerAuthenticationType": "NEHotspotConfigurationTTLSInnerAuthenticationType",
@@ -297177,6 +298255,44 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "NEVPNIKEv2EncryptionAlgorithm": "NEVPNIKEv2EncryptionAlgorithm",
 +    "NEVPNIKEv2IntegrityAlgorithm": "NEVPNIKEv2IntegrityAlgorithm",
 +    "NEVPNStatus": "NEVPNStatus",
++    "NSArray<ASAuthorizationPlatformPublicKeyCredentialDescriptor *> *": "ASAuthorizationPlatformPublicKeyCredentialDescriptor[]",
++    "NSArray<ASAuthorizationRequest *> *": "ASAuthorizationRequest[]",
++    "NSArray<AVAssetTrack *> *": "AVAssetTrack[]",
++    "NSArray<AVAssetWriterInput *> *": "AVAssetWriterInput[]",
++    "NSArray<AVCustomDeviceRoute *> *": "AVCustomDeviceRoute[]",
++    "NSArray<AVMetricHLSMediaSegmentRequestEvent *> *": "AVMetricHlsMediaSegmentRequestEvent[]",
++    "NSArray<AVMetricHLSPlaylistRequestEvent *> *": "AVMetricHlsPlaylistRequestEvent[]",
++    "NSArray<AVMutableCompositionTrack *> *": "AVMutableCompositionTrack[]",
++    "NSArray<AVMutableMovieTrack *> *": "AVMutableMovieTrack[]",
++    "NSArray<AVPlannedSegmentConfiguration *> *": "AVPlannedSegmentConfiguration[]",
++    "NSArray<AVPlannedVideoSegmentConfiguration *> *": "AVPlannedVideoSegmentConfiguration[]",
++    "NSArray<CBCentral *> *": "CBCentral[]",
++    "NSArray<CBPeripheral *> *": "CBPeripheral[]",
++    "NSArray<CBUUID *> *": "CBUUID[]",
++    "NSArray<CIFilter *> *": "CIFilter[]",
++    "NSArray<CIVector *> *": "CIVector[]",
++    "NSArray<CMAccelerometerData *> *": "CMAccelerometerData[]",
++    "NSArray<INSpeakableString *> *": "INSpeakableString[]",
++    "NSArray<MKMapItem *> *": "MKMapItem[]",
++    "NSArray<MTRDevice *> *": "MTRDevice[]",
++    "NSArray<NLContextualEmbedding *> *": "NLContextualEmbedding[]",
++    "NSArray<NSDictionary *> *": "NSDictionary[]",
++    "NSArray<NSExpression *> *": "NSExpression[]",
++    "NSArray<NSNumber *> *": "NSNumber[]",
++    "NSArray<NSOperation *> *": "NSOperation[]",
++    "NSArray<NSSortDescriptor *> *": "NSSortDescriptor[]",
++    "NSArray<NSString *> *": "string[]",
++    "NSArray<NSUUID *> *": "NSUuid[]",
++    "NSArray<NSValue *> *": "NSValue[]",
++    "NSArray<SCNHitTestResult *> *": "SCNHitTestResult[]",
++    "NSArray<SCNPhysicsContact *> *": "SCNPhysicsContact[]",
++    "NSArray<SKNode *> *": "SKNode[]",
++    "NSArray<UIBarButtonItem *> *": "UIBarButtonItem[]",
++    "NSArray<UIBezierPath *> *": "UIBezierPath[]",
++    "NSArray<UIMenuElement *> *": "UIMenuElement[]",
++    "NSArray<UINavigationItem *> *": "UINavigationItem[]",
++    "NSArray<UITabBarItem *> *": "UITabBarItem[]",
++    "NSArray<id> *": "NSObject[]",
 +    "NSAttributedString *": "NSAttributedString",
 +    "NSCalendar *": "NSCalendar",
 +    "NSCharacterSet *": "NSCharacterSet",
@@ -297185,6 +298301,12 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "NSDate *": "NSDate",
 +    "NSDecimalNumber *": "NSDecimalNumber",
 +    "NSDecodingFailurePolicy": "NSDecodingFailurePolicy",
++    "NSDictionary<NSNumber *,NSNumber *> *": "NSDictionary",
++    "NSDictionary<NSNumber *,id> *": "NSDictionary",
++    "NSDictionary<NSString *,NSNumber *> *": "NSDictionary",
++    "NSDictionary<NSString *,NSObject *> *": "NSDictionary",
++    "NSDictionary<NSString *,NSString *> *": "NSDictionary",
++    "NSDictionary<NSString *,id> *": "NSDictionary",
 +    "NSExpression *": "NSExpression",
 +    "NSFileHandle *": "NSFileHandle",
 +    "NSFormattingContext": "NSFormattingContext",
@@ -297210,6 +298332,7 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "NSTextAttachment *": "NSTextAttachment",
 +    "NSTextBlockLayer": "NSTextBlockLayer",
 +    "NSTextBlockValueType": "NSTextBlockValueType",
++    "NSTextRange *": "NSTextRange",
 +    "NSTimeZone *": "NSTimeZone",
 +    "NSURL *": "NSUrl",
 +    "NSURLSessionTask *": "NSUrlSessionTask",
@@ -297246,6 +298369,7 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "SCNMatrix4": "SCNMatrix4",
 +    "SCNNode *": "SCNNode",
 +    "SCNParticleSystem *": "SCNParticleSystem",
++    "SCNPhysicsShape *": "SCNPhysicsShape",
 +    "SCNScene *": "SCNScene",
 +    "SCNVector3": "SCNVector3",
 +    "SCNVector4": "SCNVector4",
@@ -297293,16 +298417,18 @@ index 0000000000000000000000000000000000000000..5fa30d2b3c916d2b889cebe5659bc6a6
 +    "UIWritingToolsCoordinatorContext *": "UIWritingToolsCoordinatorContext",
 +    "UIWritingToolsCoordinatorTextAnimation": "UIWritingToolsCoordinatorTextAnimation",
 +    "UIWritingToolsCoordinatorTextUpdateReason": "UIWritingToolsCoordinatorTextUpdateReason",
++    "WCSessionFileTransfer *": "WCSessionFileTransfer",
++    "WCSessionUserInfoTransfer *": "WCSessionUserInfoTransfer",
 +    "WKWebpagePreferencesUpgradeToHTTPSPolicy": "WKWebpagePreferencesUpgradeToHTTPSPolicy",
 +    "tls_protocol_version_t": "tls_protocol_version_t"
 +  }
 +}
 diff --git a/visionos/paired_definitions.py b/visionos/paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0f78e7d0aaf36f6dc726e00a0e5c1aeedd6c2776
+index 0000000000000000000000000000000000000000..af84b4b3275136752b7b132f1d7b624f9cd81214
 --- /dev/null
 +++ b/visionos/paired_definitions.py
-@@ -0,0 +1,155 @@
+@@ -0,0 +1,157 @@
 +"""Generate bgen inputs for concrete owners with matching declarations in both SDKs."""
 +from collections import Counter
 +import json
@@ -297364,7 +298490,9 @@ index 0000000000000000000000000000000000000000..0f78e7d0aaf36f6dc726e00a0e5c1aee
 +                return None
 +            export += '[NullAllowed] '
 +        return f'{export}{managed} {title(name)} {{ {access} }}'
-+    if kind not in ('method', 'type.method') or any(token in raw for token in ('...', '^', '__', '<', '>')):
++    # A lightweight collection generic is legal only if its complete pointer
++    # spelling is approved in the type map. Do not erase protocols or nested types.
++    if kind not in ('method', 'type.method') or any(token in raw for token in ('...', '^', '__')):
 +        return None
 +    match = re.fullmatch(r'([+-]) \(([^()]*)\) (.+);', raw)
 +    if not match or (match[1] == '+') != bool(prefix):
@@ -297460,10 +298588,10 @@ index 0000000000000000000000000000000000000000..0f78e7d0aaf36f6dc726e00a0e5c1aee
 +    print('Paired Objective-C definitions', len(definitions))
 diff --git a/visionos/payloads.py b/visionos/payloads.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..bdb210a2c6e85a2050ea76bbcef157b48d075310
+index 0000000000000000000000000000000000000000..b734d3eeccb54e4fc012d1d304e555379ddc2173
 --- /dev/null
 +++ b/visionos/payloads.py
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,158 @@
 +"""Draft bgen definitions for Matter value objects absent from macios.
 +
 +The pinned member list still controls what ships. Restrict inherited init to
@@ -297610,7 +298738,13 @@ index 0000000000000000000000000000000000000000..bdb210a2c6e85a2050ea76bbcef157b4
 +    (OBJ / 'PayloadProbe.g.cs').write_text(source)
 +    (OBJ / 'payload-marker.txt').write_text(marker)
 +    (OBJ / 'payload-members.json').write_text(json.dumps(evidence, sort_keys=True))
-+    lines = [*definitions(tables, allowed, selected), *cluster_bindings.emit(parents, methods, clusters)]
++    # The paired Clang path validates these signatures separately, including
++    # members missing from the command/attribute schema. Slice supplies the
++    # declaration once when assembling the API definitions for bgen.
++    paired = set(json.loads((HERE / 'paired-definitions.json').read_text())['members'])
++    commands = {owner: [name for name in names if f'Matter.{owner}.{name}' not in paired]
++                for owner, names in clusters.items()}
++    lines = [*definitions(tables, allowed, selected), *cluster_bindings.emit(parents, methods, commands)]
 +    (OBJ / 'Matter.cs.in').write_text('\n'.join(lines) + '\n')
 +
 +
@@ -301930,10 +303064,10 @@ index 0000000000000000000000000000000000000000..f0f5a23da5d9a9a575b663281583f549
 +            self.assertTrue({'NewProbe.cs', 'Custom.cs'} <= files)
 diff --git a/visionos/test_paired_definitions.py b/visionos/test_paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..713e5bbeaebed0a146d82a151311524d824e1be6
+index 0000000000000000000000000000000000000000..99768d1f5205559f90abca1f0ae28d5015567ea1
 --- /dev/null
 +++ b/visionos/test_paired_definitions.py
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,67 @@
 +import unittest
 +
 +from paired_definitions import binding, call_site, common, VALUES
@@ -301985,6 +303119,22 @@ index 0000000000000000000000000000000000000000..713e5bbeaebed0a146d82a151311524d
 +        for name in ('newItem', 'init', 'retain', 'release', 'copy', 'mutableCopy'):
 +            row = dict(name='Sample.' + name, kind='method', declaration=f'- (NSObject *) {name};')
 +            self.assertIsNone(binding(row, {'NSObject *': 'NSObject'}))
++
++    def test_lightweight_generics_require_full_approved_spelling(self):
++        types = {**VALUES, 'NSArray<NSString *> *': 'string[]',
++                 'NSDictionary<NSString *,id> *': 'NSDictionary'}
++        method = dict(name='Sample.keys:', framework='Example', kind='method', declaration=
++                      '- (NSArray<NSString *> *) keys:(NSDictionary<NSString *,id> *) values;')
++        self.assertEqual(binding(method, types), '[Export ("keys:")] [return: NullAllowed] string[] Keys (NSDictionary values);')
++        code = call_site(method, [1, 0, 0], 1)
++        self.assertIn('NSDictionary<NSString *,id> * p0', code)
++        self.assertIn('NSArray<NSString *> *', code)
++        for shape in ('NSArray<NSNumber *>', 'NSArray<NSArray<NSString *> *>', 'NSArray<id<NSCopying>>'):
++            changed = method['declaration'].replace('NSArray<NSString *>', shape)
++            self.assertIsNone(binding(dict(method, declaration=changed), types))
++        other = method['declaration'].replace('NSString *,id', 'NSString *,id<NSCopying>')
++        self.assertIsNone(binding(dict(method, declaration=other), types))
++        self.assertIsNone(binding(method, {'NSArray *': 'NSArray', 'NSDictionary *': 'NSDictionary'}))
 diff --git a/visionos/test_payloads.py b/visionos/test_payloads.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..137645b130a6695ec2a159f712b548c38fb99888
