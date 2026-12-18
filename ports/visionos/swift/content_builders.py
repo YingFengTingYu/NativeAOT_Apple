@@ -359,5 +359,8 @@ def append(emitter, rows, owners, *, selection=False):
     if tabs and 'TabView' in owners:
         tab_builders.append_views(emitter, rows)
     emitter.managed.append('} }')
+    if tabs and 'TabView' in owners:
+        import tab_modifiers
+        tab_modifiers.append(emitter, rows)
     if 'SharePreview' in owners and 'ShareLink' in owners:
         emitter.managed.append(share_builders.HANDLE)

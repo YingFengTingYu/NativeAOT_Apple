@@ -2076,3 +2076,11 @@ CreateFormattedNumber 固定使用 FloatingPointFormatStyle<Double>.number。后
 AppendRange、InsertRange 和 ReplaceAll 在进入 Swift 前枚举一次 IEnumerable<Entity>。
 RemoveWhere 的参数只在回调内有效，回调中禁止修改同一层级。异常在返回托管端后重新抛出，
 实时子实体集合遵循原生操作的修改语义。ToArray 返回的每个实体包装都由调用方释放。
+
+### SwiftUI 标签页修饰符
+
+[TabContent 生成器](tab_modifiers.py) 为 Tab、StringTab、OptionalStringTab 保留各自的选择类型。
+三组公开成员使用同一条 Swift 包装函数。DLL 审计检查三条调用路径和版本保护，SIL 审计检查具体重载。
+DefaultVisibility 与 CustomizationBehavior 接受零至三个布局位置。标签、提示、输入别名、帮助、徽标支持
+对应的文本和本地化重载。ContextMenu、SectionActions 和 SwipeActions 是同步内容构造器。
+模拟器检查构造器调用和异常、标签页挂载、切换及释放。未模拟 VoiceOver 播报和用户手势。

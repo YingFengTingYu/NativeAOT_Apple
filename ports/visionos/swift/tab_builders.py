@@ -72,7 +72,7 @@ def plan(name, text, params):
 def handles(emitter):
     for name in FAMILIES.values():
         emitter.managed.append(f'''namespace SwiftBindings.SwiftUI {{
-    public sealed class {name} : IDisposable {{
+    public sealed partial class {name} : IDisposable {{
         internal SwiftHandle Handle {{ get; }}
         internal {name}(nint retained) => Handle = new SwiftHandle(retained);
         public void Dispose() => Handle.Dispose();
