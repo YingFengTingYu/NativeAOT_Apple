@@ -34,6 +34,8 @@ Console.WriteLine (D.DISPATCH_TIME_NOW);     // 0
 Console.WriteLine (D.DISPATCH_TIME_FOREVER); // ulong.MaxValue
 ```
 
+音频和媒体常量保留 SDK 类型别名的符号位和宽度。例如 `SwiftBindings.CoreMIDI.Functions.KMIDIDeviceIDUMPGroup` 返回 `byte`，`SwiftBindings.CoreVideo.Functions.KCVReturnInvalidArgument` 返回 `int`。生成的 Swift 函数把 SDK 表达式直接返回给对应的标量类型，编译器会检查两者兼容。
+
 Foundation 同时导出两个同名声明。`Functions.NSNotFound` 读取 Swift getter，`Functions.NSNotFoundNative` 从 Foundation 头文件读取 C 常量。两者单独生成并检查。
 
 ### Swift 集合参数与返回值

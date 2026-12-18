@@ -19,6 +19,21 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
 
 
 class ConstantTests(unittest.TestCase):
+    def test_scalar_aliases_use_direct_returns(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['kStatus'], 'var', 'var kStatus: OSStatus { get }', 'OSStatus'),
+            item(['kFormat'], 'var', 'let kFormat: CMVideoCodecType', 'CMVideoCodecType'),
+            item(['kDevice'], 'var', 'let kDevice: MIDICIDeviceID', 'MIDICIDeviceID'),
+            item(['kOther'], 'var', 'let kOther: SomeOtherID', 'SomeOtherID'),
+        ], [])
+        cs = '\n'.join(emitter.managed)
+        self.assertIn('static int KStatus', cs)
+        self.assertIn('static uint KFormat', cs)
+        self.assertIn('static byte KDevice', cs)
+        self.assertNotIn('KOther', cs)
+        self.assertIn('-> UInt8 { Example.`kDevice` }', '\n'.join(emitter.swift))
+
     def test_get_only_platform_globals_use_the_native_reference(self):
         emitter = Emitter('Bridge', set())
         emitter.module('Example', [

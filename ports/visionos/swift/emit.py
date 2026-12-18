@@ -48,12 +48,38 @@ PRINT_CODES = {
 }
 
 
+# Only apply these aliases to immutable SDK globals. Swift must accept
+# each expression directly as the concrete result, without a numeric cast.
+CONSTANT_ALIASES = {
+    name: scalar for scalar, names in {
+        'Double': 'CFTimeInterval CLLocationDegrees CLLocationDistance TimeInterval',
+        'Int32': (
+            'CMBufferQueueTriggerCondition CMPersistentTrackID CVReturn MIDIUniqueID OSStatus '
+            'PHAssetResourceDataRequestID PHImageRequestID PHLivePhotoRequestID'),
+        'Int64': 'AUEventSampleTime',
+        'Int8': 'CMTextJustificationValue',
+        'UInt16': 'CGFontIndex MIDIUInteger14',
+        'UInt32': (
+            'AudioCodecPropertyID AudioConverterPropertyID AudioFilePropertyID '
+            'AudioFileStreamPropertyID AudioFileTypeID AudioFormatPropertyID AudioQueueParameterID '
+            'AudioQueuePropertyID AudioServicesPropertyID AudioUnitParameterID AudioUnitPropertyID '
+            'AudioUnitScope CFStringEncoding CMAttachmentMode CMAudioCodecType '
+            'CMAudioFormatDescriptionMask CMBlockBufferFlags CMClosedCaptionFormatType CMMediaType '
+            'CMMetadataFormatType CMMuxedStreamType CMPixelFormatType CMSubtitleFormatType '
+            'CMTextDisplayFlags CMTextFormatType CMTimeCodeFormatType CMVideoCodecType '
+            'MIDIUInteger28 OSType SystemSoundID'),
+        'UInt64': 'NSTextCheckingTypes',
+        'UInt8': 'MIDICIDeviceID MIDIChannelNumber MIDIUInteger2 MIDIUInteger4 MIDIUInteger7',
+    }.items() for name in names.split()
+}
+
+
 def sdk_constant(row):
     if (row['kind'] != 'var' or row['generic'] or len(row['path']) != 1
             or row['parameters'] or not re.fullmatch(r'[A-Za-z]\w*', row['name'], re.ASCII)):
         return False
     name, typ = row['name'], row['result']
-    return (typ in (*SCALARS, 'String', 'CFString', 'Bool')
+    return ((typ in SCALARS or typ in CONSTANT_ALIASES or typ in ('String', 'CFString', 'Bool'))
             and row['declaration'] in (f'let {name}: {typ}', f'var {name}: {typ} {{ get }}'))
 
 
@@ -1936,7 +1962,7 @@ class Emitter:
                 row = dict(row, kind='func', constant=True)
             elif discover and sdk_constant(row):
                 row = dict(row, kind='func', constant=True, constant_type=row['result'],
-                           result='String' if row['result'] == 'CFString' else row['result'])
+                           result='String' if row['result'] == 'CFString' else CONSTANT_ALIASES.get(row['result'], row['result']))
                 # Swift reports an overflowing Int literal for NSUIntegerMax.
                 # Return the unsigned, pointer-sized value from Metal.h.
                 if metal_stride(name, row):
