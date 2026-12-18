@@ -13,6 +13,47 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'TextKit selection location and callback stop flags': [
+        'c:objc(cs)NSTextRange(im)containsLocation:',
+        'c:objc(cs)NSTextRange(im)initWithLocation:',
+        'c:objc(cs)NSTextRange(im)initWithLocation:endLocation:',
+        'c:objc(cs)NSTextRange(py)endLocation',
+        'c:objc(cs)NSTextRange(py)location',
+        'c:objc(pl)NSTextSelectionDataSource(im)enumerateCaretOffsetsInLineFragmentAtLocation:usingBlock:',
+        'c:objc(pl)NSTextSelectionDataSource(im)enumerateSubstringsFromLocation:options:usingBlock:',
+        'c:objc(pl)NSTextSelectionDataSource(im)locationFromLocation:withOffset:',
+        'c:objc(pl)NSTextSelectionDataSource(im)offsetFromLocation:toLocation:',
+        'c:objc(pl)NSTextSelectionDataSource(py)documentRange',
+    ],
+    'document types and nested typed arrays': [
+        'c:objc(cs)UTType(cm)typeWithFilenameExtension:conformingToType:',
+        'c:objc(cs)UTType(cm)typeWithIdentifier:',
+        'c:objc(cs)UTType(cm)typeWithMIMEType:conformingToType:',
+        'c:objc(cs)UTType(im)conformsToType:',
+        'c:objc(cs)UTType(im)isSubtypeOfType:',
+        'c:objc(cs)UTType(im)isSupertypeOfType:',
+        'c:objc(cs)UTType(py)declared',
+        'c:objc(cs)UTType(py)dynamic',
+        'c:objc(cs)UTType(py)identifier',
+        'c:objc(cs)UTType(py)preferredFilenameExtension',
+        'c:objc(cs)UTType(py)preferredMIMEType',
+        'c:objc(cs)UTType(py)publicType',
+        'c:objc(cs)UTType(py)tags',
+    ],
+    'document picker content type configuration': [
+        'c:objc(cs)UIDocumentPickerViewController(im)initForOpeningContentTypes:asCopy:',
+        'c:objc(cs)UIDocumentPickerViewController(py)allowsMultipleSelection',
+        'c:objc(cs)UIDocumentPickerViewController(py)shouldShowFileExtensions',
+    ],
+    'UUID and local HTTP response metadata': [
+        'c:objc(cs)NSHTTPURLResponse(cm)localizedStringForStatusCode:',
+        'c:objc(cs)NSHTTPURLResponse(im)initWithURL:statusCode:HTTPVersion:headerFields:',
+        'c:objc(cs)NSHTTPURLResponse(im)valueForHTTPHeaderField:',
+        'c:objc(cs)NSHTTPURLResponse(py)statusCode',
+        'c:objc(cs)NSUUID(im)compare:',
+        'c:objc(cs)NSUUID(im)initWithUUIDString:',
+        'c:objc(cs)NSUUID(py)UUIDString',
+    ],
     'PCM pointers and stream layout round trip': [
         'c:objc(cs)AVAudioBuffer(py)audioBufferList',
         'c:objc(cs)AVAudioBuffer(py)mutableAudioBufferList',
