@@ -744,6 +744,18 @@ WINDOW_EXERCISES = {
         'c:@kCVIndefiniteTime',
         'c:@kCVZeroTime',
     ],
+    'paired completion blocks, copied callbacks and errors': [
+        'c:objc(cs)NSManagedObjectContext(im)performBlock:',
+        'c:objc(cs)NSManagedObjectContext(im)performBlockAndWait:',
+        'c:objc(cs)NSProgress(im)performAsCurrentWithPendingUnitCount:usingBlock:',
+        'c:objc(cs)NSRunLoop(im)performBlock:',
+        'c:objc(cs)NSRunLoop(im)performInModes:block:',
+        'c:objc(cs)NSTextContentManager(im)performEditingTransactionUsingBlock:',
+        'c:objc(cs)NSThread(cm)detachNewThreadWithBlock:',
+        'c:objc(cs)NSThread(im)initWithBlock:',
+        'c:objc(cs)UITraitCollection(im)performAsCurrentTraitCollection:',
+        'c:objc(cs)WKContentRuleListStore(im)removeContentRuleListForIdentifier:completionHandler:',
+    ],
     'paired error outputs, failable initialization and property lists': [
         'c:objc(cs)NSArray(cm)arrayWithContentsOfURL:error:',
         'c:objc(cs)NSArray(im)writeToURL:error:',
