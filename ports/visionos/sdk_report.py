@@ -13,6 +13,45 @@ BASELINE = HERE / 'sdk-index-baseline.json'
 # Only individual selectors with explicit assertions in RegistrarProbe.
 # A marker about a delegate never verifies all members on its class or protocol.
 EXERCISES = {
+    'spatial accessory and stylus discovery': [
+        'c:objc(cs)GCDeviceType(cm)deviceTypeWithIdentifier:',
+        'c:objc(cs)GCDeviceType(cpy)spatialAccessoryType',
+        'c:objc(cs)GCDeviceType(py)localizedDescription',
+        'c:objc(cs)GCSpatialAccessory(cpy)spatialAccessories',
+        'c:objc(cs)GCStylus(cpy)styli',
+    ],
+    'gamepad settings queue and handler removal': [
+        'c:objc(cs)GCControllerHomeButtonSettingsManager(im)init',
+        'c:objc(cs)GCControllerHomeButtonSettingsManager(im)initWithQueue:',
+        'c:objc(cs)GCControllerHomeButtonSettingsManager(py)settingsDidChangeHandler',
+    ],
+    'gamepad UIKit event interaction and detach': [
+        'c:objc(cs)GCEventInteraction(im)init',
+        'c:objc(cs)GCEventInteraction(py)handledEventTypes',
+        'c:objc(cs)GCEventInteraction(py)receivesEventsInView',
+    ],
+    'gamepad profile dictionaries and key identity': [
+        'c:objc(cs)GCPhysicalInputProfile(py)axes',
+        'c:objc(cs)GCPhysicalInputProfile(py)buttons',
+        'c:objc(cs)GCPhysicalInputProfile(py)dpads',
+        'c:objc(cs)GCPhysicalInputProfile(py)elements',
+        'c:objc(cs)GCPhysicalInputProfile(py)touchpads',
+    ],
+    'gamepad physical element counts alias index and enumeration': [
+        'c:objc(cs)GCPhysicalInputElementCollection(im)elementEnumerator',
+        'c:objc(cs)GCPhysicalInputElementCollection(im)elementForAlias:',
+        'c:objc(cs)GCPhysicalInputElementCollection(im)objectForKeyedSubscript:',
+        'c:objc(cs)GCPhysicalInputElementCollection(py)count',
+        'c:objc(pl)GCDevicePhysicalInputState(py)axes',
+        'c:objc(pl)GCDevicePhysicalInputState(py)buttons',
+        'c:objc(pl)GCDevicePhysicalInputState(py)dpads',
+        'c:objc(pl)GCDevicePhysicalInputState(py)elements',
+        'c:objc(pl)GCDevicePhysicalInputState(py)switches',
+    ],
+    'gamepad input and handler queue restoration': [
+        'c:objc(pl)GCDevice(py)handlerQueue',
+        'c:objc(pl)GCDevicePhysicalInput(py)queue',
+    ],
     'URL components and mutable request headers': [
         'c:objc(cs)NSMutableURLRequest(im)setValue:forHTTPHeaderField:',
         'c:objc(cs)NSMutableURLRequest(py)HTTPMethod',

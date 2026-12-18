@@ -3689,10 +3689,10 @@ index 0000000000000000000000000000000000000000..9b1f392eda90c94b077e8677e2173053
 +}
 diff --git a/visionos/Global.cs b/visionos/Global.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d788bd7847f50bea426ab49c94a8d1c7762fb929
+index 0000000000000000000000000000000000000000..33b2a7a39380f48e429f18cd2bec9043417eb939
 --- /dev/null
 +++ b/visionos/Global.cs
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,46 @@
 +global using System;
 +global using System.Runtime.InteropServices;
 +global using System.Runtime.Versioning;
@@ -3703,12 +3703,37 @@ index 0000000000000000000000000000000000000000..d788bd7847f50bea426ab49c94a8d1c7
 +namespace CoreFoundation {
 +    // The main and default global queues are process-owned. They have no
 +    // matching dispatch_release and remain valid for asynchronous callbacks.
-+    public sealed class DispatchQueue : INativeObject {
++    public sealed class DispatchQueue : INativeObject, IDisposable {
 +        [DllImport ("__Internal")]
 +        static extern nint VisionDispatchQueue (byte main);
 +
-+        public NativeHandle Handle { get; }
-+        DispatchQueue (byte main) => Handle = (NativeHandle) VisionDispatchQueue (main);
++        nint value;
++        readonly bool shared;
++        public NativeHandle Handle => (NativeHandle) value;
++        DispatchQueue (byte main) {
++            value = VisionDispatchQueue (main);
++            shared = true;
++            GC.SuppressFinalize (this);
++        }
++
++        // An Objective-C queue property can return an application-owned queue.
++        // Its wrapper balances one retain independently of the static handles.
++        internal DispatchQueue (nint queue, bool owns) {
++            value = owns ? queue : Runtime.VisionRetain (queue);
++        }
++
++        ~DispatchQueue () => Release ();
++
++        void Release () {
++            if (shared) return;
++            var queue = System.Threading.Interlocked.Exchange (ref value, 0);
++            if (queue != 0) Runtime.VisionRelease (queue);
++        }
++
++        public void Dispose () {
++            Release ();
++            GC.SuppressFinalize (this);
++        }
 +
 +        public static DispatchQueue MainQueue { get; } = new (1);
 +        public static DispatchQueue DefaultGlobalQueue { get; } = new (0);
@@ -3940,10 +3965,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..edca2559cf1ae60ab360776a599d514b373d4617
+index 0000000000000000000000000000000000000000..2a977fd906208d331d3dc0159cec24f9815a0f08
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,457 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4395,6 +4420,12 @@ index 0000000000000000000000000000000000000000..edca2559cf1ae60ab360776a599d514b
 +### SwiftUI 无障碍修饰符
 +
 +用 AnyView.WithAccessibilityLabel(Text) 进入保留具体泛型的 AccessibilityView。连续调用仍使用 ModifiedContent<AnyView, AccessibilityAttachmentModifier>，可以直接创建托管控制器。两个 SDK 都须满足原扩展的同类型约束，字符串重载单独检查 StringProtocol。逐个比对 Swift 编译器的实际调用目标，建立入口的辅助方法不增加覆盖数。WindowProbe 为各重载创建托管视图并检查闭包释放，不模拟 VoiceOver 朗读和用户交互。
++
++### GameController 设备与输入
++
++GCEventInteraction、触控板回调、手柄配置字典和输入状态集合复用 macios 声明。GCPhysicalInputElementCollection 保留协议元素和原生枚举器，键按 NSString 传递。DualSense 的逐位置强度和振幅直接使用 SDK 固定布局结构。两套 SDK 的声明、选择器与版本一致时，才生成触控笔、空间配件、设备类型及时间戳查询。
++
++RegistrarProbe 比对虚拟手柄的配置字典与空物理快照，检查交互安装与移除、设备发现、队列恢复及设置回调移除。模拟器没有实际配件，无法据此验证触控板事件、历史采样、振动反馈或者实体按键设置变更。
 diff --git a/visionos/RecordSurface.cs b/visionos/RecordSurface.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3dcc8cd6ca
@@ -4684,10 +4715,10 @@ index 0000000000000000000000000000000000000000..bb5802d65fdeced5821e67cf3bf5c8e9
 +}
 diff --git a/visionos/RegistrarProbe/DeviceDelegates.cs b/visionos/RegistrarProbe/DeviceDelegates.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..aa4003dcfaf54dfe08f990df4e14d64945c1cfe0
+index 0000000000000000000000000000000000000000..4f8c44d3aab9edb02e9f93be92bff0ba05054ffc
 --- /dev/null
 +++ b/visionos/RegistrarProbe/DeviceDelegates.cs
-@@ -0,0 +1,634 @@
+@@ -0,0 +1,725 @@
 +using AVFoundation;
 +using CoreAudioTypes;
 +using System.Runtime.InteropServices;
@@ -4797,6 +4828,93 @@ index 0000000000000000000000000000000000000000..aa4003dcfaf54dfe08f990df4e14d649
 +}
 +
 +static class DeviceDelegates {
++    [SupportedOSPlatform ("visionos27.0")]
++    static void CheckAccessoryDiscovery () {
++        using var type = GCDeviceType.SpatialAccessoryType;
++        using var unknown = GCDeviceType.FromIdentifier ("org.nativeaot.probe.unknown");
++        if (type.Handle == ObjCRuntime.NativeHandle.Zero || string.IsNullOrWhiteSpace (type.LocalizedDescription) || unknown?.Handle == type.Handle)
++            throw new Exception ("Incorrect spatial accessory device type");
++        var accessories = GCSpatialAccessory.SpatialAccessories;
++        var styli = GCStylus.Styli;
++        try {
++            if (accessories.Any (item => !item.ConformsToDeviceType (type)) || styli.Any (item => item.Handle == ObjCRuntime.NativeHandle.Zero))
++                throw new Exception ("Invalid GameController discovery result");
++        } finally {
++            foreach (var accessory in accessories) accessory.Dispose ();
++            foreach (var stylus in styli) stylus.Dispose ();
++        }
++        Console.WriteLine ($"GameController discovery {accessories.Length} accessories and {styli.Length} styli");
++        Console.WriteLine ("macios spatial accessory and stylus discovery PASS");
++        using var defaults = new GCControllerHomeButtonSettingsManager ();
++        using var manager = new GCControllerHomeButtonSettingsManager (CoreFoundation.DispatchQueue.MainQueue);
++        if (defaults.Handle == ObjCRuntime.NativeHandle.Zero || manager.Handle == ObjCRuntime.NativeHandle.Zero || defaults.Handle == manager.Handle)
++            throw new Exception ("Home button settings initialization failed");
++        manager.SettingsDidChangeHandler = static _ => { };
++        if (manager.SettingsDidChangeHandler == null) throw new Exception ("Missing settings callback");
++        manager.SettingsDidChangeHandler = null;
++        if (manager.SettingsDidChangeHandler != null) throw new Exception ("Settings callback not cleared");
++        Console.WriteLine ("macios gamepad settings queue and handler removal PASS");
++    }
++
++    [SupportedOSPlatform ("visionos26.0")]
++    static void CheckInputInteraction () {
++        using var receiver = new GCEventInteraction {
++            HandledEventTypes = GCUIEventTypes.GCUIEventTypeGamepad,
++            ReceivesEventsInView = true,
++        };
++        using var view = new UIView (new CGRect (0, 0, 100, 100));
++        using var interaction = ObjCRuntime.Runtime.GetINativeObject<IUIInteraction> (receiver.Handle, false)!;
++        view.AddInteraction (interaction);
++        try {
++            if (interaction.View != view || receiver.HandledEventTypes != GCUIEventTypes.GCUIEventTypeGamepad ||
++                !receiver.ReceivesEventsInView) throw new Exception ("GameController interaction mismatch");
++        } finally {
++            view.RemoveInteraction (interaction);
++        }
++        if (interaction.View != null) throw new Exception ("GCEventInteraction retained its view");
++        Console.WriteLine ("macios gamepad UIKit event interaction and detach PASS");
++    }
++
++    static void CheckCollections (GCExtendedGamepad profile, GCControllerInputState state) {
++        var name = GameControllerConstants.GCInputButtonA;
++        if (profile.Buttons.ObjectForKey (name)?.Handle != profile.ButtonA.Handle ||
++            profile.Elements.ObjectForKey (name)?.Handle != profile.ButtonA.Handle ||
++            profile.Buttons.Count == 0 || profile.Axes.Count != profile.AllAxes.Count ||
++            profile.Dpads.Count != profile.AllDpads.Count || profile.Touchpads.Count != profile.AllTouchpads.Count)
++            throw new Exception ("Gamepad profile collections differ");
++        Console.WriteLine ("macios gamepad profile dictionaries and key identity PASS");
++        // The synthetic gamepad has a legacy profile with controls, but the
++        // native physical-input snapshot has no hardware elements.
++        var elements = state.Elements;
++        var enumerator = elements.ElementEnumerator;
++        if (elements.Count != 0 || state.Buttons.Count != 0 || state.Axes.Count != 0 ||
++            state.Switches.Count != 0 || state.Dpads.Count != 0 || enumerator.NextObject () != null ||
++            elements.GetElement (name.ToString ()) != null || elements.GetObject (name.ToString ()) != null)
++            throw new Exception ("Expected the native empty virtual device snapshot");
++        Console.WriteLine ("macios gamepad physical element counts alias index and enumeration PASS");
++    }
++
++    [SupportedOSPlatform ("visionos1.0")]
++    static void CheckQueues (IGCDevice device, IGCDevicePhysicalInput input) {
++        var main = CoreFoundation.DispatchQueue.MainQueue;
++        using var previous = device.HandlerQueue;
++        using var original = input.Queue;
++        try {
++            device.HandlerQueue = main;
++            input.Queue = main;
++            using var read = device.HandlerQueue;
++            using var current = input.Queue;
++            if (read.Handle != main.Handle || current?.Handle != main.Handle)
++                throw new Exception ("Physical device queue did not round-trip");
++        } finally {
++            input.Queue = original;
++            device.HandlerQueue = previous;
++        }
++        if (input.Queue?.Handle != original?.Handle || device.HandlerQueue.Handle != previous.Handle)
++            throw new Exception ("Device queue restoration failed");
++        Console.WriteLine ("macios gamepad input and handler queue restoration PASS");
++    }
++
 +    [DllImport ("__Internal")]
 +    static extern int ProbeDocumentFlags (nint picker, nint type, int enabled);
 +    [System.Runtime.InteropServices.DllImport ("__Internal")]
@@ -5190,6 +5308,10 @@ index 0000000000000000000000000000000000000000..aa4003dcfaf54dfe08f990df4e14d649
 +                !double.IsFinite (snapshot.LastEventLatency) || physical.InputStateQueueDepth < 0 ||
 +                physical.Capture == null || physical.Handle != live.Handle)
 +                throw new Exception ("Live gamepad snapshot or input state invalid");
++            CheckCollections (pad, snapshot);
++            CheckQueues (controller, physical);
++            if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) CheckInputInteraction ();
++            if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) CheckAccessoryDiscovery ();
 +        }
 +        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 1, 1)) {
 +            var axes = CheckPhysicalInputs (pad);
@@ -7310,10 +7432,10 @@ index 0000000000000000000000000000000000000000..4a5c76d81f68d6e4aaed490e8b3b046b
 +}
 diff --git a/visionos/Runtime.cs b/visionos/Runtime.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..997c8b13614ca8cf13a6257fe8523e860ed95ae1
+index 0000000000000000000000000000000000000000..9949f56a580494f58180156d2ab9dddf0545a8a6
 --- /dev/null
 +++ b/visionos/Runtime.cs
-@@ -0,0 +1,489 @@
+@@ -0,0 +1,496 @@
 +// Minimal visionOS integration for macios-generated direct wrappers and UIControl's event proxy.
 +#nullable enable
 +using System.Collections.Generic;
@@ -7503,6 +7625,13 @@ index 0000000000000000000000000000000000000000..997c8b13614ca8cf13a6257fe8523e86
 +
 +        public static T? GetINativeObject<T> (nint ptr, bool owns) where T : INativeObject {
 +            if (ptr == 0) return default;
++            if (typeof (T) == typeof (CoreFoundation.DispatchQueue)) {
++                if (!Conforms (ptr, "OS_dispatch_queue")) {
++                    if (owns) VisionRelease (ptr);
++                    throw new InvalidCastException ("Expected an Objective-C dispatch queue.");
++                }
++                return (T) (INativeObject) new CoreFoundation.DispatchQueue (ptr, owns);
++            }
 +            if (typeof (T) == typeof (Security.SecTrust)) {
 +                CheckCoreFoundationType<T> (ptr, owns, (nuint) Security.SecTrust.GetTypeID ());
 +                return (T) (INativeObject) new Security.SecTrust (ptr, owns);
@@ -8994,10 +9123,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..be01beebe4e3d1314168e90767dc8157ddd3ea83
+index 0000000000000000000000000000000000000000..18f7c3e5e941483024b6221c525b372aaf913299
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2010 @@
+@@ -0,0 +1,2038 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -9173,6 +9302,8 @@ index 0000000000000000000000000000000000000000..be01beebe4e3d1314168e90767dc8157
 +foreach (var module in requested.Keys) {
 +    var path = module + ".visionos.cs.in";
 +    var text = File.Exists (path) ? File.ReadAllText (path) : "";
++    if (module == "GameController")
++        text += "\n" + File.ReadAllText ("obj/GameController.devices.cs.in");
 +    if (module == "CoreImage")
 +        text += "\n" + File.ReadAllText ("obj/CoreImage.filters.cs.in");
 +    if (generatedModules.Contains (module))
@@ -9228,6 +9359,23 @@ index 0000000000000000000000000000000000000000..be01beebe4e3d1314168e90767dc8157
 +            aliases.ContainsKey (t.Text)), (t, _) => Identifier (aliases [t.Text]).WithTriviaFrom (t));
 +    }
 +    var interfaces = root.DescendantNodes ().OfType<InterfaceDeclarationSyntax> ().ToList ();
++    if (framework == "GameController") {
++        // The current macios API uses blittable SDK records for the ten
++        // independent motor positions. Do not route through legacy array helpers.
++        var modern = CSharpSyntaxTree.ParseText (File.ReadAllText (source),
++            parse.WithPreprocessorSymbols ("NET", "XAMCORE_5_0")).GetRoot ();
++        var trigger = interfaces.Single (i => i.Identifier.Text == "GCDualSenseAdaptiveTrigger");
++        interfaces [interfaces.IndexOf (trigger)] = modern.DescendantNodes ().OfType<InterfaceDeclarationSyntax> ()
++            .Single (i => i.Identifier.Text == trigger.Identifier.Text);
++        var collection = interfaces.Single (i => i.Identifier.Text == "GCPhysicalInputElementCollection");
++        interfaces [interfaces.IndexOf (collection)] = collection.WithTypeParameterList (null).WithConstraintClauses (default);
++        // Upstream puts GCEventInteraction behind a UIKit platform conditional.
++        // Read just this definition. Both xros SDKs determine its availability.
++        var ui = CSharpSyntaxTree.ParseText (File.ReadAllText (source),
++            parse.WithPreprocessorSymbols ("NET", "IOS")).GetRoot ();
++        interfaces.Add (ui.DescendantNodes ().OfType<InterfaceDeclarationSyntax> ().Single (
++            i => i.Identifier.Text == "GCEventInteraction"));
++    }
 +    // Record the actual upstream inheritance graph for proposal generation.
 +    // A rejected proposal must never change the shipped selection.
 +    var shared = framework == "UIKit" ? Read ("xkit").DescendantNodes ().OfType<InterfaceDeclarationSyntax> ().ToList () : new ();
@@ -9305,8 +9453,9 @@ index 0000000000000000000000000000000000000000..be01beebe4e3d1314168e90767dc8157
 +            }
 +            // Other partial declarations can hold platform-specific extensions
 +            // (for example NSBundle on macOS). Merge into the binding owner.
++            var contract = framework == "GameController" && extra.Identifier.Text == "GCDevicePhysicalInput";
 +            var original = interfaces.Single (i => i.Identifier.Text == extra.Identifier.Text &&
-+                Attributes (i).Any (a => a.Name.ToString () == "BaseType"));
++                Attributes (i).Any (a => a.Name.ToString () == (contract ? "Protocol" : "BaseType")));
 +            interfaces.Remove (original);
 +            interfaces.Add (original.AddMembers (extra.Members.ToArray ()).AddAttributeLists (extra.AttributeLists.ToArray ()));
 +        }
@@ -9366,8 +9515,9 @@ index 0000000000000000000000000000000000000000..be01beebe4e3d1314168e90767dc8157
 +        }
 +    }
 +    if (framework == "GameController") {
++        api.WriteLine ("using DispatchQueue = CoreFoundation.DispatchQueue;");
 +        var callbacks = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ();
-+        foreach (var handler in new [] { "GCControllerAxisValueChangedHandler", "GCControllerButtonValueChanged",
++        foreach (var handler in new [] { "GCControllerHomeButtonSettingsDidChangeHandler", "GCControllerTouchpadHandler", "GCControllerAxisValueChangedHandler", "GCControllerButtonValueChanged",
 +                "GCControllerButtonTouchedChanged", "GCControllerDirectionPadValueChangedHandler",
 +                "GCExtendedGamepadValueChangedHandler", "GCMicroGamepadValueChangedHandler",
 +                "GCKeyboardValueChangedHandler", "GCMouseMoved", "GCAxis2DInputValueDidChangeCallback", "ElementValueDidChangeHandler", "InputStateAvailableHandler" })
@@ -10011,6 +10161,13 @@ index 0000000000000000000000000000000000000000..be01beebe4e3d1314168e90767dc8157
 +                            .Where (a => a.Attributes.Count != 0))));
 +                }
 +                var signature = ActiveSyntax (trimmed.WithAttributeLists (attributes));
++                if (framework == "GameController") {
++                    // ObjC generic labels do not change the runtime identity.
++                    // Use the original protocol results and the native enumerator.
++                    var groups = signature.DescendantNodes ().OfType<GenericNameSyntax> ().Where (
++                        g => g.Identifier.Text is "GCPhysicalInputElementCollection" or "NSEnumerator");
++                    signature = signature.ReplaceNodes (groups, (g, _) => IdentifierName (g.Identifier).WithTriviaFrom (g));
++                }
 +                foreach (var generic in signature.DescendantNodes ().OfType<GenericNameSyntax> ()
 +                         .Where (t => t.Identifier.Text is "NSArray" or "NSSet" or "NSDictionary"))
 +                    collections.TryAdd (generic.NormalizeWhitespace ().ToFullString (), generic);
@@ -23394,10 +23551,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..5c418a7336cf5155ae9abfc48f28c7495fda55c4
+index 0000000000000000000000000000000000000000..bce004aeada6ddc9a50c73051e67bcbae46e5a78
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,745 @@
+@@ -0,0 +1,752 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -23961,7 +24118,14 @@ index 0000000000000000000000000000000000000000..5c418a7336cf5155ae9abfc48f28c749
 +                                      'MetalKit ModelIO mesh buffer readback', 'notification attributed intent context', 'Foundation formatter nil and bundle path', 'mutable collection projections', 'UIKit segmented control and text field',
 +                                      'UIKit table and configuration copy', 'Bezier path and Core Animation spring',
 +                                      'audio unit equalizer bands', 'TextKit attributed replacement and ranges', 'MetalKit synchronous and callback textures',
-+                                      'gamepad button native block and collection', 'gamepad snapshots and protocol lifetime',
++                                      'gamepad button native block and collection',
++                                      'spatial accessory and stylus discovery',
++                                      'gamepad settings queue and handler removal',
++                                      'gamepad UIKit event interaction and detach',
++                                      'gamepad profile dictionaries and key identity',
++                                      'gamepad physical element counts alias index and enumeration',
++                                      'gamepad input and handler queue restoration',
++                                      'gamepad snapshots and protocol lifetime',
 +                                      'spatial audio and now playing parity',
 +                                      'gamepad protocol fixture axes, button, GCPoint2 callback and release', 'virtual micro gamepad', 'UIKit empty selection constant', 'CoreAudioTypes linear PCM constant',
 +                                      'MIDI event timing, writeback and removal', 'audio node creation and converter end of stream',
@@ -26654,10 +26818,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95cfc2de6a
+index 0000000000000000000000000000000000000000..e271745e74fa371ccf5a908dd5f183e81d21e72d
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,198631 @@
+@@ -0,0 +1,198780 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -133513,14 +133677,30 @@ index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95
 +  "c:objc(cs)GCControllerHomeButtonSettingsManager": [
 +    "GameController.GCControllerHomeButtonSettingsManager"
 +  ],
++  "c:objc(cs)GCControllerHomeButtonSettingsManager(im)init": [
++    "GameController.GCControllerHomeButtonSettingsManager..ctor"
++  ],
++  "c:objc(cs)GCControllerHomeButtonSettingsManager(im)initWithQueue:": [
++    "GameController.GCControllerHomeButtonSettingsManager..ctor"
++  ],
 +  "c:objc(cs)GCControllerHomeButtonSettingsManager(im)openControllerHomeButtonSettingsForActivity:error:": [
 +    "GameController.GCControllerHomeButtonSettingsManager.OpenControllerHomeButtonSettings"
++  ],
++  "c:objc(cs)GCControllerHomeButtonSettingsManager(im)readControllerHomeButtonInAppAction:withError:": [
++    "GameController.GCControllerHomeButtonSettingsManager.ReadControllerHomeButtonInAppAction"
 +  ],
 +  "c:objc(cs)GCControllerHomeButtonSettingsManager(im)readControllerHomeButtonInAppActionWithError:": [
 +    "GameController.GCControllerHomeButtonSettingsManager.ReadControllerHomeButtonInAppAction"
 +  ],
++  "c:objc(cs)GCControllerHomeButtonSettingsManager(im)readControllerHomeButtonSystemAction:withError:": [
++    "GameController.GCControllerHomeButtonSettingsManager.ReadControllerHomeButtonSystemAction"
++  ],
 +  "c:objc(cs)GCControllerHomeButtonSettingsManager(im)readControllerHomeButtonSystemActionWithError:": [
 +    "GameController.GCControllerHomeButtonSettingsManager.ReadControllerHomeButtonSystemAction"
++  ],
++  "c:objc(cs)GCControllerHomeButtonSettingsManager(py)settingsDidChangeHandler": [
++    "GameController.GCControllerHomeButtonSettingsManager.get_SettingsDidChangeHandler",
++    "GameController.GCControllerHomeButtonSettingsManager.set_SettingsDidChangeHandler"
 +  ],
 +  "c:objc(cs)GCControllerInputState": [
 +    "GameController.GCControllerInputState"
@@ -133550,11 +133730,23 @@ index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95
 +    "GameController.GCControllerTouchpad.get_ReportsAbsoluteTouchSurfaceValues",
 +    "GameController.GCControllerTouchpad.set_ReportsAbsoluteTouchSurfaceValues"
 +  ],
++  "c:objc(cs)GCControllerTouchpad(py)touchDown": [
++    "GameController.GCControllerTouchpad.get_TouchDown",
++    "GameController.GCControllerTouchpad.set_TouchDown"
++  ],
++  "c:objc(cs)GCControllerTouchpad(py)touchMoved": [
++    "GameController.GCControllerTouchpad.get_TouchMoved",
++    "GameController.GCControllerTouchpad.set_TouchMoved"
++  ],
 +  "c:objc(cs)GCControllerTouchpad(py)touchState": [
 +    "GameController.GCControllerTouchpad.get_TouchState"
 +  ],
 +  "c:objc(cs)GCControllerTouchpad(py)touchSurface": [
 +    "GameController.GCControllerTouchpad.get_TouchSurface"
++  ],
++  "c:objc(cs)GCControllerTouchpad(py)touchUp": [
++    "GameController.GCControllerTouchpad.get_TouchUp",
++    "GameController.GCControllerTouchpad.set_TouchUp"
 +  ],
 +  "c:objc(cs)GCDeviceBattery": [
 +    "GameController.GCDeviceBattery"
@@ -133581,8 +133773,26 @@ index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95
 +    "GameController.GCDeviceLight.get_Color",
 +    "GameController.GCDeviceLight.set_Color"
 +  ],
++  "c:objc(cs)GCDeviceType": [
++    "GameController.GCDeviceType"
++  ],
++  "c:objc(cs)GCDeviceType(cm)deviceTypeWithIdentifier:": [
++    "GameController.GCDeviceType.FromIdentifier"
++  ],
++  "c:objc(cs)GCDeviceType(cpy)spatialAccessoryType": [
++    "GameController.GCDeviceType.get_SpatialAccessoryType"
++  ],
++  "c:objc(cs)GCDeviceType(py)localizedDescription": [
++    "GameController.GCDeviceType.get_LocalizedDescription"
++  ],
++  "c:objc(cs)GCDirectionalGamepad": [
++    "GameController.GCDirectionalGamepad"
++  ],
 +  "c:objc(cs)GCDualSenseAdaptiveTrigger": [
 +    "GameController.GCDualSenseAdaptiveTrigger"
++  ],
++  "c:objc(cs)GCDualSenseAdaptiveTrigger(im)setModeFeedbackWithResistiveStrengths:": [
++    "GameController.GCDualSenseAdaptiveTrigger.SetModeFeedback"
 +  ],
 +  "c:objc(cs)GCDualSenseAdaptiveTrigger(im)setModeFeedbackWithStartPosition:resistiveStrength:": [
 +    "GameController.GCDualSenseAdaptiveTrigger.SetModeFeedback"
@@ -133592,6 +133802,9 @@ index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95
 +  ],
 +  "c:objc(cs)GCDualSenseAdaptiveTrigger(im)setModeSlopeFeedbackWithStartPosition:endPosition:startStrength:endStrength:": [
 +    "GameController.GCDualSenseAdaptiveTrigger.SetModeSlopeFeedback"
++  ],
++  "c:objc(cs)GCDualSenseAdaptiveTrigger(im)setModeVibrationWithAmplitudes:frequency:": [
++    "GameController.GCDualSenseAdaptiveTrigger.SetModeVibration"
 +  ],
 +  "c:objc(cs)GCDualSenseAdaptiveTrigger(im)setModeVibrationWithStartPosition:amplitude:frequency:": [
 +    "GameController.GCDualSenseAdaptiveTrigger.SetModeVibration"
@@ -133637,6 +133850,20 @@ index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95
 +  ],
 +  "c:objc(cs)GCDualShockGamepad(py)touchpadSecondary": [
 +    "GameController.GCDualShockGamepad.get_TouchpadSecondary"
++  ],
++  "c:objc(cs)GCEventInteraction": [
++    "GameController.GCEventInteraction"
++  ],
++  "c:objc(cs)GCEventInteraction(im)init": [
++    "GameController.GCEventInteraction..ctor"
++  ],
++  "c:objc(cs)GCEventInteraction(py)handledEventTypes": [
++    "GameController.GCEventInteraction.get_HandledEventTypes",
++    "GameController.GCEventInteraction.set_HandledEventTypes"
++  ],
++  "c:objc(cs)GCEventInteraction(py)receivesEventsInView": [
++    "GameController.GCEventInteraction.get_ReceivesEventsInView",
++    "GameController.GCEventInteraction.set_ReceivesEventsInView"
 +  ],
 +  "c:objc(cs)GCEventViewController": [
 +    "GameController.GCEventViewController"
@@ -133854,6 +134081,21 @@ index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95
 +  "c:objc(cs)GCMouseInput(py)scroll": [
 +    "GameController.GCMouseInput.get_Scroll"
 +  ],
++  "c:objc(cs)GCPhysicalInputElementCollection": [
++    "GameController.GCPhysicalInputElementCollection"
++  ],
++  "c:objc(cs)GCPhysicalInputElementCollection(im)elementEnumerator": [
++    "GameController.GCPhysicalInputElementCollection.get_ElementEnumerator"
++  ],
++  "c:objc(cs)GCPhysicalInputElementCollection(im)elementForAlias:": [
++    "GameController.GCPhysicalInputElementCollection.GetElement"
++  ],
++  "c:objc(cs)GCPhysicalInputElementCollection(im)objectForKeyedSubscript:": [
++    "GameController.GCPhysicalInputElementCollection.GetObject"
++  ],
++  "c:objc(cs)GCPhysicalInputElementCollection(py)count": [
++    "GameController.GCPhysicalInputElementCollection.get_Count"
++  ],
 +  "c:objc(cs)GCPhysicalInputProfile": [
 +    "GameController.GCPhysicalInputProfile"
 +  ],
@@ -133887,8 +134129,20 @@ index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95
 +  "c:objc(cs)GCPhysicalInputProfile(py)allTouchpads": [
 +    "GameController.GCPhysicalInputProfile.get_AllTouchpads"
 +  ],
++  "c:objc(cs)GCPhysicalInputProfile(py)axes": [
++    "GameController.GCPhysicalInputProfile.get_Axes"
++  ],
++  "c:objc(cs)GCPhysicalInputProfile(py)buttons": [
++    "GameController.GCPhysicalInputProfile.get_Buttons"
++  ],
 +  "c:objc(cs)GCPhysicalInputProfile(py)device": [
 +    "GameController.GCPhysicalInputProfile.get_Device"
++  ],
++  "c:objc(cs)GCPhysicalInputProfile(py)dpads": [
++    "GameController.GCPhysicalInputProfile.get_Dpads"
++  ],
++  "c:objc(cs)GCPhysicalInputProfile(py)elements": [
++    "GameController.GCPhysicalInputProfile.get_Elements"
 +  ],
 +  "c:objc(cs)GCPhysicalInputProfile(py)hasRemappedElements": [
 +    "GameController.GCPhysicalInputProfile.get_HasRemappedElements"
@@ -133896,9 +134150,39 @@ index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95
 +  "c:objc(cs)GCPhysicalInputProfile(py)lastEventTimestamp": [
 +    "GameController.GCPhysicalInputProfile.get_LastEventTimestamp"
 +  ],
++  "c:objc(cs)GCPhysicalInputProfile(py)touchpads": [
++    "GameController.GCPhysicalInputProfile.get_Touchpads"
++  ],
 +  "c:objc(cs)GCPhysicalInputProfile(py)valueDidChangeHandler": [
 +    "GameController.GCPhysicalInputProfile.get_ValueDidChangeHandler",
 +    "GameController.GCPhysicalInputProfile.set_ValueDidChangeHandler"
++  ],
++  "c:objc(cs)GCSpatialAccessory": [
++    "GameController.GCSpatialAccessory"
++  ],
++  "c:objc(cs)GCSpatialAccessory(cpy)spatialAccessories": [
++    "GameController.GCSpatialAccessory.get_SpatialAccessories"
++  ],
++  "c:objc(cs)GCSpatialAccessory(im)conformsToDeviceType:": [
++    "GameController.GCSpatialAccessory.ConformsToDeviceType"
++  ],
++  "c:objc(cs)GCSpatialAccessory(py)haptics": [
++    "GameController.GCSpatialAccessory.get_Haptics"
++  ],
++  "c:objc(cs)GCSpatialAccessory(py)input": [
++    "GameController.GCSpatialAccessory.get_Input"
++  ],
++  "c:objc(cs)GCStylus": [
++    "GameController.GCStylus"
++  ],
++  "c:objc(cs)GCStylus(cpy)styli": [
++    "GameController.GCStylus.get_Styli"
++  ],
++  "c:objc(cs)GCStylus(py)haptics": [
++    "GameController.GCStylus.get_Haptics"
++  ],
++  "c:objc(cs)GCStylus(py)input": [
++    "GameController.GCStylus.get_Input"
 +  ],
 +  "c:objc(cs)GCXboxGamepad": [
 +    "GameController.GCXboxGamepad"
@@ -218153,6 +218437,10 @@ index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95
 +  "c:objc(pl)GCDevice": [
 +    "GameController.IGCDevice"
 +  ],
++  "c:objc(pl)GCDevice(py)handlerQueue": [
++    "GameController.IGCDevice.get_HandlerQueue",
++    "GameController.IGCDevice.set_HandlerQueue"
++  ],
 +  "c:objc(pl)GCDevice(py)productCategory": [
 +    "GameController.IGCDevice.get_ProductCategory"
 +  ],
@@ -218164,6 +218452,9 @@ index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95
 +  ],
 +  "c:objc(pl)GCDevicePhysicalInput(im)capture": [
 +    "GameController.IGCDevicePhysicalInput.get_Capture"
++  ],
++  "c:objc(pl)GCDevicePhysicalInput(im)inputStateForSpatialAccessoryAnchorTimestamp:": [
++    "GameController.IGCDevicePhysicalInput.GetInputStateForSpatialAccessoryAnchorTimestamp"
 +  ],
 +  "c:objc(pl)GCDevicePhysicalInput(im)nextInputState": [
 +    "GameController.IGCDevicePhysicalInput.get_NextInputState"
@@ -218183,14 +218474,30 @@ index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95
 +    "GameController.IGCDevicePhysicalInput.get_InputStateQueueDepth",
 +    "GameController.IGCDevicePhysicalInput.set_InputStateQueueDepth"
 +  ],
++  "c:objc(pl)GCDevicePhysicalInput(py)queue": [
++    "GameController.IGCDevicePhysicalInput.get_Queue",
++    "GameController.IGCDevicePhysicalInput.set_Queue"
++  ],
 +  "c:objc(pl)GCDevicePhysicalInputState": [
 +    "GameController.IGCDevicePhysicalInputState"
 +  ],
 +  "c:objc(pl)GCDevicePhysicalInputState(im)objectForKeyedSubscript:": [
 +    "GameController.IGCDevicePhysicalInputState.GetObject"
 +  ],
++  "c:objc(pl)GCDevicePhysicalInputState(py)axes": [
++    "GameController.IGCDevicePhysicalInputState.get_Axes"
++  ],
++  "c:objc(pl)GCDevicePhysicalInputState(py)buttons": [
++    "GameController.IGCDevicePhysicalInputState.get_Buttons"
++  ],
 +  "c:objc(pl)GCDevicePhysicalInputState(py)device": [
 +    "GameController.IGCDevicePhysicalInputState.get_Device"
++  ],
++  "c:objc(pl)GCDevicePhysicalInputState(py)dpads": [
++    "GameController.IGCDevicePhysicalInputState.get_Dpads"
++  ],
++  "c:objc(pl)GCDevicePhysicalInputState(py)elements": [
++    "GameController.IGCDevicePhysicalInputState.get_Elements"
 +  ],
 +  "c:objc(pl)GCDevicePhysicalInputState(py)lastEventLatency": [
 +    "GameController.IGCDevicePhysicalInputState.get_LastEventLatency"
@@ -218198,11 +218505,17 @@ index 0000000000000000000000000000000000000000..4776b37ad0549ac666598e04b44e1c95
 +  "c:objc(pl)GCDevicePhysicalInputState(py)lastEventTimestamp": [
 +    "GameController.IGCDevicePhysicalInputState.get_LastEventTimestamp"
 +  ],
++  "c:objc(pl)GCDevicePhysicalInputState(py)switches": [
++    "GameController.IGCDevicePhysicalInputState.get_Switches"
++  ],
 +  "c:objc(pl)GCDevicePhysicalInputStateDiff": [
 +    "GameController.IGCDevicePhysicalInputStateDiff"
 +  ],
 +  "c:objc(pl)GCDevicePhysicalInputStateDiff(im)changeForElement:": [
 +    "GameController.IGCDevicePhysicalInputStateDiff.GetChange"
++  ],
++  "c:objc(pl)GCDevicePhysicalInputStateDiff(im)changedElements": [
++    "GameController.IGCDevicePhysicalInputStateDiff.get_ChangedElements"
 +  ],
 +  "c:objc(pl)GCDirectionPadElement": [
 +    "GameController.IGCDirectionPadElement"
@@ -225740,6 +226053,91 @@ index 0000000000000000000000000000000000000000..bc4ad2e07bb2a8ddc6a6db17df6c50a3
 +    "SecTrustGetTypeID": "Security.SecTrust.GetTypeID"
 +  }
 +}
+diff --git a/visionos/game_input.py b/visionos/game_input.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..05883e887b56d39e4be6973795e0d33059980f2d
+--- /dev/null
++++ b/visionos/game_input.py
+@@ -0,0 +1,79 @@
++"""Draft the visionOS-only GameController surface missing from macios."""
++import json
++from pathlib import Path
++
++HERE = Path(__file__).resolve().parent
++CLASSES = ('GCDeviceType', 'GCSpatialAccessory', 'GCStylus')
++INPUT = 'GCDevicePhysicalInput'
++TIMESTAMP = 'inputStateForSpatialAccessoryAnchorTimestamp:'
++# The Clang graph drops nullability on some method results. The SDK
++# headers declare both the type lookup and historical input state nullable.
++SETTINGS = 'GCControllerHomeButtonSettingsManager'
++METHODS = {
++    (SETTINGS, 'init'): ('- (instancetype) init;', '[Export ("init")] NativeHandle Constructor ();'),
++    ('GCDeviceType', 'deviceTypeWithIdentifier:'): (
++        '+ (instancetype) deviceTypeWithIdentifier:(NSString *) identifier;',
++        '[Static, Export ("deviceTypeWithIdentifier:")] [return: NullAllowed] GCDeviceType FromIdentifier (string identifier);'),
++    ('GCSpatialAccessory', 'conformsToDeviceType:'): (
++        '- (BOOL) conformsToDeviceType:(GCDeviceType *) type;',
++        '[Export ("conformsToDeviceType:")] bool ConformsToDeviceType (GCDeviceType type);'),
++    (INPUT, TIMESTAMP): (
++        '- (id<GCDevicePhysicalInputState>) inputStateForSpatialAccessoryAnchorTimestamp:(NSTimeInterval) timestamp;',
++        '[Abstract, Export ("inputStateForSpatialAccessoryAnchorTimestamp:")] [return: NullAllowed] '
++        'IGCDevicePhysicalInputState GetInputStateForSpatialAccessoryAnchorTimestamp (double timestamp);'),
++}
++PROPERTIES = {
++    'input': ('strong, readonly, nullable', 'id<GCDevicePhysicalInput>', 'IGCDevicePhysicalInput'),
++    'haptics': ('strong, readonly, nullable', 'GCDeviceHaptics *', 'GCDeviceHaptics'),
++    'localizedDescription': ('readonly, nullable', 'NSString *', 'string'),
++    'spatialAccessoryType': ('class, readonly', 'GCDeviceType *', 'GCDeviceType'),
++    'styli': ('class, readonly', 'NSArray<GCStylus *> *', 'GCStylus[]'),
++    'spatialAccessories': ('class, readonly', 'NSArray<GCSpatialAccessory *> *', 'GCSpatialAccessory[]'),
++}
++
++
++def member(owner, selector, declaration):
++    if (owner, selector) in METHODS:
++        expected, code = METHODS[owner, selector]
++    else:
++        attrs, native, managed = PROPERTIES[selector]
++        expected = f'@property ({attrs}) {native} {selector};'
++        flags = ('Static, ' if 'class' in attrs else '') + ('NullAllowed, ' if 'nullable' in attrs else '')
++        code = f'[{flags}Export ("{selector}")] {managed} {selector[0].upper() + selector[1:]} {{ get; }}'
++    if declaration != expected:
++        raise ValueError(f'Unexpected GameController declaration: {owner}.{selector} {declaration}')
++    return code
++
++
++def definitions(tables, selected):
++    lines = []
++    for owner in (*CLASSES, INPUT, SETTINGS):
++        if owner == SETTINGS:
++            # bgen's implicit NSObject constructor lacks a per-selector
++            # version guard. Emit the SDK initializer explicitly instead.
++            lines.append('[DisableDefaultCtor] partial interface ' + SETTINGS + ' {')
++            selectors = ['init']
++        elif owner == INPUT:
++            lines.append('partial interface GCDevicePhysicalInput {')
++            selectors = [TIMESTAMP]
++        else:
++            base = '' if owner == 'GCDeviceType' else ' : GCDevice'
++            lines.append(f'[BaseType (typeof (NSObject)), DisableDefaultCtor] interface {owner}{base} {{')
++            selectors = selected[owner]
++        for selector in selectors:
++            name = owner + '.' + selector
++            left, right = [table[name] for table in tables]
++            if (left['status'] not in ('available', 'introduced-later') or
++                    any(left.get(k) != right.get(k) for k in ('id', 'status', 'minimum', 'kind', 'declaration', 'selectors'))):
++                raise ValueError('GameController SDK disagreement for ' + name)
++            lines.append('    ' + member(owner, selector, left['declaration']))
++        lines.append('}')
++    return '\n'.join(lines) + '\n'
++
++
++def prepare():
++    index = json.loads((HERE / 'obj/headers-index.json').read_text())
++    tables = [{r['name']: r for r in index[rid]['symbols'] if r['framework'] == 'GameController'}
++              for rid in ('visionos-arm64', 'visionossimulator-arm64')]
++    selected = json.loads((HERE / 'members.json').read_text())['GameController']
++    (HERE / 'obj/GameController.devices.cs.in').write_text(definitions(tables, selected))
 diff --git a/visionos/gaps.py b/visionos/gaps.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145162860d3
@@ -225827,10 +226225,10 @@ index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145
 +    return '\n'.join(lines)
 diff --git a/visionos/generate.py b/visionos/generate.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..bad12a809e8024814e1f0f0b646b6d43a73d6f22
+index 0000000000000000000000000000000000000000..68264306cd1dc6acd03524ad1d4d9e27c7084013
 --- /dev/null
 +++ b/visionos/generate.py
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,113 @@
 +"""Extract verified macios definitions, then run the visionOS profile of bgen."""
 +import json
 +import re
@@ -225848,6 +226246,8 @@ index 0000000000000000000000000000000000000000..bad12a809e8024814e1f0f0b646b6d43
 +    import enum_surface
 +    import payloads
 +    import filters
++    import game_input
++    game_input.prepare()
 +    filters.prepare()
 +    payloads.prepare()
 +    categories.prepare()
@@ -231509,20 +231909,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..fa704d4d64de205bc4f9dd28943a1b678a5daa67
+index 0000000000000000000000000000000000000000..fc0b73b9a030542c33bc87dc4cd270988f404f35
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 156
++  "packRevision": 157
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..f55efc0bae2470ae6284db95f0c6688498ee7924
+index 0000000000000000000000000000000000000000..fb13ecdee0bd92f80013d6900c16b4f52f0fe860
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,32288 @@
+@@ -0,0 +1,32331 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -242053,7 +242453,12 @@ index 0000000000000000000000000000000000000000..f55efc0bae2470ae6284db95f0c66884
 +      "allDpads",
 +      "mappedPhysicalInputNamesForElementAlias:",
 +      "valueDidChangeHandler",
-+      "allTouchpads"
++      "allTouchpads",
++      "axes",
++      "buttons",
++      "dpads",
++      "elements",
++      "touchpads"
 +    ],
 +    "GCMouseInput": [
 +      "auxiliaryButtons",
@@ -242125,14 +242530,22 @@ index 0000000000000000000000000000000000000000..f55efc0bae2470ae6284db95f0c66884
 +    "GCControllerHomeButtonSettingsManager": [
 +      "openControllerHomeButtonSettingsForActivity:error:",
 +      "readControllerHomeButtonSystemActionWithError:",
-+      "readControllerHomeButtonInAppActionWithError:"
++      "readControllerHomeButtonInAppActionWithError:",
++      "init",
++      "initWithQueue:",
++      "readControllerHomeButtonInAppAction:withError:",
++      "readControllerHomeButtonSystemAction:withError:",
++      "settingsDidChangeHandler"
 +    ],
 +    "GCControllerTouchpad": [
 +      "button",
 +      "touchSurface",
 +      "touchState",
 +      "reportsAbsoluteTouchSurfaceValues",
-+      "setValueForXAxis:yAxis:touchDown:buttonValue:"
++      "setValueForXAxis:yAxis:touchDown:buttonValue:",
++      "touchDown",
++      "touchMoved",
++      "touchUp"
 +    ],
 +    "GCDualSenseAdaptiveTrigger": [
 +      "mode",
@@ -242142,7 +242555,9 @@ index 0000000000000000000000000000000000000000..f55efc0bae2470ae6284db95f0c66884
 +      "setModeFeedbackWithStartPosition:resistiveStrength:",
 +      "setModeWeaponWithStartPosition:endPosition:resistiveStrength:",
 +      "setModeVibrationWithStartPosition:amplitude:frequency:",
-+      "setModeOff"
++      "setModeOff",
++      "setModeFeedbackWithResistiveStrengths:",
++      "setModeVibrationWithAmplitudes:frequency:"
 +    ],
 +    "GCDualSenseGamepad": [
 +      "touchpadButton",
@@ -242165,7 +242580,35 @@ index 0000000000000000000000000000000000000000..f55efc0bae2470ae6284db95f0c66884
 +      "paddleButton3",
 +      "paddleButton4",
 +      "buttonShare"
-+    ]
++    ],
++    "GCDeviceType": [
++      "deviceTypeWithIdentifier:",
++      "localizedDescription",
++      "spatialAccessoryType"
++    ],
++    "GCStylus": [
++      "input",
++      "haptics",
++      "styli"
++    ],
++    "GCSpatialAccessory": [
++      "input",
++      "haptics",
++      "spatialAccessories",
++      "conformsToDeviceType:"
++    ],
++    "GCEventInteraction": [
++      "init",
++      "handledEventTypes",
++      "receivesEventsInView"
++    ],
++    "GCPhysicalInputElementCollection": [
++      "count",
++      "elementForAlias:",
++      "objectForKeyedSubscript:",
++      "elementEnumerator"
++    ],
++    "GCDirectionalGamepad": []
 +  },
 +  "MetalKit": {
 +    "MTKView": [
@@ -263823,10 +264266,10 @@ index 0000000000000000000000000000000000000000..d948058b893ff1dd84c04c02e4fef910
 +}
 diff --git a/visionos/native-protocols.json b/visionos/native-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..ceff0fc33454793cd1aae4efd938fa4f3f7eac01
+index 0000000000000000000000000000000000000000..40fc5763e3bede92cb82ca0a6551894f9f52e6b2
 --- /dev/null
 +++ b/visionos/native-protocols.json
-@@ -0,0 +1,3768 @@
+@@ -0,0 +1,3777 @@
 +{
 +  "UIKit": {
 +    "UILayoutGuideAspectFitting": [
@@ -265232,13 +265675,19 @@ index 0000000000000000000000000000000000000000..ceff0fc33454793cd1aae4efd938fa4f
 +  "GameController": {
 +    "GCDevice": [
 +      "vendorName",
-+      "productCategory"
++      "productCategory",
++      "handlerQueue"
 +    ],
 +    "GCDevicePhysicalInputState": [
 +      "device",
 +      "lastEventLatency",
 +      "lastEventTimestamp",
-+      "objectForKeyedSubscript:"
++      "objectForKeyedSubscript:",
++      "elements",
++      "buttons",
++      "axes",
++      "switches",
++      "dpads"
 +    ],
 +    "GCPhysicalInputElement": [
 +      "localizedName",
@@ -265251,7 +265700,9 @@ index 0000000000000000000000000000000000000000..ceff0fc33454793cd1aae4efd938fa4f
 +      "device",
 +      "inputStateQueueDepth",
 +      "inputStateAvailableHandler",
-+      "elementValueDidChangeHandler"
++      "elementValueDidChangeHandler",
++      "inputStateForSpatialAccessoryAnchorTimestamp:",
++      "queue"
 +    ],
 +    "GCAxis2DInput": [
 +      "analog",
@@ -265281,7 +265732,8 @@ index 0000000000000000000000000000000000000000..ceff0fc33454793cd1aae4efd938fa4f
 +      "touchedInput"
 +    ],
 +    "GCDevicePhysicalInputStateDiff": [
-+      "changeForElement:"
++      "changeForElement:",
++      "changedElements"
 +    ],
 +    "GCDirectionPadElement": [
 +      "down",
@@ -271308,6 +271760,38 @@ index 0000000000000000000000000000000000000000..d15a6bfa7aa85d7efaa78cc0099cb9f1
 +        self.assertIn('result.Handle == IntPtr.Zero', source)
 +        self.assertIn(marker, source)
 +        self.assertEqual(list(evidence.values()), ['+ (CIFilter<CIFoo> *) fooFilter;'])
+diff --git a/visionos/test_game_input.py b/visionos/test_game_input.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7cce8b55b1b33c896486f8f091c01295b5d68e1c
+--- /dev/null
++++ b/visionos/test_game_input.py
+@@ -0,0 +1,26 @@
++import unittest
++
++from game_input import CLASSES, INPUT, SETTINGS, TIMESTAMP, METHODS, definitions, member
++
++
++class GameControllerInput(unittest.TestCase):
++    def test_platform_signature_and_ownership(self):
++        self.assertEqual(member('GCStylus', 'input', '@property (strong, readonly, nullable) id<GCDevicePhysicalInput> input;'),
++                         '[NullAllowed, Export ("input")] IGCDevicePhysicalInput Input { get; }')
++        with self.assertRaisesRegex(ValueError, 'Unexpected GameController'):
++            member('GCStylus', 'input', '@property (strong, readonly) id<GCDevicePhysicalInput> input;')
++        with self.assertRaisesRegex(ValueError, 'Unexpected GameController'):
++            member(INPUT, TIMESTAMP, METHODS[INPUT, TIMESTAMP][0].replace('NSTimeInterval', 'float'))
++
++    def test_constructor_and_timestamp_require_matching_sdks(self):
++        table = {t + '.' + k: dict(declaration=METHODS[t, k][0], status='introduced-later', minimum=[27, 0, 0])
++                 for t, k in ((INPUT, TIMESTAMP), (SETTINGS, 'init'))}
++        selected = {t: [] for t in CLASSES}
++        code = definitions([table, table], selected)
++        self.assertIn('[DisableDefaultCtor] partial interface ' + SETTINGS, code)
++        self.assertIn('[Export ("init")] NativeHandle Constructor ();', code)
++        self.assertIn('[return: NullAllowed] IGCDevicePhysicalInputState', code)
++        key = INPUT + '.' + TIMESTAMP
++        for update in (dict(minimum=[28, 0, 0]), dict(status='unavailable'), dict(declaration='changed')):
++            with self.assertRaisesRegex(ValueError, 'SDK disagreement'):
++                definitions([table, {**table, key: dict(table[key], **update)}], selected)
 diff --git a/visionos/test_host.py b/visionos/test_host.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..e50476f4560d43bcae54df348ca6c73adfaf99d7
