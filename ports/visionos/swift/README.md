@@ -22,6 +22,12 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### UIKit 视图失效与延迟加载
+
+在主线程使用 SwiftBindings.UIKit.InvalidatingView.Create，传入一至十个 Action<UIView>。将 View 加入视图层级，给 Value 赋 NSObject 或 null。UIKit 使用原生相等性比较，值变化时按顺序回调。InvalidatePair 可以单独触发两个操作。回调仅在本次调用期间进入托管代码，异常在返回后重新抛出。
+
+ViewLoadingController.Create 在 viewDidLoad 时写入给定对象，CreateWithInitial 将对象交给属性包装器初始化。读取 Value 触发原生加载。这两种封装都拥有返回的 UIKit 宿主，使用完毕后释放封装。它们只支持上述对象类型和专用视图子类。
+
 ### 使用选项字典
 
 `MTKTextureLoader.Option` 等以字符串为原始值的键使用 `IReadOnlyDictionary<string, SwiftAny>`。调用时把 macios 常量的值作为键，Swift 侧还原具体选项类型。异步调用会在挂起前取得字典快照。下例中的 `loader` 和 `data` 分别是 `SwiftBindings.MetalKit.MTKTextureLoader` 和 `Foundation.NSData`。

@@ -197,6 +197,28 @@ class AppGeneratorTests(unittest.TestCase):
                 generate(target, Path(root), 'Sample', [Path(root) / 'Sample.swift'], {}, 'AppSwiftBridge')
 
 
+class ViewPropertyTests(unittest.TestCase):
+    def test_specializations_require_the_exact_balanced_tuple_and_both_loading_initializers(self):
+        import view_wrappers as vw
+        rows = [item(name.split('.'), 'init' if decl.startswith('init') else 'method', decl)
+                for name, (_, decl) in vw.MEMBERS.items()]
+        emitter = Emitter('Bridge', set())
+        vw.append(emitter, rows)
+        self.assertEqual(len({r['id'] for r in emitter.report}), 14)
+        source = '\n'.join(emitter.swift)
+        self.assertEqual(source.count('@UIView.Invalidating('), 10)
+        self.assertEqual(source.count('@UIViewController.ViewLoading '), 2)
+        self.assertIn('defer { view.notify = previous }', source)
+        managed = '\n'.join(emitter.managed)
+        self.assertEqual(managed.count('InvalidatingView Create('), 10)
+        self.assertIn('handle.Free()', managed)
+        self.assertIn('call.Failure?.Throw()', managed)
+        for bad in [rows[:-1], rows + rows[:1], [dict(rows[0], status='introduced-later'), *rows[1:]],
+                    [dict(rows[9], declaration=rows[9]['declaration'].replace('Type10', 'Type9')), *rows[:9], *rows[10:]]]:
+            with self.assertRaisesRegex(ValueError, 'property wrapper'):
+                vw.append(Emitter('Bridge', set()), bad)
+
+
 class TraitChangeTests(unittest.TestCase):
     def test_handler_specializations_validate_each_owner_and_overload(self):
         import trait_changes as tc
