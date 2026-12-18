@@ -1627,6 +1627,14 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'Metal library data, shared buffer deallocation and log state': [
+        'c:objc(cs)MTLCommandBufferDescriptor(py)logState',
+        'c:objc(cs)MTLCommandQueueDescriptor(py)logState',
+        'c:objc(pl)MTLDevice(im)newBufferWithBytesNoCopy:length:options:deallocator:',
+        'c:objc(pl)MTLDevice(im)newLibraryWithData:error:',
+        'c:objc(pl)MTLDevice(im)newLogStateWithDescriptor:error:',
+        'c:objc(pl)MTLLogState(im)addLogHandler:',
+    ],
     'Metal shader errors, copied callbacks and pipeline reflection': [
         'c:objc(pl)MTLDevice(im)newComputePipelineStateWithFunction:completionHandler:',
         'c:objc(pl)MTLDevice(im)newComputePipelineStateWithFunction:options:completionHandler:',
