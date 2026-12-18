@@ -1,7 +1,7 @@
 // The array is captured by value. Validate using Swift's actual AnyHashable
 // equality, including canonically equivalent spellings of a string ID.
-@MainActor private func vsbAttachments(_ raw: UnsafeMutableRawPointer) -> [Attachment<AnyView>]? {
-    let items = vsbUnpackArray(raw, Attachment<AnyView>.self)
+@MainActor private func vsbAttachments(_ raw: UnsafeMutableRawPointer) -> [RealityKit.Attachment<AnyView>]? {
+    let items = vsbUnpackArray(raw, RealityKit.Attachment<AnyView>.self)
     guard Set(items.map { $0.id }).count == items.count else { return nil }
     return items
 }
@@ -50,16 +50,16 @@
 @MainActor public func vsbattachmentnew(_ bytes: UnsafeRawPointer?, _ count: Int,
                                          _ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
     let content = vsbBorrow(raw, AnyView.self).value
-    return vsbRetain(Attachment(id: vsbString(bytes, count)) { content })
+    return vsbRetain(RealityKit.Attachment(id: vsbString(bytes, count)) { content })
 }
 
 @MainActor public func vsbattachmentid(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
     // This specialization is only constructed by vsbattachmentnew with String IDs.
-    vsbCopy(vsbBorrow(raw, Attachment<AnyView>.self).value.id.base as! String)
+    vsbCopy(vsbBorrow(raw, RealityKit.Attachment<AnyView>.self).value.id.base as! String)
 }
 
 @MainActor public func vsbattachmentcontent(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
-    vsbRetain(vsbBorrow(raw, Attachment<AnyView>.self).value.content)
+    vsbRetain(vsbBorrow(raw, RealityKit.Attachment<AnyView>.self).value.content)
 }
 
 @MainActor public func vsbattachmentfind(_ raw: UnsafeMutableRawPointer, _ bytes: UnsafeRawPointer?,
@@ -85,11 +85,11 @@ public func vsbcomponentidequal(_ lhs: UnsafeMutableRawPointer, _ rhs: UnsafeMut
 }
 
 @MainActor public func vsbsetattachmentid(_ raw: UnsafeMutableRawPointer, _ bytes: UnsafeRawPointer?, _ count: Int) {
-    vsbBorrow(raw, Attachment<AnyView>.self).value.id = vsbString(bytes, count)
+    vsbBorrow(raw, RealityKit.Attachment<AnyView>.self).value.id = vsbString(bytes, count)
 }
 
 @MainActor public func vsbsetattachmentcontent(_ raw: UnsafeMutableRawPointer, _ value: UnsafeMutableRawPointer) {
-    vsbBorrow(raw, Attachment<AnyView>.self).value.content = vsbBorrow(value, AnyView.self).value
+    vsbBorrow(raw, RealityKit.Attachment<AnyView>.self).value.content = vsbBorrow(value, AnyView.self).value
 }
 
 @MainActor public func vsbtransactionanimation(_ raw: UnsafeMutableRawPointer,

@@ -2127,3 +2127,11 @@ AVKit、MetalKit、Metal、GameController、AudioToolbox、Network、WeatherKit�
 MTLDevice 的 newComputePipelineStateWithDescriptor:options:completionHandler: 同时有 async 和回调形式，
 两端一致。协议接收者和反射结果仍需支持，比较通过本身不计作绑定或实测。
 当同一 Objective-C 选择器导出回调和异步属性时，按模块、标识和实际生成的名称匹配 Swift 声明。GameKit 的 hasPendingGameActivities 属于这种情况。同一个选择器只计一次，异步属性成功不表示回调形式已支持。
+
+### 其他系统框架与命名
+
+从 TipKit、Charts、SwiftData、BackgroundAssets、FoundationModels、CreateMLComponents、CoreText、Combine、CoreGraphics、CoreMIDI、TabularData、ImageIO、Contacts、VideoToolbox、MediaPlayer、QuartzCore、PaperKit、MetricKit、WidgetKit、VisionKit、CoreMotion、NowPlaying、DataDetection、LocalAuthentication、LiveCommunicationKit、ShazamKit、PermissionKit、ImagePlayground、MatterSupport、SharedWithYou、ExternalAccessory、MessageUI、CoreAudio 的公开 Swift 类型发现成员。
+LiveCommunicationKit.Handle 使用托管名称 HandleValue，以免覆盖包装器持有的 Handle。
+跨模块的 Attachment 使用 RealityKit 限定，避免与 FoundationModels.Attachment 混淆。
+VideoToolbox 也按两套 SDK 配对。模拟器使用本地时间线、通信标识、帧率、运动向量和枚举，
+不发起通话、申请硬件权限或运行模型推理。

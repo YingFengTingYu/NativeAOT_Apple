@@ -1255,6 +1255,9 @@ def managed_name(typ):
     # (HandSkeleton.Joint and joint). Keep Swift qualification in the ABI,
     # expose unambiguous top-level C# names and reject flattening collisions.
     # LayerRendererState is the stable enum exposed by the SwiftUI host.
+    # The generated wrapper owns an internal SwiftHandle property named Handle.
+    if typ.removesuffix('?') == 'Handle':
+        return 'HandleValue' + ('?' if typ.endswith('?') else '')
     if typ.removesuffix('?') == 'LayerRenderer.State':
         return 'LayerRendererStateValue' + ('?' if typ.endswith('?') else '')
     return typ.replace('.', '')
@@ -1540,7 +1543,7 @@ def adopt_object(t):
     return 'data == 0 ? null : ' + result if t.endswith('?') else result
 
 
-def cs_type(typ):
+def cs_type(typ, *, mesh_text=False):
     if typ == HARMONICS:
         return '(' + ', '.join(cs_type(t) for t in HARMONIC_TYPES) + ')'
     if typ.removesuffix('?') == DURATION:
@@ -1577,7 +1580,7 @@ def cs_type(typ):
         return 'SwiftFoundationUrl[]'
     if typ == 'AXCustomContent.Importance':
         return 'AccessibilityCustomContentImportance'
-    if typ in mesh_inputs.TEXT_ENUMS:
+    if mesh_text and typ in mesh_inputs.TEXT_ENUMS:
         return 'global::CoreText.' + typ
     if typ == '[Int?]?':
         return 'nint?[]?'
@@ -2297,7 +2300,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             if owner != result:
                 raise ValueError('Unexpected shape style factory result: ' + row['name'])
             callee = f'((.`{swift_name}` as any SwiftUI.ShapeStyle) as! {base})'
-        formals = ', '.join(f'{cs_type(p)} arg{i}' for i, p in enumerate(args))
+        formals = ', '.join(cs_type(p, mesh_text=row.get('mesh_text')) + f' arg{i}' for i, p in enumerate(args))
         if row.get('tracking') == 'image':
             formals += ' = global::ImageIO.CGImagePropertyOrientation.Up'
         if row.get('preference'):
