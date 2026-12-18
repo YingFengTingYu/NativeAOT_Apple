@@ -765,10 +765,10 @@ index 0000000000000000000000000000000000000000..53d0c3706fa7dc96f1d14e44ed002206
 +}
 diff --git a/visionos/AppRegistrar.cs b/visionos/AppRegistrar.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a9f3d9e1136a7ad8dbb04b8f9a51fb6f780ae9bc
+index 0000000000000000000000000000000000000000..d30bb62de7e060fdf4b0c5747f809983dff92337
 --- /dev/null
 +++ b/visionos/AppRegistrar.cs
-@@ -0,0 +1,461 @@
+@@ -0,0 +1,462 @@
 +// Project the actual application overrides of bgen model members into NativeAOT entry points.
 +using System;
 +using System.Collections.Generic;
@@ -1098,9 +1098,10 @@ index 0000000000000000000000000000000000000000..a9f3d9e1136a7ad8dbb04b8f9a51fb6f
 +        // Include the actual Objective-C selector to disambiguate UCO entry points.
 +        var entry = prefix + "_" + method.Name + "_" + selector.Replace (':', '_');
 +        var parameters = new List<string> ();
-+        // Both arm64 targets pass these by value. Keep the native struct
-+        // type in the thunk declaration so Clang applies the correct ABI.
++        // Keep the native type in both declarations for arm64 by-value
++        // arguments. CGFloat and NFloat use the floating-point register bank.
 +        static string? ValueStruct (ITypeSymbol type) => type.ToDisplayString () switch {
++            "System.Runtime.InteropServices.NFloat" => "CGFloat",
 +            "CoreGraphics.CGSize" => "CGSize",
 +            "Foundation.NSRange" => "NSRange",
 +            _ => null
@@ -5212,10 +5213,10 @@ index 0000000000000000000000000000000000000000..bb5802d65fdeced5821e67cf3bf5c8e9
 +}
 diff --git a/visionos/RegistrarProbe/DeviceDelegates.cs b/visionos/RegistrarProbe/DeviceDelegates.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9424830ee3c229cab7fc4828b96b2d74db4f5f2c
+index 0000000000000000000000000000000000000000..3a78a3b74340c7539e2bac2f53ddc846da47aa32
 --- /dev/null
 +++ b/visionos/RegistrarProbe/DeviceDelegates.cs
-@@ -0,0 +1,731 @@
+@@ -0,0 +1,756 @@
 +using AVFoundation;
 +using CoreAudioTypes;
 +using System.Runtime.InteropServices;
@@ -5282,6 +5283,20 @@ index 0000000000000000000000000000000000000000..9424830ee3c229cab7fc4828b96b2d74
 +    public override void Scrolled (UIScrollView scrollView) { }
 +    public override void ScrolledToTop (UIScrollView scrollView) { }
 +    public override void DidZoom (UIScrollView scrollView) { }
++    internal UIView? ZoomTarget;
++    internal int ZoomSteps;
++    internal NFloat Scale;
++    public override UIView ViewForZoomingInScrollView (UIScrollView scrollView) => ZoomTarget!;
++    public override void ZoomingStarted (UIScrollView scrollView, UIView view) {
++        if (view.Handle == ZoomTarget?.Handle && scrollView.Delegate == this)
++            ZoomSteps = 1;
++    }
++    public override void ZoomingEnded (UIScrollView scrollView, UIView withView, NFloat atScale) {
++        if (ZoomSteps == 1 && withView.Handle == ZoomTarget?.Handle && scrollView.Delegate == this) {
++            ZoomSteps++;
++            Scale = atScale;
++        }
++    }
 +    public override bool ShouldScrollToTop (UIScrollView scrollView) => scrollView.Delegate == this;
 +    public override void DecelerationStarted (UIScrollView scrollView) { }
 +    public override void DraggingStarted (UIScrollView scrollView) { }
@@ -5700,6 +5715,17 @@ index 0000000000000000000000000000000000000000..9424830ee3c229cab7fc4828b96b2d74
 +            peers.Add (new WeakReference (callbacks));
 +            if (!UIScrollViewDelegate_Extensions.ShouldScrollToTop (callbacks, scroll))
 +                throw new Exception ("Scroll callback dispatch failed");
++            using var zoomView = new UIView ();
++            callbacks.ZoomTarget = zoomView;
++            var target = UIScrollViewDelegate_Extensions.ViewForZoomingInScrollView (callbacks, scroll);
++            if (target?.Handle != zoomView.Handle) throw new Exception ("Wrong zoom target");
++            UIScrollViewDelegate_Extensions.ZoomingStarted (callbacks, scroll, zoomView);
++            var scale = (NFloat) 1.00000000023283064365386962890625; // 1 + 2^-32
++            UIScrollViewDelegate_Extensions.ZoomingEnded (callbacks, scroll, zoomView, scale);
++            if (callbacks.ZoomSteps != 2 || callbacks.Scale != scale)
++                throw new Exception ("Missing or truncated CGFloat zoom callback");
++            callbacks.ZoomTarget = null;
++            Console.WriteLine ("macios native zoom delegate CGFloat precision PASS");
 +            scroll.Delegate = null;
 +        }
 +        if (scroll.Delegate != null) throw new Exception ("Scroll delegate retained");
@@ -31181,7 +31207,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..137b9dc98eedd625d2cbdedab6c391b1e2f746b0
+index 0000000000000000000000000000000000000000..8b2c96c936487eca635eeb6e1c20b4d41563f1f6
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -31786,7 +31812,7 @@ index 0000000000000000000000000000000000000000..137b9dc98eedd625d2cbdedab6c391b1
 +                                      'audio mixing protocol gain pan and position', 'notification actions calendar and category callback',
 +                                      'text input view detach and display gamut',
 +                                      'audio route sharing policy and prompt style', 'audio input capability queries',
-+                                      'text ranges and Unicode callback', 'text callback arrays and nil menu', 'text and scroll delegate release',
++                                      'text ranges and Unicode callback', 'text callback arrays and nil menu', 'native zoom delegate CGFloat precision', 'text and scroll delegate release',
 +                                      'Metal 4 class and view simulator guards', 'MetalKit draw size color and release', 'virtual gamepad button and axis',
 +                                      'audio category and speech range release', 'notification settings and release',
 +                                      'five detached managed delegates collected',
@@ -264418,13 +264444,13 @@ index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..be12fb9a9c35800f959b90a11f848329f7f1015d
+index 0000000000000000000000000000000000000000..efe329b4413f6c78be3827a6a20e26455b878df0
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 231
++  "packRevision": 232
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644

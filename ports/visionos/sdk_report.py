@@ -479,6 +479,10 @@ EXERCISES = {
         'c:objc(pl)UITextViewDelegate(im)textView:shouldChangeTextInRanges:replacementText:',
         'c:objc(cs)UITextView(py)selectedRanges', 'c:objc(cs)NSValue(cm)valueWithRange:',
         'c:objc(cs)NSValue(py)rangeValue'],
+    'native zoom delegate CGFloat precision': [
+        'c:objc(pl)UIScrollViewDelegate(im)viewForZoomingInScrollView:',
+        'c:objc(pl)UIScrollViewDelegate(im)scrollViewWillBeginZooming:withView:',
+        'c:objc(pl)UIScrollViewDelegate(im)scrollViewDidEndZooming:withView:atScale:'],
     'text and scroll delegate release': [
         'c:objc(pl)UITextViewDelegate(im)textViewDidChange:',
         'c:objc(pl)UIScrollViewDelegate(im)scrollViewShouldScrollToTop:'],
