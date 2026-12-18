@@ -9679,10 +9679,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ea68a74e1ce00ac21eed6257aaf5e7b8a8735c7f
+index 0000000000000000000000000000000000000000..cf380d2ab4ff06cf5b33ac52a664d57999f95acb
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2380 @@
+@@ -0,0 +1,2388 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10891,7 +10891,15 @@ index 0000000000000000000000000000000000000000..ea68a74e1ce00ac21eed6257aaf5e7b8
 +                if (nativeName == "CAMetalLayer" && selector == "residencySet" &&
 +                    !Attributes (member).Any (a => a.Name.ToString () == "NullAllowed"))
 +                    attributes = attributes.Add (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed")))));
-+                // Preserve absence rather than manufacturing an empty native set.
++                // On visionOS an empty MKMapView can return nil for either selector.
++                // Preserve the native distinction between an absent and an empty array.
++                if (nativeName == "MKMapView" && selector is "overlays" or "overlaysInLevel:" &&
++                    !Attributes (member).Any (a => a.Name.ToString () == "NullAllowed")) {
++                    var optional = AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed"))));
++                    attributes = attributes.Add (member is MethodDeclarationSyntax
++                        ? optional.WithTarget (AttributeTargetSpecifier (Token (SyntaxKind.ReturnKeyword)))
++                        : optional);
++                }
 +                if ((shape?.Nullable == true || nativeName == "UISceneConnectionOptions" && selector == "URLContexts") &&
 +                    member is PropertyDeclarationSyntax && !Attributes (member).Any (a => a.Name.ToString () == "NullAllowed"))
 +                    attributes = attributes.Add (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed")))));
@@ -24262,10 +24270,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b6fdcc6b89d56c370c240f6dc9b37e16b803dfeb
+index 0000000000000000000000000000000000000000..92513281da2502c2362f9535e8b20ec96723b8f7
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1765 @@
+@@ -0,0 +1,1766 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -24423,6 +24431,7 @@ index 0000000000000000000000000000000000000000..b6fdcc6b89d56c370c240f6dc9b37e16
 +    NumberArrayValues.Check ();
 +    SwiftOptions.Check ();
 +    InvalidationValues.Check ();
++    ProtocolValues.Check ();
 +    ImportedUIValues.Check ();
 +    FoundationValues.Check ();
 +    TypedInputs.Check ();
@@ -26029,6 +26038,71 @@ index 0000000000000000000000000000000000000000..b6fdcc6b89d56c370c240f6dc9b37e16
 +        if (receiver!.IsAlive || frames != 3)
 +            throw new Exception ("Display callback remained rooted");
 +        Console.WriteLine ("macios display frames and release PASS");
++    }
++}
+diff --git a/visionos/WindowProbe/ProtocolValues.cs b/visionos/WindowProbe/ProtocolValues.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..875604751b2bed1a60f004a05a13164f5522f708
+--- /dev/null
++++ b/visionos/WindowProbe/ProtocolValues.cs
+@@ -0,0 +1,59 @@
++using CoreGraphics;
++using Foundation;
++using MapKit;
++using ObjCRuntime;
++using QuickLook;
++using UIKit;
++
++[Register ("VisionZoomProbe")]
++sealed class VisionZoomProbe (UIView target) : UIScrollViewDelegate {
++    internal int Requests;
++    public override UIView ViewForZoomingInScrollView (UIScrollView scrollView) {
++        Requests++;
++        return target;
++    }
++}
++
++static class ProtocolValues {
++    internal static void Check () {
++        using var root = new UIView ();
++        using var child = new UIView ();
++        root.AddSubview (child);
++        using var traits = root.TraitOverrides ?? throw new Exception ("Missing root trait overrides");
++        traits.DisplayGamut = UIDisplayGamut.P3;
++        traits.UserInterfaceLevel = UIUserInterfaceLevel.Elevated;
++        traits.AccessibilityContrast = UIAccessibilityContrast.High;
++        if (traits.DisplayGamut != UIDisplayGamut.P3 || traits.UserInterfaceLevel != UIUserInterfaceLevel.Elevated ||
++            traits.AccessibilityContrast != UIAccessibilityContrast.High)
++            throw new Exception ("Mutable traits failed to round trip");
++        child.FocusGroupIdentifier = "vision.焦点";
++        using var environment = Runtime.GetINativeObject<IUIFocusEnvironment> (child.Handle, false)
++            ?? throw new Exception ("Missing focus environment");
++        using var parent = environment.ParentFocusEnvironment;
++        if (parent?.Handle != root.Handle || environment.GetFocusGroupIdentifier () != child.FocusGroupIdentifier ||
++            (environment.PreferredFocusEnvironments ?? throw new Exception ("Absent environment.PreferredFocusEnvironments")).Length != 0)
++            throw new Exception ("UIFocusEnvironment returned an unexpected group or parent");
++
++        using var scroll = new UIScrollView { Frame = new CGRect (0, 0, 120, 120) };
++        using var view = new UIView { Frame = new CGRect (0, 0, 120, 120) };
++        using var listener = new VisionZoomProbe (view);
++        scroll.AddSubview (view);
++        scroll.Delegate = listener;
++        scroll.MaximumZoomScale = 3;
++        scroll.SetZoomScale (2, false);
++        if (listener.Requests == 0 || scroll.ZoomScale != 2)
++            throw new Exception ("Native zoom did not request its view");
++        scroll.Delegate = null;
++        if (scroll.Delegate != null) throw new Exception ("Zoom delegate retained");
++
++        using var map = new MKMapView ();
++        // UIKit bridges arrays of annotations, but MapKit can return nil for absent overlays.
++        if ((map.Annotations ?? throw new Exception ("Absent map.Annotations")).Length != 0 ||
++            (map.SelectedAnnotations ?? throw new Exception ("Absent map.SelectedAnnotations")).Length != 0 ||
++            map.Overlays is { Length: > 0 } || map.OverlaysInLevel (MKOverlayLevel.AboveLabels) is { Length: > 0 })
++            throw new Exception ("Unexpected initial MapKit state");
++        using var preview = new QLPreviewController ();
++        if (preview.CurrentPreviewItem != null) throw new Exception ("Unexpected preview item");
++        Console.WriteLine ("macios UIKit mutable traits, focus, native zoom, MapKit overlays and QuickLook PASS");
 +    }
 +}
 diff --git a/visionos/WindowProbe/RecordConstants.cs b/visionos/WindowProbe/RecordConstants.cs
@@ -30817,7 +30891,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d10b6ce879fbeedba496e8b975c2256eb6f397ef
+index 0000000000000000000000000000000000000000..9922f604151a8d43e0e0e1a59ec0820201ddd6bd
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -31206,7 +31280,7 @@ index 0000000000000000000000000000000000000000..d10b6ce879fbeedba496e8b975c2256e
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Foundation input stream factories and file URL bytes', 'AVFoundation local URL asset and format queries', 'Core Image QR descriptor and UIKit image orientation', 'Foundation ordered differences and native transform block', 'UIKit diffable item and section identifiers', 'UIKit hierarchical snapshots and expansion', 'UIKit diffable table and collection native cell providers', 'Symbols factories, directions and repeat options', 'UIKit bar item, button and image view symbol transitions', 'UIKit symbol completion context and release', 'Metal layer device and drawable', 'CoreGraphics boolean paths, CTM and pixel readback', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Swift notification names match UIKit and AVFAudio fields', 'Call handles, collaboration options and browser text suggestions', 'Swift actor drawings, camera queries and intent sizes', 'Swift audio decoding, scene activity and Spotlight numbers', 'MIDI network host, audio layout and document camera support', 'RealityKit render camera, texture sampling, cloth, deformation and shader edges', 'Swift level arithmetic, text view, state mirror and gravity vector', 'Typed trait callbacks, targets and unregistration', 'CoreMedia exact epochs, retained ranges, playback and optional time', 'UTF-16 ranges, sentinel and text selection copies', 'Swift MetalKit formats, device identity and delegate removal', 'Swift dynamic arrays, nil, retained objects and dictionaries', 'CoreML object arrays, strides, null rejection and graph shapes', 'MetalKit mip options, asynchronous data and notification keys', 'UIKit invalidation arities, callback release and lazy view loading', 'WebKit script results, completions, search, PDF, archive and release', 'Swift audio and media aliases retain native widths and four-character codes', 'Swift SDK constants, CFString values and Dispatch sentinels', 'Foundation secure object and collection decoding', 'MPS coded Gaussian blur and temporal antialiasing round trip', 'Swift sets preserve native equality, optional titles, calendar components and WebKit names', 'Swift WebKit identifiers after disposing the store', 'Swift string arrays, optional fields and independent UTF8 storage', 'Swift file paths, dispatch clocks, synchronization and XPC containers', 'Gamepad snapshot layout, typed text styles, calendar, language and data errors', 'Swift Foundation date mutation, intervals, binary data and URLs', 'Swift UIKit controls and distinct nested overlay types', 'Swift media times, audio orientation and clean apertures', 'Swift WebKit, Vision coordinates and SceneKit vectors', 'Swift communications, timelines, motion and framework values', 'Swift Metal, audio, controller, network and application services', 'Swift group metadata, transferable scopes, tabletop and graph values', 'StoreKit typed values and asynchronous storefront', 'Spatial SIMD precision, packed lanes and matrix direction', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'audio and controller functions, ranges, geometry and endian conversion', 'typed record constants and native equality', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'Model3D URL, name, catalog, loaded asset, phase and release', 'Stepper 20 initializers, bounds and release', 'numeric TextField 18 initializers, state changes and release', 'text editors, checked UTF16 selection ranges and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit entity protocol, defaults and predicate exceptions', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Swift notification names match UIKit and AVFAudio fields', 'Call handles, collaboration options and browser text suggestions', 'Swift actor drawings, camera queries and intent sizes', 'Swift audio decoding, scene activity and Spotlight numbers', 'MIDI network host, audio layout and document camera support', 'RealityKit render camera, texture sampling, cloth, deformation and shader edges', 'Swift level arithmetic, text view, state mirror and gravity vector', 'Typed trait callbacks, targets and unregistration', 'CoreMedia exact epochs, retained ranges, playback and optional time', 'UTF-16 ranges, sentinel and text selection copies', 'Swift MetalKit formats, device identity and delegate removal', 'Swift dynamic arrays, nil, retained objects and dictionaries', 'CoreML object arrays, strides, null rejection and graph shapes', 'MetalKit mip options, asynchronous data and notification keys', 'UIKit invalidation arities, callback release and lazy view loading', 'UIKit mutable traits, focus, native zoom, MapKit overlays and QuickLook', 'WebKit script results, completions, search, PDF, archive and release', 'Swift audio and media aliases retain native widths and four-character codes', 'Swift SDK constants, CFString values and Dispatch sentinels', 'Foundation secure object and collection decoding', 'MPS coded Gaussian blur and temporal antialiasing round trip', 'Swift sets preserve native equality, optional titles, calendar components and WebKit names', 'Swift WebKit identifiers after disposing the store', 'Swift string arrays, optional fields and independent UTF8 storage', 'Swift file paths, dispatch clocks, synchronization and XPC containers', 'Gamepad snapshot layout, typed text styles, calendar, language and data errors', 'Swift Foundation date mutation, intervals, binary data and URLs', 'Swift UIKit controls and distinct nested overlay types', 'Swift media times, audio orientation and clean apertures', 'Swift WebKit, Vision coordinates and SceneKit vectors', 'Swift communications, timelines, motion and framework values', 'Swift Metal, audio, controller, network and application services', 'Swift group metadata, transferable scopes, tabletop and graph values', 'StoreKit typed values and asynchronous storefront', 'Spatial SIMD precision, packed lanes and matrix direction', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'audio and controller functions, ranges, geometry and endian conversion', 'typed record constants and native equality', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'Model3D URL, name, catalog, loaded asset, phase and release', 'Stepper 20 initializers, bounds and release', 'numeric TextField 18 initializers, state changes and release', 'text editors, checked UTF16 selection ranges and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit entity protocol, defaults and predicate exceptions', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit WorldAnchor update events and native hashing', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -34121,10 +34195,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b29adea219
+index 0000000000000000000000000000000000000000..4ad8ce369a430b91a43d9bbd97d1ccdf7e898a20
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,222120 @@
+@@ -0,0 +1,222481 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -139541,6 +139615,22 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(cs)AXChartDescriptor": [
 +    "Accessibility.AXChartDescriptor"
 +  ],
++  "c:objc(cs)AXChartDescriptor(im)initWithAttributedTitle:summary:xAxisDescriptor:yAxisDescriptor:additionalAxes:series:": [
++    "Accessibility.AXChartDescriptor..ctor"
++  ],
++  "c:objc(cs)AXChartDescriptor(im)initWithAttributedTitle:summary:xAxisDescriptor:yAxisDescriptor:series:": [
++    "Accessibility.AXChartDescriptor..ctor"
++  ],
++  "c:objc(cs)AXChartDescriptor(im)initWithTitle:summary:xAxisDescriptor:yAxisDescriptor:additionalAxes:series:": [
++    "Accessibility.AXChartDescriptor..ctor"
++  ],
++  "c:objc(cs)AXChartDescriptor(im)initWithTitle:summary:xAxisDescriptor:yAxisDescriptor:series:": [
++    "Accessibility.AXChartDescriptor..ctor"
++  ],
++  "c:objc(cs)AXChartDescriptor(py)additionalAxes": [
++    "Accessibility.AXChartDescriptor.get_AdditionalAxes",
++    "Accessibility.AXChartDescriptor.set_AdditionalAxes"
++  ],
 +  "c:objc(cs)AXChartDescriptor(py)attributedTitle": [
 +    "Accessibility.AXChartDescriptor.get_AttributedTitle",
 +    "Accessibility.AXChartDescriptor.set_AttributedTitle"
@@ -139564,6 +139654,10 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(cs)AXChartDescriptor(py)title": [
 +    "Accessibility.AXChartDescriptor.get_Title",
 +    "Accessibility.AXChartDescriptor.set_Title"
++  ],
++  "c:objc(cs)AXChartDescriptor(py)xAxis": [
++    "Accessibility.AXChartDescriptor.get_XAxis",
++    "Accessibility.AXChartDescriptor.set_XAxis"
 +  ],
 +  "c:objc(cs)AXChartDescriptor(py)yAxis": [
 +    "Accessibility.AXChartDescriptor.get_YAxis",
@@ -141565,6 +141659,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  ],
 +  "c:objc(cs)CBService(py)isPrimary": [
 +    "CoreBluetooth.CBService.get_Primary"
++  ],
++  "c:objc(cs)CBService(py)peripheral": [
++    "CoreBluetooth.CBService.get_Peripheral"
 +  ],
 +  "c:objc(cs)CBUUID": [
 +    "CoreBluetooth.CBUUID"
@@ -154560,6 +154657,12 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(cs)LAEnvironment(cpy)currentUser": [
 +    "LocalAuthentication.LAEnvironment.get_CurrentUser"
 +  ],
++  "c:objc(cs)LAEnvironment(im)addObserver:": [
++    "LocalAuthentication.LAEnvironment.AddObserver"
++  ],
++  "c:objc(cs)LAEnvironment(im)removeObserver:": [
++    "LocalAuthentication.LAEnvironment.RemoveObserver"
++  ],
 +  "c:objc(cs)LAEnvironment(py)state": [
 +    "LocalAuthentication.LAEnvironment.get_State"
 +  ],
@@ -156399,6 +156502,10 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +    "MapKit.MKAnnotationView.get_AccessoryOffset",
 +    "MapKit.MKAnnotationView.set_AccessoryOffset"
 +  ],
++  "c:objc(cs)MKAnnotationView(py)annotation": [
++    "MapKit.MKAnnotationView.get_Annotation",
++    "MapKit.MKAnnotationView.set_Annotation"
++  ],
 +  "c:objc(cs)MKAnnotationView(py)calloutOffset": [
 +    "MapKit.MKAnnotationView.get_CalloutOffset",
 +    "MapKit.MKAnnotationView.set_CalloutOffset"
@@ -156486,6 +156593,12 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  ],
 +  "c:objc(cs)MKClusterAnnotation": [
 +    "MapKit.MKClusterAnnotation"
++  ],
++  "c:objc(cs)MKClusterAnnotation(im)initWithMemberAnnotations:": [
++    "MapKit.MKClusterAnnotation..ctor"
++  ],
++  "c:objc(cs)MKClusterAnnotation(py)memberAnnotations": [
++    "MapKit.MKClusterAnnotation.get_MemberAnnotations"
 +  ],
 +  "c:objc(cs)MKClusterAnnotation(py)subtitle": [
 +    "MapKit.MKClusterAnnotation.get_Subtitle",
@@ -157108,6 +157221,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(cs)MKMapView(im)dequeueReusableAnnotationViewWithIdentifier:": [
 +    "MapKit.MKMapView.DequeueReusableAnnotation"
 +  ],
++  "c:objc(cs)MKMapView(im)dequeueReusableAnnotationViewWithIdentifier:forAnnotation:": [
++    "MapKit.MKMapView.DequeueReusableAnnotation"
++  ],
 +  "c:objc(cs)MKMapView(im)exchangeOverlayAtIndex:withOverlayAtIndex:": [
 +    "MapKit.MKMapView.ExchangeOverlays"
 +  ],
@@ -157117,8 +157233,14 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(cs)MKMapView(im)mapRectThatFits:edgePadding:": [
 +    "MapKit.MKMapView.MapRectThatFitsEdgePadding"
 +  ],
++  "c:objc(cs)MKMapView(im)overlaysInLevel:": [
++    "MapKit.MKMapView.OverlaysInLevel"
++  ],
 +  "c:objc(cs)MKMapView(im)registerClass:forAnnotationViewWithReuseIdentifier:": [
 +    "MapKit.MKMapView.Register"
++  ],
++  "c:objc(cs)MKMapView(im)rendererForOverlay:": [
++    "MapKit.MKMapView.RendererForOverlay"
 +  ],
 +  "c:objc(cs)MKMapView(im)setCamera:animated:": [
 +    "MapKit.MKMapView.SetCamera"
@@ -157135,8 +157257,17 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(cs)MKMapView(im)setVisibleMapRect:edgePadding:animated:": [
 +    "MapKit.MKMapView.SetVisibleMapRectEdgePaddingAnimated"
 +  ],
++  "c:objc(cs)MKMapView(im)showAnnotations:animated:": [
++    "MapKit.MKMapView.ShowAnnotations"
++  ],
++  "c:objc(cs)MKMapView(im)viewForAnnotation:": [
++    "MapKit.MKMapView.ViewForAnnotation"
++  ],
 +  "c:objc(cs)MKMapView(py)annotationVisibleRect": [
 +    "MapKit.MKMapView.get_AnnotationVisibleRect"
++  ],
++  "c:objc(cs)MKMapView(py)annotations": [
++    "MapKit.MKMapView.get_Annotations"
 +  ],
 +  "c:objc(cs)MKMapView(py)camera": [
 +    "MapKit.MKMapView.get_Camera",
@@ -157149,6 +157280,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(cs)MKMapView(py)delegate": [
 +    "MapKit.MKMapView.get_WeakDelegate",
 +    "MapKit.MKMapView.set_WeakDelegate"
++  ],
++  "c:objc(cs)MKMapView(py)overlays": [
++    "MapKit.MKMapView.get_Overlays"
 +  ],
 +  "c:objc(cs)MKMapView(py)pitchButtonVisibility": [
 +    "MapKit.MKMapView.get_PitchButtonVisibility",
@@ -157173,6 +157307,10 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(cs)MKMapView(py)selectableMapFeatures": [
 +    "MapKit.MKMapView.get_SelectableMapFeatures",
 +    "MapKit.MKMapView.set_SelectableMapFeatures"
++  ],
++  "c:objc(cs)MKMapView(py)selectedAnnotations": [
++    "MapKit.MKMapView.get_SelectedAnnotations",
++    "MapKit.MKMapView.set_SelectedAnnotations"
 +  ],
 +  "c:objc(cs)MKMapView(py)showsCompass": [
 +    "MapKit.MKMapView.get_ShowsCompass",
@@ -157291,6 +157429,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(cs)MKOverlayRenderer": [
 +    "MapKit.MKOverlayRenderer"
 +  ],
++  "c:objc(cs)MKOverlayRenderer(im)initWithOverlay:": [
++    "MapKit.MKOverlayRenderer..ctor"
++  ],
 +  "c:objc(cs)MKOverlayRenderer(im)mapPointForPoint:": [
 +    "MapKit.MKOverlayRenderer.MapPointForPoint"
 +  ],
@@ -157319,6 +157460,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  ],
 +  "c:objc(cs)MKOverlayRenderer(py)contentScaleFactor": [
 +    "MapKit.MKOverlayRenderer.get_ContentScaleFactor"
++  ],
++  "c:objc(cs)MKOverlayRenderer(py)overlay": [
++    "MapKit.MKOverlayRenderer.get_Overlay"
 +  ],
 +  "c:objc(cs)MKPointOfInterestFilter": [
 +    "MapKit.MKPointOfInterestFilter"
@@ -208069,6 +208213,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(cs)NSFetchedResultsController(py)sectionNameKeyPath": [
 +    "CoreData.NSFetchedResultsController.get_SectionNameKeyPath"
 +  ],
++  "c:objc(cs)NSFetchedResultsController(py)sections": [
++    "CoreData.NSFetchedResultsController.get_Sections"
++  ],
 +  "c:objc(cs)NSFileAccessIntent": [
 +    "Foundation.NSFileAccessIntent"
 +  ],
@@ -218760,6 +218907,24 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(cs)PHPhotoLibrary(cm)sharedPhotoLibrary": [
 +    "Photos.PHPhotoLibrary.get_SharedPhotoLibrary"
 +  ],
++  "c:objc(cs)PHPhotoLibrary(im)registerAvailabilityObserver:": [
++    "Photos.PHPhotoLibrary.Register"
++  ],
++  "c:objc(cs)PHPhotoLibrary(im)registerChangeObserver:": [
++    "Photos.PHPhotoLibrary.RegisterChangeObserver"
++  ],
++  "c:objc(cs)PHPhotoLibrary(im)registerPersistentChangesObserver:": [
++    "Photos.PHPhotoLibrary.RegisterPersistentChangesObserver"
++  ],
++  "c:objc(cs)PHPhotoLibrary(im)unregisterAvailabilityObserver:": [
++    "Photos.PHPhotoLibrary.Unregister"
++  ],
++  "c:objc(cs)PHPhotoLibrary(im)unregisterChangeObserver:": [
++    "Photos.PHPhotoLibrary.UnregisterChangeObserver"
++  ],
++  "c:objc(cs)PHPhotoLibrary(im)unregisterPersistentChangesObserver:": [
++    "Photos.PHPhotoLibrary.UnregisterPersistentChangesObserver"
++  ],
 +  "c:objc(cs)PHPhotoLibrary(py)unavailabilityReason": [
 +    "Photos.PHPhotoLibrary.get_UnavailabilityReason"
 +  ],
@@ -220872,11 +221037,17 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(cs)QLPreviewController": [
 +    "QuickLook.QLPreviewController"
 +  ],
++  "c:objc(cs)QLPreviewController(cm)canPreviewItem:": [
++    "QuickLook.QLPreviewController.CanPreviewItem"
++  ],
 +  "c:objc(cs)QLPreviewController(im)refreshCurrentPreviewItem": [
 +    "QuickLook.QLPreviewController.RefreshCurrentPreviewItem"
 +  ],
 +  "c:objc(cs)QLPreviewController(im)reloadData": [
 +    "QuickLook.QLPreviewController.ReloadData"
++  ],
++  "c:objc(cs)QLPreviewController(py)currentPreviewItem": [
++    "QuickLook.QLPreviewController.get_CurrentPreviewItem"
 +  ],
 +  "c:objc(cs)QLPreviewController(py)currentPreviewItemIndex": [
 +    "QuickLook.QLPreviewController.get_CurrentPreviewItemIndex",
@@ -229631,6 +229802,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  ],
 +  "c:objc(cs)UICollectionViewLayout": [
 +    "UIKit.UICollectionViewLayout"
++  ],
++  "c:objc(cs)UICollectionViewLayout(cpy)invalidationContextClass": [
++    "UIKit.UICollectionViewLayout.InvalidationContextClass"
 +  ],
 +  "c:objc(cs)UICollectionViewLayout(cpy)layoutAttributesClass": [
 +    "UIKit.UICollectionViewLayout.get_LayoutAttributesClass"
@@ -244338,6 +244512,27 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)CBCentralManagerDelegate": [
 +    "CoreBluetooth.ICBCentralManagerDelegate"
 +  ],
++  "c:objc(pl)CBCentralManagerDelegate(im)centralManager:connectionEventDidOccur:forPeripheral:": [
++    "CoreBluetooth.ICBCentralManagerDelegate.ConnectionEventDidOccur"
++  ],
++  "c:objc(pl)CBCentralManagerDelegate(im)centralManager:didConnectPeripheral:": [
++    "CoreBluetooth.ICBCentralManagerDelegate.ConnectedPeripheral"
++  ],
++  "c:objc(pl)CBCentralManagerDelegate(im)centralManager:didDisconnectPeripheral:error:": [
++    "CoreBluetooth.ICBCentralManagerDelegate.DisconnectedPeripheral"
++  ],
++  "c:objc(pl)CBCentralManagerDelegate(im)centralManager:didDisconnectPeripheral:timestamp:isReconnecting:error:": [
++    "CoreBluetooth.ICBCentralManagerDelegate.DidDisconnectPeripheral"
++  ],
++  "c:objc(pl)CBCentralManagerDelegate(im)centralManager:didDiscoverPeripheral:advertisementData:RSSI:": [
++    "CoreBluetooth.ICBCentralManagerDelegate.DiscoveredPeripheral"
++  ],
++  "c:objc(pl)CBCentralManagerDelegate(im)centralManager:didFailToConnectPeripheral:error:": [
++    "CoreBluetooth.ICBCentralManagerDelegate.FailedToConnectPeripheral"
++  ],
++  "c:objc(pl)CBCentralManagerDelegate(im)centralManager:didUpdateANCSAuthorizationForPeripheral:": [
++    "CoreBluetooth.ICBCentralManagerDelegate.DidUpdateAncsAuthorization"
++  ],
 +  "c:objc(pl)CBCentralManagerDelegate(im)centralManager:willRestoreState:": [
 +    "CoreBluetooth.ICBCentralManagerDelegate.WillRestoreState"
 +  ],
@@ -244346,6 +244541,12 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  ],
 +  "c:objc(pl)CBPeripheralManagerDelegate": [
 +    "CoreBluetooth.ICBPeripheralManagerDelegate"
++  ],
++  "c:objc(pl)CBPeripheralManagerDelegate(im)peripheralManager:central:didSubscribeToCharacteristic:": [
++    "CoreBluetooth.ICBPeripheralManagerDelegate.CharacteristicSubscribed"
++  ],
++  "c:objc(pl)CBPeripheralManagerDelegate(im)peripheralManager:central:didUnsubscribeFromCharacteristic:": [
++    "CoreBluetooth.ICBPeripheralManagerDelegate.CharacteristicUnsubscribed"
 +  ],
 +  "c:objc(pl)CBPeripheralManagerDelegate(im)peripheralManager:didAddService:error:": [
 +    "CoreBluetooth.ICBPeripheralManagerDelegate.ServiceAdded"
@@ -248145,8 +248346,17 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)GKGameModel(im)scoreForPlayer:": [
 +    "GameplayKit.IGKGameModel.GetScore"
 +  ],
++  "c:objc(pl)GKGameModel(im)setGameModel:": [
++    "GameplayKit.IGKGameModel.SetGameModel"
++  ],
 +  "c:objc(pl)GKGameModel(im)unapplyGameModelUpdate:": [
 +    "GameplayKit.IGKGameModel.UnapplyGameModelUpdate"
++  ],
++  "c:objc(pl)GKGameModel(py)activePlayer": [
++    "GameplayKit.IGKGameModel.GetActivePlayer"
++  ],
++  "c:objc(pl)GKGameModel(py)players": [
++    "GameplayKit.IGKGameModel.GetPlayers"
 +  ],
 +  "c:objc(pl)GKGameModelPlayer": [
 +    "GameplayKit.IGKGameModelPlayer"
@@ -248235,6 +248445,10 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  ],
 +  "c:objc(pl)GKStrategist(im)bestMoveForActivePlayer": [
 +    "GameplayKit.IGKStrategist.GetBestMoveForActivePlayer"
++  ],
++  "c:objc(pl)GKStrategist(py)gameModel": [
++    "GameplayKit.IGKStrategist.get_GameModel",
++    "GameplayKit.IGKStrategist.set_GameModel"
 +  ],
 +  "c:objc(pl)GKStrategist(py)randomSource": [
 +    "GameplayKit.IGKStrategist.get_RandomSource",
@@ -248525,6 +248739,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)INSpeakable": [
 +    "Intents.IINSpeakable"
 +  ],
++  "c:objc(pl)INSpeakable(py)alternativeSpeakableMatches": [
++    "Intents.IINSpeakable.get_AlternativeSpeakableMatches"
++  ],
 +  "c:objc(pl)INSpeakable(py)pronunciationHint": [
 +    "Intents.IINSpeakable.get_PronunciationHint"
 +  ],
@@ -248728,6 +248945,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)MKMapViewDelegate(im)mapView:annotationView:didChangeDragState:fromOldState:": [
 +    "MapKit.IMKMapViewDelegate.ChangedDragState"
 +  ],
++  "c:objc(pl)MKMapViewDelegate(im)mapView:clusterAnnotationForMemberAnnotations:": [
++    "MapKit.IMKMapViewDelegate.CreateClusterAnnotation"
++  ],
 +  "c:objc(pl)MKMapViewDelegate(im)mapView:didAddAnnotationViews:": [
 +    "MapKit.IMKMapViewDelegate.DidAddAnnotationViews"
 +  ],
@@ -248737,11 +248957,17 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)MKMapViewDelegate(im)mapView:didChangeUserTrackingMode:animated:": [
 +    "MapKit.IMKMapViewDelegate.DidChangeUserTrackingMode"
 +  ],
++  "c:objc(pl)MKMapViewDelegate(im)mapView:didDeselectAnnotation:": [
++    "MapKit.IMKMapViewDelegate.DidDeselectAnnotation"
++  ],
 +  "c:objc(pl)MKMapViewDelegate(im)mapView:didDeselectAnnotationView:": [
 +    "MapKit.IMKMapViewDelegate.DidDeselectAnnotationView"
 +  ],
 +  "c:objc(pl)MKMapViewDelegate(im)mapView:didFailToLocateUserWithError:": [
 +    "MapKit.IMKMapViewDelegate.DidFailToLocateUser"
++  ],
++  "c:objc(pl)MKMapViewDelegate(im)mapView:didSelectAnnotation:": [
++    "MapKit.IMKMapViewDelegate.DidSelectAnnotation"
 +  ],
 +  "c:objc(pl)MKMapViewDelegate(im)mapView:didSelectAnnotationView:": [
 +    "MapKit.IMKMapViewDelegate.DidSelectAnnotationView"
@@ -248754,6 +248980,15 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  ],
 +  "c:objc(pl)MKMapViewDelegate(im)mapView:regionWillChangeAnimated:": [
 +    "MapKit.IMKMapViewDelegate.RegionWillChange"
++  ],
++  "c:objc(pl)MKMapViewDelegate(im)mapView:rendererForOverlay:": [
++    "MapKit.IMKMapViewDelegate.OverlayRenderer"
++  ],
++  "c:objc(pl)MKMapViewDelegate(im)mapView:selectionAccessoryForAnnotation:": [
++    "MapKit.IMKMapViewDelegate.GetSelectionAccessory"
++  ],
++  "c:objc(pl)MKMapViewDelegate(im)mapView:viewForAnnotation:": [
++    "MapKit.IMKMapViewDelegate.GetViewForAnnotation"
 +  ],
 +  "c:objc(pl)MKMapViewDelegate(im)mapViewDidChangeVisibleRegion:": [
 +    "MapKit.IMKMapViewDelegate.DidChangeVisibleRegion"
@@ -250910,6 +251145,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)NSFetchedResultsControllerDelegate(im)controller:didChangeObject:atIndexPath:forChangeType:newIndexPath:": [
 +    "CoreData.INSFetchedResultsControllerDelegate.DidChangeObject"
 +  ],
++  "c:objc(pl)NSFetchedResultsControllerDelegate(im)controller:didChangeSection:atIndex:forChangeType:": [
++    "CoreData.INSFetchedResultsControllerDelegate.DidChangeSection"
++  ],
 +  "c:objc(pl)NSFetchedResultsControllerDelegate(im)controller:sectionIndexTitleForSectionName:": [
 +    "CoreData.INSFetchedResultsControllerDelegate.SectionFor"
 +  ],
@@ -251066,6 +251304,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)NSFileProviderChangeObserver(im)finishEnumeratingWithError:": [
 +    "FileProvider.INSFileProviderChangeObserver.FinishEnumerating"
 +  ],
++  "c:objc(pl)NSFileProviderChangeObserver(py)suggestedBatchSize": [
++    "FileProvider.INSFileProviderChangeObserver.GetSuggestedBatchSize"
++  ],
 +  "c:objc(pl)NSFileProviderDomainState": [
 +    "FileProvider.INSFileProviderDomainState"
 +  ],
@@ -251093,6 +251334,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)NSFileProviderEnumerationObserver(im)finishEnumeratingWithError:": [
 +    "FileProvider.INSFileProviderEnumerationObserver.FinishEnumerating"
 +  ],
++  "c:objc(pl)NSFileProviderEnumerationObserver(py)suggestedPageSize": [
++    "FileProvider.INSFileProviderEnumerationObserver.GetSuggestedPageSize"
++  ],
 +  "c:objc(pl)NSFileProviderEnumerator": [
 +    "FileProvider.INSFileProviderEnumerator"
 +  ],
@@ -251108,8 +251352,32 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)NSFileProviderItem": [
 +    "FileProvider.INSFileProviderItem"
 +  ],
++  "c:objc(pl)NSFileProviderItem(py)capabilities": [
++    "FileProvider.INSFileProviderItem.GetCapabilities"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)childItemCount": [
++    "FileProvider.INSFileProviderItem.GetChildItemCount"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)contentModificationDate": [
++    "FileProvider.INSFileProviderItem.GetContentModificationDate"
++  ],
 +  "c:objc(pl)NSFileProviderItem(py)contentPolicy": [
 +    "FileProvider.INSFileProviderItem.get_ContentPolicy"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)contentType": [
++    "FileProvider.INSFileProviderItem.GetContentType"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)creationDate": [
++    "FileProvider.INSFileProviderItem.GetCreationDate"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)documentSize": [
++    "FileProvider.INSFileProviderItem.GetDocumentSize"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)downloadingError": [
++    "FileProvider.INSFileProviderItem.GetDownloadingError"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)favoriteRank": [
++    "FileProvider.INSFileProviderItem.GetFavoriteRank"
 +  ],
 +  "c:objc(pl)NSFileProviderItem(py)fileSystemFlags": [
 +    "FileProvider.INSFileProviderItem.get_FileSystemFlags"
@@ -251123,14 +251391,35 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)NSFileProviderItem(py)itemVersion": [
 +    "FileProvider.INSFileProviderItem.get_ItemVersion"
 +  ],
++  "c:objc(pl)NSFileProviderItem(py)lastUsedDate": [
++    "FileProvider.INSFileProviderItem.GetLastUsedDate"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)mostRecentEditorNameComponents": [
++    "FileProvider.INSFileProviderItem.GetMostRecentEditorNameComponents"
++  ],
 +  "c:objc(pl)NSFileProviderItem(py)namespacePolicy": [
 +    "FileProvider.INSFileProviderItem.get_NamespacePolicy"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)ownerNameComponents": [
++    "FileProvider.INSFileProviderItem.GetOwnerNameComponents"
 +  ],
 +  "c:objc(pl)NSFileProviderItem(py)parentItemIdentifier": [
 +    "FileProvider.INSFileProviderItem.get_ParentIdentifier"
 +  ],
 +  "c:objc(pl)NSFileProviderItem(py)symlinkTargetPath": [
 +    "FileProvider.INSFileProviderItem.get_SymlinkTargetPath"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)tagData": [
++    "FileProvider.INSFileProviderItem.GetTagData"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)uploadingError": [
++    "FileProvider.INSFileProviderItem.GetUploadingError"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)userInfo": [
++    "FileProvider.INSFileProviderItem.GetUserInfo"
++  ],
++  "c:objc(pl)NSFileProviderItem(py)versionIdentifier": [
++    "FileProvider.INSFileProviderItem.GetVersionIdentifier"
 +  ],
 +  "c:objc(pl)NSFileProviderPendingSetEnumerator": [
 +    "FileProvider.INSFileProviderPendingSetEnumerator"
@@ -251819,8 +252108,29 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)QLPreviewControllerDataSource(im)numberOfPreviewItemsInPreviewController:": [
 +    "QuickLook.IQLPreviewControllerDataSource.PreviewItemCount"
 +  ],
++  "c:objc(pl)QLPreviewControllerDataSource(im)previewController:previewItemAtIndex:": [
++    "QuickLook.IQLPreviewControllerDataSource.GetPreviewItem"
++  ],
 +  "c:objc(pl)QLPreviewControllerDelegate": [
 +    "QuickLook.IQLPreviewControllerDelegate"
++  ],
++  "c:objc(pl)QLPreviewControllerDelegate(im)previewController:didSaveEditedCopyOfPreviewItem:atURL:": [
++    "QuickLook.IQLPreviewControllerDelegate.DidSaveEditedCopy"
++  ],
++  "c:objc(pl)QLPreviewControllerDelegate(im)previewController:didUpdateContentsOfPreviewItem:": [
++    "QuickLook.IQLPreviewControllerDelegate.DidUpdateContents"
++  ],
++  "c:objc(pl)QLPreviewControllerDelegate(im)previewController:editingModeForPreviewItem:": [
++    "QuickLook.IQLPreviewControllerDelegate.GetEditingMode"
++  ],
++  "c:objc(pl)QLPreviewControllerDelegate(im)previewController:shouldOpenURL:forPreviewItem:": [
++    "QuickLook.IQLPreviewControllerDelegate.ShouldOpenUrl"
++  ],
++  "c:objc(pl)QLPreviewControllerDelegate(im)previewController:transitionImageForPreviewItem:contentRect:": [
++    "QuickLook.IQLPreviewControllerDelegate.TransitionImageForPreviewItem"
++  ],
++  "c:objc(pl)QLPreviewControllerDelegate(im)previewController:transitionViewForPreviewItem:": [
++    "QuickLook.IQLPreviewControllerDelegate.TransitionViewForPreviewItem"
 +  ],
 +  "c:objc(pl)QLPreviewControllerDelegate(im)previewControllerDidDismiss:": [
 +    "QuickLook.IQLPreviewControllerDelegate.DidDismiss"
@@ -252349,6 +252659,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  ],
 +  "c:objc(pl)UIActivityItemsConfigurationReading(im)activityItemsConfigurationSupportsInteraction:": [
 +    "UIKit.IUIActivityItemsConfigurationReading.GetActivityItemsConfigurationSupportsInteraction"
++  ],
++  "c:objc(pl)UIActivityItemsConfigurationReading(py)applicationActivitiesForActivityItemsConfiguration": [
++    "UIKit.IUIActivityItemsConfigurationReading.GetApplicationActivitiesForActivityItemsConfiguration"
 +  ],
 +  "c:objc(pl)UIActivityItemsConfigurationReading(py)itemProvidersForActivityItemsConfiguration": [
 +    "UIKit.IUIActivityItemsConfigurationReading.get_ItemProvidersForActivityItemsConfiguration"
@@ -253246,20 +253559,50 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)UIFocusEnvironment": [
 +    "UIKit.IUIFocusEnvironment"
 +  ],
++  "c:objc(pl)UIFocusEnvironment(im)didUpdateFocusInContext:withAnimationCoordinator:": [
++    "UIKit.IUIFocusEnvironment.DidUpdateFocus"
++  ],
 +  "c:objc(pl)UIFocusEnvironment(im)setNeedsFocusUpdate": [
 +    "UIKit.IUIFocusEnvironment.SetNeedsFocusUpdate"
++  ],
++  "c:objc(pl)UIFocusEnvironment(im)shouldUpdateFocusInContext:": [
++    "UIKit.IUIFocusEnvironment.ShouldUpdateFocus"
 +  ],
 +  "c:objc(pl)UIFocusEnvironment(im)updateFocusIfNeeded": [
 +    "UIKit.IUIFocusEnvironment.UpdateFocusIfNeeded"
 +  ],
++  "c:objc(pl)UIFocusEnvironment(py)focusGroupIdentifier": [
++    "UIKit.IUIFocusEnvironment.get_FocusGroupIdentifier"
++  ],
++  "c:objc(pl)UIFocusEnvironment(py)focusItemContainer": [
++    "UIKit.IUIFocusEnvironment.get_FocusItemContainer"
++  ],
++  "c:objc(pl)UIFocusEnvironment(py)parentFocusEnvironment": [
++    "UIKit.IUIFocusEnvironment.get_ParentFocusEnvironment"
++  ],
++  "c:objc(pl)UIFocusEnvironment(py)preferredFocusEnvironments": [
++    "UIKit.IUIFocusEnvironment.get_PreferredFocusEnvironments"
++  ],
 +  "c:objc(pl)UIFocusItem": [
 +    "UIKit.IUIFocusItem"
++  ],
++  "c:objc(pl)UIFocusItem(im)didHintFocusMovement:": [
++    "UIKit.IUIFocusItem.DidHintFocusMovement"
 +  ],
 +  "c:objc(pl)UIFocusItem(py)canBecomeFocused": [
 +    "UIKit.IUIFocusItem.get_CanBecomeFocused"
 +  ],
++  "c:objc(pl)UIFocusItem(py)focusEffect": [
++    "UIKit.IUIFocusItem.get_FocusEffect"
++  ],
++  "c:objc(pl)UIFocusItem(py)focusItemDeferralMode": [
++    "UIKit.IUIFocusItem.get_FocusItemDeferralMode"
++  ],
 +  "c:objc(pl)UIFocusItem(py)frame": [
 +    "UIKit.IUIFocusItem.get_Frame"
++  ],
++  "c:objc(pl)UIFocusItem(py)isTransparentFocusItem": [
++    "UIKit.IUIFocusItem.get_IsTransparentFocusItem"
 +  ],
 +  "c:objc(pl)UIFocusItemContainer": [
 +    "UIKit.IUIFocusItemContainer"
@@ -253553,17 +253896,81 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)UIMutableTraits": [
 +    "UIKit.IUIMutableTraits"
 +  ],
++  "c:objc(pl)UIMutableTraits(py)accessibilityContrast": [
++    "UIKit.IUIMutableTraits.get_AccessibilityContrast",
++    "UIKit.IUIMutableTraits.set_AccessibilityContrast"
++  ],
++  "c:objc(pl)UIMutableTraits(py)activeAppearance": [
++    "UIKit.IUIMutableTraits.get_ActiveAppearance",
++    "UIKit.IUIMutableTraits.set_ActiveAppearance"
++  ],
++  "c:objc(pl)UIMutableTraits(py)displayGamut": [
++    "UIKit.IUIMutableTraits.get_DisplayGamut",
++    "UIKit.IUIMutableTraits.set_DisplayGamut"
++  ],
 +  "c:objc(pl)UIMutableTraits(py)displayScale": [
 +    "UIKit.IUIMutableTraits.get_DisplayScale",
 +    "UIKit.IUIMutableTraits.set_DisplayScale"
++  ],
++  "c:objc(pl)UIMutableTraits(py)forceTouchCapability": [
++    "UIKit.IUIMutableTraits.get_ForceTouchCapability",
++    "UIKit.IUIMutableTraits.set_ForceTouchCapability"
 +  ],
 +  "c:objc(pl)UIMutableTraits(py)horizontalSizeClass": [
 +    "UIKit.IUIMutableTraits.get_HorizontalSizeClass",
 +    "UIKit.IUIMutableTraits.set_HorizontalSizeClass"
 +  ],
++  "c:objc(pl)UIMutableTraits(py)imageDynamicRange": [
++    "UIKit.IUIMutableTraits.get_ImageDynamicRange",
++    "UIKit.IUIMutableTraits.set_ImageDynamicRange"
++  ],
 +  "c:objc(pl)UIMutableTraits(py)layoutDirection": [
 +    "UIKit.IUIMutableTraits.get_LayoutDirection",
 +    "UIKit.IUIMutableTraits.set_LayoutDirection"
++  ],
++  "c:objc(pl)UIMutableTraits(py)legibilityWeight": [
++    "UIKit.IUIMutableTraits.get_LegibilityWeight",
++    "UIKit.IUIMutableTraits.set_LegibilityWeight"
++  ],
++  "c:objc(pl)UIMutableTraits(py)listEnvironment": [
++    "UIKit.IUIMutableTraits.get_ListEnvironment",
++    "UIKit.IUIMutableTraits.set_ListEnvironment"
++  ],
++  "c:objc(pl)UIMutableTraits(py)preferredContentSizeCategory": [
++    "UIKit.IUIMutableTraits.get_PreferredContentSizeCategory",
++    "UIKit.IUIMutableTraits.set_PreferredContentSizeCategory"
++  ],
++  "c:objc(pl)UIMutableTraits(py)resolvesNaturalAlignmentWithBaseWritingDirection": [
++    "UIKit.IUIMutableTraits.get_ResolvesNaturalAlignmentWithBaseWritingDirection",
++    "UIKit.IUIMutableTraits.set_ResolvesNaturalAlignmentWithBaseWritingDirection"
++  ],
++  "c:objc(pl)UIMutableTraits(py)sceneCaptureState": [
++    "UIKit.IUIMutableTraits.get_SceneCaptureState",
++    "UIKit.IUIMutableTraits.set_SceneCaptureState"
++  ],
++  "c:objc(pl)UIMutableTraits(py)splitViewControllerLayoutEnvironment": [
++    "UIKit.IUIMutableTraits.get_SplitViewControllerLayoutEnvironment",
++    "UIKit.IUIMutableTraits.set_SplitViewControllerLayoutEnvironment"
++  ],
++  "c:objc(pl)UIMutableTraits(py)systemPrefersReducedResourceUsage": [
++    "UIKit.IUIMutableTraits.get_SystemPrefersReducedResourceUsage",
++    "UIKit.IUIMutableTraits.set_SystemPrefersReducedResourceUsage"
++  ],
++  "c:objc(pl)UIMutableTraits(py)toolbarItemPresentationSize": [
++    "UIKit.IUIMutableTraits.get_ToolbarItemPresentationSize",
++    "UIKit.IUIMutableTraits.set_ToolbarItemPresentationSize"
++  ],
++  "c:objc(pl)UIMutableTraits(py)typesettingLanguage": [
++    "UIKit.IUIMutableTraits.get_TypesettingLanguage",
++    "UIKit.IUIMutableTraits.set_TypesettingLanguage"
++  ],
++  "c:objc(pl)UIMutableTraits(py)userInterfaceIdiom": [
++    "UIKit.IUIMutableTraits.get_UserInterfaceIdiom",
++    "UIKit.IUIMutableTraits.set_UserInterfaceIdiom"
++  ],
++  "c:objc(pl)UIMutableTraits(py)userInterfaceLevel": [
++    "UIKit.IUIMutableTraits.get_UserInterfaceLevel",
++    "UIKit.IUIMutableTraits.set_UserInterfaceLevel"
 +  ],
 +  "c:objc(pl)UIMutableTraits(py)userInterfaceStyle": [
 +    "UIKit.IUIMutableTraits.get_UserInterfaceStyle",
@@ -254061,6 +254468,10 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +    "UIKit.IUIScrollViewDelegate.ScrollAnimationEnded",
 +    "UIKit.UIScrollViewDelegate.ScrollAnimationEnded"
 +  ],
++  "c:objc(pl)UIScrollViewDelegate(im)scrollViewDidEndZooming:withView:atScale:": [
++    "UIKit.IUIScrollViewDelegate.ZoomingEnded",
++    "UIKit.UIScrollViewDelegate.ZoomingEnded"
++  ],
 +  "c:objc(pl)UIScrollViewDelegate(im)scrollViewDidScroll:": [
 +    "UIKit.IUIScrollViewDelegate.Scrolled",
 +    "UIKit.UIScrollViewDelegate.Scrolled"
@@ -254084,6 +254495,14 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)UIScrollViewDelegate(im)scrollViewWillBeginDragging:": [
 +    "UIKit.IUIScrollViewDelegate.DraggingStarted",
 +    "UIKit.UIScrollViewDelegate.DraggingStarted"
++  ],
++  "c:objc(pl)UIScrollViewDelegate(im)scrollViewWillBeginZooming:withView:": [
++    "UIKit.IUIScrollViewDelegate.ZoomingStarted",
++    "UIKit.UIScrollViewDelegate.ZoomingStarted"
++  ],
++  "c:objc(pl)UIScrollViewDelegate(im)viewForZoomingInScrollView:": [
++    "UIKit.IUIScrollViewDelegate.ViewForZoomingInScrollView",
++    "UIKit.UIScrollViewDelegate.ViewForZoomingInScrollView"
 +  ],
 +  "c:objc(pl)UISearchBarDelegate": [
 +    "UIKit.IUISearchBarDelegate"
@@ -255161,6 +255580,10 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +    "UIKit.IUITextInputTraits.get_MathExpressionCompletionType",
 +    "UIKit.IUITextInputTraits.set_MathExpressionCompletionType"
 +  ],
++  "c:objc(pl)UITextInputTraits(py)passwordRules": [
++    "UIKit.IUITextInputTraits.get_PasswordRules",
++    "UIKit.IUITextInputTraits.set_PasswordRules"
++  ],
 +  "c:objc(pl)UITextInputTraits(py)returnKeyType": [
 +    "UIKit.IUITextInputTraits.get_ReturnKeyType",
 +    "UIKit.IUITextInputTraits.set_ReturnKeyType"
@@ -255593,11 +256016,20 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  "c:objc(pl)UIViewControllerTransitionCoordinatorContext": [
 +    "UIKit.IUIViewControllerTransitionCoordinatorContext"
 +  ],
++  "c:objc(pl)UIViewControllerTransitionCoordinatorContext(im)viewControllerForKey:": [
++    "UIKit.IUIViewControllerTransitionCoordinatorContext.GetViewControllerForKey"
++  ],
++  "c:objc(pl)UIViewControllerTransitionCoordinatorContext(im)viewForKey:": [
++    "UIKit.IUIViewControllerTransitionCoordinatorContext.GetTransitionViewControllerForKey"
++  ],
 +  "c:objc(pl)UIViewControllerTransitionCoordinatorContext(py)animated": [
 +    "UIKit.IUIViewControllerTransitionCoordinatorContext.get_IsAnimated"
 +  ],
 +  "c:objc(pl)UIViewControllerTransitionCoordinatorContext(py)cancelled": [
 +    "UIKit.IUIViewControllerTransitionCoordinatorContext.get_IsCancelled"
++  ],
++  "c:objc(pl)UIViewControllerTransitionCoordinatorContext(py)completionCurve": [
++    "UIKit.IUIViewControllerTransitionCoordinatorContext.get_CompletionCurve"
 +  ],
 +  "c:objc(pl)UIViewControllerTransitionCoordinatorContext(py)completionVelocity": [
 +    "UIKit.IUIViewControllerTransitionCoordinatorContext.get_CompletionVelocity"
@@ -255619,6 +256051,9 @@ index 0000000000000000000000000000000000000000..6b2e181d3003c3f171b7516fb60e00b2
 +  ],
 +  "c:objc(pl)UIViewControllerTransitionCoordinatorContext(py)presentationStyle": [
 +    "UIKit.IUIViewControllerTransitionCoordinatorContext.get_PresentationStyle"
++  ],
++  "c:objc(pl)UIViewControllerTransitionCoordinatorContext(py)targetTransform": [
++    "UIKit.IUIViewControllerTransitionCoordinatorContext.TargetTransform"
 +  ],
 +  "c:objc(pl)UIViewControllerTransitionCoordinatorContext(py)transitionDuration": [
 +    "UIKit.IUIViewControllerTransitionCoordinatorContext.get_TransitionDuration"
@@ -263349,20 +263784,20 @@ index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..4db9132901d70b34b10daa68dadf27057b9c1068
+index 0000000000000000000000000000000000000000..c853eaa0e7460397496d99706db7f129c9fd6c11
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 225
++  "packRevision": 226
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..761c3ade8b7289a9e56514925bf9f124d27816c5
+index 0000000000000000000000000000000000000000..e090b770df65e186e40dbba92c765eb158f3d78a
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,38414 @@
+@@ -0,0 +1,38446 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -268740,7 +269175,8 @@ index 0000000000000000000000000000000000000000..761c3ade8b7289a9e56514925bf9f124
 +      "invalidationContextForEndingInteractiveMovementOfItemsToFinalIndexPaths:previousIndexPaths:movementCancelled:",
 +      "developmentLayoutDirection",
 +      "flipsHorizontallyInOppositeLayoutDirection",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "invalidationContextClass"
 +    ],
 +    "UICollectionViewLayoutAttributes": [
 +      "frame",
@@ -277455,7 +277891,13 @@ index 0000000000000000000000000000000000000000..761c3ade8b7289a9e56514925bf9f124
 +    "PHPhotoLibrary": [
 +      "sharedPhotoLibrary",
 +      "authorizationStatusForAccessLevel:",
-+      "unavailabilityReason"
++      "unavailabilityReason",
++      "registerChangeObserver:",
++      "unregisterChangeObserver:",
++      "registerPersistentChangesObserver:",
++      "unregisterPersistentChangesObserver:",
++      "registerAvailabilityObserver:",
++      "unregisterAvailabilityObserver:"
 +    ],
 +    "PHVideoRequestOptions": [
 +      "networkAccessAllowed",
@@ -278312,7 +278754,8 @@ index 0000000000000000000000000000000000000000..761c3ade8b7289a9e56514925bf9f124
 +      "sectionForSectionIndexTitle:atIndex:",
 +      "sectionIndexTitleForSectionName:",
 +      "sectionIndexTitles",
-+      "deleteCacheWithName:"
++      "deleteCacheWithName:",
++      "sections"
 +    ],
 +    "NSIncrementalStoreNode": [
 +      "initWithObjectID:withValues:version:",
@@ -279714,7 +280157,8 @@ index 0000000000000000000000000000000000000000..761c3ade8b7289a9e56514925bf9f124
 +    "CBService": [
 +      "isPrimary",
 +      "includedServices",
-+      "characteristics"
++      "characteristics",
++      "peripheral"
 +    ],
 +    "CBMutableCharacteristic": [
 +      "permissions",
@@ -281286,7 +281730,9 @@ index 0000000000000000000000000000000000000000..761c3ade8b7289a9e56514925bf9f124
 +    ],
 +    "LAEnvironment": [
 +      "currentUser",
-+      "state"
++      "state",
++      "addObserver:",
++      "removeObserver:"
 +    ],
 +    "LAEnvironmentMechanism": [
 +      "isUsable",
@@ -281370,11 +281816,14 @@ index 0000000000000000000000000000000000000000..761c3ade8b7289a9e56514925bf9f124
 +      "zPriority",
 +      "selectedZPriority",
 +      "accessoryOffset",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "annotation"
 +    ],
 +    "MKClusterAnnotation": [
 +      "title",
-+      "subtitle"
++      "subtitle",
++      "memberAnnotations",
++      "initWithMemberAnnotations:"
 +    ],
 +    "MKCompassButton": [
 +      "compassButtonWithMapView:",
@@ -281613,7 +282062,15 @@ index 0000000000000000000000000000000000000000..761c3ade8b7289a9e56514925bf9f124
 +      "mapRectThatFits:edgePadding:",
 +      "setVisibleMapRect:animated:",
 +      "setVisibleMapRect:edgePadding:animated:",
-+      "visibleMapRect"
++      "visibleMapRect",
++      "annotations",
++      "viewForAnnotation:",
++      "dequeueReusableAnnotationViewWithIdentifier:forAnnotation:",
++      "selectedAnnotations",
++      "overlays",
++      "showAnnotations:animated:",
++      "overlaysInLevel:",
++      "rendererForOverlay:"
 +    ],
 +    "MKOverlayRenderer": [
 +      "setNeedsDisplay",
@@ -281624,7 +282081,9 @@ index 0000000000000000000000000000000000000000..761c3ade8b7289a9e56514925bf9f124
 +      "mapRectForRect:",
 +      "pointForMapPoint:",
 +      "rectForMapRect:",
-+      "setNeedsDisplayInMapRect:"
++      "setNeedsDisplayInMapRect:",
++      "initWithOverlay:",
++      "overlay"
 +    ],
 +    "MKPointOfInterestFilter": [
 +      "filterIncludingAllCategories",
@@ -282207,7 +282666,9 @@ index 0000000000000000000000000000000000000000..761c3ade8b7289a9e56514925bf9f124
 +      "delegate",
 +      "currentPreviewItemIndex",
 +      "reloadData",
-+      "refreshCurrentPreviewItem"
++      "refreshCurrentPreviewItem",
++      "currentPreviewItem",
++      "canPreviewItem:"
 +    ],
 +    "QLPreviewReply": [
 +      "title",
@@ -283159,7 +283620,13 @@ index 0000000000000000000000000000000000000000..761c3ade8b7289a9e56514925bf9f124
 +      "contentDirection",
 +      "contentFrame",
 +      "series",
-+      "yAxis"
++      "yAxis",
++      "xAxis",
++      "additionalAxes",
++      "initWithTitle:summary:xAxisDescriptor:yAxisDescriptor:series:",
++      "initWithAttributedTitle:summary:xAxisDescriptor:yAxisDescriptor:series:",
++      "initWithTitle:summary:xAxisDescriptor:yAxisDescriptor:additionalAxes:series:",
++      "initWithAttributedTitle:summary:xAxisDescriptor:yAxisDescriptor:additionalAxes:series:"
 +    ],
 +    "AXCustomContent": [
 +      "customContentWithLabel:value:",
@@ -301789,10 +302256,10 @@ index 0000000000000000000000000000000000000000..d948058b893ff1dd84c04c02e4fef910
 +}
 diff --git a/visionos/native-protocols.json b/visionos/native-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863c11341a4
+index 0000000000000000000000000000000000000000..f87318854b9969b45852f6fb767e693faf28a0ee
 --- /dev/null
 +++ b/visionos/native-protocols.json
-@@ -0,0 +1,4587 @@
+@@ -0,0 +1,4664 @@
 +{
 +  "UIKit": {
 +    "UILayoutGuideAspectFitting": [
@@ -301800,18 +302267,44 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +    ],
 +    "UIFocusEnvironment": [
 +      "setNeedsFocusUpdate",
-+      "updateFocusIfNeeded"
++      "updateFocusIfNeeded",
++      "shouldUpdateFocusInContext:",
++      "didUpdateFocusInContext:withAnimationCoordinator:",
++      "preferredFocusEnvironments",
++      "parentFocusEnvironment",
++      "focusItemContainer",
++      "focusGroupIdentifier"
 +    ],
 +    "UIFocusItem": [
 +      "canBecomeFocused",
-+      "frame"
++      "frame",
++      "focusEffect",
++      "isTransparentFocusItem",
++      "didHintFocusMovement:",
++      "focusItemDeferralMode"
 +    ],
 +    "UIMutableTraits": [
 +      "displayScale",
 +      "horizontalSizeClass",
 +      "verticalSizeClass",
 +      "userInterfaceStyle",
-+      "layoutDirection"
++      "layoutDirection",
++      "userInterfaceIdiom",
++      "forceTouchCapability",
++      "preferredContentSizeCategory",
++      "displayGamut",
++      "accessibilityContrast",
++      "userInterfaceLevel",
++      "legibilityWeight",
++      "activeAppearance",
++      "toolbarItemPresentationSize",
++      "imageDynamicRange",
++      "sceneCaptureState",
++      "typesettingLanguage",
++      "listEnvironment",
++      "splitViewControllerLayoutEnvironment",
++      "resolvesNaturalAlignmentWithBaseWritingDirection",
++      "systemPrefersReducedResourceUsage"
 +    ],
 +    "UITraitOverrides": [
 +      "containsTrait:",
@@ -301822,7 +302315,8 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +      "activityItemsConfigurationSupportsInteraction:",
 +      "activityItemsConfigurationMetadataForKey:",
 +      "activityItemsConfigurationMetadataForItemAtIndex:key:",
-+      "activityItemsConfigurationPreviewForItemAtIndex:intent:suggestedSize:"
++      "activityItemsConfigurationPreviewForItemAtIndex:intent:suggestedSize:",
++      "applicationActivitiesForActivityItemsConfiguration"
 +    ],
 +    "UIActivityItemsConfigurationProviding": [
 +      "activityItemsConfiguration"
@@ -301865,7 +302359,11 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +      "percentComplete",
 +      "completionVelocity",
 +      "containerView",
-+      "isInterruptible"
++      "isInterruptible",
++      "completionCurve",
++      "viewControllerForKey:",
++      "targetTransform",
++      "viewForKey:"
 +    ],
 +    "UIContentConfiguration": [
 +      "makeContentView"
@@ -301930,7 +302428,8 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +      "allowedWritingToolsResultOptions",
 +      "mathExpressionCompletionType",
 +      "grammarCheckingType",
-+      "allowsNumberPadPopover"
++      "allowsNumberPadPopover",
++      "passwordRules"
 +    ],
 +    "UIKeyInput": [
 +      "deleteBackward",
@@ -305269,7 +305768,8 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +    ],
 +    "GKStrategist": [
 +      "randomSource",
-+      "bestMoveForActivePlayer"
++      "bestMoveForActivePlayer",
++      "gameModel"
 +    ],
 +    "GKGameModel": [
 +      "applyGameModelUpdate:",
@@ -305277,7 +305777,10 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +      "isLossForPlayer:",
 +      "isWinForPlayer:",
 +      "scoreForPlayer:",
-+      "unapplyGameModelUpdate:"
++      "unapplyGameModelUpdate:",
++      "players",
++      "activePlayer",
++      "setGameModel:"
 +    ]
 +  },
 +  "PencilKit": {
@@ -305297,11 +305800,18 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +  },
 +  "QuickLook": {
 +    "QLPreviewControllerDataSource": [
-+      "numberOfPreviewItemsInPreviewController:"
++      "numberOfPreviewItemsInPreviewController:",
++      "previewController:previewItemAtIndex:"
 +    ],
 +    "QLPreviewControllerDelegate": [
 +      "previewControllerDidDismiss:",
-+      "previewControllerWillDismiss:"
++      "previewControllerWillDismiss:",
++      "previewController:shouldOpenURL:forPreviewItem:",
++      "previewController:transitionImageForPreviewItem:contentRect:",
++      "previewController:transitionViewForPreviewItem:",
++      "previewController:editingModeForPreviewItem:",
++      "previewController:didUpdateContentsOfPreviewItem:",
++      "previewController:didSaveEditedCopyOfPreviewItem:atURL:"
 +    ],
 +    "QLPreviewItem": [
 +      "previewItemTitle",
@@ -305415,7 +305925,8 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +      "didUpdateItems:",
 +      "didDeleteItemsWithIdentifiers:",
 +      "finishEnumeratingChangesUpToSyncAnchor:moreComing:",
-+      "finishEnumeratingWithError:"
++      "finishEnumeratingWithError:",
++      "suggestedBatchSize"
 +    ],
 +    "NSFileProviderDomainState": [
 +      "domainVersion",
@@ -305427,7 +305938,8 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +    "NSFileProviderEnumerationObserver": [
 +      "didEnumerateItems:",
 +      "finishEnumeratingUpToPage:",
-+      "finishEnumeratingWithError:"
++      "finishEnumeratingWithError:",
++      "suggestedPageSize"
 +    ],
 +    "NSFileProviderEnumerator": [
 +      "invalidate",
@@ -305442,7 +305954,22 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +      "itemVersion",
 +      "symlinkTargetPath",
 +      "contentPolicy",
-+      "namespacePolicy"
++      "namespacePolicy",
++      "contentType",
++      "capabilities",
++      "documentSize",
++      "childItemCount",
++      "creationDate",
++      "contentModificationDate",
++      "lastUsedDate",
++      "tagData",
++      "favoriteRank",
++      "uploadingError",
++      "downloadingError",
++      "ownerNameComponents",
++      "mostRecentEditorNameComponents",
++      "versionIdentifier",
++      "userInfo"
 +    ],
 +    "NSFileProviderServiceSource": [
 +      "serviceName",
@@ -305861,7 +306388,14 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +  "CoreBluetooth": {
 +    "CBCentralManagerDelegate": [
 +      "centralManager:willRestoreState:",
-+      "centralManagerDidUpdateState:"
++      "centralManagerDidUpdateState:",
++      "centralManager:didDiscoverPeripheral:advertisementData:RSSI:",
++      "centralManager:didConnectPeripheral:",
++      "centralManager:didFailToConnectPeripheral:error:",
++      "centralManager:didDisconnectPeripheral:error:",
++      "centralManager:connectionEventDidOccur:forPeripheral:",
++      "centralManager:didUpdateANCSAuthorizationForPeripheral:",
++      "centralManager:didDisconnectPeripheral:timestamp:isReconnecting:error:"
 +    ],
 +    "CBPeripheralManagerDelegate": [
 +      "peripheralManager:didAddService:error:",
@@ -305873,7 +306407,9 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +      "peripheralManager:willRestoreState:",
 +      "peripheralManagerDidStartAdvertising:error:",
 +      "peripheralManagerDidUpdateState:",
-+      "peripheralManagerIsReadyToUpdateSubscribers:"
++      "peripheralManagerIsReadyToUpdateSubscribers:",
++      "peripheralManager:central:didSubscribeToCharacteristic:",
++      "peripheralManager:central:didUnsubscribeFromCharacteristic:"
 +    ]
 +  },
 +  "CoreData": {
@@ -305881,7 +306417,8 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +      "controller:didChangeObject:atIndexPath:forChangeType:newIndexPath:",
 +      "controller:sectionIndexTitleForSectionName:",
 +      "controllerDidChangeContent:",
-+      "controllerWillChangeContent:"
++      "controllerWillChangeContent:",
++      "controller:didChangeSection:atIndex:forChangeType:"
 +    ],
 +    "NSFetchedResultsSectionInfo": [
 +      "indexTitle",
@@ -306045,7 +306582,8 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +    "INSpeakable": [
 +      "pronunciationHint",
 +      "spokenPhrase",
-+      "vocabularyIdentifier"
++      "vocabularyIdentifier",
++      "alternativeSpeakableMatches"
 +    ]
 +  },
 +  "LocalAuthentication": {
@@ -306092,7 +306630,13 @@ index 0000000000000000000000000000000000000000..00e8b70244a0807815d290586f108863
 +      "mapViewDidStopLocatingUser:",
 +      "mapViewWillStartLoadingMap:",
 +      "mapViewWillStartLocatingUser:",
-+      "mapViewWillStartRenderingMap:"
++      "mapViewWillStartRenderingMap:",
++      "mapView:viewForAnnotation:",
++      "mapView:didSelectAnnotation:",
++      "mapView:didDeselectAnnotation:",
++      "mapView:rendererForOverlay:",
++      "mapView:clusterAnnotationForMemberAnnotations:",
++      "mapView:selectionAccessoryForAnnotation:"
 +    ],
 +    "MKOverlay": [
 +      "canReplaceMapContent"
@@ -309043,10 +309587,10 @@ index 0000000000000000000000000000000000000000..9ca123c43448fea01872ccb5d57e8c02
 +        print(publish(rid, env))
 diff --git a/visionos/protocols.json b/visionos/protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..6ef44fb80dff9ea6138d1555e00abb7f1380a5c8
+index 0000000000000000000000000000000000000000..331ec83884eec55d6cc527d91c27fd4b49cbfab9
 --- /dev/null
 +++ b/visionos/protocols.json
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,182 @@
 +{
 +  "UIKit": {
 +    "UISceneDelegate": [
@@ -309109,7 +309653,10 @@ index 0000000000000000000000000000000000000000..6ef44fb80dff9ea6138d1555e00abb7f
 +      "scrollViewDidZoom:",
 +      "scrollViewShouldScrollToTop:",
 +      "scrollViewWillBeginDecelerating:",
-+      "scrollViewWillBeginDragging:"
++      "scrollViewWillBeginDragging:",
++      "viewForZoomingInScrollView:",
++      "scrollViewDidEndZooming:withView:atScale:",
++      "scrollViewWillBeginZooming:withView:"
 +    ],
 +    "UITextViewDelegate": [
 +      "textView:shouldChangeTextInRanges:replacementText:",
