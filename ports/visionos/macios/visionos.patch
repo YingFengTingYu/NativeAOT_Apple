@@ -699,6 +699,38 @@ index 0000000000000000000000000000000000000000..d7a8466617eae795f74ee148aa503de0
 +    [return: NullAllowed]
 +    AVAudioChannelLayout FromLayout (IntPtr layout);
 +}
+diff --git a/visionos/AliasSurface.cs b/visionos/AliasSurface.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d016773bc1723c1f8e40f23874bbc354ae3d3a8f
+--- /dev/null
++++ b/visionos/AliasSurface.cs
+@@ -0,0 +1,26 @@
++using System;
++using System.IO;
++using System.Reflection;
++using System.Runtime.CompilerServices;
++using System.Runtime.Versioning;
++using System.Text.Json;
++
++var platform = Assembly.LoadFrom (args [0]);
++var nsString = platform.GetType ("Foundation.NSString", throwOnError: true)!;
++using var data = JsonDocument.Parse (File.ReadAllBytes (args [1]));
++foreach (var row in data.RootElement.EnumerateObject ()) {
++    string name = row.Value.GetProperty ("type").GetString ()!;
++    var type = platform.GetType (name, throwOnError: true)!;
++    string version = row.Value.GetProperty ("version").GetString ()!;
++    string? expected = version == "" ? null : "visionos" +
++        (version.EndsWith (".0", StringComparison.Ordinal) ? version [..^2] : version);
++    const BindingFlags Static = BindingFlags.Static | BindingFlags.Public;
++    if (!type.IsValueType || !type.IsPublic || type.GetCustomAttribute<IsReadOnlyAttribute> () == null ||
++        type.GetCustomAttribute<SupportedOSPlatformAttribute> ()?.PlatformName != expected ||
++        type.GetConstructor ([typeof (string)]) == null ||
++        type.GetProperty ("Value")?.PropertyType != typeof (string) ||
++        type.GetMethod ("FromNSString", Static, [nsString])?.ReturnType != type ||
++        type.GetMethod ("ToNSString", BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes)?.ReturnType != nsString ||
++        type.GetMethod ("op_Implicit", Static, [type])?.ReturnType != typeof (string))
++        throw new InvalidDataException ("Invalid NSString alias " + name);
++}
 diff --git a/visionos/AppRegistrar.cs b/visionos/AppRegistrar.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..a9f3d9e1136a7ad8dbb04b8f9a51fb6f780ae9bc
@@ -4106,10 +4138,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..3c8b049bf12e265ce5ed1e0428e3d05ec9dd32c7
+index 0000000000000000000000000000000000000000..8ded66fe4a483c5f4cbf17b73a12deededd2b68a
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,546 @@
+@@ -0,0 +1,557 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4656,6 +4688,17 @@ index 0000000000000000000000000000000000000000..3c8b049bf12e265ce5ed1e0428e3d05e
 +同一份类型清单也用于只读结构体常量，例如 \`GameController.GameControllerConstants.GCPoint2Zero\`。
 +两个 SDK 必须同时提供对应的 const 声明，Clang 会核对取地址后的完整指针类型。C# 属性返回值副本。
 +[模拟器用例](WindowProbe/RecordConstants.cs) 比较时间哨兵值、媒体标签、坐标系、纹理与图片尺寸、指针方向和零向量。
++
++### NSString 名称类型
++
++[string_aliases.py](string_aliases.py) 在两个 SDK 的声明完全一致且 Clang 确认底层类型时，将 NSString 名称别名投影为不可变的 C# 值。
++它们在托管侧保存字符串。通过 FromNSString 复制原生值，调用 ToNSString 获取需要单独释放的 NSString。
++接受 string 的现有方法可以直接使用类型化名称，例如 `UNNotificationSound.GetSound (new UNNotificationSoundName ("welcome.caf"))`。
++名称只表示字符串值，不验证指定的文件是否存在。原生字符串对象的引用身份不会保留。
++生成的类型提供相等性和空值检查，新类型带有 SDK 版本限制。未初始化的 default 值不能转换为字符串。
++
++构建用 [AliasSurface.cs](AliasSurface.cs) 读取最终 DLL 的类型、公开签名和最低版本。生成的模拟器用例逐一验证 Unicode 字符串复制与释放，
++[专用用例](WindowProbe/StringNames.cs) 另行检查真实通知声音、手柄按钮名、音频会话类别和 MetalKit 字典键。
 diff --git a/visionos/RecordSurface.cs b/visionos/RecordSurface.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3dcc8cd6ca
@@ -22113,10 +22156,10 @@ index 0000000000000000000000000000000000000000..83eda820cd20a3f5f05eb7a319bbf0a6
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..77fe25243f1e03d285b6e748d10c6c44e075ed8e
+index 0000000000000000000000000000000000000000..b81767e0e0fd4b79fff61b4942855cac41623a49
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1722 @@
+@@ -0,0 +1,1724 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -22255,6 +22298,8 @@ index 0000000000000000000000000000000000000000..77fe25243f1e03d285b6e748d10c6c44
 +    CheckStrings ();
 +    CheckData ();
 +    FieldProbe.Check ();
++    AliasProbe.Check ();
++    StringNames.Check ();
 +    PayloadProbe.Check ();
 +    CheckMatterOptions ();
 +    _ = CacheProbe.Check ();
@@ -24439,6 +24484,42 @@ index 0000000000000000000000000000000000000000..efdf2c6d4bec421fd067d92049ef73e2
 +        Console.WriteLine ("Spatial Float constructors PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/StringNames.cs b/visionos/WindowProbe/StringNames.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..722f3017af355a98084159ef6a56f94f3ad0a6c3
+--- /dev/null
++++ b/visionos/WindowProbe/StringNames.cs
+@@ -0,0 +1,30 @@
++using AVFoundation;
++using Foundation;
++using GameController;
++using MetalKit;
++using UserNotifications;
++
++static class StringNames {
++    internal static void Check () {
++        var tone = new UNNotificationSoundName ("welcome.caf");
++        using var notification = UNNotificationSound.GetSound (tone);
++        if (notification == null) throw new Exception ("Typed notification sound");
++        var button = GCInputButtonName.FromNSString (GameControllerConstants.GCInputButtonA);
++        using var buttonName = button.ToNSString ();
++        if (buttonName.ToString () != GameControllerConstants.GCInputButtonA.ToString ()) throw new Exception ("Game controller key");
++        var category = AVAudioSessionCategory.FromNSString (AVAudioSession.CategoryPlayback);
++        using var playback = category.ToNSString ();
++        if (playback.ToString () != AVAudioSession.CategoryPlayback.ToString ()) throw new Exception ("Playback category");
++        var option = MTKTextureLoaderOption.FromNSString (MetalKitConstants.MTKTextureLoaderOptionGenerateMipmaps);
++        using var key = option.ToNSString ();
++        using var value = NSNumber.FromBoolean (true);
++        using var options = new NSDictionary<NSString, NSNumber> (key, value);
++        if (!options.ContainsKey (MetalKitConstants.MTKTextureLoaderOptionGenerateMipmaps))
++            throw new Exception ("MetalKit option did not work as a dictionary key");
++        try {
++            _ = default (GCInputButtonName).Value;
++            throw new Exception ("Uninitialized key accepted");
++        } catch (InvalidOperationException) { }
++        Console.WriteLine ("macios typed sound, audio, controller and MetalKit string APIs PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/SubviewValues.cs b/visionos/WindowProbe/SubviewValues.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..b7a8ef34c88c73d6741e45ff3dfff5dfade8d059
@@ -25934,10 +26015,10 @@ index 0000000000000000000000000000000000000000..278937540bfa03129f43b3778717db68
 +}
 diff --git a/visionos/WindowProbe/WindowProbe.csproj b/visionos/WindowProbe/WindowProbe.csproj
 new file mode 100644
-index 0000000000000000000000000000000000000000..aefc2ceb5cab9748328218c44dbbde0b1d31f2df
+index 0000000000000000000000000000000000000000..165a814d2083b2ad53eb1d89171f76066c91d49e
 --- /dev/null
 +++ b/visionos/WindowProbe/WindowProbe.csproj
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,19 @@
 +<Project Sdk="Microsoft.NET.Sdk">
 +  <PropertyGroup>
 +    <TargetFramework>$(NativeAOTVisionOSTargetFramework)</TargetFramework>
@@ -25950,6 +26031,7 @@ index 0000000000000000000000000000000000000000..aefc2ceb5cab9748328218c44dbbde0b
 +  <ItemGroup>
 +    <VisionOSNativeSource Include="AudioBlocks.m" />
 +    <Compile Include="../obj/FieldProbe.g.cs" />
++    <Compile Include="../obj/AliasProbe.g.cs" />
 +    <Compile Include="../obj/PayloadProbe.g.cs" />
 +    <Compile Include="../obj/CacheProbe.g.cs" />
 +    <Compile Include="../obj/FilterProbe.g.cs" />
@@ -26291,10 +26373,10 @@ index 0000000000000000000000000000000000000000..0f5824e62c6f2acc7e336f79c4c4d11c
 +    return {'XROS_BLOCK_' + name: signature for name, signature in device.items()}
 diff --git a/visionos/audit.py b/visionos/audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..c8e4577047eadf598d7da5395720687d5315dd14
+index 0000000000000000000000000000000000000000..9dd739f4f1b49fd6ff0841e1ae619cd022663fa6
 --- /dev/null
 +++ b/visionos/audit.py
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,216 @@
 +"""Cross-check published macios metadata against each Clang symbol graph."""
 +from collections import Counter, defaultdict
 +import json
@@ -26303,6 +26385,7 @@ index 0000000000000000000000000000000000000000..c8e4577047eadf598d7da5395720687d
 +import enum_surface
 +import anonymous_constants
 +import value_functions
++import string_aliases
 +import records
 +
 +PIN = HERE / 'exports-baseline.json'
@@ -26443,6 +26526,7 @@ index 0000000000000000000000000000000000000000..c8e4577047eadf598d7da5395720687d
 +
 +
 +def audit(update=False):
++    aliases = string_aliases.verify()
 +    value_functions.check_sizes(json.loads((HERE / "value-functions.json").read_text()))
 +    catalog = json.loads((OBJ / 'headers-index.json').read_text())
 +    exports = json.loads((OBJ / 'exports.json').read_text())
@@ -26480,6 +26564,7 @@ index 0000000000000000000000000000000000000000..c8e4577047eadf598d7da5395720687d
 +        projected.update(enum_surface.audit(rows))
 +        projected.update(anonymous_constants.audit(rows))
 +        projected.update(records.audit(rows))
++        projected.update(string_aliases.audit(rows, aliases))
 +        expected = ids if rid == device_surface.DEVICE else set()
 +        if projected.keys() & ids != expected:
 +            raise ValueError('Wrong physical-device export set for ' + rid)
@@ -26758,10 +26843,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..660f2492cb9c5f572573847b5a70b223d5190dc1
+index 0000000000000000000000000000000000000000..8b0ea70d7bf12d72892655061fb31373d72fccfa
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,769 @@
+@@ -0,0 +1,770 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -27121,7 +27206,7 @@ index 0000000000000000000000000000000000000000..660f2492cb9c5f572573847b5a70b223
 +    availability_probe(tfm)
 +    with tempfile.TemporaryDirectory(prefix='Macios Standalone ') as root:
 +        folder = Path(root)
-+        for name in ('FieldProbe.g.cs', 'PayloadProbe.g.cs', 'CacheProbe.g.cs', 'FilterProbe.g.cs'):
++        for name in ('FieldProbe.g.cs', 'AliasProbe.g.cs', 'PayloadProbe.g.cs', 'CacheProbe.g.cs', 'FilterProbe.g.cs'):
 +            shutil.copyfile(OBJ / name, folder / name)
 +        for source in sorted((HERE / 'WindowProbe').glob('*.cs')):
 +            shutil.copyfile(source, folder / source.name)
@@ -27155,6 +27240,7 @@ index 0000000000000000000000000000000000000000..660f2492cb9c5f572573847b5a70b223
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
++               (OBJ / 'alias-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -30059,10 +30145,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..6af77dcb4091279ffc5b67f397c95ab5c664163d
+index 0000000000000000000000000000000000000000..1bc65130592fc4422ebb87363748c6a4eb3471bc
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,216160 @@
+@@ -0,0 +1,217045 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -114108,6 +114194,891 @@ index 0000000000000000000000000000000000000000..6af77dcb4091279ffc5b67f397c95ab5
 +  ],
 +  "c:@SWCopyRepresentationTypeIdentifier": [
 +    "SharedWithYou.SWHighlight.CopyRepresentationTypeIdentifier"
++  ],
++  "c:@T@ASAuthorizationOpenIDOperation": [
++    "AuthenticationServices.ASAuthorizationOpenIDOperation"
++  ],
++  "c:@T@ASAuthorizationProviderAuthorizationOperation": [
++    "AuthenticationServices.ASAuthorizationProviderAuthorizationOperation"
++  ],
++  "c:@T@ASAuthorizationPublicKeyCredentialAttestationKind": [
++    "AuthenticationServices.ASAuthorizationPublicKeyCredentialAttestationKind"
++  ],
++  "c:@T@ASAuthorizationPublicKeyCredentialResidentKeyPreference": [
++    "AuthenticationServices.ASAuthorizationPublicKeyCredentialResidentKeyPreference"
++  ],
++  "c:@T@ASAuthorizationPublicKeyCredentialUserVerificationPreference": [
++    "AuthenticationServices.ASAuthorizationPublicKeyCredentialUserVerificationPreference"
++  ],
++  "c:@T@ASAuthorizationScope": [
++    "AuthenticationServices.ASAuthorizationScope"
++  ],
++  "c:@T@ASGeneratedPasswordKind": [
++    "AuthenticationServices.ASGeneratedPasswordKind"
++  ],
++  "c:@T@AVAssetDownloadedAssetEvictionPriority": [
++    "AVFoundation.AVAssetDownloadedAssetEvictionPriority"
++  ],
++  "c:@T@AVAssetExportSessionResumptionFailureReason": [
++    "AVFoundation.AVAssetExportSessionResumptionFailureReason"
++  ],
++  "c:@T@AVAssetImageGeneratorApertureMode": [
++    "AVFoundation.AVAssetImageGeneratorApertureMode"
++  ],
++  "c:@T@AVAssetImageGeneratorDynamicRangePolicy": [
++    "AVFoundation.AVAssetImageGeneratorDynamicRangePolicy"
++  ],
++  "c:@T@AVAssetPlaybackConfigurationOption": [
++    "AVFoundation.AVAssetPlaybackConfigurationOption"
++  ],
++  "c:@T@AVAssetWriterInputMediaDataLocation": [
++    "AVFoundation.AVAssetWriterInputMediaDataLocation"
++  ],
++  "c:@T@AVAudioSequencerInfoDictionaryKey": [
++    "AVFoundation.AVAudioSequencerInfoDictionaryKey"
++  ],
++  "c:@T@AVAudioSessionCategory": [
++    "AVFoundation.AVAudioSessionCategory"
++  ],
++  "c:@T@AVAudioSessionLocation": [
++    "AVFoundation.AVAudioSessionLocation"
++  ],
++  "c:@T@AVAudioSessionMode": [
++    "AVFoundation.AVAudioSessionMode"
++  ],
++  "c:@T@AVAudioSessionOrientation": [
++    "AVFoundation.AVAudioSessionOrientation"
++  ],
++  "c:@T@AVAudioSessionPolarPattern": [
++    "AVFoundation.AVAudioSessionPolarPattern"
++  ],
++  "c:@T@AVAudioSessionPort": [
++    "AVFoundation.AVAudioSessionPort"
++  ],
++  "c:@T@AVAudioSessionSpatialExperienceOption": [
++    "AVFoundation.AVAudioSessionSpatialExperienceOption"
++  ],
++  "c:@T@AVAudioTimePitchAlgorithm": [
++    "AVFoundation.AVAudioTimePitchAlgorithm"
++  ],
++  "c:@T@AVCaptureDeviceType": [
++    "AVFoundation.AVCaptureDeviceType"
++  ],
++  "c:@T@AVCaptureSystemPressureLevel": [
++    "AVFoundation.AVCaptureSystemPressureLevel"
++  ],
++  "c:@T@AVContentKeyRequestRetryReason": [
++    "AVFoundation.AVContentKeyRequestRetryReason"
++  ],
++  "c:@T@AVContentKeySessionServerPlaybackContextOption": [
++    "AVFoundation.AVContentKeySessionServerPlaybackContextOption"
++  ],
++  "c:@T@AVContentKeySystem": [
++    "AVFoundation.AVContentKeySystem"
++  ],
++  "c:@T@AVCoordinatedPlaybackSuspensionReason": [
++    "AVFoundation.AVCoordinatedPlaybackSuspensionReason"
++  ],
++  "c:@T@AVFileType": [
++    "AVFoundation.AVFileType"
++  ],
++  "c:@T@AVFileTypeProfile": [
++    "AVFoundation.AVFileTypeProfile"
++  ],
++  "c:@T@AVLayerVideoGravity": [
++    "AVFoundation.AVLayerVideoGravity"
++  ],
++  "c:@T@AVMediaCharacteristic": [
++    "AVFoundation.AVMediaCharacteristic"
++  ],
++  "c:@T@AVMediaType": [
++    "AVFoundation.AVMediaType"
++  ],
++  "c:@T@AVMetadataExtraAttributeKey": [
++    "AVFoundation.AVMetadataExtraAttributeKey"
++  ],
++  "c:@T@AVMetadataFormat": [
++    "AVFoundation.AVMetadataFormat"
++  ],
++  "c:@T@AVMetadataIdentifier": [
++    "AVFoundation.AVMetadataIdentifier"
++  ],
++  "c:@T@AVMetadataKey": [
++    "AVFoundation.AVMetadataKey"
++  ],
++  "c:@T@AVMetadataKeySpace": [
++    "AVFoundation.AVMetadataKeySpace"
++  ],
++  "c:@T@AVOutputSettingsPreset": [
++    "AVFoundation.AVOutputSettingsPreset"
++  ],
++  "c:@T@AVPlayerIntegratedTimelineSnapshotsOutOfSyncReason": [
++    "AVFoundation.AVPlayerIntegratedTimelineSnapshotsOutOfSyncReason"
++  ],
++  "c:@T@AVPlayerInterstitialEventCue": [
++    "AVFoundation.AVPlayerInterstitialEventCue"
++  ],
++  "c:@T@AVPlayerItemLegibleOutputTextStylingResolution": [
++    "AVFoundation.AVPlayerItemLegibleOutputTextStylingResolution"
++  ],
++  "c:@T@AVPlayerRateDidChangeReason": [
++    "AVFoundation.AVPlayerRateDidChangeReason"
++  ],
++  "c:@T@AVPlayerWaitingReason": [
++    "AVFoundation.AVPlayerWaitingReason"
++  ],
++  "c:@T@AVSemanticSegmentationMatteType": [
++    "AVFoundation.AVSemanticSegmentationMatteType"
++  ],
++  "c:@T@AVTrackAssociationType": [
++    "AVFoundation.AVTrackAssociationType"
++  ],
++  "c:@T@AVVideoApertureMode": [
++    "AVFoundation.AVVideoApertureMode"
++  ],
++  "c:@T@AVVideoCodecType": [
++    "AVFoundation.AVVideoCodecType"
++  ],
++  "c:@T@AVVideoCompositionPerFrameHDRDisplayMetadataPolicy": [
++    "AVFoundation.AVVideoCompositionPerFrameHDRDisplayMetadataPolicy"
++  ],
++  "c:@T@AVVideoRange": [
++    "AVFoundation.AVVideoRange"
++  ],
++  "c:@T@AXTechnology": [
++    "Accessibility.AXTechnology"
++  ],
++  "c:@T@CAAnimationCalculationMode": [
++    "CoreAnimation.CAAnimationCalculationMode"
++  ],
++  "c:@T@CAAnimationRotationMode": [
++    "CoreAnimation.CAAnimationRotationMode"
++  ],
++  "c:@T@CADynamicRange": [
++    "CoreAnimation.CADynamicRange"
++  ],
++  "c:@T@CAEmitterLayerEmitterMode": [
++    "CoreAnimation.CAEmitterLayerEmitterMode"
++  ],
++  "c:@T@CAEmitterLayerEmitterShape": [
++    "CoreAnimation.CAEmitterLayerEmitterShape"
++  ],
++  "c:@T@CAEmitterLayerRenderMode": [
++    "CoreAnimation.CAEmitterLayerRenderMode"
++  ],
++  "c:@T@CAGradientLayerType": [
++    "CoreAnimation.CAGradientLayerType"
++  ],
++  "c:@T@CALayerContentsFilter": [
++    "CoreAnimation.CALayerContentsFilter"
++  ],
++  "c:@T@CALayerContentsFormat": [
++    "CoreAnimation.CALayerContentsFormat"
++  ],
++  "c:@T@CALayerContentsGravity": [
++    "CoreAnimation.CALayerContentsGravity"
++  ],
++  "c:@T@CALayerCornerCurve": [
++    "CoreAnimation.CALayerCornerCurve"
++  ],
++  "c:@T@CAMediaTimingFillMode": [
++    "CoreAnimation.CAMediaTimingFillMode"
++  ],
++  "c:@T@CAMediaTimingFunctionName": [
++    "CoreAnimation.CAMediaTimingFunctionName"
++  ],
++  "c:@T@CAScrollLayerScrollMode": [
++    "CoreAnimation.CAScrollLayerScrollMode"
++  ],
++  "c:@T@CAShapeLayerFillRule": [
++    "CoreAnimation.CAShapeLayerFillRule"
++  ],
++  "c:@T@CAShapeLayerLineCap": [
++    "CoreAnimation.CAShapeLayerLineCap"
++  ],
++  "c:@T@CAShapeLayerLineJoin": [
++    "CoreAnimation.CAShapeLayerLineJoin"
++  ],
++  "c:@T@CATextLayerAlignmentMode": [
++    "CoreAnimation.CATextLayerAlignmentMode"
++  ],
++  "c:@T@CATextLayerTruncationMode": [
++    "CoreAnimation.CATextLayerTruncationMode"
++  ],
++  "c:@T@CAToneMapMode": [
++    "CoreAnimation.CAToneMapMode"
++  ],
++  "c:@T@CATransitionSubtype": [
++    "CoreAnimation.CATransitionSubtype"
++  ],
++  "c:@T@CATransitionType": [
++    "CoreAnimation.CATransitionType"
++  ],
++  "c:@T@CAValueFunctionName": [
++    "CoreAnimation.CAValueFunctionName"
++  ],
++  "c:@T@CBConnectionEventMatchingOption": [
++    "CoreBluetooth.CBConnectionEventMatchingOption"
++  ],
++  "c:@T@CHHapticAudioResourceKey": [
++    "CoreHaptics.CHHapticAudioResourceKey"
++  ],
++  "c:@T@CHHapticDynamicParameterID": [
++    "CoreHaptics.CHHapticDynamicParameterID"
++  ],
++  "c:@T@CHHapticEventParameterID": [
++    "CoreHaptics.CHHapticEventParameterID"
++  ],
++  "c:@T@CHHapticEventType": [
++    "CoreHaptics.CHHapticEventType"
++  ],
++  "c:@T@CHHapticPatternKey": [
++    "CoreHaptics.CHHapticPatternKey"
++  ],
++  "c:@T@CIContextOption": [
++    "CoreImage.CIContextOption"
++  ],
++  "c:@T@CIDynamicRangeOption": [
++    "CoreImage.CIDynamicRangeOption"
++  ],
++  "c:@T@CIImageAutoAdjustmentOption": [
++    "CoreImage.CIImageAutoAdjustmentOption"
++  ],
++  "c:@T@CIImageOption": [
++    "CoreImage.CIImageOption"
++  ],
++  "c:@T@CIImageRepresentationOption": [
++    "CoreImage.CIImageRepresentationOption"
++  ],
++  "c:@T@CIRAWDecoderVersion": [
++    "CoreImage.CIRAWDecoderVersion"
++  ],
++  "c:@T@CKOperationID": [
++    "CloudKit.CKOperationID"
++  ],
++  "c:@T@CKRecordFieldKey": [
++    "CloudKit.CKRecordFieldKey"
++  ],
++  "c:@T@CKRecordType": [
++    "CloudKit.CKRecordType"
++  ],
++  "c:@T@CKSubscriptionID": [
++    "CloudKit.CKSubscriptionID"
++  ],
++  "c:@T@CLSContextTopic": [
++    "ClassKit.CLSContextTopic"
++  ],
++  "c:@T@CLSErrorUserInfoKey": [
++    "ClassKit.CLSErrorUserInfoKey"
++  ],
++  "c:@T@CLSPredicateKeyPath": [
++    "ClassKit.CLSPredicateKeyPath"
++  ],
++  "c:@T@DDDeviceProtocolString": [
++    "DeviceDiscoveryExtension.DDDeviceProtocolString"
++  ],
++  "c:@T@EKVirtualConferenceRoomTypeIdentifier": [
++    "EventKit.EKVirtualConferenceRoomTypeIdentifier"
++  ],
++  "c:@T@FPUIActionIdentifier": [
++    "FileProviderUI.FPUIActionIdentifier"
++  ],
++  "c:@T@GCHapticsLocality": [
++    "GameController.GCHapticsLocality"
++  ],
++  "c:@T@GCInputAxisName": [
++    "GameController.GCInputAxisName"
++  ],
++  "c:@T@GCInputButtonName": [
++    "GameController.GCInputButtonName"
++  ],
++  "c:@T@GCInputDirectionPadName": [
++    "GameController.GCInputDirectionPadName"
++  ],
++  "c:@T@GCInputElementName": [
++    "GameController.GCInputElementName"
++  ],
++  "c:@T@GCInputSwitchName": [
++    "GameController.GCInputSwitchName"
++  ],
++  "c:@T@HKCategoryTypeIdentifier": [
++    "HealthKit.HKCategoryTypeIdentifier"
++  ],
++  "c:@T@HKCharacteristicTypeIdentifier": [
++    "HealthKit.HKCharacteristicTypeIdentifier"
++  ],
++  "c:@T@HKClinicalTypeIdentifier": [
++    "HealthKit.HKClinicalTypeIdentifier"
++  ],
++  "c:@T@HKCorrelationTypeIdentifier": [
++    "HealthKit.HKCorrelationTypeIdentifier"
++  ],
++  "c:@T@HKDocumentTypeIdentifier": [
++    "HealthKit.HKDocumentTypeIdentifier"
++  ],
++  "c:@T@HKFHIRRelease": [
++    "HealthKit.HKFHIRRelease"
++  ],
++  "c:@T@HKFHIRResourceType": [
++    "HealthKit.HKFHIRResourceType"
++  ],
++  "c:@T@HKHealthConceptDomain": [
++    "HealthKit.HKHealthConceptDomain"
++  ],
++  "c:@T@HKMedicationGeneralForm": [
++    "HealthKit.HKMedicationGeneralForm"
++  ],
++  "c:@T@HKQuantityTypeIdentifier": [
++    "HealthKit.HKQuantityTypeIdentifier"
++  ],
++  "c:@T@HKScoredAssessmentTypeIdentifier": [
++    "HealthKit.HKScoredAssessmentTypeIdentifier"
++  ],
++  "c:@T@HKVerifiableClinicalRecordCredentialType": [
++    "HealthKit.HKVerifiableClinicalRecordCredentialType"
++  ],
++  "c:@T@HKVerifiableClinicalRecordSourceType": [
++    "HealthKit.HKVerifiableClinicalRecordSourceType"
++  ],
++  "c:@T@HMSignificantEvent": [
++    "HomeKit.HMSignificantEvent"
++  ],
++  "c:@T@ICAuthorizationStatus": [
++    "ImageCaptureCore.ICAuthorizationStatus"
++  ],
++  "c:@T@ICCameraItemMetadataOption": [
++    "ImageCaptureCore.ICCameraItemMetadataOption"
++  ],
++  "c:@T@ICCameraItemThumbnailOption": [
++    "ImageCaptureCore.ICCameraItemThumbnailOption"
++  ],
++  "c:@T@ICDeleteError": [
++    "ImageCaptureCore.ICDeleteError"
++  ],
++  "c:@T@ICDeleteResult": [
++    "ImageCaptureCore.ICDeleteResult"
++  ],
++  "c:@T@ICDeviceCapability": [
++    "ImageCaptureCore.ICDeviceCapability"
++  ],
++  "c:@T@ICDeviceLocationOptions": [
++    "ImageCaptureCore.ICDeviceLocationOptions"
++  ],
++  "c:@T@ICDeviceStatus": [
++    "ImageCaptureCore.ICDeviceStatus"
++  ],
++  "c:@T@ICDeviceTransport": [
++    "ImageCaptureCore.ICDeviceTransport"
++  ],
++  "c:@T@ICDownloadOption": [
++    "ImageCaptureCore.ICDownloadOption"
++  ],
++  "c:@T@ICSessionOptions": [
++    "ImageCaptureCore.ICSessionOptions"
++  ],
++  "c:@T@ICUploadOption": [
++    "ImageCaptureCore.ICUploadOption"
++  ],
++  "c:@T@INCarChargingConnectorType": [
++    "Intents.INCarChargingConnectorType"
++  ],
++  "c:@T@INPersonHandleLabel": [
++    "Intents.INPersonHandleLabel"
++  ],
++  "c:@T@INPersonRelationship": [
++    "Intents.INPersonRelationship"
++  ],
++  "c:@T@INWorkoutNameIdentifier": [
++    "Intents.INWorkoutNameIdentifier"
++  ],
++  "c:@T@MKPointOfInterestCategory": [
++    "MapKit.MKPointOfInterestCategory"
++  ],
++  "c:@T@MLFeatureValueImageOption": [
++    "CoreML.MLFeatureValueImageOption"
++  ],
++  "c:@T@MLModelMetadataKey": [
++    "CoreML.MLModelMetadataKey"
++  ],
++  "c:@T@MTKModelError": [
++    "MetalKit.MTKModelError"
++  ],
++  "c:@T@MTKTextureLoaderCubeLayout": [
++    "MetalKit.MTKTextureLoaderCubeLayout"
++  ],
++  "c:@T@MTKTextureLoaderError": [
++    "MetalKit.MTKTextureLoaderError"
++  ],
++  "c:@T@MTKTextureLoaderOption": [
++    "MetalKit.MTKTextureLoaderOption"
++  ],
++  "c:@T@MTKTextureLoaderOrigin": [
++    "MetalKit.MTKTextureLoaderOrigin"
++  ],
++  "c:@T@MTLCommonCounter": [
++    "Metal.MTLCommonCounter"
++  ],
++  "c:@T@MTLCommonCounterSet": [
++    "Metal.MTLCommonCounterSet"
++  ],
++  "c:@T@NLContextualEmbeddingKey": [
++    "NaturalLanguage.NLContextualEmbeddingKey"
++  ],
++  "c:@T@NLLanguage": [
++    "NaturalLanguage.NLLanguage"
++  ],
++  "c:@T@NLScript": [
++    "NaturalLanguage.NLScript"
++  ],
++  "c:@T@NLTag": [
++    "NaturalLanguage.NLTag"
++  ],
++  "c:@T@NLTagScheme": [
++    "NaturalLanguage.NLTagScheme"
++  ],
++  "c:@T@NSAttributedStringDocumentAttributeKey": [
++    "UIKit.NSAttributedStringDocumentAttributeKey"
++  ],
++  "c:@T@NSAttributedStringDocumentReadingOptionKey": [
++    "UIKit.NSAttributedStringDocumentReadingOptionKey"
++  ],
++  "c:@T@NSAttributedStringDocumentType": [
++    "UIKit.NSAttributedStringDocumentType"
++  ],
++  "c:@T@NSAttributedStringFormattingContextKey": [
++    "Foundation.NSAttributedStringFormattingContextKey"
++  ],
++  "c:@T@NSAttributedStringKey": [
++    "Foundation.NSAttributedStringKey"
++  ],
++  "c:@T@NSCalendarIdentifier": [
++    "Foundation.NSCalendarIdentifier"
++  ],
++  "c:@T@NSDataAssetName": [
++    "UIKit.NSDataAssetName"
++  ],
++  "c:@T@NSErrorDomain": [
++    "Foundation.NSErrorDomain"
++  ],
++  "c:@T@NSErrorUserInfoKey": [
++    "Foundation.NSErrorUserInfoKey"
++  ],
++  "c:@T@NSExceptionName": [
++    "Foundation.NSExceptionName"
++  ],
++  "c:@T@NSFileAttributeKey": [
++    "Foundation.NSFileAttributeKey"
++  ],
++  "c:@T@NSFileAttributeType": [
++    "Foundation.NSFileAttributeType"
++  ],
++  "c:@T@NSFileProtectionType": [
++    "Foundation.NSFileProtectionType"
++  ],
++  "c:@T@NSFileProviderDomainIdentifier": [
++    "FileProvider.NSFileProviderDomainIdentifier"
++  ],
++  "c:@T@NSFileProviderExtensionActionIdentifier": [
++    "FileProvider.NSFileProviderExtensionActionIdentifier"
++  ],
++  "c:@T@NSFileProviderItemDecorationIdentifier": [
++    "FileProvider.NSFileProviderItemDecorationIdentifier"
++  ],
++  "c:@T@NSFileProviderItemIdentifier": [
++    "FileProvider.NSFileProviderItemIdentifier"
++  ],
++  "c:@T@NSFileProviderServiceName": [
++    "Foundation.NSFileProviderServiceName"
++  ],
++  "c:@T@NSFileProviderUserInfoKey": [
++    "FileProvider.NSFileProviderUserInfoKey"
++  ],
++  "c:@T@NSHTTPCookiePropertyKey": [
++    "Foundation.NSHTTPCookiePropertyKey"
++  ],
++  "c:@T@NSHTTPCookieStringPolicy": [
++    "Foundation.NSHTTPCookieStringPolicy"
++  ],
++  "c:@T@NSKeyValueChangeKey": [
++    "Foundation.NSKeyValueChangeKey"
++  ],
++  "c:@T@NSKeyValueOperator": [
++    "Foundation.NSKeyValueOperator"
++  ],
++  "c:@T@NSLinguisticTag": [
++    "Foundation.NSLinguisticTag"
++  ],
++  "c:@T@NSLinguisticTagScheme": [
++    "Foundation.NSLinguisticTagScheme"
++  ],
++  "c:@T@NSLocaleKey": [
++    "Foundation.NSLocaleKey"
++  ],
++  "c:@T@NSNotificationName": [
++    "Foundation.NSNotificationName"
++  ],
++  "c:@T@NSProgressFileOperationKind": [
++    "Foundation.NSProgressFileOperationKind"
++  ],
++  "c:@T@NSProgressKind": [
++    "Foundation.NSProgressKind"
++  ],
++  "c:@T@NSProgressUserInfoKey": [
++    "Foundation.NSProgressUserInfoKey"
++  ],
++  "c:@T@NSRunLoopMode": [
++    "Foundation.NSRunLoopMode"
++  ],
++  "c:@T@NSStreamNetworkServiceTypeValue": [
++    "Foundation.NSStreamNetworkServiceTypeValue"
++  ],
++  "c:@T@NSStreamPropertyKey": [
++    "Foundation.NSStreamPropertyKey"
++  ],
++  "c:@T@NSStreamSOCKSProxyConfiguration": [
++    "Foundation.NSStreamSOCKSProxyConfiguration"
++  ],
++  "c:@T@NSStreamSOCKSProxyVersion": [
++    "Foundation.NSStreamSOCKSProxyVersion"
++  ],
++  "c:@T@NSStreamSocketSecurityLevel": [
++    "Foundation.NSStreamSocketSecurityLevel"
++  ],
++  "c:@T@NSStringEncodingDetectionOptionsKey": [
++    "Foundation.NSStringEncodingDetectionOptionsKey"
++  ],
++  "c:@T@NSStringTransform": [
++    "Foundation.NSStringTransform"
++  ],
++  "c:@T@NSTextCheckingKey": [
++    "Foundation.NSTextCheckingKey"
++  ],
++  "c:@T@NSTextEffectStyle": [
++    "UIKit.NSTextEffectStyle"
++  ],
++  "c:@T@NSTextHighlightColorScheme": [
++    "UIKit.NSTextHighlightColorScheme"
++  ],
++  "c:@T@NSTextHighlightStyle": [
++    "UIKit.NSTextHighlightStyle"
++  ],
++  "c:@T@NSTextLayoutSectionKey": [
++    "UIKit.NSTextLayoutSectionKey"
++  ],
++  "c:@T@NSTextListMarkerFormat": [
++    "UIKit.NSTextListMarkerFormat"
++  ],
++  "c:@T@NSTextTabOptionKey": [
++    "UIKit.NSTextTabOptionKey"
++  ],
++  "c:@T@NSURLFileProtectionType": [
++    "Foundation.NSURLFileProtectionType"
++  ],
++  "c:@T@NSURLFileResourceType": [
++    "Foundation.NSURLFileResourceType"
++  ],
++  "c:@T@NSURLResourceKey": [
++    "Foundation.NSURLResourceKey"
++  ],
++  "c:@T@NSURLThumbnailDictionaryItem": [
++    "Foundation.NSURLThumbnailDictionaryItem"
++  ],
++  "c:@T@NSURLUbiquitousItemDownloadingStatus": [
++    "Foundation.NSURLUbiquitousItemDownloadingStatus"
++  ],
++  "c:@T@NSURLUbiquitousSharedItemPermissions": [
++    "Foundation.NSURLUbiquitousSharedItemPermissions"
++  ],
++  "c:@T@NSURLUbiquitousSharedItemRole": [
++    "Foundation.NSURLUbiquitousSharedItemRole"
++  ],
++  "c:@T@NSUndoManagerUserInfoKey": [
++    "Foundation.NSUndoManagerUserInfoKey"
++  ],
++  "c:@T@NSUserActivityPersistentIdentifier": [
++    "Foundation.NSUserActivityPersistentIdentifier"
++  ],
++  "c:@T@NSValueTransformerName": [
++    "Foundation.NSValueTransformerName"
++  ],
++  "c:@T@PDFAnnotationHighlightingMode": [
++    "PDFKit.PDFAnnotationHighlightingMode"
++  ],
++  "c:@T@PDFAnnotationKey": [
++    "PDFKit.PDFAnnotationKey"
++  ],
++  "c:@T@PDFAnnotationLineEndingStyle": [
++    "PDFKit.PDFAnnotationLineEndingStyle"
++  ],
++  "c:@T@PDFAnnotationSubtype": [
++    "PDFKit.PDFAnnotationSubtype"
++  ],
++  "c:@T@PDFAnnotationTextIconType": [
++    "PDFKit.PDFAnnotationTextIconType"
++  ],
++  "c:@T@PDFAnnotationWidgetSubtype": [
++    "PDFKit.PDFAnnotationWidgetSubtype"
++  ],
++  "c:@T@PDFAppearanceCharacteristicsKey": [
++    "PDFKit.PDFAppearanceCharacteristicsKey"
++  ],
++  "c:@T@PDFBorderKey": [
++    "PDFKit.PDFBorderKey"
++  ],
++  "c:@T@PDFDocumentAttribute": [
++    "PDFKit.PDFDocumentAttribute"
++  ],
++  "c:@T@PDFDocumentWriteOption": [
++    "PDFKit.PDFDocumentWriteOption"
++  ],
++  "c:@T@PDFPageImageInitializationOption": [
++    "PDFKit.PDFPageImageInitializationOption"
++  ],
++  "c:@T@PHASESpatialCategory": [
++    "PHASE.PHASESpatialCategory"
++  ],
++  "c:@T@PHLivePhotoEditingOption": [
++    "Photos.PHLivePhotoEditingOption"
++  ],
++  "c:@T@PKContactField": [
++    "PassKit.PKContactField"
++  ],
++  "c:@T@PKDisbursementErrorKey": [
++    "PassKit.PKDisbursementErrorKey"
++  ],
++  "c:@T@PKEncryptionScheme": [
++    "PassKit.PKEncryptionScheme"
++  ],
++  "c:@T@PKInkType": [
++    "PencilKit.PKInkType"
++  ],
++  "c:@T@PKPassLibraryNotificationKey": [
++    "PassKit.PKPassLibraryNotificationKey"
++  ],
++  "c:@T@PKPassLibraryNotificationName": [
++    "PassKit.PKPassLibraryNotificationName"
++  ],
++  "c:@T@PKPaymentErrorKey": [
++    "PassKit.PKPaymentErrorKey"
++  ],
++  "c:@T@PKPaymentNetwork": [
++    "PassKit.PKPaymentNetwork"
++  ],
++  "c:@T@PKStoredValuePassBalanceType": [
++    "PassKit.PKStoredValuePassBalanceType"
++  ],
++  "c:@T@SCNGeometrySourceSemantic": [
++    "SceneKit.SCNGeometrySourceSemantic"
++  ],
++  "c:@T@SCNHitTestOption": [
++    "SceneKit.SCNHitTestOption"
++  ],
++  "c:@T@SCNLightType": [
++    "SceneKit.SCNLightType"
++  ],
++  "c:@T@SCNLightingModel": [
++    "SceneKit.SCNLightingModel"
++  ],
++  "c:@T@SCNParticleProperty": [
++    "SceneKit.SCNParticleProperty"
++  ],
++  "c:@T@SCNPhysicsShapeOption": [
++    "SceneKit.SCNPhysicsShapeOption"
++  ],
++  "c:@T@SCNPhysicsShapeType": [
++    "SceneKit.SCNPhysicsShapeType"
++  ],
++  "c:@T@SCNPhysicsTestOption": [
++    "SceneKit.SCNPhysicsTestOption"
++  ],
++  "c:@T@SCNPhysicsTestSearchMode": [
++    "SceneKit.SCNPhysicsTestSearchMode"
++  ],
++  "c:@T@SCNSceneAttribute": [
++    "SceneKit.SCNSceneAttribute"
++  ],
++  "c:@T@SCNSceneSourceAnimationImportPolicy": [
++    "SceneKit.SCNSceneSourceAnimationImportPolicy"
++  ],
++  "c:@T@SCNSceneSourceLoadingOption": [
++    "SceneKit.SCNSceneSourceLoadingOption"
++  ],
++  "c:@T@SCNShaderModifierEntryPoint": [
++    "SceneKit.SCNShaderModifierEntryPoint"
++  ],
++  "c:@T@SCNViewOption": [
++    "SceneKit.SCNViewOption"
++  ],
++  "c:@T@SCSensitiveContentType": [
++    "SensitiveContentAnalysis.SCSensitiveContentType"
++  ],
++  "c:@T@SHMediaItemProperty": [
++    "ShazamKit.SHMediaItemProperty"
++  ],
++  "c:@T@SKCloudServiceSetupAction": [
++    "StoreKit.SKCloudServiceSetupAction"
++  ],
++  "c:@T@SKCloudServiceSetupMessageIdentifier": [
++    "StoreKit.SKCloudServiceSetupMessageIdentifier"
++  ],
++  "c:@T@SKCloudServiceSetupOptionsKey": [
++    "StoreKit.SKCloudServiceSetupOptionsKey"
++  ],
++  "c:@T@SNClassifierIdentifier": [
++    "SoundAnalysis.SNClassifierIdentifier"
++  ],
++  "c:@T@TKTokenDriverClassID": [
++    "CryptoTokenKit.TKTokenDriverClassID"
++  ],
++  "c:@T@TKTokenInstanceID": [
++    "CryptoTokenKit.TKTokenInstanceID"
++  ],
++  "c:@T@UIAccessibilityAssistiveTechnologyIdentifier": [
++    "UIKit.UIAccessibilityAssistiveTechnologyIdentifier"
++  ],
++  "c:@T@UIAccessibilityPriority": [
++    "UIKit.UIAccessibilityPriority"
++  ],
++  "c:@T@UIAccessibilityTextualContext": [
++    "UIKit.UIAccessibilityTextualContext"
++  ],
++  "c:@T@UIActionIdentifier": [
++    "UIKit.UIActionIdentifier"
++  ],
++  "c:@T@UIActivityItemsConfigurationInteraction": [
++    "UIKit.UIActivityItemsConfigurationInteraction"
++  ],
++  "c:@T@UIActivityItemsConfigurationMetadataKey": [
++    "UIKit.UIActivityItemsConfigurationMetadataKey"
++  ],
++  "c:@T@UIActivityItemsConfigurationPreviewIntent": [
++    "UIKit.UIActivityItemsConfigurationPreviewIntent"
++  ],
++  "c:@T@UIActivityType": [
++    "UIKit.UIActivityType"
++  ],
++  "c:@T@UIApplicationExtensionPointIdentifier": [
++    "UIKit.UIApplicationExtensionPointIdentifier"
++  ],
++  "c:@T@UIApplicationLaunchOptionsKey": [
++    "UIKit.UIApplicationLaunchOptionsKey"
++  ],
++  "c:@T@UIApplicationOpenExternalURLOptionsKey": [
++    "UIKit.UIApplicationOpenExternalURLOptionsKey"
++  ],
++  "c:@T@UIConfigurationStateCustomKey": [
++    "UIKit.UIConfigurationStateCustomKey"
++  ],
++  "c:@T@UIContentSizeCategory": [
++    "UIKit.UIContentSizeCategory"
++  ],
++  "c:@T@UIDeferredMenuElementIdentifier": [
++    "UIKit.UIDeferredMenuElementIdentifier"
++  ],
++  "c:@T@UIDocumentCreationIntent": [
++    "UIKit.UIDocumentCreationIntent"
++  ],
++  "c:@T@UIFocusSoundIdentifier": [
++    "UIKit.UIFocusSoundIdentifier"
++  ],
++  "c:@T@UIFontDescriptorAttributeName": [
++    "UIKit.UIFontDescriptorAttributeName"
++  ],
++  "c:@T@UIFontDescriptorFeatureKey": [
++    "UIKit.UIFontDescriptorFeatureKey"
++  ],
++  "c:@T@UIFontDescriptorSystemDesign": [
++    "UIKit.UIFontDescriptorSystemDesign"
++  ],
++  "c:@T@UIFontDescriptorTraitKey": [
++    "UIKit.UIFontDescriptorTraitKey"
++  ],
++  "c:@T@UIFontTextStyle": [
++    "UIKit.UIFontTextStyle"
++  ],
++  "c:@T@UIImagePickerControllerInfoKey": [
++    "UIKit.UIImagePickerControllerInfoKey"
++  ],
++  "c:@T@UIMenuIdentifier": [
++    "UIKit.UIMenuIdentifier"
++  ],
++  "c:@T@UINibOptionsKey": [
++    "UIKit.UINibOptionsKey"
++  ],
++  "c:@T@UIPageViewControllerOptionsKey": [
++    "UIKit.UIPageViewControllerOptionsKey"
++  ],
++  "c:@T@UIPasteboardDetectionPattern": [
++    "UIKit.UIPasteboardDetectionPattern"
++  ],
++  "c:@T@UIPasteboardName": [
++    "UIKit.UIPasteboardName"
++  ],
++  "c:@T@UIPasteboardOption": [
++    "UIKit.UIPasteboardOption"
++  ],
++  "c:@T@UISceneSessionRole": [
++    "UIKit.UISceneSessionRole"
++  ],
++  "c:@T@UITextContentType": [
++    "UIKit.UITextContentType"
++  ],
++  "c:@T@UITextFormattingViewControllerChangeType": [
++    "UIKit.UITextFormattingViewControllerChangeType"
++  ],
++  "c:@T@UITextFormattingViewControllerComponentKey": [
++    "UIKit.UITextFormattingViewControllerComponentKey"
++  ],
++  "c:@T@UITextFormattingViewControllerHighlight": [
++    "UIKit.UITextFormattingViewControllerHighlight"
++  ],
++  "c:@T@UITextFormattingViewControllerTextAlignment": [
++    "UIKit.UITextFormattingViewControllerTextAlignment"
++  ],
++  "c:@T@UITextFormattingViewControllerTextList": [
++    "UIKit.UITextFormattingViewControllerTextList"
++  ],
++  "c:@T@UITransitionContextViewControllerKey": [
++    "UIKit.UITransitionContextViewControllerKey"
++  ],
++  "c:@T@UITransitionContextViewKey": [
++    "UIKit.UITransitionContextViewKey"
++  ],
++  "c:@T@UNNotificationSoundName": [
++    "UserNotifications.UNNotificationSoundName"
++  ],
++  "c:@T@VNAnimalIdentifier": [
++    "Vision.VNAnimalIdentifier"
++  ],
++  "c:@T@VNBarcodeSymbology": [
++    "Vision.VNBarcodeSymbology"
++  ],
++  "c:@T@VNComputeStage": [
++    "Vision.VNComputeStage"
++  ],
++  "c:@T@VNImageOption": [
++    "Vision.VNImageOption"
++  ],
++  "c:@T@VNRecognizedPointGroupKey": [
++    "Vision.VNRecognizedPointGroupKey"
++  ],
++  "c:@T@VNRecognizedPointKey": [
++    "Vision.VNRecognizedPointKey"
++  ],
++  "c:@T@VSAccountProviderAuthenticationScheme": [
++    "VideoSubscriberAccount.VSAccountProviderAuthenticationScheme"
++  ],
++  "c:@T@VSCheckAccessOption": [
++    "VideoSubscriberAccount.VSCheckAccessOption"
++  ],
++  "c:@T@WKWebExtensionContextNotificationUserInfoKey": [
++    "WebKit.WKWebExtensionContextNotificationUserInfoKey"
++  ],
++  "c:@T@WKWebExtensionDataType": [
++    "WebKit.WKWebExtensionDataType"
++  ],
++  "c:@T@WKWebExtensionPermission": [
++    "WebKit.WKWebExtensionPermission"
 +  ],
 +  "c:@TKErrorDomain": [
 +    "CryptoTokenKit.CryptoTokenKitConstants.TKErrorDomain"
@@ -246990,10 +247961,10 @@ index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145
 +    return '\n'.join(lines)
 diff --git a/visionos/generate.py b/visionos/generate.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..3cea140faa1447841f2396aa9bbdb5719051f00b
+index 0000000000000000000000000000000000000000..cfeb27c610aedd3b6bdfbba0b92850ce29093fe0
 --- /dev/null
 +++ b/visionos/generate.py
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,130 @@
 +"""Extract verified macios definitions, then run the visionOS profile of bgen."""
 +import json
 +import re
@@ -247029,6 +248000,8 @@ index 0000000000000000000000000000000000000000..3cea140faa1447841f2396aa9bbdb571
 +    prepare()
 +    import value_functions
 +    value_functions.prepare()
++    import string_aliases
++    string_aliases.prepare()
 +    libs = [CSC.parent / name for name in ('Microsoft.CodeAnalysis.dll', 'Microsoft.CodeAnalysis.CSharp.dll')]
 +    for lib in libs:
 +        shutil.copyfile(lib, OBJ / lib.name)
@@ -252746,13 +253719,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..b321a1eb714e75e13882bfb45755bd1064b446c6
+index 0000000000000000000000000000000000000000..864f973fd454d170394dbfec209b67f8a17f4562
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 182
++  "packRevision": 183
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -295275,7 +296248,7 @@ index 0000000000000000000000000000000000000000..bdb210a2c6e85a2050ea76bbcef157b4
 +    print(json.dumps(prepare(False), indent=2))
 diff --git a/visionos/platform_build.py b/visionos/platform_build.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..564aaee8964ecf38f5ed4827af13a3f086959d93
+index 0000000000000000000000000000000000000000..50b6304c5d645f39e6e438c5c5f647b8e83ed20c
 --- /dev/null
 +++ b/visionos/platform_build.py
 @@ -0,0 +1,48 @@
@@ -295315,7 +296288,7 @@ index 0000000000000000000000000000000000000000..564aaee8964ecf38f5ed4827af13a3f0
 +    compile_cs(OBJ / 'Microsoft.visionOS.dll',
 +               [*BASICS, *shared, *swift_sources(), *sources, HERE / 'Blocks.cs', OBJ / 'Blocks.g.cs',
 +                HERE / 'Arrays.cs', OBJ / 'Arrays.g.cs', OBJ / 'Foundation.g.cs', OBJ / 'OSVersion.cs', OBJ / 'Transform.cs', OBJ / 'Affine.cs', OBJ / 'Insets.cs', OBJ / 'Registrar.g.cs', OBJ / 'Enums.cs',
-+                HERE / 'Global.cs', HERE / 'Runtime.cs', HERE / 'Application.cs', HERE / 'MidiClient.cs', OBJ / 'Geometry.cs', OBJ / 'Constants.g.cs', OBJ / 'Records.g.cs', OBJ / 'NumberFields.g.cs', OBJ / 'ValueFunctions.g.cs', OBJ / 'Accessibility.g.cs'],
++                HERE / 'Global.cs', HERE / 'Runtime.cs', HERE / 'Application.cs', HERE / 'MidiClient.cs', OBJ / 'Geometry.cs', OBJ / 'Constants.g.cs', OBJ / 'Records.g.cs', OBJ / 'NumberFields.g.cs', OBJ / 'ValueFunctions.g.cs', OBJ / 'StringAliases.g.cs', OBJ / 'Accessibility.g.cs'],
 +               flags=['-define:VISIONOS,NET', '-optimize', '-warnaserror+', '-nowarn:8981'])
 +    subprocess.run(['dotnet', 'exec', '--runtimeconfig', BGEN.with_suffix('.runtimeconfig.json'),
 +                    OBJ / 'Slice.dll', OBJ / 'Microsoft.visionOS.dll', OBJ / 'exports.json', OBJ / 'swift-exports.json'], check=True)
@@ -296047,6 +297020,142 @@ index 0000000000000000000000000000000000000000..1688b6d8da31443b99e54a3a1d45ef13
 +        tables = [{r['name']: r for r in index[rid]['symbols'] if r['framework'] == module}
 +                  for rid in ('visionos-arm64', 'visionossimulator-arm64')]
 +        (HERE / f'obj/{module}.spatial.cs.in').write_text(definitions(module, tables, members[module]))
+diff --git a/visionos/string_aliases.py b/visionos/string_aliases.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..cea7fc0cac695f8011b3f1c626c9c009eade8917
+--- /dev/null
++++ b/visionos/string_aliases.py
+@@ -0,0 +1,130 @@
++"""Project only paired immutable NSString typedefs with an audited value conversion."""
++from collections import Counter
++import hashlib
++import json
++import re
++import subprocess
++from build import BGEN, HERE, OBJ, TARGETS, compile_cs
++
++
++def alias(row):
++    name = row['name']
++    if (row['kind'] != 'typealias' or row['id'] != 'c:@T@' + name or
++            row['status'] not in ('available', 'introduced-later') or not re.fullmatch('[A-Za-z][A-Za-z0-9_]*', name)):
++        return
++    match = re.fullmatch(r'typedef (NSString(?:<GC\w+ElementName>)? \*) (?:const )?' + name + ';', row['declaration'])
++    if match and ('<' not in match[1] or row['framework'] == 'GameController'):
++        return match[1]
++
++
++def paired(catalog):
++    tables = [{r['id']: r for r in catalog[rid]['symbols'] if alias(r)} for rid in TARGETS]
++    return [row for key, row in sorted(tables[0].items()) if all(t.get(key) == row for t in tables[1:])]
++
++
++def minimum(row):
++    return '.'.join(map(str, row['minimum'])) if row['status'] == 'introduced-later' else ''
++
++
++def emit(row, ns):
++    name = row['name']
++    version = minimum(row)
++    attribute = guard = ''
++    if version:
++        attribute = f'[global::System.Runtime.Versioning.SupportedOSPlatform("visionos{version.removesuffix(".0")}")]\n'
++        guard = f'global::VisionOS.Platform.Require({version.replace(".", ", ")});\n        '
++    # The managed value owns no NSObject. Each ToNSString creates an independent,
++    # disposable string. A native caller can dispose its original after conversion.
++    return f'''namespace {ns} {{
++{attribute}public readonly record struct {name} {{
++    private readonly string? text;
++    public {name}(string value) {{
++        {guard}global::System.ArgumentNullException.ThrowIfNull(value);
++        text = value;
++    }}
++    public string Value => text ?? throw new global::System.InvalidOperationException("Uninitialized {name}");
++    public static {name} FromNSString(global::Foundation.NSString value) {{
++        global::System.ArgumentNullException.ThrowIfNull(value);
++        return new {name}(value.ToString());
++    }}
++    public global::Foundation.NSString ToNSString() => new(Value);
++    public static implicit operator string({name} value) => value.Value;
++    public override string ToString() => Value;
++}}
++}}'''
++
++
++def prepare():
++    catalog = json.loads((OBJ / 'headers-index.json').read_text())
++    names = json.loads((HERE / 'namespaces.json').read_text())
++    headers = json.loads((HERE / 'enum-frameworks.json').read_text())
++    rows = paired(catalog)
++    modules = Counter(row['framework'] for row in rows)
++    native = [f'#import <{h}>' for m in sorted(modules) for h in headers.get(m) or [f'{m}/{m}.h']]
++    code = ['#nullable enable']
++    members = {}
++    for row in rows:
++        name, module = row['name'], row['framework']
++        namespace = names.get(module, module)
++        code.append(emit(row, namespace))
++        members[row['id']] = dict(type=namespace + '.' + name, version=minimum(row))
++        floor = minimum(row)
++        available = f' API_AVAILABLE(visionos({floor}))' if floor else ''
++        native.extend([f'static inline NSString *Read_{name}({name} value){available} {{',
++                       f'    _Static_assert(__builtin_types_compatible_p({name}, {alias(row)}), "{name} changed");',
++                       '    return value;', '}'])
++    if not members or len({m['type'] for m in members.values()}) != len(rows):
++        raise ValueError('Empty or duplicate string typedefs')
++    for rid, (sdk, target) in TARGETS.items():
++        root = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++        path = OBJ / rid / 'aliases.m'
++        path.write_text('\n'.join(native) + '\n')
++        subprocess.run(['xcrun', 'clang', '-target', target, '-isysroot', root, '-fobjc-arc', '-fblocks',
++                        '-Werror=unguarded-availability', '-Werror=deprecated-declarations', '-Werror=incompatible-pointer-types',
++                        '-fsyntax-only', '-ferror-limit=0', path], check=True)
++    (OBJ / 'StringAliases.g.cs').write_text('\n'.join(code) + '\n')
++    (OBJ / 'alias-members.json').write_text(json.dumps(members, sort_keys=True))
++    write_probe(members)
++    print('Typed NSString aliases', len(rows), dict(modules))
++
++
++def write_probe(members):
++    code = ['using Foundation;', 'static class AliasProbe {',
++            '    internal static void Check () {', '        const string sample = "visionOS-声音-🌐-e\\u0301";']
++    for key, item in sorted(members.items()):
++        name = 'global::' + item['type']
++        if floor := item['version']:
++            code.append(f'        if (!OperatingSystem.IsOSPlatformVersionAtLeast("visionos", {floor.replace(".", ", ")})) '
++                        f'throw new PlatformNotSupportedException("{name}");')
++        code.extend(['        {', f'            {name} alias;',
++                     f'            using (var source = new NSString(sample)) alias = {name}.FromNSString(source);',
++                     '            string copy = alias;', '            using var output = alias.ToNSString();',
++                     f'            if (copy != sample || output.ToString() != sample || alias != new {name}(sample))',
++                     f'                throw new Exception("{name} value conversion");', '        }'])
++    digest = hashlib.sha256(json.dumps(members, sort_keys=True).encode()).hexdigest()
++    (OBJ / 'alias-marker.txt').write_text(f'typed strings {len(members)} {digest}')
++    code.extend([f'        Console.WriteLine ("macios typed strings {len(members)} {digest} PASS");', '    }', '}'])
++    (OBJ / 'AliasProbe.g.cs').write_text('\n'.join(code) + '\n')
++
++
++def verify():
++    tool = OBJ / 'AliasSurface.dll'
++    compile_cs(tool, [HERE / 'AliasSurface.cs'], target='exe', flags=['-nullable:enable', '-warnaserror+'])
++    subprocess.run(['dotnet', 'exec', '--runtimeconfig', BGEN.with_suffix('.runtimeconfig.json'), tool,
++                    OBJ / 'Microsoft.visionOS.dll', OBJ / 'alias-members.json'], check=True)
++    return json.loads((OBJ / 'alias-members.json').read_text())
++
++
++def audit(rows, members):
++    found = {}
++    for row in rows:
++        key = row['id']
++        if key not in members:
++            continue
++        entry = members[key]
++        if not alias(row) or key in found or row.get('exports') or entry['version'] != minimum(row):
++            raise ValueError('String alias mismatch ' + key)
++        found[key] = row['exports'] = [entry['type']]
++    if found.keys() != members.keys():
++        raise ValueError('Missing string aliases')
++    return found
 diff --git a/visionos/suggest.py b/visionos/suggest.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..285920bac841d3c7797ef709db685b47fcc437c1
@@ -299539,6 +300648,49 @@ index 0000000000000000000000000000000000000000..9a87a80337ccda2cf6243a7ec59a7d57
 +        with self.assertRaises(ValueError):
 +            audio.project('CAFixedSpatialAudio', 'initWithSoundStageSize:',
 +                          '- (instancetype) initWithVolume:(CASoundStageSize) soundStageSize;')
+diff --git a/visionos/test_string_aliases.py b/visionos/test_string_aliases.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..8b813900970548f092559ed29e00c52f04fce148
+--- /dev/null
++++ b/visionos/test_string_aliases.py
+@@ -0,0 +1,37 @@
++import unittest
++from string_aliases import alias, audit, emit, paired
++from build import TARGETS
++
++
++class AliasTests(unittest.TestCase):
++    def setUp(self):
++        self.row = dict(framework='MetalKit', kind='typealias', name='Option', id='c:@T@Option',
++                        minimum=[2, 4, 0], status='introduced-later', declaration='typedef NSString * Option;')
++
++    def test_object_pointers_are_not_interchangeable(self):
++        self.assertEqual(alias(self.row), 'NSString *')
++        for typ in ('NSNumber *', 'id', 'NSMutableString *', 'NSString **', 'NSString<SomeProtocol> *'):
++            self.assertIsNone(alias(dict(self.row, declaration=f'typedef {typ} Option;')))
++        self.assertIsNone(alias(dict(self.row, id='c:@T@Other')))
++        row = dict(self.row, framework='GameController', declaration='typedef NSString<GCButtonElementName> * const Option;')
++        self.assertEqual(alias(row), 'NSString<GCButtonElementName> *')
++
++    def test_targets_must_agree_on_type_and_availability(self):
++        tables = {rid: dict(symbols=[dict(self.row)]) for rid in TARGETS}
++        self.assertEqual(paired(tables), [self.row])
++        for change in (dict(status='deprecated'), dict(minimum=[2, 5, 0]),
++                       dict(declaration='typedef NSString * const Option;')):
++            next(iter(tables.values()))['symbols'] = [dict(self.row, **change)]
++            self.assertEqual(paired(tables), [])
++
++    def test_newer_names_are_guarded_and_verified(self):
++        code = emit(self.row, 'MetalKit')
++        self.assertIn('SupportedOSPlatform("visionos2.4")', code)
++        self.assertIn('Platform.Require(2, 4, 0)', code)
++        self.assertIn('FromNSString', code)
++        self.assertIn('ToNSString()', code)
++        members = {'c:@T@Option': dict(type='MetalKit.Option', version='2.4.0')}
++        self.assertEqual(audit([dict(self.row)], members), {'c:@T@Option': ['MetalKit.Option']})
++        for rows in ([], [dict(self.row, status='available')], [dict(self.row), dict(self.row)]):
++            with self.assertRaises(ValueError):
++                audit(rows, members)
 diff --git a/visionos/test_suggest.py b/visionos/test_suggest.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..cab3071c730eba3ca53da7794b450e5186682fdb

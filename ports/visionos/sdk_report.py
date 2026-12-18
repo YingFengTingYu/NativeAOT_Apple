@@ -2485,6 +2485,9 @@ def window_exercised(obj):
     fields = obj / 'field-members.json'
     if fields.is_file():
         exercised.update(field_exercised(read(fields), contents))
+    aliases = obj / 'alias-members.json'
+    if aliases.is_file():
+        exercised.update(payload_exercised(read(aliases), contents, 'typed strings'))
     payloads = obj / 'payload-members.json'
     if payloads.is_file():
         exercised.update(payload_exercised(read(payloads), contents))
