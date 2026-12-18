@@ -9868,10 +9868,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..61f90486c612dbda3a287106f754dc80e4d0bec9
+index 0000000000000000000000000000000000000000..619dc5f7db450d31a3f9ec5adbf7cef8853288a1
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2480 @@
+@@ -0,0 +1,2494 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10667,6 +10667,18 @@ index 0000000000000000000000000000000000000000..61f90486c612dbda3a287106f754dc80
 +                    .WithReturnType (ParseTypeName ("NSIndexPath[]")).WithAttributeLists (SelectAttributes (rows, "Export"))
 +                    .AddAttributeLists (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed"))))
 +                        .WithTarget (AttributeTargetSpecifier (Token (SyntaxKind.ReturnKeyword)))) };
++            }
++            // macios declares the raw C array overloads as IntPtr. Restore
++            // the element type for the pinned MetalObjectVector marshaller.
++            if (framework == "Metal" &&
++                ((nativeName == "MTL4CommandQueue" && selector is "commit:count:" or "addResidencySets:count:" or "removeResidencySets:count:") ||
++                 (nativeName == "MTL4CommandBuffer" && selector == "useResidencySets:count:"))) {
++                var method = (MethodDeclarationSyntax) candidates.Single ();
++                var args4 = method.ParameterList.Parameters;
++                if (args4.Count != 2 || args4 [0].Type?.ToString () != "IntPtr" || args4 [1].Type?.ToString () != "nuint")
++                    throw new InvalidOperationException ($"Changed Metal pointer signature {nativeName}.{selector}");
++                string vectorType = selector == "commit:count:" ? "IMTL4CommandBuffer[]" : "IMTLResidencySet[]";
++                candidates = new [] { method.ReplaceNode (args4 [0], args4 [0].WithType (ParseTypeName (vectorType))) };
 +            }
 +            // Four filter factories also have a convenience-class projection
 +            // upstream. Only the typed protocol factory is in the SDK.
@@ -11850,7 +11862,9 @@ index 0000000000000000000000000000000000000000..61f90486c612dbda3a287106f754dc80
 +
 +var swizzle = Read ("Metal/Defs").DescendantNodes ().OfType<StructDeclarationSyntax> ()
 +    .Single (t => t.Identifier.Text == "MTLTextureSwizzleChannels");
-+support.WriteLine ("namespace Metal {\n" +
++// bgen needs the same four-byte layout as the final assembly when
++// emitting MTLTextureViewDescriptor.swizzle by value.
++enums.WriteLine ("namespace Metal {\nusing System.Runtime.InteropServices;\n" +
 +    ActiveSyntax (swizzle.WithAttributeLists (SelectAttributes (swizzle, "StructLayout"))).NormalizeWhitespace () + "\n}");
 +
 +// Vertex conversion helpers live beside the generated classes in macios.
@@ -21857,6 +21871,43 @@ index 0000000000000000000000000000000000000000..31a70ac209da79394dd84dfdfd4a19d3
 +        Console.WriteLine ("macios Metal byte copy, sample pattern and span guards PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/MetalQueueGuards.cs b/visionos/WindowProbe/MetalQueueGuards.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..57edd82302adce080e9487e21ae49adcf5e2bc61
+--- /dev/null
++++ b/visionos/WindowProbe/MetalQueueGuards.cs
+@@ -0,0 +1,31 @@
++using Metal;
++using System.Runtime.InteropServices;
++using System.Runtime.Versioning;
++
++static class MetalQueueGuards {
++    static void Rejected (Action request) {
++        try { request (); }
++        catch (PlatformNotSupportedException e) when (e.Message.Contains ("physical visionOS device")) { return; }
++        throw new Exception ("A Metal 4 descriptor was constructed on the simulator");
++    }
++
++    [SupportedOSPlatform ("visionos26.0")]
++    static void CheckOptions () {
++        Rejected (() => new MTL4CommandBufferOptions ());
++        Rejected (() => new MTL4CompilerTaskOptions ());
++        Rejected (() => new MTLTextureViewDescriptor ());
++    }
++
++    internal static void Check () {
++        if (!VisionOS.Platform.IsSimulator) return;
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26))
++            CheckOptions ();
++        var channels = new MTLTextureSwizzleChannels {
++            Red = MTLTextureSwizzle.Blue, Green = MTLTextureSwizzle.One,
++            Blue = MTLTextureSwizzle.Red, Alpha = MTLTextureSwizzle.Alpha
++        };
++        var bytes = MemoryMarshal.AsBytes (MemoryMarshal.CreateReadOnlySpan (ref channels, 1));
++        if (!bytes.SequenceEqual (new byte [] { 4, 1, 2, 5 })) throw new Exception ("Unexpected swizzle ABI");
++        Console.WriteLine ("macios Metal 4 queue descriptors guarded and texture swizzle byte layout PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/MetalStorage.cs b/visionos/WindowProbe/MetalStorage.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..b919cbd68733fdd395d4ff5ee2af09e78de213e4
@@ -25268,10 +25319,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a73a2da512c758ec91a76d833ff8f432869a82b9
+index 0000000000000000000000000000000000000000..82b91646bf2b47a988311f1b6060eb515426b43b
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1785 @@
+@@ -0,0 +1,1786 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -25539,6 +25590,7 @@ index 0000000000000000000000000000000000000000..a73a2da512c758ec91a76d833ff8f432
 +    PeerArrays.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
++    MetalQueueGuards.Check ();
 +    Console.WriteLine ("macios CoreAnimation and Metal layer PASS");
 +    ControlLifetime.Check (button);
 +    using var nested = new UILabel { Tag = 654, Text = "Subtype" };
@@ -32607,7 +32659,7 @@ index 0000000000000000000000000000000000000000..09dbd86ec8f1149da74a11e1cec53e0a
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f5f6466f9ee35d25af6125b4b8943d42cc6b2e91
+index 0000000000000000000000000000000000000000..9effd959bf1934b3feb877ca1ae6c1746a9331b8
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -32996,7 +33048,7 @@ index 0000000000000000000000000000000000000000..f5f6466f9ee35d25af6125b4b8943d42
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Foundation input stream factories and file URL bytes', 'AVFoundation local URL asset and format queries', 'Core Image QR descriptor and UIKit image orientation', 'Foundation ordered differences and native transform block', 'UIKit diffable item and section identifiers', 'UIKit hierarchical snapshots and expansion', 'UIKit diffable table and collection native cell providers', 'Symbols factories, directions and repeat options', 'UIKit bar item, button and image view symbol transitions', 'UIKit symbol completion context and release', 'Metal layer device and drawable', 'CoreGraphics boolean paths, CTM and pixel readback', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Swift notification names match UIKit and AVFAudio fields', 'Call handles, collaboration options and browser text suggestions', 'Swift actor drawings, camera queries and intent sizes', 'Swift audio decoding, scene activity and Spotlight numbers', 'MIDI network host, audio layout and document camera support', 'RealityKit render camera, texture sampling, cloth, deformation and shader edges', 'Swift level arithmetic, text view, state mirror and gravity vector', 'Typed trait callbacks, targets and unregistration', 'CoreMedia exact epochs, retained ranges, playback and optional time', 'UTF-16 ranges, sentinel and text selection copies', 'Swift MetalKit formats, device identity and delegate removal', 'Swift dynamic arrays, nil, retained objects and dictionaries', 'CoreML object arrays, strides, null rejection and graph shapes', 'MetalKit mip options, asynchronous data and notification keys', 'UIKit invalidation arities, callback release and lazy view loading', 'UIKit mutable traits, focus, native zoom, MapKit overlays and QuickLook', 'Swift audio counts, signed samples, PCM bounds and native type IDs', 'Metal capture scopes, Foundation descriptions and reverse ordering', 'Metal device descriptor simulator rejection', 'Metal protocol calls rejected before native simulator dispatch', 'Metal pointer arrays, nil texture slots and checked resource counts', 'SwiftUI framework modifiers and optional arguments', 'paired Unicode data, layout subitems and local DTMF action', 'Metal byte copy, sample pattern and span guards', 'Metal shader errors, copied callbacks and pipeline reflection', 'Metal library data, shared buffer deallocation and log state result', 'UIKit scene display callbacks, spring completion, layout and release', 'UIKit window placement, zoom, visual effects and update link release', 'scene activation metadata, placement and optional zoom rectangles', 'accessibility, selector dispatch, configuration handlers and trait colors', 'SwiftUI grid rows, stack spacing, adaptive layout and builder release', 'SwiftUI image and color, RealityKit player identity and nil roundtrip', 'MediaPlayer snapshots, SceneKit nullable filters and disposed array guards', 'Metal 4 device factories rejected on simulator', 'Metal 4 compositor configuration and queue guarded before native access', 'WebKit script results, completions, search, PDF, archive and release', 'Swift audio and media aliases retain native widths and four-character codes', 'Swift SDK constants, CFString values and Dispatch sentinels', 'Foundation secure object and collection decoding', 'MPS coded Gaussian blur and temporal antialiasing round trip', 'Swift sets preserve native equality, optional titles, calendar components and WebKit names', 'Swift WebKit identifiers after disposing the store', 'Swift string arrays, optional fields and independent UTF8 storage', 'Swift file paths, dispatch clocks, synchronization and XPC containers', 'Gamepad snapshot layout, typed text styles, calendar, language and data errors', 'Swift Foundation date mutation, intervals, binary data and URLs', 'Swift UIKit controls and distinct nested overlay types', 'Swift media times, audio orientation and clean apertures', 'Swift WebKit, Vision coordinates and SceneKit vectors', 'Swift communications, timelines, motion and framework values', 'Swift Metal, audio, controller, network and application services', 'Swift group metadata, transferable scopes, tabletop and graph values', 'StoreKit typed values and asynchronous storefront', 'Spatial SIMD precision, packed lanes and matrix direction', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'audio and controller functions, ranges, geometry and endian conversion', 'typed record constants and native equality', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'Model3D URL, name, catalog, loaded asset, phase and release', 'Stepper 20 initializers, bounds and release', 'numeric TextField 18 initializers, state changes and release', 'text editors, checked UTF16 selection ranges and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit entity protocol, defaults and predicate exceptions', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Swift notification names match UIKit and AVFAudio fields', 'Call handles, collaboration options and browser text suggestions', 'Swift actor drawings, camera queries and intent sizes', 'Swift audio decoding, scene activity and Spotlight numbers', 'MIDI network host, audio layout and document camera support', 'RealityKit render camera, texture sampling, cloth, deformation and shader edges', 'Swift level arithmetic, text view, state mirror and gravity vector', 'Typed trait callbacks, targets and unregistration', 'CoreMedia exact epochs, retained ranges, playback and optional time', 'UTF-16 ranges, sentinel and text selection copies', 'Swift MetalKit formats, device identity and delegate removal', 'Swift dynamic arrays, nil, retained objects and dictionaries', 'CoreML object arrays, strides, null rejection and graph shapes', 'MetalKit mip options, asynchronous data and notification keys', 'UIKit invalidation arities, callback release and lazy view loading', 'UIKit mutable traits, focus, native zoom, MapKit overlays and QuickLook', 'Swift audio counts, signed samples, PCM bounds and native type IDs', 'Metal capture scopes, Foundation descriptions and reverse ordering', 'Metal device descriptor simulator rejection', 'Metal protocol calls rejected before native simulator dispatch', 'Metal pointer arrays, nil texture slots and checked resource counts', 'SwiftUI framework modifiers and optional arguments', 'paired Unicode data, layout subitems and local DTMF action', 'Metal byte copy, sample pattern and span guards', 'Metal shader errors, copied callbacks and pipeline reflection', 'Metal library data, shared buffer deallocation and log state result', 'UIKit scene display callbacks, spring completion, layout and release', 'UIKit window placement, zoom, visual effects and update link release', 'scene activation metadata, placement and optional zoom rectangles', 'accessibility, selector dispatch, configuration handlers and trait colors', 'SwiftUI grid rows, stack spacing, adaptive layout and builder release', 'SwiftUI image and color, RealityKit player identity and nil roundtrip', 'MediaPlayer snapshots, SceneKit nullable filters and disposed array guards', 'Metal 4 device factories rejected on simulator', 'Metal 4 compositor configuration and queue guarded before native access', 'Metal 4 queue descriptors guarded and texture swizzle byte layout', 'WebKit script results, completions, search, PDF, archive and release', 'Swift audio and media aliases retain native widths and four-character codes', 'Swift SDK constants, CFString values and Dispatch sentinels', 'Foundation secure object and collection decoding', 'MPS coded Gaussian blur and temporal antialiasing round trip', 'Swift sets preserve native equality, optional titles, calendar components and WebKit names', 'Swift WebKit identifiers after disposing the store', 'Swift string arrays, optional fields and independent UTF8 storage', 'Swift file paths, dispatch clocks, synchronization and XPC containers', 'Gamepad snapshot layout, typed text styles, calendar, language and data errors', 'Swift Foundation date mutation, intervals, binary data and URLs', 'Swift UIKit controls and distinct nested overlay types', 'Swift media times, audio orientation and clean apertures', 'Swift WebKit, Vision coordinates and SceneKit vectors', 'Swift communications, timelines, motion and framework values', 'Swift Metal, audio, controller, network and application services', 'Swift group metadata, transferable scopes, tabletop and graph values', 'StoreKit typed values and asynchronous storefront', 'Spatial SIMD precision, packed lanes and matrix direction', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'audio and controller functions, ranges, geometry and endian conversion', 'typed record constants and native equality', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'Model3D URL, name, catalog, loaded asset, phase and release', 'Stepper 20 initializers, bounds and release', 'numeric TextField 18 initializers, state changes and release', 'text editors, checked UTF16 selection ranges and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit entity protocol, defaults and predicate exceptions', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit WorldAnchor update events and native hashing', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -35046,10 +35098,10 @@ index 0000000000000000000000000000000000000000..1f1a3fd545738be0788ef6c6995b41a9
 +    audit_compositor(parser.parse_args().record)
 diff --git a/visionos/device-only.json b/visionos/device-only.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..b073f67127eaf21212c04f4176f095177436d65c
+index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece9792287cbea
 --- /dev/null
 +++ b/visionos/device-only.json
-@@ -0,0 +1,450 @@
+@@ -0,0 +1,490 @@
 +{
 +  "Metal": {
 +    "MTL4AccelerationStructureBoundingBoxGeometryDescriptor": [
@@ -35110,7 +35162,12 @@ index 0000000000000000000000000000000000000000..b073f67127eaf21212c04f4176f09517
 +      "vertexStride"
 +    ],
 +    "MTL4Archive": [
-+      "label"
++      "label",
++      "newBinaryFunctionWithDescriptor:error:",
++      "newComputePipelineStateWithDescriptor:dynamicLinkingDescriptor:error:",
++      "newComputePipelineStateWithDescriptor:error:",
++      "newRenderPipelineStateWithDescriptor:dynamicLinkingDescriptor:error:",
++      "newRenderPipelineStateWithDescriptor:error:"
 +    ],
 +    "MTL4ArgumentTable": [
 +      "device",
@@ -35143,6 +35200,7 @@ index 0000000000000000000000000000000000000000..b073f67127eaf21212c04f4176f09517
 +    ],
 +    "MTL4CommandBuffer": [
 +      "beginCommandBufferWithAllocator:",
++      "beginCommandBufferWithAllocator:options:",
 +      "computeCommandEncoder",
 +      "device",
 +      "endCommandBuffer",
@@ -35152,6 +35210,7 @@ index 0000000000000000000000000000000000000000..b073f67127eaf21212c04f4176f09517
 +      "pushDebugGroup:",
 +      "renderCommandEncoderWithDescriptor:",
 +      "useResidencySet:",
++      "useResidencySets:count:",
 +      "writeTimestampIntoHeap:atIndex:"
 +    ],
 +    "MTL4CommandEncoder": [
@@ -35165,9 +35224,12 @@ index 0000000000000000000000000000000000000000..b073f67127eaf21212c04f4176f09517
 +    ],
 +    "MTL4CommandQueue": [
 +      "addResidencySet:",
++      "addResidencySets:count:",
++      "commit:count:",
 +      "device",
 +      "label",
 +      "removeResidencySet:",
++      "removeResidencySets:count:",
 +      "signalDrawable:",
 +      "signalEvent:value:",
 +      "waitForDrawable:",
@@ -35183,10 +35245,22 @@ index 0000000000000000000000000000000000000000..b073f67127eaf21212c04f4176f09517
 +    ],
 +    "MTL4Compiler": [
 +      "device",
-+      "label"
++      "label",
++      "newBinaryFunctionWithDescriptor:compilerTaskOptions:error:",
++      "newComputePipelineStateWithDescriptor:compilerTaskOptions:error:",
++      "newComputePipelineStateWithDescriptor:dynamicLinkingDescriptor:compilerTaskOptions:error:",
++      "newDynamicLibrary:error:",
++      "newDynamicLibraryWithURL:error:",
++      "newLibraryWithDescriptor:error:",
++      "newMachineLearningPipelineStateWithDescriptor:error:",
++      "newRenderPipelineStateBySpecializationWithDescriptor:pipeline:error:",
++      "newRenderPipelineStateWithDescriptor:compilerTaskOptions:error:",
++      "newRenderPipelineStateWithDescriptor:dynamicLinkingDescriptor:compilerTaskOptions:error:",
++      "pipelineDataSetSerializer"
 +    ],
 +    "MTL4CompilerDescriptor": [
-+      "label"
++      "label",
++      "pipelineDataSetSerializer"
 +    ],
 +    "MTL4CompilerTask": [
 +      "waitUntilCompleted"
@@ -35484,14 +35558,32 @@ index 0000000000000000000000000000000000000000..b073f67127eaf21212c04f4176f09517
 +      "requiredThreadsPerMeshThreadgroup"
 +    ],
 +    "MTLTexture": [
-+      "shareable",
-+      "minLOD"
++      "minLOD",
++      "newTextureViewWithDescriptor:",
++      "shareable"
 +    ],
 +    "MTLTextureDescriptor": [
 +      "placementSparsePageSize"
 +    ],
 +    "MTLTileRenderPipelineDescriptor": [
 +      "requiredThreadsPerThreadgroup"
++    ],
++    "MTL4CommandBufferOptions": [
++      "logState"
++    ],
++    "MTL4PipelineDataSetSerializer": [
++      "serializeAsArchiveAndFlushToURL:error:",
++      "serializeAsPipelinesScriptWithError:"
++    ],
++    "MTL4CompilerTaskOptions": [
++      "lookupArchives"
++    ],
++    "MTLTextureViewDescriptor": [
++      "levelRange",
++      "pixelFormat",
++      "sliceRange",
++      "swizzle",
++      "textureType"
 +    ]
 +  },
 +  "MetalKit": {
@@ -35502,10 +35594,10 @@ index 0000000000000000000000000000000000000000..b073f67127eaf21212c04f4176f09517
 +}
 diff --git a/visionos/device-protocols.json b/visionos/device-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e8e5f858325deac0c6488e018685d8335a808fce
+index 0000000000000000000000000000000000000000..e15956c6c77db762efef3eaaf3339bfbcf400a72
 --- /dev/null
 +++ b/visionos/device-protocols.json
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,20 @@
 +{
 +  "Metal": [
 +    "MTL4Archive",
@@ -35522,6 +35614,7 @@ index 0000000000000000000000000000000000000000..e8e5f858325deac0c6488e018685d833
 +    "MTL4CounterHeap",
 +    "MTL4MachineLearningCommandEncoder",
 +    "MTL4MachineLearningPipelineState",
++    "MTL4PipelineDataSetSerializer",
 +    "MTL4RenderCommandEncoder"
 +  ]
 +}
@@ -36220,10 +36313,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..a7d26c7cd9d9642cd97b9dc29d3bff64bf178689
+index 0000000000000000000000000000000000000000..7b90be1a8c0b0b0135c3eab0cf8adb80ed1de09c
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,224269 @@
+@@ -0,0 +1,224385 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -170347,6 +170440,13 @@ index 0000000000000000000000000000000000000000..a7d26c7cd9d9642cd97b9dc29d3bff64
 +    "Metal.MTL4CommandAllocatorDescriptor.get_Label",
 +    "Metal.MTL4CommandAllocatorDescriptor.set_Label"
 +  ],
++  "c:objc(cs)MTL4CommandBufferOptions": [
++    "Metal.MTL4CommandBufferOptions"
++  ],
++  "c:objc(cs)MTL4CommandBufferOptions(py)logState": [
++    "Metal.MTL4CommandBufferOptions.get_LogState",
++    "Metal.MTL4CommandBufferOptions.set_LogState"
++  ],
 +  "c:objc(cs)MTL4CommandQueueDescriptor": [
 +    "Metal.MTL4CommandQueueDescriptor"
 +  ],
@@ -170360,6 +170460,17 @@ index 0000000000000000000000000000000000000000..a7d26c7cd9d9642cd97b9dc29d3bff64
 +  "c:objc(cs)MTL4CompilerDescriptor(py)label": [
 +    "Metal.MTL4CompilerDescriptor.get_Label",
 +    "Metal.MTL4CompilerDescriptor.set_Label"
++  ],
++  "c:objc(cs)MTL4CompilerDescriptor(py)pipelineDataSetSerializer": [
++    "Metal.MTL4CompilerDescriptor.get_PipelineDataSetSerializer",
++    "Metal.MTL4CompilerDescriptor.set_PipelineDataSetSerializer"
++  ],
++  "c:objc(cs)MTL4CompilerTaskOptions": [
++    "Metal.MTL4CompilerTaskOptions"
++  ],
++  "c:objc(cs)MTL4CompilerTaskOptions(py)lookupArchives": [
++    "Metal.MTL4CompilerTaskOptions.get_LookupArchives",
++    "Metal.MTL4CompilerTaskOptions.set_LookupArchives"
 +  ],
 +  "c:objc(cs)MTL4ComputePipelineDescriptor": [
 +    "Metal.MTL4ComputePipelineDescriptor"
@@ -173013,6 +173124,29 @@ index 0000000000000000000000000000000000000000..a7d26c7cd9d9642cd97b9dc29d3bff64
 +  ],
 +  "c:objc(cs)MTLTextureReferenceType(py)textureType": [
 +    "Metal.MTLTextureReferenceType.get_TextureType"
++  ],
++  "c:objc(cs)MTLTextureViewDescriptor": [
++    "Metal.MTLTextureViewDescriptor"
++  ],
++  "c:objc(cs)MTLTextureViewDescriptor(py)levelRange": [
++    "Metal.MTLTextureViewDescriptor.get_LevelRange",
++    "Metal.MTLTextureViewDescriptor.set_LevelRange"
++  ],
++  "c:objc(cs)MTLTextureViewDescriptor(py)pixelFormat": [
++    "Metal.MTLTextureViewDescriptor.get_PixelFormat",
++    "Metal.MTLTextureViewDescriptor.set_PixelFormat"
++  ],
++  "c:objc(cs)MTLTextureViewDescriptor(py)sliceRange": [
++    "Metal.MTLTextureViewDescriptor.get_SliceRange",
++    "Metal.MTLTextureViewDescriptor.set_SliceRange"
++  ],
++  "c:objc(cs)MTLTextureViewDescriptor(py)swizzle": [
++    "Metal.MTLTextureViewDescriptor.get_Swizzle",
++    "Metal.MTLTextureViewDescriptor.set_Swizzle"
++  ],
++  "c:objc(cs)MTLTextureViewDescriptor(py)textureType": [
++    "Metal.MTLTextureViewDescriptor.get_TextureType",
++    "Metal.MTLTextureViewDescriptor.set_TextureType"
 +  ],
 +  "c:objc(cs)MTLTileRenderPipelineColorAttachmentDescriptor": [
 +    "Metal.MTLTileRenderPipelineColorAttachmentDescriptor"
@@ -252427,6 +252561,21 @@ index 0000000000000000000000000000000000000000..a7d26c7cd9d9642cd97b9dc29d3bff64
 +  "c:objc(pl)MTL4Archive": [
 +    "Metal.IMTL4Archive"
 +  ],
++  "c:objc(pl)MTL4Archive(im)newBinaryFunctionWithDescriptor:error:": [
++    "Metal.IMTL4Archive.CreateBinaryFunction"
++  ],
++  "c:objc(pl)MTL4Archive(im)newComputePipelineStateWithDescriptor:dynamicLinkingDescriptor:error:": [
++    "Metal.IMTL4Archive.CreateComputePipelineState"
++  ],
++  "c:objc(pl)MTL4Archive(im)newComputePipelineStateWithDescriptor:error:": [
++    "Metal.IMTL4Archive.CreateComputePipelineState"
++  ],
++  "c:objc(pl)MTL4Archive(im)newRenderPipelineStateWithDescriptor:dynamicLinkingDescriptor:error:": [
++    "Metal.IMTL4Archive.CreateRenderPipelineState"
++  ],
++  "c:objc(pl)MTL4Archive(im)newRenderPipelineStateWithDescriptor:error:": [
++    "Metal.IMTL4Archive.CreateRenderPipelineState"
++  ],
 +  "c:objc(pl)MTL4Archive(py)label": [
 +    "Metal.IMTL4Archive.get_Label",
 +    "Metal.IMTL4Archive.set_Label"
@@ -252470,6 +252619,9 @@ index 0000000000000000000000000000000000000000..a7d26c7cd9d9642cd97b9dc29d3bff64
 +  "c:objc(pl)MTL4CommandBuffer(im)beginCommandBufferWithAllocator:": [
 +    "Metal.IMTL4CommandBuffer.BeginCommandBuffer"
 +  ],
++  "c:objc(pl)MTL4CommandBuffer(im)beginCommandBufferWithAllocator:options:": [
++    "Metal.IMTL4CommandBuffer.BeginCommandBuffer"
++  ],
 +  "c:objc(pl)MTL4CommandBuffer(im)computeCommandEncoder": [
 +    "Metal.IMTL4CommandBuffer.CreateComputeCommandEncoder"
 +  ],
@@ -252490,6 +252642,9 @@ index 0000000000000000000000000000000000000000..a7d26c7cd9d9642cd97b9dc29d3bff64
 +  ],
 +  "c:objc(pl)MTL4CommandBuffer(im)useResidencySet:": [
 +    "Metal.IMTL4CommandBuffer.UseResidencySet"
++  ],
++  "c:objc(pl)MTL4CommandBuffer(im)useResidencySets:count:": [
++    "Metal.IMTL4CommandBuffer.UseResidencySets"
 +  ],
 +  "c:objc(pl)MTL4CommandBuffer(im)writeTimestampIntoHeap:atIndex:": [
 +    "Metal.IMTL4CommandBuffer.WriteTimestamp"
@@ -252532,8 +252687,17 @@ index 0000000000000000000000000000000000000000..a7d26c7cd9d9642cd97b9dc29d3bff64
 +  "c:objc(pl)MTL4CommandQueue(im)addResidencySet:": [
 +    "Metal.IMTL4CommandQueue.AddResidencySet"
 +  ],
++  "c:objc(pl)MTL4CommandQueue(im)addResidencySets:count:": [
++    "Metal.IMTL4CommandQueue.AddResidencySets"
++  ],
++  "c:objc(pl)MTL4CommandQueue(im)commit:count:": [
++    "Metal.IMTL4CommandQueue.Commit"
++  ],
 +  "c:objc(pl)MTL4CommandQueue(im)removeResidencySet:": [
 +    "Metal.IMTL4CommandQueue.RemoveResidencySet"
++  ],
++  "c:objc(pl)MTL4CommandQueue(im)removeResidencySets:count:": [
++    "Metal.IMTL4CommandQueue.RemoveResidencySets"
 +  ],
 +  "c:objc(pl)MTL4CommandQueue(im)signalDrawable:": [
 +    "Metal.IMTL4CommandQueue.SignalDrawable"
@@ -252568,11 +252732,44 @@ index 0000000000000000000000000000000000000000..a7d26c7cd9d9642cd97b9dc29d3bff64
 +  "c:objc(pl)MTL4Compiler": [
 +    "Metal.IMTL4Compiler"
 +  ],
++  "c:objc(pl)MTL4Compiler(im)newBinaryFunctionWithDescriptor:compilerTaskOptions:error:": [
++    "Metal.IMTL4Compiler.CreateBinaryFunction"
++  ],
++  "c:objc(pl)MTL4Compiler(im)newComputePipelineStateWithDescriptor:compilerTaskOptions:error:": [
++    "Metal.IMTL4Compiler.CreateComputePipelineState"
++  ],
++  "c:objc(pl)MTL4Compiler(im)newComputePipelineStateWithDescriptor:dynamicLinkingDescriptor:compilerTaskOptions:error:": [
++    "Metal.IMTL4Compiler.CreateComputePipelineState"
++  ],
++  "c:objc(pl)MTL4Compiler(im)newDynamicLibrary:error:": [
++    "Metal.IMTL4Compiler.CreateDynamicLibrary"
++  ],
++  "c:objc(pl)MTL4Compiler(im)newDynamicLibraryWithURL:error:": [
++    "Metal.IMTL4Compiler.CreateDynamicLibrary"
++  ],
++  "c:objc(pl)MTL4Compiler(im)newLibraryWithDescriptor:error:": [
++    "Metal.IMTL4Compiler.CreateLibrary"
++  ],
++  "c:objc(pl)MTL4Compiler(im)newMachineLearningPipelineStateWithDescriptor:error:": [
++    "Metal.IMTL4Compiler.CreateMachineLearningPipelineState"
++  ],
++  "c:objc(pl)MTL4Compiler(im)newRenderPipelineStateBySpecializationWithDescriptor:pipeline:error:": [
++    "Metal.IMTL4Compiler.CreateRenderPipelineStateBySpecialization"
++  ],
++  "c:objc(pl)MTL4Compiler(im)newRenderPipelineStateWithDescriptor:compilerTaskOptions:error:": [
++    "Metal.IMTL4Compiler.CreateRenderPipelineState"
++  ],
++  "c:objc(pl)MTL4Compiler(im)newRenderPipelineStateWithDescriptor:dynamicLinkingDescriptor:compilerTaskOptions:error:": [
++    "Metal.IMTL4Compiler.CreateRenderPipelineState"
++  ],
 +  "c:objc(pl)MTL4Compiler(py)device": [
 +    "Metal.IMTL4Compiler.get_Device"
 +  ],
 +  "c:objc(pl)MTL4Compiler(py)label": [
 +    "Metal.IMTL4Compiler.get_Label"
++  ],
++  "c:objc(pl)MTL4Compiler(py)pipelineDataSetSerializer": [
++    "Metal.IMTL4Compiler.get_PipelineDataSetSerializer"
 +  ],
 +  "c:objc(pl)MTL4CompilerTask": [
 +    "Metal.IMTL4CompilerTask"
@@ -252691,6 +252888,15 @@ index 0000000000000000000000000000000000000000..a7d26c7cd9d9642cd97b9dc29d3bff64
 +  ],
 +  "c:objc(pl)MTL4MachineLearningPipelineState(py)label": [
 +    "Metal.IMTL4MachineLearningPipelineState.get_Label"
++  ],
++  "c:objc(pl)MTL4PipelineDataSetSerializer": [
++    "Metal.IMTL4PipelineDataSetSerializer"
++  ],
++  "c:objc(pl)MTL4PipelineDataSetSerializer(im)serializeAsArchiveAndFlushToURL:error:": [
++    "Metal.IMTL4PipelineDataSetSerializer.SerializeAsArchiveAndFlush"
++  ],
++  "c:objc(pl)MTL4PipelineDataSetSerializer(im)serializeAsPipelinesScriptWithError:": [
++    "Metal.IMTL4PipelineDataSetSerializer.SerializeAsPipelinesScript"
 +  ],
 +  "c:objc(pl)MTL4RenderCommandEncoder": [
 +    "Metal.IMTL4RenderCommandEncoder"
@@ -254709,6 +254915,9 @@ index 0000000000000000000000000000000000000000..a7d26c7cd9d9642cd97b9dc29d3bff64
 +  ],
 +  "c:objc(pl)MTLTexture": [
 +    "Metal.IMTLTexture"
++  ],
++  "c:objc(pl)MTLTexture(im)newTextureViewWithDescriptor:": [
++    "Metal.IMTLTexture.CreateTextureView"
 +  ],
 +  "c:objc(pl)MTLTexture(im)newTextureViewWithPixelFormat:": [
 +    "Metal.IMTLTexture.CreateTextureView"
@@ -267605,13 +267814,13 @@ index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3cae768c879b134f571cc423d58c91a85c835ad1
+index 0000000000000000000000000000000000000000..4fd5b4cee3e1c81d1abd195eef3116456c6f7aae
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 247
++  "packRevision": 248
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -306269,7 +306478,7 @@ index 0000000000000000000000000000000000000000..fa22c35b24c28a6c620c44742c82cc0b
 +}
 diff --git a/visionos/metal_arrays.py b/visionos/metal_arrays.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..3f703990ccd44cea33ff24fd12bf16e5467e9aec
+index 0000000000000000000000000000000000000000..e01bed2880ed201b83eecb94190ef3ec3267057e
 --- /dev/null
 +++ b/visionos/metal_arrays.py
 @@ -0,0 +1,106 @@
@@ -306287,12 +306496,12 @@ index 0000000000000000000000000000000000000000..3f703990ccd44cea33ff24fd12bf16e5
 +    r'(count|withRange|withBufferRange):\((NSUInteger|NSRange)\) ')
 +ELEMENT = re.compile(
 +    r'-\s*\(void\)\s*(\w+):\s*\(const\s+id\s*<(\w+)>\s*'
-+    r'(__nullable|__nonnull)\s*\[\s*__nonnull\s*\]\s*\)\s*\w+\s+'
++    r'(__nullable|__nonnull|_Nullable|_Nonnull)\s*\[\s*(?:__nonnull|_Nonnull)\s*\]\s*\)\s*\w+\s+'
 +    r'(count|withRange|withBufferRange)\s*:')
 +
 +
 +def qualifiers(text):
-+    return {(method, protocol, label, null == '__nullable')
++    return {(method, protocol, label, null in ('__nullable', '_Nullable'))
 +            for method, protocol, null, label in ELEMENT.findall(text)}
 +
 +
@@ -318257,10 +318466,10 @@ index 0000000000000000000000000000000000000000..f0f5a23da5d9a9a575b663281583f549
 +            self.assertTrue({'NewProbe.cs', 'Custom.cs'} <= files)
 diff --git a/visionos/test_metal_arrays.py b/visionos/test_metal_arrays.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..93c95977c0ea66cc25436b3d98f517f5252e91b2
+index 0000000000000000000000000000000000000000..077c2f62220fe1602ba45aa3deb3378dcb20238f
 --- /dev/null
 +++ b/visionos/test_metal_arrays.py
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,79 @@
 +"""Regression checks for raw Metal pointer arrays and the managed dispatch audit."""
 +import unittest
 +
@@ -318269,6 +318478,13 @@ index 0000000000000000000000000000000000000000..93c95977c0ea66cc25436b3d98f517f5
 +
 +
 +class MetalArrayTests(unittest.TestCase):
++    def test_metal4_pointer_qualifiers_and_nonnull_container(self):
++        source = '- (void)commit:(const id<MTL4CommandBuffer> _Nonnull[_Nonnull])buffers count:(NSUInteger)count;'
++        self.assertEqual(qualifiers(source), {('commit', 'MTL4CommandBuffer', 'count', False)})
++        self.assertEqual(qualifiers(source.replace('_Nonnull[', '_Nullable[')),
++                         {('commit', 'MTL4CommandBuffer', 'count', True)})
++        self.assertFalse(qualifiers(source.replace('[_Nonnull]', '[_Nullable]')))
++
 +    def setUp(self):
 +        self.row = dict(name='Encoder.setTextures:withRange:', status='available',
 +                        framework='Metal', id='textures', kind='method', selectors=['setTextures:withRange:'],
