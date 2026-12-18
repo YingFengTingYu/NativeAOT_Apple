@@ -245,7 +245,7 @@ index 1afd26815ce014534fe5a52b768706685037e583..0cff1abfb3bb6b3767191755bc4c4035
  			frameworks = iosframeworks;
  			break;
 diff --git a/src/bgen/Generator.cs b/src/bgen/Generator.cs
-index 40a2fe251a2755905234df34bce883391c1f1786..8c27e7ba9a915a7cbc22512c1f4c41531bda3ce2 100644
+index 40a2fe251a2755905234df34bce883391c1f1786..fcfefea437b04a4ef02cccae950b8ca33f137d16 100644
 --- a/src/bgen/Generator.cs
 +++ b/src/bgen/Generator.cs
 @@ -1195,6 +1195,13 @@ public partial class Generator : IMemberGatherer {
@@ -514,7 +514,7 @@ index 40a2fe251a2755905234df34bce883391c1f1786..8c27e7ba9a915a7cbc22512c1f4c4153
  		case ApplePlatform.iOS:
  			return "Microsoft.iOS";
  		case ApplePlatform.MacOSX:
-@@ -6266,7 +6399,23 @@ public partial class Generator : IMemberGatherer {
+@@ -6266,7 +6399,27 @@ public partial class Generator : IMemberGatherer {
 
  				if (!is_model) {
  					print_generated_code ();
@@ -524,13 +524,17 @@ index 40a2fe251a2755905234df34bce883391c1f1786..8c27e7ba9a915a7cbc22512c1f4c4153
 +							.Where (a => a.Platform == PlatformName.VisionOS && a.AvailabilityKind == AvailabilityKind.Introduced)
 +							.Max (a => a.Version)
 +						: null;
-+					if (classVersion is not null && classVersion > CurrentPlatform.GetPlatformMinimum ()) {
++					// Even a class present since the initial deployment target may
++					// be absent on the simulator (e.g. MTLSharedTextureHandle).
++					var physicalClass = VisionDeviceOnly (type);
++					if (physicalClass || (classVersion is not null && classVersion > CurrentPlatform.GetPlatformMinimum ())) {
 +						// A static field initializer could ask for a class that the running
 +						// system does not have before a method's availability check.
 +						print ("static {0} class_ptr {{ get {{", NativeHandleType); indent++;
-+						if (VisionDeviceOnly (type))
++						if (physicalClass)
 +							print ("global::VisionOS.PhysicalDevice.Require ();");
-+						print ("global::VisionOS.Platform.Require ({0}, {1}, {2});", classVersion.Major, classVersion.Minor, Math.Max (0, classVersion.Build));
++						if (classVersion is not null && classVersion > CurrentPlatform.GetPlatformMinimum ())
++							print ("global::VisionOS.Platform.Require ({0}, {1}, {2});", classVersion.Major, classVersion.Minor, Math.Max (0, classVersion.Build));
 +						print ("return Class.GetHandle (\"{0}\");", objc_type_name);
 +						indent--; print ("} }");
 +					} else {
@@ -539,7 +543,7 @@ index 40a2fe251a2755905234df34bce883391c1f1786..8c27e7ba9a915a7cbc22512c1f4c4153
  					print ("");
  				}
  			}
-@@ -6350,6 +6499,15 @@ public partial class Generator : IMemberGatherer {
+@@ -6350,6 +6503,15 @@ public partial class Generator : IMemberGatherer {
  								sw.Write ("\t\t\t");
  								GenerateThreadCheck (sw);
  							}
@@ -555,7 +559,7 @@ index 40a2fe251a2755905234df34bce883391c1f1786..8c27e7ba9a915a7cbc22512c1f4c4153
  							var indentation = 3;
  							WriteIsDirectBindingCondition (sw, ref indentation, is_direct_binding, is_direct_binding_value,
  														   () => string.Format ("InitializeHandle (global::{1}.IntPtr_objc_msgSend (this.Handle, global::ObjCRuntime.{0}), \"init\");", initSelector, NamespaceCache.Messaging),
-@@ -6617,6 +6775,33 @@ public partial class Generator : IMemberGatherer {
+@@ -6617,6 +6779,33 @@ public partial class Generator : IMemberGatherer {
  			if (field_exports.Count != 0) {
  				foreach (var field_pi in field_exports.OrderBy (f => f.Name, StringComparer.Ordinal)) {
  					var fieldAttr = AttributeManager.GetCustomAttribute<FieldAttribute> (field_pi);
@@ -3415,10 +3419,10 @@ index 0000000000000000000000000000000000000000..ec1801019f9e3b023b09481abcbe5e27
 +}
 diff --git a/visionos/Exports.cs b/visionos/Exports.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b5385144128fb7a8f72614ff36812019f0706b37
+index 0000000000000000000000000000000000000000..5f7faafc54bad56a827703db5f1e00dc93a176b2
 --- /dev/null
 +++ b/visionos/Exports.cs
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,243 @@
 +// Read the product metadata without loading any target code into the host.
 +using System.Collections.Generic;
 +using System.IO;
@@ -3532,12 +3536,13 @@ index 0000000000000000000000000000000000000000..b5385144128fb7a8f72614ff36812019
 +                    md.StringComparer.Equals (m.Name, ".ctor") && !m.GetParameters ().Any ());
 +                SwiftExports.Calls (pe, md, ctor, out classGuard);
 +            }
-+            if (typeSupported != null && !protocol) {
++            bool physical = FirstString (md, type.GetCustomAttributes (), "UnsupportedSimulatorAttribute", "ObjCRuntime") == "visionos";
++            if ((typeSupported != null || physical) && !protocol) {
 +                var methods = type.GetMethods ().Select (md.GetMethodDefinition).ToList ();
 +                foreach (var method in methods) {
 +                    if (md.StringComparer.Equals (method.Name, ".cctor") &&
 +                        SwiftExports.Calls (pe, md, method, out _).Contains ("ObjCRuntime.Class.GetHandle"))
-+                        throw new InvalidOperationException ("Eager lookup of a versioned class: " + managed);
++                        throw new InvalidOperationException ("Eager lookup of a restricted class: " + managed);
 +                    if (!md.StringComparer.Equals (method.Name, "get_class_ptr")) continue;
 +                    var lookups = SwiftExports.Calls (pe, md, method, out var check);
 +                    var classHandle = methods.Single (m => md.StringComparer.Equals (m.Name, "get_ClassHandle"));
@@ -9926,10 +9931,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..eb6c99b556ebf4ec2e6bdf1ca3116805a2a85478
+index 0000000000000000000000000000000000000000..dcaba69c72832d60f1566feea74287ae0fe14ff9
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2596 @@
+@@ -0,0 +1,2600 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10062,7 +10067,7 @@ index 0000000000000000000000000000000000000000..eb6c99b556ebf4ec2e6bdf1ca3116805
 +supported.Add ("UIEdgeInsets");
 +supported.Add ("NSDirectionalEdgeInsets");
 +var metalStructs = new [] { "MTLClearColor", "MTLOrigin", "MTLSize", "MTLRegion", "MTLViewport", "MTLScissorRect",
-+    "MTLSizeAndAlign", "MTLAccelerationStructureSizes", "MTLSamplePosition" };
++    "MTLSizeAndAlign", "MTLResourceId", "MTLAccelerationStructureSizes", "MTLSamplePosition" };
 +supported.UnionWith (metalStructs);
 +
 +bool Supported (TypeSyntax type) => supported.Contains (type.ToString ()) ||
@@ -10255,7 +10260,8 @@ index 0000000000000000000000000000000000000000..eb6c99b556ebf4ec2e6bdf1ca3116805
 +    }
 +    if (framework == "Metal")
 +        root = root.ReplaceTokens (root.DescendantTokens ().Where (t => t.IsKind (SyntaxKind.IdentifierToken) &&
-+            t.Text == "MTLGpuFamily"), (t, _) => Identifier ("MTLGPUFamily").WithTriviaFrom (t));
++            t.Text is "MTLGpuFamily" or "MTLCpuCacheMode"), (t, _) =>
++                Identifier (t.Text == "MTLGpuFamily" ? "MTLGPUFamily" : "MTLCPUCacheMode").WithTriviaFrom (t));
 +    if (framework == "MetalPerformanceShaders") {
 +        var nativeEnums = new Dictionary<string, string> {
 +            ["MPSCnnBatchNormalizationFlags"] = "MPSCNNBatchNormalizationFlags",
@@ -11232,7 +11238,10 @@ index 0000000000000000000000000000000000000000..eb6c99b556ebf4ec2e6bdf1ca3116805
 +                        attributes = attributes.Add (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("New")))));
 +                    // new* methods return retained objects. Preserve the upstream
 +                    // ownership annotation when generating the protocol wrappers.
-+                    attributes = attributes.AddRange (SelectAttributes (member, "Release"));
++                    // MTLDevice.h declares this as a borrowed result, despite
++                    // the upstream return:Release on this particular protocol.
++                    if (nativeName != "MTLDevice" || selector != "functionHandleWithBinaryFunction:")
++                        attributes = attributes.AddRange (SelectAttributes (member, "Release"));
 +                }
 +                if (nativeName == "WKWebView" && trimmed is MethodDeclarationSyntax operationWK) {
 +                    // Action<T, NSError> in this upstream source predates nullable
@@ -26145,10 +26154,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ade21a6a1814dffeb6e64cfabf62e55ee416b49f
+index 0000000000000000000000000000000000000000..92019e9835b709bff556fcf1fff6da6c445f85a8
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1805 @@
+@@ -0,0 +1,1806 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -26432,6 +26441,7 @@ index 0000000000000000000000000000000000000000..ade21a6a1814dffeb6e64cfabf62e55e
 +    TextPeers.Check ();
 +    NativeVectors.Check ();
 +    MatrixValues.Check ();
++    TensorGuards.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -29929,6 +29939,50 @@ index 0000000000000000000000000000000000000000..c6c1b818f8a3b30c73abed066042154c
 +        if (!actual.SequenceEqual (values.Select (v => v * v + 3)))
 +            throw new Exception ("Wrong MPSGraph device output");
 +        Console.WriteLine ("macios MPSGraph device numerical output PASS");
++    }
++}
+diff --git a/visionos/WindowProbe/TensorGuards.cs b/visionos/WindowProbe/TensorGuards.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c6f37ee746a055cf2075e82d5c7eb0d5f545530e
+--- /dev/null
++++ b/visionos/WindowProbe/TensorGuards.cs
+@@ -0,0 +1,38 @@
++using Metal;
++using System.Runtime.CompilerServices;
++using System.Runtime.Versioning;
++
++static class TensorGuards {
++    static void Rejected (Action request) {
++        try { request (); }
++        catch (PlatformNotSupportedException e) when (e.Message.Contains ("physical visionOS device")) { return; }
++        throw new Exception ("Physical Metal request reached the simulator");
++    }
++
++    [SupportedOSPlatform ("visionos26.0")]
++    static void CheckFactories (IMTLDevice device) {
++        Rejected (() => device.CreateFunctionHandle ((IMTL4BinaryFunction) null!));
++        Rejected (() => device.CreatePipelineDataSetSerializer (null!));
++        Rejected (() => device.CreateTensor (null!, out _));
++        Rejected (() => device.CreateTensorSizeAndAlign (null!));
++        Rejected (() => device.CreateTextureViewPool (null!, out _));
++        Rejected (() => device.GetSizeOf (default (MTL4CounterHeapType)));
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27))
++            CheckAttachments (device);
++    }
++
++    [SupportedOSPlatform ("visionos27.0")]
++    static void CheckAttachments (IMTLDevice device) =>
++        Rejected (() => device.CreateTensor (null!, null!, out _));
++
++    internal static void Check () {
++        if (!VisionOS.Platform.IsSimulator) return;
++        if (Unsafe.SizeOf<MTLResourceId> () != 8) throw new Exception ("Resource ID ABI");
++        using var device = MTLDevice.SystemDefault ?? throw new Exception ("Missing Metal device");
++        Rejected (() => device.CreateSharedTexture ((MTLSharedTextureHandle) null!));
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26))
++            CheckFactories (device);
++        using var queue = device.CreateCommandQueue () ?? throw new Exception ("Common command queue rejected");
++        Console.WriteLine ("macios Metal tensor, resource view and binary function simulator guards PASS");
 +    }
 +}
 diff --git a/visionos/WindowProbe/TextMeshProbe.cs b/visionos/WindowProbe/TextMeshProbe.cs
@@ -33586,10 +33640,10 @@ index 0000000000000000000000000000000000000000..7b3e9bab845de597814ef854e963499b
 +    build_generator()
 diff --git a/visionos/categories.py b/visionos/categories.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..09dbd86ec8f1149da74a11e1cec53e0a2dac3da1
+index 0000000000000000000000000000000000000000..8caa0c4d938a08a71fcfd7e6b860887d95b35ae7
 --- /dev/null
 +++ b/visionos/categories.py
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,299 @@
 +"""Generate visionOS-only macios partials from matching Clang categories."""
 +import json
 +import re
@@ -33790,21 +33844,77 @@ index 0000000000000000000000000000000000000000..09dbd86ec8f1149da74a11e1cec53e0a
 +            raise ValueError('Review Metal storage signature ' + key)
 +
 +
++def metal_ownership(ast, signatures):
++    """Use ARC's inferred attributes, including method family exceptions."""
++    objects = {key for key, types in signatures.items()
++               if re.match(r'(?:id<MTL\w+>|MTL\w+ \*) ', types[0])}
++    ownership = {}
++    for declaration in ast:
++        if declaration['kind'] != 'ObjCProtocolDecl':
++            continue
++        for method in declaration.get('inner', []):
++            if method['kind'] != 'ObjCMethodDecl' or not method.get('instance') or method.get('isImplicit'):
++                continue
++            key = declaration['name'] + '.' + method['name']
++            if key in objects:
++                ownership[key] = any(p['kind'] == 'NSReturnsRetainedAttr' for p in method.get('inner', []))
++    if objects != ownership.keys():
++        raise ValueError('Missing ARC ownership for Metal protocol method')
++    return ownership
++
++
++def check_metal_returns(ownership, folder):
++    for key, owns in ownership.items():
++        name, selector = key.split('.')
++        source = (folder / (name + '.g.cs')).read_text()
++        # Both the protocol helper and the direct native wrapper must
++        # pass the correct ownership flag to the managed object factory.
++        calls = [line.strip() for line in source.splitlines()
++                 if f'Selector.GetHandle ("{selector}")' in line and 'Runtime.Get' in line]
++        if len(calls) != 2 or not all(re.search(r', ' + str(owns).lower() + r'\)!?;$', call) for call in calls):
++            raise ValueError('Incorrect Metal return ownership for ' + key + ': ' + str(calls))
++
++
++def check_resource_id(sdk, triple):
++    sysroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++    # The simulator exposes different field names. Only the opaque carrier
++    # is shared. Do not infer coverage for either platform's record members.
++    subprocess.run(['xcrun', 'clang', '-target', triple, '-isysroot', sysroot, '-x', 'objective-c',
++                    '-fblocks', '-fsyntax-only', '-'], input='''#import <Metal/Metal.h>
++_Static_assert(sizeof(MTLResourceID) == 8 && _Alignof(MTLResourceID) == 8, "Metal resource ID");
++''', text=True, check=True)
++
++
 +def prepare_protocols(surfaces):
 +    from build import HERE, OBJ, TARGETS
 +    protocols = json.loads((HERE / 'native-protocols.json').read_text())['Metal']
 +    selected = {owner + '.' + name for owner, methods in protocols.items() for name in methods}
 +    required = {row['name'] for row in surfaces[next(iter(TARGETS))]['symbols']
 +                if row['framework'] == 'Metal' and row['kind'] == 'method' and row['name'] in selected}
++    from device_surface import DEVICE, read, protocol_owners
++    extra = read()['Metal']
++    owners = protocols.keys() | set(protocol_owners()['Metal'])
++    methods = {owner + '.' + selector for owner, members in extra.items() if owner in owners for selector in members}
++    physical = {r['name'] for r in surfaces[DEVICE]['symbols'] if r['framework'] == 'Metal'
++                and r['kind'] == 'method' and r['name'] in methods}
 +    variants, callbacks = [], {}
 +    for rid, (sdk, triple) in TARGETS.items():
++        check_resource_id(sdk, triple)
 +        ast = list(matching_declarations(sdk, triple, 'Metal', 'MTL'))
 +        signatures = protocol_signatures(ast, required)
++        if rid == DEVICE:
++            device_signatures = protocol_signatures(ast, physical)
++            ownership = metal_ownership(ast, device_signatures)
++            (OBJ / 'metal-ownership.json').write_text(json.dumps(ownership, sort_keys=True))
 +        verify_metal_storage(signatures)
 +        callbacks[rid] = pipeline_callbacks(ast, signatures)
 +        variants.append(signatures)
 +    verify_pipeline_callbacks(callbacks, OBJ / 'metal-callbacks.json')
-+    (OBJ / 'metal-nullability.json').write_text(json.dumps(nullable_positions(variants), sort_keys=True))
++    flags = nullable_positions(variants)
++    if physical & required:
++        raise ValueError('Shared Metal method listed as physical')
++    flags.update(nullable_positions([device_signatures]))
++    (OBJ / 'metal-nullability.json').write_text(json.dumps(flags, sort_keys=True))
 +
 +
 +def prepare():
@@ -33835,7 +33945,7 @@ index 0000000000000000000000000000000000000000..09dbd86ec8f1149da74a11e1cec53e0a
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..aa696245eb36a87efca6e62ebedf707a36901425
+index 0000000000000000000000000000000000000000..1601133aee0943d780c86c09e83edfbe6f5c9559
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -34232,7 +34342,7 @@ index 0000000000000000000000000000000000000000..aa696245eb36a87efca6e62ebedf707a
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift registered delegate launch and reentry guard', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SwiftUI command builder overloads and scene startup', 'Column-major matrices, native quaternion rotation and timed transforms', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift registered delegate launch and reentry guard', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SwiftUI command builder overloads and scene startup', 'Physical enum values, widths and simulator exclusions', 'Metal tensor, resource view and binary function simulator guards', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -36338,10 +36448,10 @@ index 0000000000000000000000000000000000000000..642169ee5641b17e62f1a681787c108c
 +}
 diff --git a/visionos/device-only.json b/visionos/device-only.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece9792287cbea
+index 0000000000000000000000000000000000000000..dcb11b935045bff92a8933521d8d1e4ccad5249c
 --- /dev/null
 +++ b/visionos/device-only.json
-@@ -0,0 +1,490 @@
+@@ -0,0 +1,624 @@
 +{
 +  "Metal": {
 +    "MTL4AccelerationStructureBoundingBoxGeometryDescriptor": [
@@ -36427,7 +36537,8 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +    ],
 +    "MTL4BinaryFunctionDescriptor": [
 +      "functionDescriptor",
-+      "name"
++      "name",
++      "options"
 +    ],
 +    "MTL4CommandAllocator": [
 +      "allocatedSize",
@@ -36449,11 +36560,18 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "popDebugGroup",
 +      "pushDebugGroup:",
 +      "renderCommandEncoderWithDescriptor:",
++      "renderCommandEncoderWithDescriptor:options:",
 +      "useResidencySet:",
 +      "useResidencySets:count:",
 +      "writeTimestampIntoHeap:atIndex:"
 +    ],
++    "MTL4CommandBufferOptions": [
++      "logState"
++    ],
 +    "MTL4CommandEncoder": [
++      "barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:",
++      "barrierAfterQueueStages:beforeStages:visibilityOptions:",
++      "barrierAfterStages:beforeQueueStages:visibilityOptions:",
 +      "endEncoding",
 +      "insertDebugSignpost:",
 +      "label",
@@ -36503,7 +36621,11 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "pipelineDataSetSerializer"
 +    ],
 +    "MTL4CompilerTask": [
++      "status",
 +      "waitUntilCompleted"
++    ],
++    "MTL4CompilerTaskOptions": [
++      "lookupArchives"
 +    ],
 +    "MTL4ComputeCommandEncoder": [
 +      "copyAccelerationStructure:toAccelerationStructure:",
@@ -36511,6 +36633,8 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",
 +      "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:",
 +      "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:",
++      "copyFromTensor:sourceOrigin:sourceDimensions:sourcePlane:toTensor:destinationOrigin:destinationDimensions:destinationPlane:",
++      "copyFromTensor:sourceOrigin:sourceDimensions:toTensor:destinationOrigin:destinationDimensions:",
 +      "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:",
 +      "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:options:",
 +      "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",
@@ -36530,7 +36654,8 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "resetCommandsInBuffer:withRange:",
 +      "setComputePipelineState:",
 +      "setImageblockWidth:height:",
-+      "setThreadgroupMemoryLength:atIndex:"
++      "setThreadgroupMemoryLength:atIndex:",
++      "writeTimestampWithGranularity:intoHeap:atIndex:"
 +    ],
 +    "MTL4ComputePipelineDescriptor": [
 +      "computeFunctionDescriptor",
@@ -36539,18 +36664,21 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "maxTotalThreadsPerThreadgroup",
 +      "optimizeForPersistentKernel",
 +      "requiredThreadsPerThreadgroup",
++      "reset",
 +      "supportBinaryLinking",
-+      "threadGroupSizeIsMultipleOfThreadExecutionWidth",
-+      "reset"
++      "supportIndirectCommandBuffers",
++      "threadGroupSizeIsMultipleOfThreadExecutionWidth"
 +    ],
 +    "MTL4CounterHeap": [
 +      "count",
 +      "invalidateCounterRange:",
 +      "label",
-+      "resolveCounterRange:"
++      "resolveCounterRange:",
++      "type"
 +    ],
 +    "MTL4CounterHeapDescriptor": [
-+      "count"
++      "count",
++      "type"
 +    ],
 +    "MTL4FunctionDescriptor": [],
 +    "MTL4IndirectInstanceAccelerationStructureDescriptor": [
@@ -36584,9 +36712,12 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "dispatchNetworkWithIntermediatesHeap:"
 +    ],
 +    "MTL4MachineLearningPipelineDescriptor": [
++      "inputDimensionsAtBufferIndex:",
 +      "label",
 +      "machineLearningFunctionDescriptor",
-+      "reset"
++      "reset",
++      "setInputDimensions:atBufferIndex:",
++      "setInputDimensions:withRange:"
 +    ],
 +    "MTL4MachineLearningPipelineState": [
 +      "device",
@@ -36594,6 +36725,9 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "label"
 +    ],
 +    "MTL4MeshRenderPipelineDescriptor": [
++      "alphaToCoverageState",
++      "alphaToOneState",
++      "colorAttachmentMappingState",
 +      "fragmentFunctionDescriptor",
 +      "maxTotalThreadgroupsPerMeshGrid",
 +      "maxTotalThreadsPerMeshThreadgroup",
@@ -36605,19 +36739,28 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "objectThreadgroupSizeIsMultipleOfThreadExecutionWidth",
 +      "payloadMemoryLength",
 +      "rasterSampleCount",
++      "rasterizationEnabled",
 +      "requiredThreadsPerMeshThreadgroup",
 +      "requiredThreadsPerObjectThreadgroup",
++      "reset",
 +      "supportFragmentBinaryLinking",
++      "supportIndirectCommandBuffers",
 +      "supportMeshBinaryLinking",
-+      "supportObjectBinaryLinking",
-+      "rasterizationEnabled",
-+      "reset"
++      "supportObjectBinaryLinking"
++    ],
++    "MTL4PipelineDataSetSerializer": [
++      "serializeAsArchiveAndFlushToURL:error:",
++      "serializeAsPipelinesScriptWithError:"
++    ],
++    "MTL4PipelineDataSetSerializerDescriptor": [
++      "configuration"
 +    ],
 +    "MTL4PipelineDescriptor": [
 +      "label",
 +      "options"
 +    ],
 +    "MTL4PipelineOptions": [
++      "shaderReflection",
 +      "shaderValidation"
 +    ],
 +    "MTL4PipelineStageDynamicLinkingDescriptor": [
@@ -36659,48 +36802,55 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "setViewport:",
 +      "setVisibilityResultMode:offset:",
 +      "tileHeight",
-+      "tileWidth"
++      "tileWidth",
++      "writeTimestampWithGranularity:afterStage:intoHeap:atIndex:"
 +    ],
 +    "MTL4RenderPassDescriptor": [
 +      "colorAttachments",
 +      "defaultRasterSampleCount",
 +      "depthAttachment",
++      "getSamplePositions:count:",
 +      "imageblockSampleLength",
 +      "rasterizationRateMap",
 +      "renderTargetArrayLength",
 +      "renderTargetHeight",
 +      "renderTargetWidth",
++      "setSamplePositions:count:",
 +      "stencilAttachment",
 +      "supportColorAttachmentMapping",
 +      "threadgroupMemoryLength",
 +      "tileHeight",
 +      "tileWidth",
 +      "visibilityResultBuffer",
-+      "getSamplePositions:count:",
-+      "setSamplePositions:count:"
++      "visibilityResultType"
 +    ],
 +    "MTL4RenderPipelineColorAttachmentDescriptor": [
 +      "alphaBlendOperation",
++      "blendingState",
 +      "destinationAlphaBlendFactor",
 +      "destinationRGBBlendFactor",
 +      "pixelFormat",
++      "reset",
 +      "rgbBlendOperation",
 +      "sourceAlphaBlendFactor",
 +      "sourceRGBBlendFactor",
-+      "writeMask",
-+      "reset"
++      "writeMask"
 +    ],
 +    "MTL4RenderPipelineDescriptor": [
++      "alphaToCoverageState",
++      "alphaToOneState",
++      "colorAttachmentMappingState",
 +      "fragmentFunctionDescriptor",
 +      "inputPrimitiveTopology",
 +      "maxVertexAmplificationCount",
 +      "rasterSampleCount",
++      "rasterizationEnabled",
++      "reset",
 +      "supportFragmentBinaryLinking",
++      "supportIndirectCommandBuffers",
 +      "supportVertexBinaryLinking",
 +      "vertexDescriptor",
-+      "vertexFunctionDescriptor",
-+      "rasterizationEnabled",
-+      "reset"
++      "vertexFunctionDescriptor"
 +    ],
 +    "MTL4RenderPipelineDynamicLinkingDescriptor": [
 +      "fragmentLinkingDescriptor",
@@ -36732,6 +36882,14 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "setDepthStencilState:atIndex:",
 +      "setDepthStencilStates:withRange:"
 +    ],
++    "MTLBlitCommandEncoder": [
++      "copyFromTensor:sourceOrigin:sourceDimensions:sourcePlane:toTensor:destinationOrigin:destinationDimensions:destinationPlane:",
++      "copyFromTensor:sourceOrigin:sourceDimensions:toTensor:destinationOrigin:destinationDimensions:"
++    ],
++    "MTLBuffer": [
++      "newTensorWithDescriptor:offset:error:",
++      "sparseBufferTier"
++    ],
 +    "MTLCommandBuffer": [
 +      "presentDrawable:afterMinimumDuration:"
 +    ],
@@ -36745,6 +36903,7 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "requiredThreadsPerThreadgroup"
 +    ],
 +    "MTLDevice": [
++      "functionHandleWithBinaryFunction:",
 +      "newArchiveWithURL:error:",
 +      "newArgumentTableWithDescriptor:error:",
 +      "newBufferWithLength:options:placementSparsePageSize:",
@@ -36755,9 +36914,16 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "newCounterHeapWithDescriptor:error:",
 +      "newMTL4CommandQueue",
 +      "newMTL4CommandQueueWithDescriptor:error:",
++      "newPipelineDataSetSerializerWithDescriptor:",
 +      "newSharedTextureWithDescriptor:",
++      "newSharedTextureWithHandle:",
++      "newTensorWithDescriptor:attachments:error:",
++      "newTensorWithDescriptor:error:",
++      "newTextureViewPoolWithDescriptor:error:",
 +      "queryTimestampFrequency",
-+      "supportsPlacementSparse"
++      "sizeOfCounterHeapEntry:",
++      "supportsPlacementSparse",
++      "tensorSizeAndAlignWithDescriptor:"
 +    ],
 +    "MTLDrawable": [
 +      "presentAfterMinimumDuration:",
@@ -36789,7 +36955,8 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "requiredThreadsPerMeshThreadgroup"
 +    ],
 +    "MTLRenderPassDescriptor": [
-+      "supportColorAttachmentMapping"
++      "supportColorAttachmentMapping",
++      "visibilityResultType"
 +    ],
 +    "MTLRenderPipelineState": [
 +      "newRenderPipelineDescriptorForSpecialization",
@@ -36797,26 +36964,95 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "requiredThreadsPerObjectThreadgroup",
 +      "requiredThreadsPerMeshThreadgroup"
 +    ],
++    "MTLResourceViewPool": [
++      "baseResourceID",
++      "copyResourceViewsFromPool:sourceRange:destinationIndex:",
++      "device",
++      "label",
++      "resourceViewCount"
++    ],
++    "MTLResourceViewPoolDescriptor": [
++      "label",
++      "resourceViewCount"
++    ],
++    "MTLSharedTextureHandle": [
++      "device",
++      "label"
++    ],
++    "MTLTensor": [
++      "auxiliaryPlanes",
++      "buffer",
++      "bufferOffset",
++      "dataType",
++      "dimensions",
++      "gpuResourceID",
++      "strides",
++      "usage"
++    ],
++    "MTLTensorAuxiliaryPlane": [
++      "blockFactors",
++      "buffer",
++      "bufferOffset",
++      "dataType",
++      "planeType"
++    ],
++    "MTLTensorAuxiliaryPlaneDescriptor": [
++      "blockFactors",
++      "dataType"
++    ],
++    "MTLTensorAuxiliaryPlaneDescriptorMap": [
++      "descriptorForPlane:",
++      "reset",
++      "setDescriptor:forPlane:"
++    ],
++    "MTLTensorAuxiliaryPlaneType": [
++      "blockFactors",
++      "dataType",
++      "planeType"
++    ],
++    "MTLTensorBinding": [
++      "auxiliaryPlanes",
++      "dimensions",
++      "indexType",
++      "tensorDataType"
++    ],
++    "MTLTensorBufferAttachments": [
++      "bufferForPlane:",
++      "offsetForPlane:",
++      "reset",
++      "setBuffer:offset:forPlane:"
++    ],
++    "MTLTensorDescriptor": [
++      "auxiliaryPlanes",
++      "cpuCacheMode",
++      "dataType",
++      "dimensions",
++      "hazardTrackingMode",
++      "resourceOptions",
++      "storageMode",
++      "strides",
++      "usage"
++    ],
++    "MTLTensorExtents": [
++      "extentAtDimensionIndex:",
++      "rank"
++    ],
++    "MTLTensorReferenceType": [
++      "access",
++      "auxiliaryPlanes",
++      "dimensions",
++      "indexType",
++      "tensorDataType"
++    ],
 +    "MTLTexture": [
 +      "minLOD",
++      "newSharedTextureHandle",
 +      "newTextureViewWithDescriptor:",
-+      "shareable"
++      "shareable",
++      "sparseTextureTier"
 +    ],
 +    "MTLTextureDescriptor": [
 +      "placementSparsePageSize"
-+    ],
-+    "MTLTileRenderPipelineDescriptor": [
-+      "requiredThreadsPerThreadgroup"
-+    ],
-+    "MTL4CommandBufferOptions": [
-+      "logState"
-+    ],
-+    "MTL4PipelineDataSetSerializer": [
-+      "serializeAsArchiveAndFlushToURL:error:",
-+      "serializeAsPipelinesScriptWithError:"
-+    ],
-+    "MTL4CompilerTaskOptions": [
-+      "lookupArchives"
 +    ],
 +    "MTLTextureViewDescriptor": [
 +      "levelRange",
@@ -36824,6 +37060,14 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +      "sliceRange",
 +      "swizzle",
 +      "textureType"
++    ],
++    "MTLTextureViewPool": [
++      "setTextureView:atIndex:",
++      "setTextureView:descriptor:atIndex:",
++      "setTextureViewFromBuffer:descriptor:offset:bytesPerRow:atIndex:"
++    ],
++    "MTLTileRenderPipelineDescriptor": [
++      "requiredThreadsPerThreadgroup"
 +    ]
 +  },
 +  "MetalKit": {
@@ -36834,10 +37078,10 @@ index 0000000000000000000000000000000000000000..8dd83a2944da4a6f596c9457a0ece979
 +}
 diff --git a/visionos/device-protocols.json b/visionos/device-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e15956c6c77db762efef3eaaf3339bfbcf400a72
+index 0000000000000000000000000000000000000000..eaa92dd90a26d1c4b563fae7c0db8fd38f18fcb5
 --- /dev/null
 +++ b/visionos/device-protocols.json
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,25 @@
 +{
 +  "Metal": [
 +    "MTL4Archive",
@@ -36855,7 +37099,12 @@ index 0000000000000000000000000000000000000000..e15956c6c77db762efef3eaaf3339bfb
 +    "MTL4MachineLearningCommandEncoder",
 +    "MTL4MachineLearningPipelineState",
 +    "MTL4PipelineDataSetSerializer",
-+    "MTL4RenderCommandEncoder"
++    "MTL4RenderCommandEncoder",
++    "MTLResourceViewPool",
++    "MTLTensor",
++    "MTLTensorAuxiliaryPlane",
++    "MTLTensorBinding",
++    "MTLTextureViewPool"
 +  ]
 +}
 diff --git a/visionos/device_surface.py b/visionos/device_surface.py
@@ -37603,10 +37852,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d4ca254dc
+index 0000000000000000000000000000000000000000..19b61027f5944dc3c737b21b502b84c753ced01e
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,227100 @@
+@@ -0,0 +1,227474 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -173717,6 +173966,10 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +    "Metal.MTL4BinaryFunctionDescriptor.get_Name",
 +    "Metal.MTL4BinaryFunctionDescriptor.set_Name"
 +  ],
++  "c:objc(cs)MTL4BinaryFunctionDescriptor(py)options": [
++    "Metal.MTL4BinaryFunctionDescriptor.get_Options",
++    "Metal.MTL4BinaryFunctionDescriptor.set_Options"
++  ],
 +  "c:objc(cs)MTL4CommandAllocatorDescriptor": [
 +    "Metal.MTL4CommandAllocatorDescriptor"
 +  ],
@@ -173790,6 +174043,10 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +    "Metal.MTL4ComputePipelineDescriptor.get_SupportBinaryLinking",
 +    "Metal.MTL4ComputePipelineDescriptor.set_SupportBinaryLinking"
 +  ],
++  "c:objc(cs)MTL4ComputePipelineDescriptor(py)supportIndirectCommandBuffers": [
++    "Metal.MTL4ComputePipelineDescriptor.get_SupportIndirectCommandBuffers",
++    "Metal.MTL4ComputePipelineDescriptor.set_SupportIndirectCommandBuffers"
++  ],
 +  "c:objc(cs)MTL4ComputePipelineDescriptor(py)threadGroupSizeIsMultipleOfThreadExecutionWidth": [
 +    "Metal.MTL4ComputePipelineDescriptor.get_ThreadGroupSizeIsMultipleOfThreadExecutionWidth",
 +    "Metal.MTL4ComputePipelineDescriptor.set_ThreadGroupSizeIsMultipleOfThreadExecutionWidth"
@@ -173800,6 +174057,10 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(cs)MTL4CounterHeapDescriptor(py)count": [
 +    "Metal.MTL4CounterHeapDescriptor.get_Count",
 +    "Metal.MTL4CounterHeapDescriptor.set_Count"
++  ],
++  "c:objc(cs)MTL4CounterHeapDescriptor(py)type": [
++    "Metal.MTL4CounterHeapDescriptor.get_Type",
++    "Metal.MTL4CounterHeapDescriptor.set_Type"
 +  ],
 +  "c:objc(cs)MTL4FunctionDescriptor": [
 +    "Metal.MTL4FunctionDescriptor"
@@ -173895,8 +174156,17 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(cs)MTL4MachineLearningPipelineDescriptor": [
 +    "Metal.MTL4MachineLearningPipelineDescriptor"
 +  ],
++  "c:objc(cs)MTL4MachineLearningPipelineDescriptor(im)inputDimensionsAtBufferIndex:": [
++    "Metal.MTL4MachineLearningPipelineDescriptor.GetInputDimensions"
++  ],
 +  "c:objc(cs)MTL4MachineLearningPipelineDescriptor(im)reset": [
 +    "Metal.MTL4MachineLearningPipelineDescriptor.Reset"
++  ],
++  "c:objc(cs)MTL4MachineLearningPipelineDescriptor(im)setInputDimensions:atBufferIndex:": [
++    "Metal.MTL4MachineLearningPipelineDescriptor.SetInputDimensions"
++  ],
++  "c:objc(cs)MTL4MachineLearningPipelineDescriptor(im)setInputDimensions:withRange:": [
++    "Metal.MTL4MachineLearningPipelineDescriptor.SetInputDimensions"
 +  ],
 +  "c:objc(cs)MTL4MachineLearningPipelineDescriptor(py)label": [
 +    "Metal.MTL4MachineLearningPipelineDescriptor.get_Label",
@@ -173911,6 +174181,18 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  ],
 +  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(im)reset": [
 +    "Metal.MTL4MeshRenderPipelineDescriptor.Reset"
++  ],
++  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)alphaToCoverageState": [
++    "Metal.MTL4MeshRenderPipelineDescriptor.get_AlphaToCoverageState",
++    "Metal.MTL4MeshRenderPipelineDescriptor.set_AlphaToCoverageState"
++  ],
++  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)alphaToOneState": [
++    "Metal.MTL4MeshRenderPipelineDescriptor.get_AlphaToOneState",
++    "Metal.MTL4MeshRenderPipelineDescriptor.set_AlphaToOneState"
++  ],
++  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)colorAttachmentMappingState": [
++    "Metal.MTL4MeshRenderPipelineDescriptor.get_ColorAttachmentMappingState",
++    "Metal.MTL4MeshRenderPipelineDescriptor.set_ColorAttachmentMappingState"
 +  ],
 +  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)fragmentFunctionDescriptor": [
 +    "Metal.MTL4MeshRenderPipelineDescriptor.get_FragmentFunctionDescriptor",
@@ -173972,6 +174254,10 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +    "Metal.MTL4MeshRenderPipelineDescriptor.get_SupportFragmentBinaryLinking",
 +    "Metal.MTL4MeshRenderPipelineDescriptor.set_SupportFragmentBinaryLinking"
 +  ],
++  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)supportIndirectCommandBuffers": [
++    "Metal.MTL4MeshRenderPipelineDescriptor.get_SupportIndirectCommandBuffers",
++    "Metal.MTL4MeshRenderPipelineDescriptor.set_SupportIndirectCommandBuffers"
++  ],
 +  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)supportMeshBinaryLinking": [
 +    "Metal.MTL4MeshRenderPipelineDescriptor.get_SupportMeshBinaryLinking",
 +    "Metal.MTL4MeshRenderPipelineDescriptor.set_SupportMeshBinaryLinking"
@@ -173979,6 +174265,13 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)supportObjectBinaryLinking": [
 +    "Metal.MTL4MeshRenderPipelineDescriptor.get_SupportObjectBinaryLinking",
 +    "Metal.MTL4MeshRenderPipelineDescriptor.set_SupportObjectBinaryLinking"
++  ],
++  "c:objc(cs)MTL4PipelineDataSetSerializerDescriptor": [
++    "Metal.MTL4PipelineDataSetSerializerDescriptor"
++  ],
++  "c:objc(cs)MTL4PipelineDataSetSerializerDescriptor(py)configuration": [
++    "Metal.MTL4PipelineDataSetSerializerDescriptor.get_Configuration",
++    "Metal.MTL4PipelineDataSetSerializerDescriptor.set_Configuration"
 +  ],
 +  "c:objc(cs)MTL4PipelineDescriptor": [
 +    "Metal.MTL4PipelineDescriptor"
@@ -173993,6 +174286,10 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  ],
 +  "c:objc(cs)MTL4PipelineOptions": [
 +    "Metal.MTL4PipelineOptions"
++  ],
++  "c:objc(cs)MTL4PipelineOptions(py)shaderReflection": [
++    "Metal.MTL4PipelineOptions.get_ShaderReflection",
++    "Metal.MTL4PipelineOptions.set_ShaderReflection"
 +  ],
 +  "c:objc(cs)MTL4PipelineOptions(py)shaderValidation": [
 +    "Metal.MTL4PipelineOptions.get_ShaderValidation",
@@ -174100,6 +174397,10 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +    "Metal.MTL4RenderPassDescriptor.get_VisibilityResultBuffer",
 +    "Metal.MTL4RenderPassDescriptor.set_VisibilityResultBuffer"
 +  ],
++  "c:objc(cs)MTL4RenderPassDescriptor(py)visibilityResultType": [
++    "Metal.MTL4RenderPassDescriptor.get_VisibilityResultType",
++    "Metal.MTL4RenderPassDescriptor.set_VisibilityResultType"
++  ],
 +  "c:objc(cs)MTL4RenderPipelineColorAttachmentDescriptor": [
 +    "Metal.MTL4RenderPipelineColorAttachmentDescriptor"
 +  ],
@@ -174109,6 +174410,10 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(cs)MTL4RenderPipelineColorAttachmentDescriptor(py)alphaBlendOperation": [
 +    "Metal.MTL4RenderPipelineColorAttachmentDescriptor.get_AlphaBlendOperation",
 +    "Metal.MTL4RenderPipelineColorAttachmentDescriptor.set_AlphaBlendOperation"
++  ],
++  "c:objc(cs)MTL4RenderPipelineColorAttachmentDescriptor(py)blendingState": [
++    "Metal.MTL4RenderPipelineColorAttachmentDescriptor.get_BlendingState",
++    "Metal.MTL4RenderPipelineColorAttachmentDescriptor.set_BlendingState"
 +  ],
 +  "c:objc(cs)MTL4RenderPipelineColorAttachmentDescriptor(py)destinationAlphaBlendFactor": [
 +    "Metal.MTL4RenderPipelineColorAttachmentDescriptor.get_DestinationAlphaBlendFactor",
@@ -174144,6 +174449,18 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(cs)MTL4RenderPipelineDescriptor(im)reset": [
 +    "Metal.MTL4RenderPipelineDescriptor.Reset"
 +  ],
++  "c:objc(cs)MTL4RenderPipelineDescriptor(py)alphaToCoverageState": [
++    "Metal.MTL4RenderPipelineDescriptor.get_AlphaToCoverageState",
++    "Metal.MTL4RenderPipelineDescriptor.set_AlphaToCoverageState"
++  ],
++  "c:objc(cs)MTL4RenderPipelineDescriptor(py)alphaToOneState": [
++    "Metal.MTL4RenderPipelineDescriptor.get_AlphaToOneState",
++    "Metal.MTL4RenderPipelineDescriptor.set_AlphaToOneState"
++  ],
++  "c:objc(cs)MTL4RenderPipelineDescriptor(py)colorAttachmentMappingState": [
++    "Metal.MTL4RenderPipelineDescriptor.get_ColorAttachmentMappingState",
++    "Metal.MTL4RenderPipelineDescriptor.set_ColorAttachmentMappingState"
++  ],
 +  "c:objc(cs)MTL4RenderPipelineDescriptor(py)fragmentFunctionDescriptor": [
 +    "Metal.MTL4RenderPipelineDescriptor.get_FragmentFunctionDescriptor",
 +    "Metal.MTL4RenderPipelineDescriptor.set_FragmentFunctionDescriptor"
@@ -174167,6 +174484,10 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(cs)MTL4RenderPipelineDescriptor(py)supportFragmentBinaryLinking": [
 +    "Metal.MTL4RenderPipelineDescriptor.get_SupportFragmentBinaryLinking",
 +    "Metal.MTL4RenderPipelineDescriptor.set_SupportFragmentBinaryLinking"
++  ],
++  "c:objc(cs)MTL4RenderPipelineDescriptor(py)supportIndirectCommandBuffers": [
++    "Metal.MTL4RenderPipelineDescriptor.get_SupportIndirectCommandBuffers",
++    "Metal.MTL4RenderPipelineDescriptor.set_SupportIndirectCommandBuffers"
 +  ],
 +  "c:objc(cs)MTL4RenderPipelineDescriptor(py)supportVertexBinaryLinking": [
 +    "Metal.MTL4RenderPipelineDescriptor.get_SupportVertexBinaryLinking",
@@ -175827,6 +176148,10 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +    "Metal.MTLRenderPassDescriptor.get_VisibilityResultBuffer",
 +    "Metal.MTLRenderPassDescriptor.set_VisibilityResultBuffer"
 +  ],
++  "c:objc(cs)MTLRenderPassDescriptor(py)visibilityResultType": [
++    "Metal.MTLRenderPassDescriptor.get_VisibilityResultType",
++    "Metal.MTLRenderPassDescriptor.set_VisibilityResultType"
++  ],
 +  "c:objc(cs)MTLRenderPassSampleBufferAttachmentDescriptor": [
 +    "Metal.MTLRenderPassSampleBufferAttachmentDescriptor"
 +  ],
@@ -176130,6 +176455,17 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(cs)MTLResourceStatePassSampleBufferAttachmentDescriptorArray(im)setObject:atIndexedSubscript:": [
 +    "Metal.MTLResourceStatePassSampleBufferAttachmentDescriptorArray.SetObject"
 +  ],
++  "c:objc(cs)MTLResourceViewPoolDescriptor": [
++    "Metal.MTLResourceViewPoolDescriptor"
++  ],
++  "c:objc(cs)MTLResourceViewPoolDescriptor(py)label": [
++    "Metal.MTLResourceViewPoolDescriptor.get_Label",
++    "Metal.MTLResourceViewPoolDescriptor.set_Label"
++  ],
++  "c:objc(cs)MTLResourceViewPoolDescriptor(py)resourceViewCount": [
++    "Metal.MTLResourceViewPoolDescriptor.get_ResourceViewCount",
++    "Metal.MTLResourceViewPoolDescriptor.set_ResourceViewCount"
++  ],
 +  "c:objc(cs)MTLSamplerDescriptor": [
 +    "Metal.MTLSamplerDescriptor"
 +  ],
@@ -176218,6 +176554,15 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  ],
 +  "c:objc(cs)MTLSharedEventListener(py)dispatchQueue": [
 +    "Metal.MTLSharedEventListener.get_DispatchQueue"
++  ],
++  "c:objc(cs)MTLSharedTextureHandle": [
++    "Metal.MTLSharedTextureHandle"
++  ],
++  "c:objc(cs)MTLSharedTextureHandle(py)device": [
++    "Metal.MTLSharedTextureHandle.get_Device"
++  ],
++  "c:objc(cs)MTLSharedTextureHandle(py)label": [
++    "Metal.MTLSharedTextureHandle.get_Label"
 +  ],
 +  "c:objc(cs)MTLStageInputOutputDescriptor": [
 +    "Metal.MTLStageInputOutputDescriptor"
@@ -176323,6 +176668,122 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  ],
 +  "c:objc(cs)MTLStructType(py)members": [
 +    "Metal.MTLStructType.get_Members"
++  ],
++  "c:objc(cs)MTLTensorAuxiliaryPlaneDescriptor": [
++    "Metal.MTLTensorAuxiliaryPlaneDescriptor"
++  ],
++  "c:objc(cs)MTLTensorAuxiliaryPlaneDescriptor(py)blockFactors": [
++    "Metal.MTLTensorAuxiliaryPlaneDescriptor.get_BlockFactors",
++    "Metal.MTLTensorAuxiliaryPlaneDescriptor.set_BlockFactors"
++  ],
++  "c:objc(cs)MTLTensorAuxiliaryPlaneDescriptor(py)dataType": [
++    "Metal.MTLTensorAuxiliaryPlaneDescriptor.get_DataType",
++    "Metal.MTLTensorAuxiliaryPlaneDescriptor.set_DataType"
++  ],
++  "c:objc(cs)MTLTensorAuxiliaryPlaneDescriptorMap": [
++    "Metal.MTLTensorAuxiliaryPlaneDescriptorMap"
++  ],
++  "c:objc(cs)MTLTensorAuxiliaryPlaneDescriptorMap(im)descriptorForPlane:": [
++    "Metal.MTLTensorAuxiliaryPlaneDescriptorMap.GetDescriptor"
++  ],
++  "c:objc(cs)MTLTensorAuxiliaryPlaneDescriptorMap(im)reset": [
++    "Metal.MTLTensorAuxiliaryPlaneDescriptorMap.Reset"
++  ],
++  "c:objc(cs)MTLTensorAuxiliaryPlaneDescriptorMap(im)setDescriptor:forPlane:": [
++    "Metal.MTLTensorAuxiliaryPlaneDescriptorMap.SetDescriptor"
++  ],
++  "c:objc(cs)MTLTensorAuxiliaryPlaneType": [
++    "Metal.MTLTensorAuxiliaryPlaneType"
++  ],
++  "c:objc(cs)MTLTensorAuxiliaryPlaneType(py)blockFactors": [
++    "Metal.MTLTensorAuxiliaryPlaneType.get_BlockFactors"
++  ],
++  "c:objc(cs)MTLTensorAuxiliaryPlaneType(py)dataType": [
++    "Metal.MTLTensorAuxiliaryPlaneType.get_DataType"
++  ],
++  "c:objc(cs)MTLTensorAuxiliaryPlaneType(py)planeType": [
++    "Metal.MTLTensorAuxiliaryPlaneType.get_PlaneType"
++  ],
++  "c:objc(cs)MTLTensorBufferAttachments": [
++    "Metal.MTLTensorBufferAttachments"
++  ],
++  "c:objc(cs)MTLTensorBufferAttachments(im)bufferForPlane:": [
++    "Metal.MTLTensorBufferAttachments.GetBuffer"
++  ],
++  "c:objc(cs)MTLTensorBufferAttachments(im)offsetForPlane:": [
++    "Metal.MTLTensorBufferAttachments.GetOffset"
++  ],
++  "c:objc(cs)MTLTensorBufferAttachments(im)reset": [
++    "Metal.MTLTensorBufferAttachments.Reset"
++  ],
++  "c:objc(cs)MTLTensorBufferAttachments(im)setBuffer:offset:forPlane:": [
++    "Metal.MTLTensorBufferAttachments.SetBuffer"
++  ],
++  "c:objc(cs)MTLTensorDescriptor": [
++    "Metal.MTLTensorDescriptor"
++  ],
++  "c:objc(cs)MTLTensorDescriptor(py)auxiliaryPlanes": [
++    "Metal.MTLTensorDescriptor.get_AuxiliaryPlanes",
++    "Metal.MTLTensorDescriptor.set_AuxiliaryPlanes"
++  ],
++  "c:objc(cs)MTLTensorDescriptor(py)cpuCacheMode": [
++    "Metal.MTLTensorDescriptor.get_CpuCacheMode",
++    "Metal.MTLTensorDescriptor.set_CpuCacheMode"
++  ],
++  "c:objc(cs)MTLTensorDescriptor(py)dataType": [
++    "Metal.MTLTensorDescriptor.get_DataType",
++    "Metal.MTLTensorDescriptor.set_DataType"
++  ],
++  "c:objc(cs)MTLTensorDescriptor(py)dimensions": [
++    "Metal.MTLTensorDescriptor.get_Dimensions",
++    "Metal.MTLTensorDescriptor.set_Dimensions"
++  ],
++  "c:objc(cs)MTLTensorDescriptor(py)hazardTrackingMode": [
++    "Metal.MTLTensorDescriptor.get_HazardTrackingMode",
++    "Metal.MTLTensorDescriptor.set_HazardTrackingMode"
++  ],
++  "c:objc(cs)MTLTensorDescriptor(py)resourceOptions": [
++    "Metal.MTLTensorDescriptor.get_ResourceOptions",
++    "Metal.MTLTensorDescriptor.set_ResourceOptions"
++  ],
++  "c:objc(cs)MTLTensorDescriptor(py)storageMode": [
++    "Metal.MTLTensorDescriptor.get_StorageMode",
++    "Metal.MTLTensorDescriptor.set_StorageMode"
++  ],
++  "c:objc(cs)MTLTensorDescriptor(py)strides": [
++    "Metal.MTLTensorDescriptor.get_Strides",
++    "Metal.MTLTensorDescriptor.set_Strides"
++  ],
++  "c:objc(cs)MTLTensorDescriptor(py)usage": [
++    "Metal.MTLTensorDescriptor.get_Usage",
++    "Metal.MTLTensorDescriptor.set_Usage"
++  ],
++  "c:objc(cs)MTLTensorExtents": [
++    "Metal.MTLTensorExtents"
++  ],
++  "c:objc(cs)MTLTensorExtents(im)extentAtDimensionIndex:": [
++    "Metal.MTLTensorExtents.GetExtent"
++  ],
++  "c:objc(cs)MTLTensorExtents(py)rank": [
++    "Metal.MTLTensorExtents.get_Rank"
++  ],
++  "c:objc(cs)MTLTensorReferenceType": [
++    "Metal.MTLTensorReferenceType"
++  ],
++  "c:objc(cs)MTLTensorReferenceType(py)access": [
++    "Metal.MTLTensorReferenceType.get_Access"
++  ],
++  "c:objc(cs)MTLTensorReferenceType(py)auxiliaryPlanes": [
++    "Metal.MTLTensorReferenceType.get_AuxiliaryPlanes"
++  ],
++  "c:objc(cs)MTLTensorReferenceType(py)dimensions": [
++    "Metal.MTLTensorReferenceType.get_Dimensions"
++  ],
++  "c:objc(cs)MTLTensorReferenceType(py)indexType": [
++    "Metal.MTLTensorReferenceType.get_IndexType"
++  ],
++  "c:objc(cs)MTLTensorReferenceType(py)tensorDataType": [
++    "Metal.MTLTensorReferenceType.get_TensorDataType"
 +  ],
 +  "c:objc(cs)MTLTextureDescriptor": [
 +    "Metal.MTLTextureDescriptor"
@@ -256645,6 +257106,9 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(pl)MTL4CommandBuffer(im)renderCommandEncoderWithDescriptor:": [
 +    "Metal.IMTL4CommandBuffer.CreateRenderCommandEncoder"
 +  ],
++  "c:objc(pl)MTL4CommandBuffer(im)renderCommandEncoderWithDescriptor:options:": [
++    "Metal.IMTL4CommandBuffer.CreateRenderCommandEncoder"
++  ],
 +  "c:objc(pl)MTL4CommandBuffer(im)useResidencySet:": [
 +    "Metal.IMTL4CommandBuffer.UseResidencySet"
 +  ],
@@ -256663,6 +257127,15 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  ],
 +  "c:objc(pl)MTL4CommandEncoder": [
 +    "Metal.IMTL4CommandEncoder"
++  ],
++  "c:objc(pl)MTL4CommandEncoder(im)barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:": [
++    "Metal.IMTL4CommandEncoder.BarrierAfterEncoderStages"
++  ],
++  "c:objc(pl)MTL4CommandEncoder(im)barrierAfterQueueStages:beforeStages:visibilityOptions:": [
++    "Metal.IMTL4CommandEncoder.BarrierAfterQueueStages"
++  ],
++  "c:objc(pl)MTL4CommandEncoder(im)barrierAfterStages:beforeQueueStages:visibilityOptions:": [
++    "Metal.IMTL4CommandEncoder.BarrierAfterStages"
 +  ],
 +  "c:objc(pl)MTL4CommandEncoder(im)endEncoding": [
 +    "Metal.IMTL4CommandEncoder.EndEncoding"
@@ -256782,6 +257255,9 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(pl)MTL4CompilerTask(im)waitUntilCompleted": [
 +    "Metal.IMTL4CompilerTask.WaitUntilCompleted"
 +  ],
++  "c:objc(pl)MTL4CompilerTask(py)status": [
++    "Metal.IMTL4CompilerTask.get_Status"
++  ],
 +  "c:objc(pl)MTL4ComputeCommandEncoder": [
 +    "Metal.IMTL4ComputeCommandEncoder"
 +  ],
@@ -256799,6 +257275,12 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  ],
 +  "c:objc(pl)MTL4ComputeCommandEncoder(im)copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:": [
 +    "Metal.IMTL4ComputeCommandEncoder.CopyFromBuffer"
++  ],
++  "c:objc(pl)MTL4ComputeCommandEncoder(im)copyFromTensor:sourceOrigin:sourceDimensions:sourcePlane:toTensor:destinationOrigin:destinationDimensions:destinationPlane:": [
++    "Metal.IMTL4ComputeCommandEncoder.CopyFromTensor"
++  ],
++  "c:objc(pl)MTL4ComputeCommandEncoder(im)copyFromTensor:sourceOrigin:sourceDimensions:toTensor:destinationOrigin:destinationDimensions:": [
++    "Metal.IMTL4ComputeCommandEncoder.CopyFromTensor"
 +  ],
 +  "c:objc(pl)MTL4ComputeCommandEncoder(im)copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:": [
 +    "Metal.IMTL4ComputeCommandEncoder.CopyFromTexture"
@@ -256860,6 +257342,9 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(pl)MTL4ComputeCommandEncoder(im)setThreadgroupMemoryLength:atIndex:": [
 +    "Metal.IMTL4ComputeCommandEncoder.SetThreadgroupMemoryLength"
 +  ],
++  "c:objc(pl)MTL4ComputeCommandEncoder(im)writeTimestampWithGranularity:intoHeap:atIndex:": [
++    "Metal.IMTL4ComputeCommandEncoder.WriteTimestamp"
++  ],
 +  "c:objc(pl)MTL4CounterHeap": [
 +    "Metal.IMTL4CounterHeap"
 +  ],
@@ -256875,6 +257360,9 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(pl)MTL4CounterHeap(py)label": [
 +    "Metal.IMTL4CounterHeap.get_Label",
 +    "Metal.IMTL4CounterHeap.set_Label"
++  ],
++  "c:objc(pl)MTL4CounterHeap(py)type": [
++    "Metal.IMTL4CounterHeap.get_Type"
 +  ],
 +  "c:objc(pl)MTL4MachineLearningCommandEncoder": [
 +    "Metal.IMTL4MachineLearningCommandEncoder"
@@ -256980,6 +257468,9 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  ],
 +  "c:objc(pl)MTL4RenderCommandEncoder(im)setVisibilityResultMode:offset:": [
 +    "Metal.IMTL4RenderCommandEncoder.SetVisibilityResultMode"
++  ],
++  "c:objc(pl)MTL4RenderCommandEncoder(im)writeTimestampWithGranularity:afterStage:intoHeap:atIndex:": [
++    "Metal.IMTL4RenderCommandEncoder.WriteTimestamp"
 +  ],
 +  "c:objc(pl)MTL4RenderCommandEncoder(py)tileHeight": [
 +    "Metal.IMTL4RenderCommandEncoder.get_TileHeight"
@@ -257187,6 +257678,12 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(pl)MTLBlitCommandEncoder(im)copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:": [
 +    "Metal.IMTLBlitCommandEncoder.CopyFromBuffer"
 +  ],
++  "c:objc(pl)MTLBlitCommandEncoder(im)copyFromTensor:sourceOrigin:sourceDimensions:sourcePlane:toTensor:destinationOrigin:destinationDimensions:destinationPlane:": [
++    "Metal.IMTLBlitCommandEncoder.CopyFromTensor"
++  ],
++  "c:objc(pl)MTLBlitCommandEncoder(im)copyFromTensor:sourceOrigin:sourceDimensions:toTensor:destinationOrigin:destinationDimensions:": [
++    "Metal.IMTLBlitCommandEncoder.CopyFromTensor"
++  ],
 +  "c:objc(pl)MTLBlitCommandEncoder(im)copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:": [
 +    "Metal.IMTLBlitCommandEncoder.CopyFromTexture"
 +  ],
@@ -257250,6 +257747,9 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(pl)MTLBuffer(im)contents": [
 +    "Metal.IMTLBuffer.get_Contents"
 +  ],
++  "c:objc(pl)MTLBuffer(im)newTensorWithDescriptor:offset:error:": [
++    "Metal.IMTLBuffer.CreateTensor"
++  ],
 +  "c:objc(pl)MTLBuffer(im)newTextureWithDescriptor:offset:bytesPerRow:": [
 +    "Metal.IMTLBuffer.CreateTexture"
 +  ],
@@ -257261,6 +257761,9 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  ],
 +  "c:objc(pl)MTLBuffer(py)length": [
 +    "Metal.IMTLBuffer.get_Length"
++  ],
++  "c:objc(pl)MTLBuffer(py)sparseBufferTier": [
++    "Metal.IMTLBuffer.get_SparseBufferTier"
 +  ],
 +  "c:objc(pl)MTLBufferBinding": [
 +    "Metal.IMTLBufferBinding"
@@ -257677,6 +258180,9 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(pl)MTLDevice(im)convertSparseTileRegions:toPixelRegions:withTileSize:numRegions:": [
 +    "Metal.IMTLDevice.ConvertSparseTileRegions"
 +  ],
++  "c:objc(pl)MTLDevice(im)functionHandleWithBinaryFunction:": [
++    "Metal.IMTLDevice.CreateFunctionHandle"
++  ],
 +  "c:objc(pl)MTLDevice(im)functionHandleWithFunction:": [
 +    "Metal.IMTLDevice.CreateFunctionHandle"
 +  ],
@@ -257833,6 +258339,9 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(pl)MTLDevice(im)newMTL4CommandQueueWithDescriptor:error:": [
 +    "Metal.IMTLDevice.CreateMTL4CommandQueue"
 +  ],
++  "c:objc(pl)MTLDevice(im)newPipelineDataSetSerializerWithDescriptor:": [
++    "Metal.IMTLDevice.CreatePipelineDataSetSerializer"
++  ],
 +  "c:objc(pl)MTLDevice(im)newRasterizationRateMapWithDescriptor:": [
 +    "Metal.IMTLDevice.CreateRasterizationRateMap"
 +  ],
@@ -257875,6 +258384,18 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(pl)MTLDevice(im)newSharedTextureWithDescriptor:": [
 +    "Metal.IMTLDevice.CreateSharedTexture"
 +  ],
++  "c:objc(pl)MTLDevice(im)newSharedTextureWithHandle:": [
++    "Metal.IMTLDevice.CreateSharedTexture"
++  ],
++  "c:objc(pl)MTLDevice(im)newTensorWithDescriptor:attachments:error:": [
++    "Metal.IMTLDevice.CreateTensor"
++  ],
++  "c:objc(pl)MTLDevice(im)newTensorWithDescriptor:error:": [
++    "Metal.IMTLDevice.CreateTensor"
++  ],
++  "c:objc(pl)MTLDevice(im)newTextureViewPoolWithDescriptor:error:": [
++    "Metal.IMTLDevice.CreateTextureViewPool"
++  ],
 +  "c:objc(pl)MTLDevice(im)newTextureWithDescriptor:": [
 +    "Metal.IMTLDevice.CreateTexture"
 +  ],
@@ -257886,6 +258407,9 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  ],
 +  "c:objc(pl)MTLDevice(im)sampleTimestamps:gpuTimestamp:": [
 +    "Metal.IMTLDevice.GetSampleTimestamps"
++  ],
++  "c:objc(pl)MTLDevice(im)sizeOfCounterHeapEntry:": [
++    "Metal.IMTLDevice.GetSizeOf"
 +  ],
 +  "c:objc(pl)MTLDevice(im)sparseTileSizeInBytesForSparsePageSize:": [
 +    "Metal.IMTLDevice.GetSparseTileSizeInBytes"
@@ -257910,6 +258434,9 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  ],
 +  "c:objc(pl)MTLDevice(im)supportsVertexAmplificationCount:": [
 +    "Metal.IMTLDevice.SupportsVertexAmplification"
++  ],
++  "c:objc(pl)MTLDevice(im)tensorSizeAndAlignWithDescriptor:": [
++    "Metal.IMTLDevice.CreateTensorSizeAndAlign"
 +  ],
 +  "c:objc(pl)MTLDevice(py)architecture": [
 +    "Metal.IMTLDevice.get_Architecture"
@@ -258896,6 +259423,24 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(pl)MTLResourceStateCommandEncoder(im)waitForFence:": [
 +    "Metal.IMTLResourceStateCommandEncoder.Wait"
 +  ],
++  "c:objc(pl)MTLResourceViewPool": [
++    "Metal.IMTLResourceViewPool"
++  ],
++  "c:objc(pl)MTLResourceViewPool(im)copyResourceViewsFromPool:sourceRange:destinationIndex:": [
++    "Metal.IMTLResourceViewPool.CopyResourceViews"
++  ],
++  "c:objc(pl)MTLResourceViewPool(py)baseResourceID": [
++    "Metal.IMTLResourceViewPool.get_BaseResourceId"
++  ],
++  "c:objc(pl)MTLResourceViewPool(py)device": [
++    "Metal.IMTLResourceViewPool.get_Device"
++  ],
++  "c:objc(pl)MTLResourceViewPool(py)label": [
++    "Metal.IMTLResourceViewPool.get_Label"
++  ],
++  "c:objc(pl)MTLResourceViewPool(py)resourceViewCount": [
++    "Metal.IMTLResourceViewPool.get_ResourceViewCount"
++  ],
 +  "c:objc(pl)MTLSamplerState": [
 +    "Metal.IMTLSamplerState"
 +  ],
@@ -258918,8 +259463,71 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +    "Metal.IMTLSharedEvent.get_SignaledValue",
 +    "Metal.IMTLSharedEvent.set_SignaledValue"
 +  ],
++  "c:objc(pl)MTLTensor": [
++    "Metal.IMTLTensor"
++  ],
++  "c:objc(pl)MTLTensor(py)auxiliaryPlanes": [
++    "Metal.IMTLTensor.get_AuxiliaryPlanes"
++  ],
++  "c:objc(pl)MTLTensor(py)buffer": [
++    "Metal.IMTLTensor.get_Buffer"
++  ],
++  "c:objc(pl)MTLTensor(py)bufferOffset": [
++    "Metal.IMTLTensor.get_BufferOffset"
++  ],
++  "c:objc(pl)MTLTensor(py)dataType": [
++    "Metal.IMTLTensor.get_DataType"
++  ],
++  "c:objc(pl)MTLTensor(py)dimensions": [
++    "Metal.IMTLTensor.get_Dimensions"
++  ],
++  "c:objc(pl)MTLTensor(py)gpuResourceID": [
++    "Metal.IMTLTensor.get_GpuResourceId"
++  ],
++  "c:objc(pl)MTLTensor(py)strides": [
++    "Metal.IMTLTensor.get_Strides"
++  ],
++  "c:objc(pl)MTLTensor(py)usage": [
++    "Metal.IMTLTensor.get_Usage"
++  ],
++  "c:objc(pl)MTLTensorAuxiliaryPlane": [
++    "Metal.IMTLTensorAuxiliaryPlane"
++  ],
++  "c:objc(pl)MTLTensorAuxiliaryPlane(py)blockFactors": [
++    "Metal.IMTLTensorAuxiliaryPlane.get_BlockFactors"
++  ],
++  "c:objc(pl)MTLTensorAuxiliaryPlane(py)buffer": [
++    "Metal.IMTLTensorAuxiliaryPlane.get_Buffer"
++  ],
++  "c:objc(pl)MTLTensorAuxiliaryPlane(py)bufferOffset": [
++    "Metal.IMTLTensorAuxiliaryPlane.get_BufferOffset"
++  ],
++  "c:objc(pl)MTLTensorAuxiliaryPlane(py)dataType": [
++    "Metal.IMTLTensorAuxiliaryPlane.get_DataType"
++  ],
++  "c:objc(pl)MTLTensorAuxiliaryPlane(py)planeType": [
++    "Metal.IMTLTensorAuxiliaryPlane.get_PlaneType"
++  ],
++  "c:objc(pl)MTLTensorBinding": [
++    "Metal.IMTLTensorBinding"
++  ],
++  "c:objc(pl)MTLTensorBinding(py)auxiliaryPlanes": [
++    "Metal.IMTLTensorBinding.get_AuxiliaryPlanes"
++  ],
++  "c:objc(pl)MTLTensorBinding(py)dimensions": [
++    "Metal.IMTLTensorBinding.get_Dimensions"
++  ],
++  "c:objc(pl)MTLTensorBinding(py)indexType": [
++    "Metal.IMTLTensorBinding.get_IndexType"
++  ],
++  "c:objc(pl)MTLTensorBinding(py)tensorDataType": [
++    "Metal.IMTLTensorBinding.get_TensorDataType"
++  ],
 +  "c:objc(pl)MTLTexture": [
 +    "Metal.IMTLTexture"
++  ],
++  "c:objc(pl)MTLTexture(im)newSharedTextureHandle": [
++    "Metal.IMTLTexture.CreateSharedTextureHandle"
 +  ],
 +  "c:objc(pl)MTLTexture(im)newTextureViewWithDescriptor:": [
 +    "Metal.IMTLTexture.CreateTextureView"
@@ -258990,6 +259598,9 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  "c:objc(pl)MTLTexture(py)shareable": [
 +    "Metal.IMTLTexture.get_Shareable"
 +  ],
++  "c:objc(pl)MTLTexture(py)sparseTextureTier": [
++    "Metal.IMTLTexture.get_SparseTextureTier"
++  ],
 +  "c:objc(pl)MTLTexture(py)tailSizeInBytes": [
 +    "Metal.IMTLTexture.get_TailSizeInBytes"
 +  ],
@@ -259016,6 +259627,18 @@ index 0000000000000000000000000000000000000000..0ae58e169a0e79f89773daa413e8458d
 +  ],
 +  "c:objc(pl)MTLTextureBinding(py)textureType": [
 +    "Metal.IMTLTextureBinding.get_TextureType"
++  ],
++  "c:objc(pl)MTLTextureViewPool": [
++    "Metal.IMTLTextureViewPool"
++  ],
++  "c:objc(pl)MTLTextureViewPool(im)setTextureView:atIndex:": [
++    "Metal.IMTLTextureViewPool.SetTextureView"
++  ],
++  "c:objc(pl)MTLTextureViewPool(im)setTextureView:descriptor:atIndex:": [
++    "Metal.IMTLTextureViewPool.SetTextureView"
++  ],
++  "c:objc(pl)MTLTextureViewPool(im)setTextureViewFromBuffer:descriptor:offset:bytesPerRow:atIndex:": [
++    "Metal.IMTLTextureViewPool.SetTextureViewFromBuffer"
 +  ],
 +  "c:objc(pl)MTLThreadgroupBinding": [
 +    "Metal.IMTLThreadgroupBinding"
@@ -265474,10 +266097,10 @@ index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145
 +    return '\n'.join(lines)
 diff --git a/visionos/generate.py b/visionos/generate.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..235694980782f2b19fae66f223ce0f07020fb949
+index 0000000000000000000000000000000000000000..1bd189bee66590b85d8da62ae445263c0bbf9447
 --- /dev/null
 +++ b/visionos/generate.py
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,143 @@
 +"""Extract verified macios definitions, then run the visionOS profile of bgen."""
 +import json
 +import re
@@ -265598,6 +266221,8 @@ index 0000000000000000000000000000000000000000..235694980782f2b19fae66f223ce0f07
 +                    '--lib=' + str(REF), '--lib=' + str(OBJ), '--lib=' + str(attributes.parent),
 +                    *('-r:' + str(file) for file in sorted(REF.glob('*.dll')))],
 +                   check=True, env={**ENV, **block_environment, **metal_arrays.environment()})
++    from categories import check_metal_returns
++    check_metal_returns(json.loads((OBJ / 'metal-ownership.json').read_text()), out / 'Metal')
 +    import block_types
 +    block_types.prepare()
 +    import simd_abi
@@ -271906,13 +272531,13 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..f61cbd1aea522ead84fae06b91d7e2911e04b8c9
+index 0000000000000000000000000000000000000000..c5d61fcae0c9cd4cf0616735c5bb1c2a551b7fc0
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 270
++  "packRevision": 271
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -323318,16 +323943,40 @@ index 0000000000000000000000000000000000000000..bca7b51d96a0d2123a9d1654f707e827
 +            self.run_match()
 diff --git a/visionos/test_categories.py b/visionos/test_categories.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..707cfaffeae69d749c94ec797929008756942503
+index 0000000000000000000000000000000000000000..eb140c3a57ef411fb05be6b3fb507736455b35c7
 --- /dev/null
 +++ b/visionos/test_categories.py
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,111 @@
 +import unittest
 +
 +from categories import decode_many, definition, mapped_type, nullable_positions, protocol_signatures, shape
 +
 +
 +class CategoryTests(unittest.TestCase):
++    def test_metal_arc_checked_on_helper_and_wrapper(self):
++        from tempfile import TemporaryDirectory
++        from pathlib import Path
++        from categories import metal_ownership, check_metal_returns
++        methods = [dict(kind='ObjCMethodDecl', instance=True, name='functionHandleWithBinaryFunction:'),
++                   dict(kind='ObjCMethodDecl', instance=True, name='newTensorWithDescriptor:error:',
++                        inner=[dict(kind='NSReturnsRetainedAttr')])]
++        ast = [dict(kind='ObjCProtocolDecl', name='MTLDevice', inner=methods)]
++        signatures = {'MTLDevice.functionHandleWithBinaryFunction:': ('id<MTLFunctionHandle> _Nullable',),
++                      'MTLDevice.newTensorWithDescriptor:error:': ('id<MTLTensor> _Nullable',)}
++        expected = metal_ownership(ast, signatures)
++        self.assertEqual(expected, {key: '.new' in key for key in signatures})
++        calls = ['Runtime.GetINativeObject<T> (Send (Selector.GetHandle ("' + key.split('.')[1] +
++                 '")), ' + str(retained).lower() + ')!;' for key, retained in expected.items()]
++        with TemporaryDirectory() as folder:
++            path = Path(folder) / 'MTLDevice.g.cs'
++            good = '\n'.join(calls * 2)
++            path.write_text(good)
++            check_metal_returns(expected, path.parent)
++            for bad in (good.replace('false', 'true', 1), good.replace('true', 'false', 1), '\n'.join(calls)):
++                path.write_text(bad)
++                with self.assertRaises(ValueError):
++                    check_metal_returns(expected, path.parent)
++
 +    def test_outer_nullability_and_error_pointee(self):
 +        row = {'Device.build:error:': ('id<Library> _Nullable', 'NSArray<id<Item> _Nullable> * _Nonnull __strong',
 +                                       'NSError *__autoreleasing _Nullable * _Nonnull')}
