@@ -572,6 +572,14 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'AVFAudio offline input, render, no-copy release and filter': [
+        'c:objc(cs)AVAudioEngine(py)manualRenderingBlock',
+        'c:objc(cs)AVAudioFormat(im)initWithFormatDescription:',
+        'c:objc(cs)AVAudioFormat(py)formatDescription',
+        'c:objc(cs)AVAudioInputNode(im)setManualRenderingInputPCMFormat:inputBlock:',
+        'c:objc(cs)AVAudioPCMBuffer(im)initWithPCMFormat:bufferListNoCopy:deallocator:',
+        'c:objc(cs)AVAudioUnitComponentManager(im)componentsPassingTest:',
+    ],
     'RealityKit mesh container protocol writeback and release': [
         's:17RealityFoundation19MeshBufferContainerP7buffersSDyAA0C7BuffersO10IdentifierVAA03AnycD0VGvp',
         's:17RealityFoundation19MeshBufferContainerPAAE10bitangentsAA0cD0Vys5SIMD3VySfGGSgvp',
