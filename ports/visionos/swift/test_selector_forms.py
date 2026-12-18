@@ -4,6 +4,17 @@ from selector_forms import renamed
 
 
 class ImportedAliases(unittest.TestCase):
+    def test_ambiguous_subclass_factory_must_retain_its_exact_declaration(self):
+        from selector_forms import unavailable_imports
+        owner = 'c:objc(cs)AVFragmentedAsset'
+        key = owner + '(cm)fragmentedAssetWithURL:options:::SYNTHESIZED::' + owner
+        decl = 'convenience init(URL: URL, options: [String : Any]? = nil)'
+        row = dict(id=key, declaration=decl)
+        self.assertEqual(unavailable_imports('AVFoundation', [row]), {key: 'ambiguous-swift-import'})
+        with self.assertRaises(ValueError):
+            unavailable_imports('AVFoundation', [dict(row, declaration=decl.replace('URL:', 'url:'))])
+
+
     def test_keep_current_spelling_and_unrelated_synthesized_apis(self):
         owner = "c:objc(cs)Example"
         selector = owner + "(im)initWithURL:"

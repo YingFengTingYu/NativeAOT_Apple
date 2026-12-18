@@ -312,6 +312,8 @@ def read_map(typ):
 
 
 def boxed(typ, types):
+    if typ.removesuffix('?') in ('[SwiftAny]', '[String : SwiftAny]'):
+        return True
     if element := map_value(typ):
         return element == 'String' or element in types
     return array_element(typ) in types or typ.removesuffix('?') in types
@@ -1292,7 +1294,7 @@ def reason(row, owner, types):
                 (result not in (*SCALARS, 'Bool', 'String', 'String?', 'Void', '()') and not value_array(result)
                  and not (row.get('string_list') and result in ('[String]', '[String]?'))
                  and not boxed(result, types) and result.removesuffix('?') not in OBJC_OBJECTS
-                 and result.removesuffix('?') not in MEDIA_VALUES) or
+                 and result.removesuffix('?') not in MEDIA_VALUES and result.removesuffix('?') != 'SwiftAny') or
                 any(p not in (*SCALARS, 'String', 'String?', 'Bool', 'UUID') and not external_value(p)
                     and p not in numerics.TYPES and p not in numerics.OPTIONAL and p not in OPTIONAL_SCALARS
                     and not (row.get('string_list') and p in ('[String]', '[String]?'))
@@ -1628,7 +1630,7 @@ MEDIA_VALUES = frozenset('CoreMedia.' + t for t in (
     'CMTime', 'CMTimeFlags', 'CMTimeRange', 'CMTimeMapping', 'CMTimeRoundingMethod', 'CMTimebase',
 ))
 MEDIA_ALIASES = {'CMTimeScale': 'Int32', 'CMTimeEpoch': 'Int64', 'CMTimeValue': 'Int64'}
-EXTERNAL_BOXES = MEDIA_VALUES | {'Metal.MTLClearColor'} | frozenset(MESH_VALUES.values()) | {LINE_HEIGHT} | frozenset(foundation_keys.VALUES.values())
+EXTERNAL_BOXES = MEDIA_VALUES | {'Metal.MTLClearColor', 'SwiftAny'} | frozenset(MESH_VALUES.values()) | {LINE_HEIGHT} | frozenset(foundation_keys.VALUES.values())
 
 
 # Input-only Core Foundation and Objective-C values. Keep these separate
@@ -1677,6 +1679,8 @@ def qualify_platform_types(row, module):
                    result=optional.get(row['result'], row['result']))
     def qualify(t):
         name = t.removesuffix('?')
+        if name in ('Any', '[Any]', '[String : Any]') and module != 'ObjectiveC':
+            return t.replace('Any', 'SwiftAny')
         if t in PROTOCOL_IMPORTS and module in (
                 'Metal', 'MetalKit', 'ComputeGraph', 'MetalPerformanceShadersGraph', 'RealityKit',
                 'CoreImage', 'QuartzCore', 'SceneKit', 'ImmersiveMediaSupport', 'CoreML', 'SpriteKit'):
@@ -2207,6 +2211,13 @@ class Emitter:
                 if name == 'RealityKit' and row['name'] in mesh_inputs.TARGETS:
                     row = mesh_inputs.lower(row)
                 row = qualify_platform_types(lower_sets(row, types), name)
+                if any('SwiftAny' in t for t in (*row['parameters'], row['result'])):
+                    import any_values
+                    if any_values.SWIFT not in self.swift:
+                        self.swift.append(any_values.SWIFT)
+                        # Module generation has already opened its C# namespace.
+                        # Keep the shared value in the root namespace, once.
+                        self.managed.insert(1, any_values.MANAGED)
                 if (name == 'ARKit' and self.pixel_minimum and row['kind'] == 'property'
                         and not row['parameters'] and row['result'].removesuffix('?') == 'CVReadOnlyPixelBuffer'
                         and row['declaration'].endswith(': ' + row['result'] + ' { get }')):
@@ -3112,7 +3123,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append(f'map{i}' + (' ?? SwiftHandle.Nil' if nullable else ''))
-                    base_type = 'String.self' if element == 'String' else f'{module}.{element}.self'
+                    base_type = f'{element}.self' if element in ('String', 'SwiftAny') else f'{module}.{element}.self'
                     sw = (f'{sw}.map {{ vsbUnpackMap($0, {base_type}) }}' if nullable else
                           f'vsbUnpackMap({sw}, {base_type})')
                     if asynchronous:
@@ -3137,7 +3148,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append(f'list{i}' + (' ?? SwiftHandle.Nil' if nullable else ''))
                     native_element = row.get('arrayTypes', {}).get(element, element)
-                    base_type = f'{module}.{native_element}.self'
+                    base_type = 'SwiftAny.self' if native_element == 'SwiftAny' else f'{module}.{native_element}.self'
                     sw = (f'{sw}.map {{ vsbUnpackArray($0, {base_type}) }}' if nullable else
                           f'vsbUnpackArray({sw}, {base_type})')
                     if i in row.get('view_sets', ()):

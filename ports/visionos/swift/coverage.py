@@ -85,8 +85,9 @@ def audit(target, output, spec):
             from write_only import verify
             verify(target, name, rows.values())
         if config.get('canonicalSelectors'):
-            from selector_forms import renamed
+            from selector_forms import renamed, unavailable_imports
             aliases = renamed(target.inspect(name))
+            omitted.update(unavailable_imports(name, rows.values()))
         common = None
         if config.get('pairedDeclarations'):
             from paired_swift import paired

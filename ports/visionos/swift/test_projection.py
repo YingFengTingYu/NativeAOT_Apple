@@ -18,6 +18,30 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class SwiftAnyTests(unittest.TestCase):
+    def test_keep_dynamic_values_in_swift_storage_across_optional_and_collection_calls(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Foundation', [
+            item(['Container'], 'class', 'class Container'),
+            item(['Container', 'value'], 'property', 'var value: Any? { get set }', 'Any?'),
+            item(['Container', 'objects'], 'property', 'var objects: [Any] { get set }', '[Any]'),
+            item(['Container', 'values'], 'property', 'var values: [String : Any]? { get set }', '[String : Any]?'),
+            item(['Container', 'copy(_:)'], 'method', 'func copy(_ value: Any) async throws -> Any?', 'Any?', ['Any']),
+        ], ['Container'])
+        native, cs = '\n'.join(emitter.swift), '\n'.join(emitter.managed)
+        self.assertEqual(native.count('private typealias SwiftAny = Any'), 1)
+        self.assertIn('vsbUnpackArray(a0, SwiftAny.self)', native)
+        self.assertIn('vsbUnpackMap($0, SwiftAny.self)', native)
+        self.assertIn('let input0 = vsbBorrow(a0, SwiftAny.self).value', native)
+        self.assertNotIn('Foundation.SwiftAny.self', native)
+        self.assertIn('global::SwiftBindings.SwiftAny?', cs)
+        self.assertIn('UnpackMap(data, static item => new SwiftAny(item))', cs)
+        self.assertIn('Unpack(data, static item => new SwiftAny(item))', cs)
+        self.assertIn('data == 0 ? null : new SwiftAny(data)', cs)
+        self.assertEqual(cs.count('public sealed class SwiftAny : IDisposable'), 1)
+        self.assertLess(cs.index('public sealed class SwiftAny'), cs.index('namespace SwiftBindings.Foundation {'))
+
+
 class MetalProtocolTests(unittest.TestCase):
     def test_nullable_getter_uses_owned_registrar_result_and_setter_checks_conformance(self):
         emitter = Emitter('Bridge', set())

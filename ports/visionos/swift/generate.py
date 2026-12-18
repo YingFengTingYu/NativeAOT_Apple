@@ -126,8 +126,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 prop = write_only.verify(target, name, rows)
                 rows = [dict(r, write_only=True) if r['id'] == prop else r for r in rows]
             if spec.get('canonicalSelectors'):
-                from selector_forms import renamed
-                aliases = renamed(rows)
+                from selector_forms import renamed, unavailable_imports
+                aliases = renamed(rows) | unavailable_imports(name, rows)
                 if name == 'Foundation':
                     from selector_forms import obsolete_factories
                     aliases = aliases.keys() | obsolete_factories(rows)

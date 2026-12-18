@@ -48,3 +48,25 @@ def obsolete_factories(rows):
             raise ValueError('Recheck legacy URL constructor for ' + owner)
         selectors.add(key)
     return selectors
+
+
+def unavailable_imports(module, rows):
+    # Swift imports both AVURLAsset and AVFragmentedAsset factories with
+    # the same constructor labels on the subclass. Do not select the other
+    # factory by guessing. NSFileVersion has a callable class method but
+    # its old synthesized initializer is explicitly rejected by swiftc.
+    if module == 'AVFoundation':
+        owner = 'c:objc(cs)AVFragmentedAsset'
+        key = owner + '(cm)fragmentedAssetWithURL:options:::SYNTHESIZED::' + owner
+        expected = 'convenience init(URL: URL, options: [String : Any]? = nil)'
+        reason = 'ambiguous-swift-import'
+    elif module == 'Foundation':
+        owner = 'c:objc(cs)NSFileVersion'
+        key = owner + '(cm)versionOfItemAtURL:forPersistentIdentifier:::SYNTHESIZED::' + owner
+        expected = 'init?(ofItemAtURL url: URL, forPersistentIdentifier persistentIdentifier: Any)'
+        reason = 'renamed-swift-import'
+    else:
+        return {}
+    if [r['declaration'] for r in rows if r['id'] == key] != [expected]:
+        raise ValueError('Review synthesized factory import ' + key)
+    return {key: reason}

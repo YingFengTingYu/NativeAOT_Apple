@@ -1623,6 +1623,17 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'Swift dynamic arrays, nil, retained objects and dictionaries': [
+        'swift:c:objc(cs)NSArray(im)initWithArray:',
+        'swift:c:objc(cs)NSArray(im)objectAtIndex:',
+        'swift:c:objc(cs)NSArray(im)subarrayWithRange:',
+        'swift:c:objc(cs)NSArray(py)firstObject',
+        'swift:c:objc(cs)NSArray(py)lastObject',
+        'swift:c:objc(cs)NSUserDefaults(im)objectForKey:',
+        'swift:c:objc(cs)NSUserDefaults(im)setObject:forKey:',
+        'swift:c:objc(cs)NSUserDefaults(im)setVolatileDomain:forName:',
+        'swift:c:objc(cs)NSUserDefaults(im)volatileDomainForName:',
+    ],
     'Swift MetalKit formats, device identity and delegate removal': [
         'swift:c:objc(cs)MTKView(im)initWithFrame:device:',
         'swift:c:objc(cs)MTKView(py)clearColor',
