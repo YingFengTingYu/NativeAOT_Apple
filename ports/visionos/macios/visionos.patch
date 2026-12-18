@@ -4106,10 +4106,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..8cbae940a34ea2b1788e0d2ebaba2354bfe912ba
+index 0000000000000000000000000000000000000000..7714e7d1f35ecac196340103dc169de24ada2ccd
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,531 @@
+@@ -0,0 +1,542 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4641,6 +4641,17 @@ index 0000000000000000000000000000000000000000..8cbae940a34ea2b1788e0d2ebaba2354
 +运行 `python3 visionos/suggest.py --classes UIKit Foundation` 可检查尚未选入的类和协议。候选记录的 selectors 字段保留上游与两个 SDK 均能找到的选择器，direct 字段进一步检查 macios 的类型、派发种类、成员形状和两个目标的声明。两个列表均不计入已绑定。Clang 可能省去变长参数，构建时根据源位置回读公开头文件，单独记录 obj/variadic.json 并排除需要专门适配的签名。应用协议的原生消费接口和可由应用实现的代理类型分别审计。
 +
 +[媒体与文件用例](WindowProbe/MediaSources.cs) 检查输入流的逐字节回读、AVURLAsset 的本地文件 URL 与格式查询、二维码元数据、CIColor 和 CIImage 到 UIKit 的颜色、尺寸与方向。未验证解码或媒体播放。
++
++### C 函数与内联实现
++
++[value-functions.json](value-functions.json) 选取标量、枚举和按值传递的结构体签名。
++[value_functions.py](value_functions.py) 在两套头文件里逐一对照标识符、声明、引入版本，生成 C# 静态方法及相应的原生调用。内联函数同样由 Clang 编译。
++调用方可直接使用 `CoreMedia.CoreMediaFunctions.CMTimeMake (3, 2)` 或 `AVFoundation.AVFAudioFunctions.AVAudioMake3DPoint (1, 2, 3)`。
++较新接口会同时生成 SupportedOSPlatform 和运行时版本检查。返回的 NSString 先由原生端保留，再由托管端转换并释放。
++
++构建检查两个 SDK 下的函数指针类型与按值类型大小，在 arm64 .NET 上核对托管类型的大小及是否含有引用，并检查公开方法 IL 中的实际调用。
++[模拟器用例](WindowProbe/ValueFunctions.cs) 另行验证空间音频、手柄按键和坐标、时间区间、几何、纹理区域及字节序转换。
++类型大小检查本身无法证明每个字段偏移和调用行为。函数指针参数、可变参数、未建模的指针所有权与单一目标独有的函数均不由此生成器处理。
 diff --git a/visionos/RecordSurface.cs b/visionos/RecordSurface.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3dcc8cd6ca
@@ -21816,10 +21827,10 @@ index 0000000000000000000000000000000000000000..83eda820cd20a3f5f05eb7a319bbf0a6
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f46f5febbd063038ae748601cd37bbd8b5e33c28
+index 0000000000000000000000000000000000000000..42192fc69daa956a3ac832b4a91f5fc84d4a20a6
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1720 @@
+@@ -0,0 +1,1721 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -22689,6 +22700,7 @@ index 0000000000000000000000000000000000000000..f46f5febbd063038ae748601cd37bbd8
 +        using var effect = UIFocusEffect.Create ();
 +        MediaSources.Check ();
 +        PairedBindings.Check ();
++        ValueFunctions.Check ();
 +        Preferences.Check ();
 +        DiffableLists.Check (view);
 +        using var image = UIImage.GetSystemImage ("star") ?? throw new Exception ("Missing system image");
@@ -24940,6 +24952,73 @@ index 0000000000000000000000000000000000000000..186677544c743316c6090d6de636290d
 +        Console.WriteLine ("macios SwiftUI scroll position, tab customization and observer release PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/ValueFunctions.cs b/visionos/WindowProbe/ValueFunctions.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3b7a68b40f957598a04870483b00a1d3bdeb89bf
+--- /dev/null
++++ b/visionos/WindowProbe/ValueFunctions.cs
+@@ -0,0 +1,61 @@
++using AVFoundation;
++using Audio = AVFoundation.AVFAudioFunctions;
++using Pad = GameController.GameControllerFunctions;
++using Clock = CoreMedia.CoreMediaFunctions;
++using Bits = CoreFoundation.CoreFoundationFunctions;
++using Graphics = CoreGraphics.CoreGraphicsFunctions;
++using Gpu = Metal.MetalFunctions;
++
++static class ValueFunctions {
++    internal static void Check () {
++        var angle = Audio.AVAudioMake3DAngularOrientation (20, -10, 45);
++        var point = Audio.AVAudioMake3DPoint (1, 2, 3);
++        var forward = Audio.AVAudioMake3DVector (0, 0, -1);
++        var up = Audio.AVAudioMake3DVector (0, 1, 0);
++        var orientation = Audio.AVAudioMake3DVectorOrientation (forward, up);
++        var beats = Audio.AVMakeBeatRange (1.5, 3.75);
++        if (angle.Yaw != 20 || angle.Pitch != -10 || angle.Roll != 45 ||
++            point.X != 1 || point.Y != 2 || point.Z != 3 || orientation.Forward.Z != -1 ||
++            orientation.Up.Y != 1 || beats.Start != 1.5 || beats.Length != 3.75)
++            throw new Exception ("Audio spatial vectors and beat range");
++
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 1, 1)) return;
++        var stick = Pad.GCPoint2Make (0.25f, -0.5f);
++        var left = Pad.GCInputBackLeftButton (0);
++        var right = Pad.GCInputBackRightButton (0);
++        var arcade = Pad.GCInputArcadeButtonName (0, 0);
++        if (stick.X != 0.25f || stick.Y != -0.5f || Pad.GCPoint2Equal (stick, default) ||
++            !Pad.GCPoint2Equal (stick, Pad.GCPoint2Make (0.25f, -0.5f)) ||
++            string.IsNullOrEmpty (Pad.NSStringFromGCPoint2 (stick)) || string.IsNullOrEmpty (left) ||
++            string.IsNullOrEmpty (right) || left == right || string.IsNullOrEmpty (arcade) ||
++            arcade == Pad.GCInputArcadeButtonName (1, 0))
++            throw new Exception ("Controller button names or coordinate conversion");
++
++        var start = Clock.CMTimeMake (3, 2);
++        var duration = Clock.CMTimeMakeWithSeconds (2.25, 600);
++        var end = Clock.CMTimeAdd (start, duration);
++        var range = Clock.CMTimeRangeMake (start, duration);
++        if (Clock.CMTimeGetSeconds (end) != 3.75 ||
++            Clock.CMTimeCompare (Clock.CMTimeSubtract (end, duration), start) != 0 ||
++            Clock.CMTimeCompare (Clock.CMTimeRangeGetEnd (range), end) != 0 ||
++            !Clock.CMTimeRangeContainsTime (range, start) || Clock.CMTimeRangeContainsTime (range, end) ||
++            !Clock.CMTimeRangeEqual (range, Clock.CMTimeRangeFromTimeToTime (start, end)) ||
++            Clock.CMTimeGetSeconds (Clock.CMTimeMultiplyByRatio (duration, 2, 3)) != 1.5)
++            throw new Exception ("CMTime arithmetic or half-open range");
++
++        var rect = Graphics.CGRectMake (0, 0, 90, 90);
++        var fit = AVFoundationFunctions.AVMakeRectWithAspectRatioInsideRect (Graphics.CGSizeMake (2, 1), rect);
++        var overlap = Graphics.CGRectIntersection (fit, Graphics.CGRectOffset (fit, 10, 0));
++        var region = Gpu.MTLRegionMake3D (2, 3, 4, 5, 6, 7);
++        if (!Graphics.CGRectContainsRect (rect, fit) || Graphics.CGRectGetHeight (fit) != 45 ||
++            Graphics.CGRectGetMidY (fit) != 45 || Graphics.CGRectGetWidth (overlap) != 80 ||
++            !Graphics.CGRectContainsPoint (overlap, Graphics.CGPointMake (40, 40)) ||
++            region.Origin.Z != 4 || region.Size.Height != 6)
++            throw new Exception ("Geometry, aspect fit or texture region");
++        if (Bits.CFSwapInt16 (0x1234) != 0x3412 || Bits.CFSwapInt32 (0x01020304) != 0x04030201 ||
++            Bits.CFSwapInt64 (0x0102030405060708) != 0x0807060504030201 ||
++            Bits.CFConvertDoubleSwappedToHost (Bits.CFConvertDoubleHostToSwapped (-123.125)) != -123.125)
++            throw new Exception ("Endian conversion");
++        Console.WriteLine ("macios audio and controller functions, ranges, geometry and endian conversion PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/ViewActions.cs b/visionos/WindowProbe/ViewActions.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..278937540bfa03129f43b3778717db68c4e0d910
@@ -25715,10 +25794,10 @@ index 0000000000000000000000000000000000000000..0f5824e62c6f2acc7e336f79c4c4d11c
 +    return {'XROS_BLOCK_' + name: signature for name, signature in device.items()}
 diff --git a/visionos/audit.py b/visionos/audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..1feaca9f1deb0a3d35bd2025908ce8c109af8c39
+index 0000000000000000000000000000000000000000..30e54844ae191313ec6ae8f7a008c1ce6a6634fe
 --- /dev/null
 +++ b/visionos/audit.py
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,211 @@
 +"""Cross-check published macios metadata against each Clang symbol graph."""
 +from collections import Counter, defaultdict
 +import json
@@ -25726,6 +25805,7 @@ index 0000000000000000000000000000000000000000..1feaca9f1deb0a3d35bd2025908ce8c1
 +from headers import legacy_version
 +import enum_surface
 +import anonymous_constants
++import value_functions
 +import records
 +
 +PIN = HERE / 'exports-baseline.json'
@@ -25866,6 +25946,7 @@ index 0000000000000000000000000000000000000000..1feaca9f1deb0a3d35bd2025908ce8c1
 +
 +
 +def audit(update=False):
++    value_functions.check_sizes(json.loads((HERE / "value-functions.json").read_text()))
 +    catalog = json.loads((OBJ / 'headers-index.json').read_text())
 +    exports = json.loads((OBJ / 'exports.json').read_text())
 +    selected = json.loads((HERE / 'members.json').read_text())
@@ -25890,6 +25971,8 @@ index 0000000000000000000000000000000000000000..1feaca9f1deb0a3d35bd2025908ce8c1
 +        owners = device_surface.selections(selected, extra) if rid == device_surface.DEVICE else simulator
 +        projected = match(rows, exports, owners, protocols, wrappers, consumed, namespaces)
 +        projected.update(match_functions(rows, evidence, functions))
++        projected.update(value_functions.match(rows, evidence,
++                                              json.loads((OBJ / 'value-members.json').read_text())))
 +        fields = json.loads((OBJ / 'field-members.json').read_text())
 +        numbers = json.loads((OBJ / 'number-members.json').read_text())
 +        if fields.keys() & numbers.keys():
@@ -26176,7 +26259,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..237b140d96e916f2f81a4836b1852f3432737763
+index 0000000000000000000000000000000000000000..467ae7c7eabee643d5f2ee95af9d8575a3bb9cf0
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,769 @@
@@ -26565,7 +26648,7 @@ index 0000000000000000000000000000000000000000..237b140d96e916f2f81a4836b1852f34
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Foundation input stream factories and file URL bytes', 'AVFoundation local URL asset and format queries', 'Core Image QR descriptor and UIKit image orientation', 'Foundation ordered differences and native transform block', 'UIKit diffable item and section identifiers', 'UIKit hierarchical snapshots and expansion', 'UIKit diffable table and collection native cell providers', 'Symbols factories, directions and repeat options', 'UIKit bar item, button and image view symbol transitions', 'UIKit symbol completion context and release', 'Metal layer device and drawable', 'CoreGraphics boolean paths, CTM and pixel readback', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'audio and controller functions, ranges, geometry and endian conversion', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit WorldAnchor update events and native hashing', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -29477,10 +29560,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..c89836f7c1b92ea0ea2dcd9f835bcfa0131a9fde
+index 0000000000000000000000000000000000000000..ef51b7c8b9a90ef5c3accc1c9dcb34b5d6ff7ca0
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,215068 @@
+@@ -0,0 +1,215965 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -97849,6 +97932,60 @@ index 0000000000000000000000000000000000000000..c89836f7c1b92ea0ea2dcd9f835bcfa0
 +  "c:@Ea@variationFontTableTag@variationFontTableTag": [
 +    "CoreText.CoreTextConstants.variationFontTableTag"
 +  ],
++  "c:@F@AVAudioMake3DAngularOrientation": [
++    "AVFoundation.AVFAudioFunctions.AVAudioMake3DAngularOrientation"
++  ],
++  "c:@F@AVAudioMake3DPoint": [
++    "AVFoundation.AVFAudioFunctions.AVAudioMake3DPoint"
++  ],
++  "c:@F@AVAudioMake3DVector": [
++    "AVFoundation.AVFAudioFunctions.AVAudioMake3DVector"
++  ],
++  "c:@F@AVAudioMake3DVectorOrientation": [
++    "AVFoundation.AVFAudioFunctions.AVAudioMake3DVectorOrientation"
++  ],
++  "c:@F@AVMakeBeatRange": [
++    "AVFoundation.AVFAudioFunctions.AVMakeBeatRange"
++  ],
++  "c:@F@AVMakeRectWithAspectRatioInsideRect": [
++    "AVFoundation.AVFoundationFunctions.AVMakeRectWithAspectRatioInsideRect"
++  ],
++  "c:@F@AXAnimatedImagesEnabled": [
++    "Accessibility.AccessibilityFunctions.AXAnimatedImagesEnabled"
++  ],
++  "c:@F@AXApplicationAccessibilityEnabled": [
++    "Accessibility.AccessibilityFunctions.AXApplicationAccessibilityEnabled"
++  ],
++  "c:@F@AXAssistiveAccessEnabled": [
++    "Accessibility.AccessibilityFunctions.AXAssistiveAccessEnabled"
++  ],
++  "c:@F@AXMFiHearingDeviceStreamingEar": [
++    "Accessibility.AccessibilityFunctions.AXMFiHearingDeviceStreamingEar"
++  ],
++  "c:@F@AXOpenSettingsFeatureIsSupported": [
++    "Accessibility.AccessibilityFunctions.AXOpenSettingsFeatureIsSupported"
++  ],
++  "c:@F@AXPrefersActionSliderAlternative": [
++    "Accessibility.AccessibilityFunctions.AXPrefersActionSliderAlternative"
++  ],
++  "c:@F@AXPrefersHeadAnchorAlternative": [
++    "Accessibility.AccessibilityFunctions.AXPrefersHeadAnchorAlternative"
++  ],
++  "c:@F@AXPrefersHorizontalTextLayout": [
++    "Accessibility.AccessibilityFunctions.AXPrefersHorizontalTextLayout"
++  ],
++  "c:@F@AXPrefersNonBlinkingTextInsertionIndicator": [
++    "Accessibility.AccessibilityFunctions.AXPrefersNonBlinkingTextInsertionIndicator"
++  ],
++  "c:@F@AXReduceHighlightingEffectsEnabled": [
++    "Accessibility.AccessibilityFunctions.AXReduceHighlightingEffectsEnabled"
++  ],
++  "c:@F@AXShowBordersEnabled": [
++    "Accessibility.AccessibilityFunctions.AXShowBordersEnabled"
++  ],
++  "c:@F@AXSupportsBidirectionalAXMFiHearingDeviceStreaming": [
++    "Accessibility.AccessibilityFunctions.AXSupportsBidirectionalAXMFiHearingDeviceStreaming"
++  ],
 +  "c:@F@CACurrentMediaTime": [
 +    "CoreAnimation.CAAnimation.CurrentMediaTime"
 +  ],
@@ -97897,6 +98034,132 @@ index 0000000000000000000000000000000000000000..c89836f7c1b92ea0ea2dcd9f835bcfa0
 +  "c:@F@CATransform3DTranslate": [
 +    "CoreAnimation.CATransform3D.Translate"
 +  ],
++  "c:@F@CFConvertDoubleHostToSwapped": [
++    "CoreFoundation.CoreFoundationFunctions.CFConvertDoubleHostToSwapped"
++  ],
++  "c:@F@CFConvertDoubleSwappedToHost": [
++    "CoreFoundation.CoreFoundationFunctions.CFConvertDoubleSwappedToHost"
++  ],
++  "c:@F@CFConvertFloat32HostToSwapped": [
++    "CoreFoundation.CoreFoundationFunctions.CFConvertFloat32HostToSwapped"
++  ],
++  "c:@F@CFConvertFloat32SwappedToHost": [
++    "CoreFoundation.CoreFoundationFunctions.CFConvertFloat32SwappedToHost"
++  ],
++  "c:@F@CFConvertFloat64HostToSwapped": [
++    "CoreFoundation.CoreFoundationFunctions.CFConvertFloat64HostToSwapped"
++  ],
++  "c:@F@CFConvertFloat64SwappedToHost": [
++    "CoreFoundation.CoreFoundationFunctions.CFConvertFloat64SwappedToHost"
++  ],
++  "c:@F@CFConvertFloatHostToSwapped": [
++    "CoreFoundation.CoreFoundationFunctions.CFConvertFloatHostToSwapped"
++  ],
++  "c:@F@CFConvertFloatSwappedToHost": [
++    "CoreFoundation.CoreFoundationFunctions.CFConvertFloatSwappedToHost"
++  ],
++  "c:@F@CFStringGetMaximumSizeForEncoding": [
++    "CoreFoundation.CoreFoundationFunctions.CFStringGetMaximumSizeForEncoding"
++  ],
++  "c:@F@CFStringGetMostCompatibleMacStringEncoding": [
++    "CoreFoundation.CoreFoundationFunctions.CFStringGetMostCompatibleMacStringEncoding"
++  ],
++  "c:@F@CFStringGetSystemEncoding": [
++    "CoreFoundation.CoreFoundationFunctions.CFStringGetSystemEncoding"
++  ],
++  "c:@F@CFStringIsEncodingAvailable": [
++    "CoreFoundation.CoreFoundationFunctions.CFStringIsEncodingAvailable"
++  ],
++  "c:@F@CFStringIsSurrogateHighCharacter": [
++    "CoreFoundation.CoreFoundationFunctions.CFStringIsSurrogateHighCharacter"
++  ],
++  "c:@F@CFStringIsSurrogateLowCharacter": [
++    "CoreFoundation.CoreFoundationFunctions.CFStringIsSurrogateLowCharacter"
++  ],
++  "c:@F@CFSwapInt16": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt16"
++  ],
++  "c:@F@CFSwapInt16BigToHost": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt16BigToHost"
++  ],
++  "c:@F@CFSwapInt16HostToBig": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt16HostToBig"
++  ],
++  "c:@F@CFSwapInt16HostToLittle": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt16HostToLittle"
++  ],
++  "c:@F@CFSwapInt16LittleToHost": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt16LittleToHost"
++  ],
++  "c:@F@CFSwapInt32": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt32"
++  ],
++  "c:@F@CFSwapInt32BigToHost": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt32BigToHost"
++  ],
++  "c:@F@CFSwapInt32HostToBig": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt32HostToBig"
++  ],
++  "c:@F@CFSwapInt32HostToLittle": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt32HostToLittle"
++  ],
++  "c:@F@CFSwapInt32LittleToHost": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt32LittleToHost"
++  ],
++  "c:@F@CFSwapInt64": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt64"
++  ],
++  "c:@F@CFSwapInt64BigToHost": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt64BigToHost"
++  ],
++  "c:@F@CFSwapInt64HostToBig": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt64HostToBig"
++  ],
++  "c:@F@CFSwapInt64HostToLittle": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt64HostToLittle"
++  ],
++  "c:@F@CFSwapInt64LittleToHost": [
++    "CoreFoundation.CoreFoundationFunctions.CFSwapInt64LittleToHost"
++  ],
++  "c:@F@CGAffineTransformConcat": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformConcat"
++  ],
++  "c:@F@CGAffineTransformDecompose": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformDecompose"
++  ],
++  "c:@F@CGAffineTransformEqualToTransform": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformEqualToTransform"
++  ],
++  "c:@F@CGAffineTransformInvert": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformInvert"
++  ],
++  "c:@F@CGAffineTransformIsIdentity": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformIsIdentity"
++  ],
++  "c:@F@CGAffineTransformMake": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformMake"
++  ],
++  "c:@F@CGAffineTransformMakeRotation": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformMakeRotation"
++  ],
++  "c:@F@CGAffineTransformMakeScale": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformMakeScale"
++  ],
++  "c:@F@CGAffineTransformMakeTranslation": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformMakeTranslation"
++  ],
++  "c:@F@CGAffineTransformMakeWithComponents": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformMakeWithComponents"
++  ],
++  "c:@F@CGAffineTransformRotate": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformRotate"
++  ],
++  "c:@F@CGAffineTransformScale": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformScale"
++  ],
++  "c:@F@CGAffineTransformTranslate": [
++    "CoreGraphics.CoreGraphicsFunctions.CGAffineTransformTranslate"
++  ],
 +  "c:@F@CGBitmapContextCreate": [
 +    "CoreGraphics.CGBitmapContext..ctor"
 +  ],
@@ -97926,6 +98189,9 @@ index 0000000000000000000000000000000000000000..c89836f7c1b92ea0ea2dcd9f835bcfa0
 +  ],
 +  "c:@F@CGBitmapContextGetWidth": [
 +    "CoreGraphics.CGBitmapContext.get_Width"
++  ],
++  "c:@F@CGBitmapInfoMake": [
++    "CoreGraphics.CoreGraphicsFunctions.CGBitmapInfoMake"
 +  ],
 +  "c:@F@CGColorCreateSRGB": [
 +    "CoreGraphics.CGColor.CreateSrgb"
@@ -98434,6 +98700,249 @@ index 0000000000000000000000000000000000000000..c89836f7c1b92ea0ea2dcd9f835bcfa0
 +  "c:@F@CGPathMoveToPoint": [
 +    "CoreGraphics.CGPath.MoveToPoint"
 +  ],
++  "c:@F@CGPointApplyAffineTransform": [
++    "CoreGraphics.CoreGraphicsFunctions.CGPointApplyAffineTransform"
++  ],
++  "c:@F@CGPointEqualToPoint": [
++    "CoreGraphics.CoreGraphicsFunctions.CGPointEqualToPoint"
++  ],
++  "c:@F@CGPointMake": [
++    "CoreGraphics.CoreGraphicsFunctions.CGPointMake"
++  ],
++  "c:@F@CGRectApplyAffineTransform": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectApplyAffineTransform"
++  ],
++  "c:@F@CGRectContainsPoint": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectContainsPoint"
++  ],
++  "c:@F@CGRectContainsRect": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectContainsRect"
++  ],
++  "c:@F@CGRectEqualToRect": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectEqualToRect"
++  ],
++  "c:@F@CGRectGetHeight": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectGetHeight"
++  ],
++  "c:@F@CGRectGetMaxX": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectGetMaxX"
++  ],
++  "c:@F@CGRectGetMaxY": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectGetMaxY"
++  ],
++  "c:@F@CGRectGetMidX": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectGetMidX"
++  ],
++  "c:@F@CGRectGetMidY": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectGetMidY"
++  ],
++  "c:@F@CGRectGetMinX": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectGetMinX"
++  ],
++  "c:@F@CGRectGetMinY": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectGetMinY"
++  ],
++  "c:@F@CGRectGetWidth": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectGetWidth"
++  ],
++  "c:@F@CGRectInset": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectInset"
++  ],
++  "c:@F@CGRectIntegral": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectIntegral"
++  ],
++  "c:@F@CGRectIntersection": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectIntersection"
++  ],
++  "c:@F@CGRectIntersectsRect": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectIntersectsRect"
++  ],
++  "c:@F@CGRectIsEmpty": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectIsEmpty"
++  ],
++  "c:@F@CGRectIsInfinite": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectIsInfinite"
++  ],
++  "c:@F@CGRectIsNull": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectIsNull"
++  ],
++  "c:@F@CGRectMake": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectMake"
++  ],
++  "c:@F@CGRectOffset": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectOffset"
++  ],
++  "c:@F@CGRectStandardize": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectStandardize"
++  ],
++  "c:@F@CGRectUnion": [
++    "CoreGraphics.CoreGraphicsFunctions.CGRectUnion"
++  ],
++  "c:@F@CGSizeApplyAffineTransform": [
++    "CoreGraphics.CoreGraphicsFunctions.CGSizeApplyAffineTransform"
++  ],
++  "c:@F@CGSizeEqualToSize": [
++    "CoreGraphics.CoreGraphicsFunctions.CGSizeEqualToSize"
++  ],
++  "c:@F@CGSizeMake": [
++    "CoreGraphics.CoreGraphicsFunctions.CGSizeMake"
++  ],
++  "c:@F@CGVectorMake": [
++    "CoreGraphics.CoreGraphicsFunctions.CGVectorMake"
++  ],
++  "c:@F@CMClockConvertHostTimeToSystemUnits": [
++    "CoreMedia.CoreMediaFunctions.CMClockConvertHostTimeToSystemUnits"
++  ],
++  "c:@F@CMClockMakeHostTimeFromSystemUnits": [
++    "CoreMedia.CoreMediaFunctions.CMClockMakeHostTimeFromSystemUnits"
++  ],
++  "c:@F@CMTagCategoryEqualToTagCategory": [
++    "CoreMedia.CoreMediaFunctions.CMTagCategoryEqualToTagCategory"
++  ],
++  "c:@F@CMTagCategoryValueEqualToValue": [
++    "CoreMedia.CoreMediaFunctions.CMTagCategoryValueEqualToValue"
++  ],
++  "c:@F@CMTagCompare": [
++    "CoreMedia.CoreMediaFunctions.CMTagCompare"
++  ],
++  "c:@F@CMTagEqualToTag": [
++    "CoreMedia.CoreMediaFunctions.CMTagEqualToTag"
++  ],
++  "c:@F@CMTagGetCategory": [
++    "CoreMedia.CoreMediaFunctions.CMTagGetCategory"
++  ],
++  "c:@F@CMTagGetFlagsValue": [
++    "CoreMedia.CoreMediaFunctions.CMTagGetFlagsValue"
++  ],
++  "c:@F@CMTagGetFloat64Value": [
++    "CoreMedia.CoreMediaFunctions.CMTagGetFloat64Value"
++  ],
++  "c:@F@CMTagGetSInt64Value": [
++    "CoreMedia.CoreMediaFunctions.CMTagGetSInt64Value"
++  ],
++  "c:@F@CMTagGetValueDataType": [
++    "CoreMedia.CoreMediaFunctions.CMTagGetValueDataType"
++  ],
++  "c:@F@CMTagHasCategory": [
++    "CoreMedia.CoreMediaFunctions.CMTagHasCategory"
++  ],
++  "c:@F@CMTagHasFlagsValue": [
++    "CoreMedia.CoreMediaFunctions.CMTagHasFlagsValue"
++  ],
++  "c:@F@CMTagHasFloat64Value": [
++    "CoreMedia.CoreMediaFunctions.CMTagHasFloat64Value"
++  ],
++  "c:@F@CMTagHasOSTypeValue": [
++    "CoreMedia.CoreMediaFunctions.CMTagHasOSTypeValue"
++  ],
++  "c:@F@CMTagHasSInt64Value": [
++    "CoreMedia.CoreMediaFunctions.CMTagHasSInt64Value"
++  ],
++  "c:@F@CMTagIsValid": [
++    "CoreMedia.CoreMediaFunctions.CMTagIsValid"
++  ],
++  "c:@F@CMTagMakeWithFlagsValue": [
++    "CoreMedia.CoreMediaFunctions.CMTagMakeWithFlagsValue"
++  ],
++  "c:@F@CMTagMakeWithFloat64Value": [
++    "CoreMedia.CoreMediaFunctions.CMTagMakeWithFloat64Value"
++  ],
++  "c:@F@CMTagMakeWithSInt64Value": [
++    "CoreMedia.CoreMediaFunctions.CMTagMakeWithSInt64Value"
++  ],
++  "c:@F@CMTimeAbsoluteValue": [
++    "CoreMedia.CoreMediaFunctions.CMTimeAbsoluteValue"
++  ],
++  "c:@F@CMTimeAdd": [
++    "CoreMedia.CoreMediaFunctions.CMTimeAdd"
++  ],
++  "c:@F@CMTimeClampToRange": [
++    "CoreMedia.CoreMediaFunctions.CMTimeClampToRange"
++  ],
++  "c:@F@CMTimeCompare": [
++    "CoreMedia.CoreMediaFunctions.CMTimeCompare"
++  ],
++  "c:@F@CMTimeConvertScale": [
++    "CoreMedia.CoreMediaFunctions.CMTimeConvertScale"
++  ],
++  "c:@F@CMTimeFoldIntoRange": [
++    "CoreMedia.CoreMediaFunctions.CMTimeFoldIntoRange"
++  ],
++  "c:@F@CMTimeGetSeconds": [
++    "CoreMedia.CoreMediaFunctions.CMTimeGetSeconds"
++  ],
++  "c:@F@CMTimeMake": [
++    "CoreMedia.CoreMediaFunctions.CMTimeMake"
++  ],
++  "c:@F@CMTimeMakeWithEpoch": [
++    "CoreMedia.CoreMediaFunctions.CMTimeMakeWithEpoch"
++  ],
++  "c:@F@CMTimeMakeWithSeconds": [
++    "CoreMedia.CoreMediaFunctions.CMTimeMakeWithSeconds"
++  ],
++  "c:@F@CMTimeMapDurationFromRangeToRange": [
++    "CoreMedia.CoreMediaFunctions.CMTimeMapDurationFromRangeToRange"
++  ],
++  "c:@F@CMTimeMapTimeFromRangeToRange": [
++    "CoreMedia.CoreMediaFunctions.CMTimeMapTimeFromRangeToRange"
++  ],
++  "c:@F@CMTimeMappingMake": [
++    "CoreMedia.CoreMediaFunctions.CMTimeMappingMake"
++  ],
++  "c:@F@CMTimeMappingMakeEmpty": [
++    "CoreMedia.CoreMediaFunctions.CMTimeMappingMakeEmpty"
++  ],
++  "c:@F@CMTimeMaximum": [
++    "CoreMedia.CoreMediaFunctions.CMTimeMaximum"
++  ],
++  "c:@F@CMTimeMinimum": [
++    "CoreMedia.CoreMediaFunctions.CMTimeMinimum"
++  ],
++  "c:@F@CMTimeMultiply": [
++    "CoreMedia.CoreMediaFunctions.CMTimeMultiply"
++  ],
++  "c:@F@CMTimeMultiplyByFloat64": [
++    "CoreMedia.CoreMediaFunctions.CMTimeMultiplyByFloat64"
++  ],
++  "c:@F@CMTimeMultiplyByRatio": [
++    "CoreMedia.CoreMediaFunctions.CMTimeMultiplyByRatio"
++  ],
++  "c:@F@CMTimeRangeContainsTime": [
++    "CoreMedia.CoreMediaFunctions.CMTimeRangeContainsTime"
++  ],
++  "c:@F@CMTimeRangeContainsTimeRange": [
++    "CoreMedia.CoreMediaFunctions.CMTimeRangeContainsTimeRange"
++  ],
++  "c:@F@CMTimeRangeEqual": [
++    "CoreMedia.CoreMediaFunctions.CMTimeRangeEqual"
++  ],
++  "c:@F@CMTimeRangeFromTimeToTime": [
++    "CoreMedia.CoreMediaFunctions.CMTimeRangeFromTimeToTime"
++  ],
++  "c:@F@CMTimeRangeGetEnd": [
++    "CoreMedia.CoreMediaFunctions.CMTimeRangeGetEnd"
++  ],
++  "c:@F@CMTimeRangeGetIntersection": [
++    "CoreMedia.CoreMediaFunctions.CMTimeRangeGetIntersection"
++  ],
++  "c:@F@CMTimeRangeGetUnion": [
++    "CoreMedia.CoreMediaFunctions.CMTimeRangeGetUnion"
++  ],
++  "c:@F@CMTimeRangeMake": [
++    "CoreMedia.CoreMediaFunctions.CMTimeRangeMake"
++  ],
++  "c:@F@CMTimeSubtract": [
++    "CoreMedia.CoreMediaFunctions.CMTimeSubtract"
++  ],
++  "c:@F@CVGetCurrentHostTime": [
++    "CoreVideo.CoreVideoFunctions.CVGetCurrentHostTime"
++  ],
++  "c:@F@CVGetHostClockFrequency": [
++    "CoreVideo.CoreVideoFunctions.CVGetHostClockFrequency"
++  ],
++  "c:@F@CVGetHostClockMinimumTimeDelta": [
++    "CoreVideo.CoreVideoFunctions.CVGetHostClockMinimumTimeDelta"
++  ],
 +  "c:@F@CVPixelBufferGetBaseAddress": [
 +    "CoreVideo.CVPixelBuffer.get_BaseAddress"
 +  ],
@@ -98479,6 +98988,153 @@ index 0000000000000000000000000000000000000000..c89836f7c1b92ea0ea2dcd9f835bcfa0
 +  "c:@F@CVPixelBufferUnlockBaseAddress": [
 +    "CoreVideo.CVPixelBuffer.Unlock"
 +  ],
++  "c:@F@DDDeviceCategoryToString": [
++    "DeviceDiscoveryExtension.DeviceDiscoveryExtensionFunctions.DDDeviceCategoryToString"
++  ],
++  "c:@F@DDDeviceMediaPlaybackStateToString": [
++    "DeviceDiscoveryExtension.DeviceDiscoveryExtensionFunctions.DDDeviceMediaPlaybackStateToString"
++  ],
++  "c:@F@DDDeviceProtocolToString": [
++    "DeviceDiscoveryExtension.DeviceDiscoveryExtensionFunctions.DDDeviceProtocolToString"
++  ],
++  "c:@F@DDDeviceStateToString": [
++    "DeviceDiscoveryExtension.DeviceDiscoveryExtensionFunctions.DDDeviceStateToString"
++  ],
++  "c:@F@DDEventTypeToString": [
++    "DeviceDiscoveryExtension.DeviceDiscoveryExtensionFunctions.DDEventTypeToString"
++  ],
++  "c:@F@GCInputArcadeButtonName": [
++    "GameController.GameControllerFunctions.GCInputArcadeButtonName"
++  ],
++  "c:@F@GCInputBackLeftButton": [
++    "GameController.GameControllerFunctions.GCInputBackLeftButton"
++  ],
++  "c:@F@GCInputBackRightButton": [
++    "GameController.GameControllerFunctions.GCInputBackRightButton"
++  ],
++  "c:@F@GCPoint2Equal": [
++    "GameController.GameControllerFunctions.GCPoint2Equal"
++  ],
++  "c:@F@GCPoint2Make": [
++    "GameController.GameControllerFunctions.GCPoint2Make"
++  ],
++  "c:@F@GetAudioUnitParameterDisplayType": [
++    "AudioToolbox.AudioToolboxFunctions.GetAudioUnitParameterDisplayType"
++  ],
++  "c:@F@MIDI2EndOfClipMessage": [
++    "CoreMIDI.CoreMIDIFunctions.MIDI2EndOfClipMessage"
++  ],
++  "c:@F@MIDI2StartOfClipMessage": [
++    "CoreMIDI.CoreMIDIFunctions.MIDI2StartOfClipMessage"
++  ],
++  "c:@F@MKCoordinateSpanMake": [
++    "MapKit.MapKitFunctions.MKCoordinateSpanMake"
++  ],
++  "c:@F@MKMapPointEqualToPoint": [
++    "MapKit.MapKitFunctions.MKMapPointEqualToPoint"
++  ],
++  "c:@F@MKMapPointMake": [
++    "MapKit.MapKitFunctions.MKMapPointMake"
++  ],
++  "c:@F@MKMapPointsPerMeterAtLatitude": [
++    "MapKit.MapKitFunctions.MKMapPointsPerMeterAtLatitude"
++  ],
++  "c:@F@MKMapRectContainsPoint": [
++    "MapKit.MapKitFunctions.MKMapRectContainsPoint"
++  ],
++  "c:@F@MKMapRectContainsRect": [
++    "MapKit.MapKitFunctions.MKMapRectContainsRect"
++  ],
++  "c:@F@MKMapRectEqualToRect": [
++    "MapKit.MapKitFunctions.MKMapRectEqualToRect"
++  ],
++  "c:@F@MKMapRectGetHeight": [
++    "MapKit.MapKitFunctions.MKMapRectGetHeight"
++  ],
++  "c:@F@MKMapRectGetMaxX": [
++    "MapKit.MapKitFunctions.MKMapRectGetMaxX"
++  ],
++  "c:@F@MKMapRectGetMaxY": [
++    "MapKit.MapKitFunctions.MKMapRectGetMaxY"
++  ],
++  "c:@F@MKMapRectGetMidX": [
++    "MapKit.MapKitFunctions.MKMapRectGetMidX"
++  ],
++  "c:@F@MKMapRectGetMidY": [
++    "MapKit.MapKitFunctions.MKMapRectGetMidY"
++  ],
++  "c:@F@MKMapRectGetMinX": [
++    "MapKit.MapKitFunctions.MKMapRectGetMinX"
++  ],
++  "c:@F@MKMapRectGetMinY": [
++    "MapKit.MapKitFunctions.MKMapRectGetMinY"
++  ],
++  "c:@F@MKMapRectGetWidth": [
++    "MapKit.MapKitFunctions.MKMapRectGetWidth"
++  ],
++  "c:@F@MKMapRectInset": [
++    "MapKit.MapKitFunctions.MKMapRectInset"
++  ],
++  "c:@F@MKMapRectIntersection": [
++    "MapKit.MapKitFunctions.MKMapRectIntersection"
++  ],
++  "c:@F@MKMapRectIntersectsRect": [
++    "MapKit.MapKitFunctions.MKMapRectIntersectsRect"
++  ],
++  "c:@F@MKMapRectIsEmpty": [
++    "MapKit.MapKitFunctions.MKMapRectIsEmpty"
++  ],
++  "c:@F@MKMapRectIsNull": [
++    "MapKit.MapKitFunctions.MKMapRectIsNull"
++  ],
++  "c:@F@MKMapRectMake": [
++    "MapKit.MapKitFunctions.MKMapRectMake"
++  ],
++  "c:@F@MKMapRectOffset": [
++    "MapKit.MapKitFunctions.MKMapRectOffset"
++  ],
++  "c:@F@MKMapRectRemainder": [
++    "MapKit.MapKitFunctions.MKMapRectRemainder"
++  ],
++  "c:@F@MKMapRectSpans180thMeridian": [
++    "MapKit.MapKitFunctions.MKMapRectSpans180thMeridian"
++  ],
++  "c:@F@MKMapRectUnion": [
++    "MapKit.MapKitFunctions.MKMapRectUnion"
++  ],
++  "c:@F@MKMapSizeEqualToSize": [
++    "MapKit.MapKitFunctions.MKMapSizeEqualToSize"
++  ],
++  "c:@F@MKMapSizeMake": [
++    "MapKit.MapKitFunctions.MKMapSizeMake"
++  ],
++  "c:@F@MKMetersBetweenMapPoints": [
++    "MapKit.MapKitFunctions.MKMetersBetweenMapPoints"
++  ],
++  "c:@F@MKMetersPerMapPointAtLatitude": [
++    "MapKit.MapKitFunctions.MKMetersPerMapPointAtLatitude"
++  ],
++  "c:@F@MKRoadWidthAtZoomScale": [
++    "MapKit.MapKitFunctions.MKRoadWidthAtZoomScale"
++  ],
++  "c:@F@MKStringFromMapPoint": [
++    "MapKit.MapKitFunctions.MKStringFromMapPoint"
++  ],
++  "c:@F@MKStringFromMapRect": [
++    "MapKit.MapKitFunctions.MKStringFromMapRect"
++  ],
++  "c:@F@MKStringFromMapSize": [
++    "MapKit.MapKitFunctions.MKStringFromMapSize"
++  ],
++  "c:@F@MPSDataTypeBitsCount": [
++    "MetalPerformanceShaders.MetalPerformanceShadersFunctions.MPSDataTypeBitsCount"
++  ],
++  "c:@F@MPSFindIntegerDivisionParams": [
++    "MetalPerformanceShaders.MetalPerformanceShadersFunctions.MPSFindIntegerDivisionParams"
++  ],
++  "c:@F@MPSSizeofMPSDataType": [
++    "MetalPerformanceShaders.MetalPerformanceShadersFunctions.MPSSizeofMPSDataType"
++  ],
 +  "c:@F@MTKMetalVertexDescriptorFromModelIO": [
 +    "Metal.MTLVertexDescriptor.FromModelIO"
 +  ],
@@ -98497,8 +99153,242 @@ index 0000000000000000000000000000000000000000..c89836f7c1b92ea0ea2dcd9f835bcfa0
 +  "c:@F@MTKModelIOVertexFormatFromMetal": [
 +    "Metal.MTLVertexFormatExtensions.ToModelVertexFormat"
 +  ],
++  "c:@F@MTLClearColorMake": [
++    "Metal.MetalFunctions.MTLClearColorMake"
++  ],
 +  "c:@F@MTLCreateSystemDefaultDevice": [
 +    "Metal.MTLDevice.get_SystemDefault"
++  ],
++  "c:@F@MTLIndirectCommandBufferExecutionRangeMake": [
++    "Metal.MetalFunctions.MTLIndirectCommandBufferExecutionRangeMake"
++  ],
++  "c:@F@MTLOriginMake": [
++    "Metal.MetalFunctions.MTLOriginMake"
++  ],
++  "c:@F@MTLPackedFloatQuaternionMake": [
++    "Metal.MetalFunctions.MTLPackedFloatQuaternionMake"
++  ],
++  "c:@F@MTLRegionMake1D": [
++    "Metal.MetalFunctions.MTLRegionMake1D"
++  ],
++  "c:@F@MTLRegionMake2D": [
++    "Metal.MetalFunctions.MTLRegionMake2D"
++  ],
++  "c:@F@MTLRegionMake3D": [
++    "Metal.MetalFunctions.MTLRegionMake3D"
++  ],
++  "c:@F@MTLSamplePositionMake": [
++    "Metal.MetalFunctions.MTLSamplePositionMake"
++  ],
++  "c:@F@MTLSizeMake": [
++    "Metal.MetalFunctions.MTLSizeMake"
++  ],
++  "c:@F@MTRAttributeNameForID": [
++    "Matter.MatterFunctions.MTRAttributeNameForID"
++  ],
++  "c:@F@MTRClusterNameForID": [
++    "Matter.MatterFunctions.MTRClusterNameForID"
++  ],
++  "c:@F@MTREventNameForID": [
++    "Matter.MatterFunctions.MTREventNameForID"
++  ],
++  "c:@F@MTRRequestCommandNameForID": [
++    "Matter.MatterFunctions.MTRRequestCommandNameForID"
++  ],
++  "c:@F@MTRResponseCommandNameForID": [
++    "Matter.MatterFunctions.MTRResponseCommandNameForID"
++  ],
++  "c:@F@NSConvertHostDoubleToSwapped": [
++    "Foundation.FoundationFunctions.NSConvertHostDoubleToSwapped"
++  ],
++  "c:@F@NSConvertHostFloatToSwapped": [
++    "Foundation.FoundationFunctions.NSConvertHostFloatToSwapped"
++  ],
++  "c:@F@NSConvertSwappedDoubleToHost": [
++    "Foundation.FoundationFunctions.NSConvertSwappedDoubleToHost"
++  ],
++  "c:@F@NSConvertSwappedFloatToHost": [
++    "Foundation.FoundationFunctions.NSConvertSwappedFloatToHost"
++  ],
++  "c:@F@NSDirectionalEdgeInsetsEqualToDirectionalEdgeInsets": [
++    "UIKit.UIKitFunctions.NSDirectionalEdgeInsetsEqualToDirectionalEdgeInsets"
++  ],
++  "c:@F@NSDirectionalEdgeInsetsMake": [
++    "UIKit.UIKitFunctions.NSDirectionalEdgeInsetsMake"
++  ],
++  "c:@F@NSEqualRanges": [
++    "Foundation.FoundationFunctions.NSEqualRanges"
++  ],
++  "c:@F@NSFullUserName": [
++    "Foundation.FoundationFunctions.NSFullUserName"
++  ],
++  "c:@F@NSHomeDirectory": [
++    "Foundation.FoundationFunctions.NSHomeDirectory"
++  ],
++  "c:@F@NSIntersectionRange": [
++    "Foundation.FoundationFunctions.NSIntersectionRange"
++  ],
++  "c:@F@NSLocationInRange": [
++    "Foundation.FoundationFunctions.NSLocationInRange"
++  ],
++  "c:@F@NSLogPageSize": [
++    "Foundation.FoundationFunctions.NSLogPageSize"
++  ],
++  "c:@F@NSMakeRange": [
++    "Foundation.FoundationFunctions.NSMakeRange"
++  ],
++  "c:@F@NSMaxRange": [
++    "Foundation.FoundationFunctions.NSMaxRange"
++  ],
++  "c:@F@NSOpenStepRootDirectory": [
++    "Foundation.FoundationFunctions.NSOpenStepRootDirectory"
++  ],
++  "c:@F@NSPageSize": [
++    "Foundation.FoundationFunctions.NSPageSize"
++  ],
++  "c:@F@NSRoundDownToMultipleOfPageSize": [
++    "Foundation.FoundationFunctions.NSRoundDownToMultipleOfPageSize"
++  ],
++  "c:@F@NSRoundUpToMultipleOfPageSize": [
++    "Foundation.FoundationFunctions.NSRoundUpToMultipleOfPageSize"
++  ],
++  "c:@F@NSStringFromCGAffineTransform": [
++    "UIKit.UIKitFunctions.NSStringFromCGAffineTransform"
++  ],
++  "c:@F@NSStringFromCGPoint": [
++    "UIKit.UIKitFunctions.NSStringFromCGPoint"
++  ],
++  "c:@F@NSStringFromCGRect": [
++    "UIKit.UIKitFunctions.NSStringFromCGRect"
++  ],
++  "c:@F@NSStringFromCGSize": [
++    "UIKit.UIKitFunctions.NSStringFromCGSize"
++  ],
++  "c:@F@NSStringFromCGVector": [
++    "UIKit.UIKitFunctions.NSStringFromCGVector"
++  ],
++  "c:@F@NSStringFromDirectionalEdgeInsets": [
++    "UIKit.UIKitFunctions.NSStringFromDirectionalEdgeInsets"
++  ],
++  "c:@F@NSStringFromGCPoint2": [
++    "GameController.GameControllerFunctions.NSStringFromGCPoint2"
++  ],
++  "c:@F@NSStringFromRange": [
++    "Foundation.FoundationFunctions.NSStringFromRange"
++  ],
++  "c:@F@NSStringFromUIEdgeInsets": [
++    "UIKit.UIKitFunctions.NSStringFromUIEdgeInsets"
++  ],
++  "c:@F@NSStringFromUIOffset": [
++    "UIKit.UIKitFunctions.NSStringFromUIOffset"
++  ],
++  "c:@F@NSSwapBigDoubleToHost": [
++    "Foundation.FoundationFunctions.NSSwapBigDoubleToHost"
++  ],
++  "c:@F@NSSwapBigFloatToHost": [
++    "Foundation.FoundationFunctions.NSSwapBigFloatToHost"
++  ],
++  "c:@F@NSSwapBigIntToHost": [
++    "Foundation.FoundationFunctions.NSSwapBigIntToHost"
++  ],
++  "c:@F@NSSwapDouble": [
++    "Foundation.FoundationFunctions.NSSwapDouble"
++  ],
++  "c:@F@NSSwapFloat": [
++    "Foundation.FoundationFunctions.NSSwapFloat"
++  ],
++  "c:@F@NSSwapHostDoubleToBig": [
++    "Foundation.FoundationFunctions.NSSwapHostDoubleToBig"
++  ],
++  "c:@F@NSSwapHostDoubleToLittle": [
++    "Foundation.FoundationFunctions.NSSwapHostDoubleToLittle"
++  ],
++  "c:@F@NSSwapHostFloatToBig": [
++    "Foundation.FoundationFunctions.NSSwapHostFloatToBig"
++  ],
++  "c:@F@NSSwapHostFloatToLittle": [
++    "Foundation.FoundationFunctions.NSSwapHostFloatToLittle"
++  ],
++  "c:@F@NSSwapHostIntToBig": [
++    "Foundation.FoundationFunctions.NSSwapHostIntToBig"
++  ],
++  "c:@F@NSSwapHostIntToLittle": [
++    "Foundation.FoundationFunctions.NSSwapHostIntToLittle"
++  ],
++  "c:@F@NSSwapInt": [
++    "Foundation.FoundationFunctions.NSSwapInt"
++  ],
++  "c:@F@NSSwapLittleDoubleToHost": [
++    "Foundation.FoundationFunctions.NSSwapLittleDoubleToHost"
++  ],
++  "c:@F@NSSwapLittleFloatToHost": [
++    "Foundation.FoundationFunctions.NSSwapLittleFloatToHost"
++  ],
++  "c:@F@NSSwapLittleIntToHost": [
++    "Foundation.FoundationFunctions.NSSwapLittleIntToHost"
++  ],
++  "c:@F@NSTemporaryDirectory": [
++    "Foundation.FoundationFunctions.NSTemporaryDirectory"
++  ],
++  "c:@F@NSTextAlignmentFromCTTextAlignment": [
++    "UIKit.UIKitFunctions.NSTextAlignmentFromCTTextAlignment"
++  ],
++  "c:@F@NSTextAlignmentToCTTextAlignment": [
++    "UIKit.UIKitFunctions.NSTextAlignmentToCTTextAlignment"
++  ],
++  "c:@F@NSUnionRange": [
++    "Foundation.FoundationFunctions.NSUnionRange"
++  ],
++  "c:@F@NSUserName": [
++    "Foundation.FoundationFunctions.NSUserName"
++  ],
++  "c:@F@NumAudioFileMarkersToNumBytes": [
++    "AudioToolbox.AudioToolboxFunctions.NumAudioFileMarkersToNumBytes"
++  ],
++  "c:@F@NumBytesToNumAudioFileMarkers": [
++    "AudioToolbox.AudioToolboxFunctions.NumBytesToNumAudioFileMarkers"
++  ],
++  "c:@F@SCNMatrix4EqualToMatrix4": [
++    "SceneKit.SceneKitFunctions.SCNMatrix4EqualToMatrix4"
++  ],
++  "c:@F@SCNMatrix4Invert": [
++    "SceneKit.SceneKitFunctions.SCNMatrix4Invert"
++  ],
++  "c:@F@SCNMatrix4IsIdentity": [
++    "SceneKit.SceneKitFunctions.SCNMatrix4IsIdentity"
++  ],
++  "c:@F@SCNMatrix4MakeRotation": [
++    "SceneKit.SceneKitFunctions.SCNMatrix4MakeRotation"
++  ],
++  "c:@F@SCNMatrix4MakeScale": [
++    "SceneKit.SceneKitFunctions.SCNMatrix4MakeScale"
++  ],
++  "c:@F@SCNMatrix4MakeTranslation": [
++    "SceneKit.SceneKitFunctions.SCNMatrix4MakeTranslation"
++  ],
++  "c:@F@SCNMatrix4Mult": [
++    "SceneKit.SceneKitFunctions.SCNMatrix4Mult"
++  ],
++  "c:@F@SCNMatrix4Rotate": [
++    "SceneKit.SceneKitFunctions.SCNMatrix4Rotate"
++  ],
++  "c:@F@SCNMatrix4Scale": [
++    "SceneKit.SceneKitFunctions.SCNMatrix4Scale"
++  ],
++  "c:@F@SCNMatrix4Translate": [
++    "SceneKit.SceneKitFunctions.SCNMatrix4Translate"
++  ],
++  "c:@F@SCNVector3EqualToVector3": [
++    "SceneKit.SceneKitFunctions.SCNVector3EqualToVector3"
++  ],
++  "c:@F@SCNVector3Make": [
++    "SceneKit.SceneKitFunctions.SCNVector3Make"
++  ],
++  "c:@F@SCNVector4EqualToVector4": [
++    "SceneKit.SceneKitFunctions.SCNVector4EqualToVector4"
++  ],
++  "c:@F@SCNVector4Make": [
++    "SceneKit.SceneKitFunctions.SCNVector4Make"
 +  ],
 +  "c:@F@SecTrustGetCertificateCount": [
 +    "Security.SecTrust.get_Count"
@@ -98506,8 +99396,14 @@ index 0000000000000000000000000000000000000000..c89836f7c1b92ea0ea2dcd9f835bcfa0
 +  "c:@F@SecTrustGetTypeID": [
 +    "Security.SecTrust.GetTypeID"
 +  ],
++  "c:@F@SetAudioUnitParameterDisplayType": [
++    "AudioToolbox.AudioToolboxFunctions.SetAudioUnitParameterDisplayType"
++  ],
 +  "c:@F@UIAccessibilityDarkerSystemColorsEnabled": [
 +    "UIKit.UIAccessibility.get_DarkerSystemColorsEnabled"
++  ],
++  "c:@F@UIAccessibilityHearingDevicePairedEar": [
++    "UIKit.UIKitFunctions.UIAccessibilityHearingDevicePairedEar"
 +  ],
 +  "c:@F@UIAccessibilityIsAssistiveTouchRunning": [
 +    "UIKit.UIAccessibility.get_IsAssistiveTouchRunning"
@@ -98565,6 +99461,90 @@ index 0000000000000000000000000000000000000000..c89836f7c1b92ea0ea2dcd9f835bcfa0
 +  ],
 +  "c:@F@UIAccessibilityShouldDifferentiateWithoutColor": [
 +    "UIKit.UIAccessibility.get_ShouldDifferentiateWithoutColor"
++  ],
++  "c:@F@UIEdgeInsetsEqualToEdgeInsets": [
++    "UIKit.UIKitFunctions.UIEdgeInsetsEqualToEdgeInsets"
++  ],
++  "c:@F@UIEdgeInsetsInsetRect": [
++    "UIKit.UIKitFunctions.UIEdgeInsetsInsetRect"
++  ],
++  "c:@F@UIEdgeInsetsMake": [
++    "UIKit.UIKitFunctions.UIEdgeInsetsMake"
++  ],
++  "c:@F@UIEventButtonMaskForButtonNumber": [
++    "UIKit.UIKitFunctions.UIEventButtonMaskForButtonNumber"
++  ],
++  "c:@F@UIFloatRangeIsEqualToRange": [
++    "UIKit.UIKitFunctions.UIFloatRangeIsEqualToRange"
++  ],
++  "c:@F@UIFloatRangeIsInfinite": [
++    "UIKit.UIKitFunctions.UIFloatRangeIsInfinite"
++  ],
++  "c:@F@UIFloatRangeMake": [
++    "UIKit.UIKitFunctions.UIFloatRangeMake"
++  ],
++  "c:@F@UIGraphicsGetPDFContextBounds": [
++    "UIKit.UIKitFunctions.UIGraphicsGetPDFContextBounds"
++  ],
++  "c:@F@UIInterfaceOrientationIsLandscape": [
++    "UIKit.UIKitFunctions.UIInterfaceOrientationIsLandscape"
++  ],
++  "c:@F@UIInterfaceOrientationIsPortrait": [
++    "UIKit.UIKitFunctions.UIInterfaceOrientationIsPortrait"
++  ],
++  "c:@F@UIOffsetEqualToOffset": [
++    "UIKit.UIKitFunctions.UIOffsetEqualToOffset"
++  ],
++  "c:@F@UIOffsetMake": [
++    "UIKit.UIKitFunctions.UIOffsetMake"
++  ],
++  "c:@F@UIPointerAccessoryPositionMake": [
++    "UIKit.UIKitFunctions.UIPointerAccessoryPositionMake"
++  ],
++  "c:@F@UIWritingToolsCoordinatorTextAnimationDebugDescription": [
++    "UIKit.UIKitFunctions.UIWritingToolsCoordinatorTextAnimationDebugDescription"
++  ],
++  "c:@F@VNElementTypeSize": [
++    "Vision.VisionFunctions.VNElementTypeSize"
++  ],
++  "c:@F@VNImagePointForNormalizedPoint": [
++    "Vision.VisionFunctions.VNImagePointForNormalizedPoint"
++  ],
++  "c:@F@VNImagePointForNormalizedPointUsingRegionOfInterest": [
++    "Vision.VisionFunctions.VNImagePointForNormalizedPointUsingRegionOfInterest"
++  ],
++  "c:@F@VNImageRectForNormalizedRect": [
++    "Vision.VisionFunctions.VNImageRectForNormalizedRect"
++  ],
++  "c:@F@VNImageRectForNormalizedRectUsingRegionOfInterest": [
++    "Vision.VisionFunctions.VNImageRectForNormalizedRectUsingRegionOfInterest"
++  ],
++  "c:@F@VNNormalizedPointForImagePoint": [
++    "Vision.VisionFunctions.VNNormalizedPointForImagePoint"
++  ],
++  "c:@F@VNNormalizedPointForImagePointUsingRegionOfInterest": [
++    "Vision.VisionFunctions.VNNormalizedPointForImagePointUsingRegionOfInterest"
++  ],
++  "c:@F@VNNormalizedRectForImageRect": [
++    "Vision.VisionFunctions.VNNormalizedRectForImageRect"
++  ],
++  "c:@F@VNNormalizedRectForImageRectUsingRegionOfInterest": [
++    "Vision.VisionFunctions.VNNormalizedRectForImageRectUsingRegionOfInterest"
++  ],
++  "c:@F@VNNormalizedRectIsIdentityRect": [
++    "Vision.VisionFunctions.VNNormalizedRectIsIdentityRect"
++  ],
++  "c:@F@sec_protocol_options_get_default_max_dtls_protocol_version": [
++    "Security.SecurityFunctions.sec_protocol_options_get_default_max_dtls_protocol_version"
++  ],
++  "c:@F@sec_protocol_options_get_default_max_tls_protocol_version": [
++    "Security.SecurityFunctions.sec_protocol_options_get_default_max_tls_protocol_version"
++  ],
++  "c:@F@sec_protocol_options_get_default_min_dtls_protocol_version": [
++    "Security.SecurityFunctions.sec_protocol_options_get_default_min_dtls_protocol_version"
++  ],
++  "c:@F@sec_protocol_options_get_default_min_tls_protocol_version": [
++    "Security.SecurityFunctions.sec_protocol_options_get_default_min_tls_protocol_version"
 +  ],
 +  "c:@FPUIErrorDomain": [
 +    "FileProviderUI.FileProviderUIConstants.FPUIErrorDomain"
@@ -245316,10 +246296,10 @@ index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145
 +    return '\n'.join(lines)
 diff --git a/visionos/generate.py b/visionos/generate.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..84c8682cd292f0774985bad7b2613daa8379b8a4
+index 0000000000000000000000000000000000000000..3cea140faa1447841f2396aa9bbdb5719051f00b
 --- /dev/null
 +++ b/visionos/generate.py
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,128 @@
 +"""Extract verified macios definitions, then run the visionOS profile of bgen."""
 +import json
 +import re
@@ -245353,6 +246333,8 @@ index 0000000000000000000000000000000000000000..84c8682cd292f0774985bad7b2613daa
 +    paired_definitions.prepare()
 +    from fields import prepare, write_probe
 +    prepare()
++    import value_functions
++    value_functions.prepare()
 +    libs = [CSC.parent / name for name in ('Microsoft.CodeAnalysis.dll', 'Microsoft.CodeAnalysis.CSharp.dll')]
 +    for lib in libs:
 +        shutil.copyfile(lib, OBJ / lib.name)
@@ -245448,10 +246430,10 @@ index 0000000000000000000000000000000000000000..84c8682cd292f0774985bad7b2613daa
 +    print(f'bgen emitted {len(sources)} sources, selected types verified')
 diff --git a/visionos/headers.py b/visionos/headers.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..91bed3105ebfd57e5afafdd2660692ee7e67a269
+index 0000000000000000000000000000000000000000..ee18c38bff536f9aeda26bbcfe98afb0bdb59373
 --- /dev/null
 +++ b/visionos/headers.py
-@@ -0,0 +1,409 @@
+@@ -0,0 +1,412 @@
 +"""Check the projection against both Apple SDKs, preserving distinct symbol IDs."""
 +import json
 +import re
@@ -245668,6 +246650,7 @@ index 0000000000000000000000000000000000000000..91bed3105ebfd57e5afafdd2660692ee
 +    from concurrent.futures import ThreadPoolExecutor
 +
 +    fields = set(json.loads((HERE / 'field-frameworks.json').read_text()))
++    value_functions = set(json.loads((HERE / 'value-functions.json').read_text())['functions'])
 +    if not fields.issubset(spec):
 +        raise ValueError('Additional field frameworks must also be included in the enum scan')
 +
@@ -245697,6 +246680,8 @@ index 0000000000000000000000000000000000000000..91bed3105ebfd57e5afafdd2660692ee
 +        kinds = {'objective-c.enum', 'objective-c.enum.case'}
 +        if module in fields:
 +            kinds.add('objective-c.var')
++        if module in value_functions:
++            kinds.add('objective-c.func')
 +        if module == 'CoreMIDI' and module in fields:
 +            verify_midi_client(symbols)
 +        # Retain field USRs even for layouts the generator cannot yet express.
@@ -251067,13 +252052,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..6a29880982cdcbea25000dd6645c0a687678a901
+index 0000000000000000000000000000000000000000..a2564473ce488d34e4368cc2e45ce996af5a33ce
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 177
++  "packRevision": 178
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -293596,7 +294581,7 @@ index 0000000000000000000000000000000000000000..bdb210a2c6e85a2050ea76bbcef157b4
 +    print(json.dumps(prepare(False), indent=2))
 diff --git a/visionos/platform_build.py b/visionos/platform_build.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8b4891864c20c5440d2e1105d24ab3cb6f03484a
+index 0000000000000000000000000000000000000000..564aaee8964ecf38f5ed4827af13a3f086959d93
 --- /dev/null
 +++ b/visionos/platform_build.py
 @@ -0,0 +1,48 @@
@@ -293636,7 +294621,7 @@ index 0000000000000000000000000000000000000000..8b4891864c20c5440d2e1105d24ab3cb
 +    compile_cs(OBJ / 'Microsoft.visionOS.dll',
 +               [*BASICS, *shared, *swift_sources(), *sources, HERE / 'Blocks.cs', OBJ / 'Blocks.g.cs',
 +                HERE / 'Arrays.cs', OBJ / 'Arrays.g.cs', OBJ / 'Foundation.g.cs', OBJ / 'OSVersion.cs', OBJ / 'Transform.cs', OBJ / 'Affine.cs', OBJ / 'Insets.cs', OBJ / 'Registrar.g.cs', OBJ / 'Enums.cs',
-+                HERE / 'Global.cs', HERE / 'Runtime.cs', HERE / 'Application.cs', HERE / 'MidiClient.cs', OBJ / 'Geometry.cs', OBJ / 'Constants.g.cs', OBJ / 'Records.g.cs', OBJ / 'NumberFields.g.cs', OBJ / 'Accessibility.g.cs'],
++                HERE / 'Global.cs', HERE / 'Runtime.cs', HERE / 'Application.cs', HERE / 'MidiClient.cs', OBJ / 'Geometry.cs', OBJ / 'Constants.g.cs', OBJ / 'Records.g.cs', OBJ / 'NumberFields.g.cs', OBJ / 'ValueFunctions.g.cs', OBJ / 'Accessibility.g.cs'],
 +               flags=['-define:VISIONOS,NET', '-optimize', '-warnaserror+', '-nowarn:8981'])
 +    subprocess.run(['dotnet', 'exec', '--runtimeconfig', BGEN.with_suffix('.runtimeconfig.json'),
 +                    OBJ / 'Slice.dll', OBJ / 'Microsoft.visionOS.dll', OBJ / 'exports.json', OBJ / 'swift-exports.json'], check=True)
@@ -298000,6 +298985,702 @@ index 0000000000000000000000000000000000000000..7d1fe2a3f33f13e1c06542f9c5460259
 +                verify([direct, bad])
 +        with self.assertRaises(ValueError):
 +            verify([direct])
+diff --git a/visionos/test_value_functions.py b/visionos/test_value_functions.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b9fd30b26e2e8763df4b75ef0719a9997a425d0
+--- /dev/null
++++ b/visionos/test_value_functions.py
+@@ -0,0 +1,53 @@
++import unittest
++import value_functions as functions
++
++
++class ValueFunctionsTests(unittest.TestCase):
++    def setUp(self):
++        self.row = dict(id='c:@F@Example', framework='GameController', kind='func',
++                        name='Example', status='introduced-later', minimum=[1, 1],
++                        declaration='extern GCInputButtonName Example(NSInteger position);')
++        self.types = {'NSInteger': 'nint', 'BOOL': 'bool'}
++        self.spec = {'GameController': ['Example']}
++
++    def test_paired_headers_are_required(self):
++        catalog = {rid: {'symbols': [dict(self.row)]} for rid in functions.TARGETS}
++        self.assertEqual(functions.paired(catalog, self.spec), [self.row])
++        one = next(iter(catalog.values()))
++        for change in (dict(status='unavailable'), dict(minimum=[2, 0]), dict(id='other'),
++                       dict(declaration='extern BOOL Example(NSInteger position);')):
++            one['symbols'] = [dict(self.row, **change)]
++            with self.assertRaises(ValueError):
++                functions.paired(catalog, self.spec)
++        one['symbols'] = []
++        with self.assertRaises(ValueError):
++            functions.paired(catalog, self.spec)
++
++    def test_only_value_parameters_and_known_types(self):
++        for argument in ('NSInteger *position', 'NSInteger position, ...', 'NSInteger', 'Mystery position'):
++            row = dict(self.row, declaration=f'extern BOOL Example({argument});')
++            with self.assertRaises(ValueError):
++                functions.signature(row, self.types)
++
++    def test_inline_boolean_normalization(self):
++        row = dict(self.row, declaration='static inline BOOL Example(BOOL enabled);')
++        native, managed, _ = functions.emit(row, self.types, {})
++        self.assertIn('__typeof__(&Example), BOOL (*)(BOOL)', native)
++        self.assertIn('uint8_t VisionValue_Example(uint8_t a0)', native)
++        self.assertIn('Example(a0) ? 1 : 0', native)
++        self.assertIn('public static bool Example (bool @enabled)', managed)
++        self.assertIn('VisionValue_Example (@enabled ? (byte)1 : (byte)0) != 0', managed)
++
++    def test_ownership_and_verified_availability(self):
++        native, managed, member = functions.emit(self.row, self.types, {})
++        self.assertIn('(__bridge_retained void *)Example(a0)', native)
++        self.assertIn('API_AVAILABLE(visionos(1.1))', native)
++        self.assertIn('CFString.FromHandle ((NativeHandle) VisionValue_Example (@position), true)', managed)
++        self.assertIn('Platform.Require (1, 1)', managed)
++        call = dict(symbol='VisionValue_Example', member=member, guard='1.1', supported='visionos1.1')
++        members = {self.row['id']: member}
++        self.assertEqual(functions.match([dict(self.row)], [call], members), {self.row['id']: [member]})
++        for calls in ([], [call, call], [dict(call, guard=None)], [dict(call, supported='visionos1.0')],
++                      [dict(call, member='Something.Else')], [dict(call, symbol='VisionValue_Unrelated')]):
++            with self.assertRaises(ValueError):
++                functions.match([dict(self.row)], calls, members)
+diff --git a/visionos/value-functions.json b/visionos/value-functions.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..e3019cab521b76303cf29ababbd8c30494d64813
+--- /dev/null
++++ b/visionos/value-functions.json
+@@ -0,0 +1,441 @@
++{
++  "functions": {
++    "AVFAudio": [
++      "AVAudioMake3DAngularOrientation",
++      "AVAudioMake3DPoint",
++      "AVAudioMake3DVector",
++      "AVAudioMake3DVectorOrientation",
++      "AVMakeBeatRange"
++    ],
++    "AVFoundation": [
++      "AVMakeRectWithAspectRatioInsideRect"
++    ],
++    "Accessibility": [
++      "AXAnimatedImagesEnabled",
++      "AXApplicationAccessibilityEnabled",
++      "AXAssistiveAccessEnabled",
++      "AXMFiHearingDeviceStreamingEar",
++      "AXOpenSettingsFeatureIsSupported",
++      "AXPrefersActionSliderAlternative",
++      "AXPrefersHeadAnchorAlternative",
++      "AXPrefersHorizontalTextLayout",
++      "AXPrefersNonBlinkingTextInsertionIndicator",
++      "AXReduceHighlightingEffectsEnabled",
++      "AXShowBordersEnabled",
++      "AXSupportsBidirectionalAXMFiHearingDeviceStreaming"
++    ],
++    "AudioToolbox": [
++      "GetAudioUnitParameterDisplayType",
++      "NumAudioFileMarkersToNumBytes",
++      "NumBytesToNumAudioFileMarkers",
++      "SetAudioUnitParameterDisplayType"
++    ],
++    "CoreFoundation": [
++      "CFConvertDoubleHostToSwapped",
++      "CFConvertDoubleSwappedToHost",
++      "CFConvertFloat32HostToSwapped",
++      "CFConvertFloat32SwappedToHost",
++      "CFConvertFloat64HostToSwapped",
++      "CFConvertFloat64SwappedToHost",
++      "CFConvertFloatHostToSwapped",
++      "CFConvertFloatSwappedToHost",
++      "CFStringGetMaximumSizeForEncoding",
++      "CFStringGetMostCompatibleMacStringEncoding",
++      "CFStringGetSystemEncoding",
++      "CFStringIsEncodingAvailable",
++      "CFStringIsSurrogateHighCharacter",
++      "CFStringIsSurrogateLowCharacter",
++      "CFSwapInt16",
++      "CFSwapInt16BigToHost",
++      "CFSwapInt16HostToBig",
++      "CFSwapInt16HostToLittle",
++      "CFSwapInt16LittleToHost",
++      "CFSwapInt32",
++      "CFSwapInt32BigToHost",
++      "CFSwapInt32HostToBig",
++      "CFSwapInt32HostToLittle",
++      "CFSwapInt32LittleToHost",
++      "CFSwapInt64",
++      "CFSwapInt64BigToHost",
++      "CFSwapInt64HostToBig",
++      "CFSwapInt64HostToLittle",
++      "CFSwapInt64LittleToHost"
++    ],
++    "CoreGraphics": [
++      "CGAffineTransformConcat",
++      "CGAffineTransformDecompose",
++      "CGAffineTransformEqualToTransform",
++      "CGAffineTransformInvert",
++      "CGAffineTransformIsIdentity",
++      "CGAffineTransformMake",
++      "CGAffineTransformMakeRotation",
++      "CGAffineTransformMakeScale",
++      "CGAffineTransformMakeTranslation",
++      "CGAffineTransformMakeWithComponents",
++      "CGAffineTransformRotate",
++      "CGAffineTransformScale",
++      "CGAffineTransformTranslate",
++      "CGBitmapInfoMake",
++      "CGPointApplyAffineTransform",
++      "CGPointEqualToPoint",
++      "CGPointMake",
++      "CGRectApplyAffineTransform",
++      "CGRectContainsPoint",
++      "CGRectContainsRect",
++      "CGRectEqualToRect",
++      "CGRectGetHeight",
++      "CGRectGetMaxX",
++      "CGRectGetMaxY",
++      "CGRectGetMidX",
++      "CGRectGetMidY",
++      "CGRectGetMinX",
++      "CGRectGetMinY",
++      "CGRectGetWidth",
++      "CGRectInset",
++      "CGRectIntegral",
++      "CGRectIntersection",
++      "CGRectIntersectsRect",
++      "CGRectIsEmpty",
++      "CGRectIsInfinite",
++      "CGRectIsNull",
++      "CGRectMake",
++      "CGRectOffset",
++      "CGRectStandardize",
++      "CGRectUnion",
++      "CGSizeApplyAffineTransform",
++      "CGSizeEqualToSize",
++      "CGSizeMake",
++      "CGVectorMake"
++    ],
++    "CoreMIDI": [
++      "MIDI2EndOfClipMessage",
++      "MIDI2StartOfClipMessage"
++    ],
++    "CoreMedia": [
++      "CMClockConvertHostTimeToSystemUnits",
++      "CMClockMakeHostTimeFromSystemUnits",
++      "CMTagCategoryEqualToTagCategory",
++      "CMTagCategoryValueEqualToValue",
++      "CMTagCompare",
++      "CMTagEqualToTag",
++      "CMTagGetCategory",
++      "CMTagGetFlagsValue",
++      "CMTagGetFloat64Value",
++      "CMTagGetSInt64Value",
++      "CMTagGetValueDataType",
++      "CMTagHasCategory",
++      "CMTagHasFlagsValue",
++      "CMTagHasFloat64Value",
++      "CMTagHasOSTypeValue",
++      "CMTagHasSInt64Value",
++      "CMTagIsValid",
++      "CMTagMakeWithFlagsValue",
++      "CMTagMakeWithFloat64Value",
++      "CMTagMakeWithSInt64Value",
++      "CMTimeAbsoluteValue",
++      "CMTimeAdd",
++      "CMTimeClampToRange",
++      "CMTimeCompare",
++      "CMTimeConvertScale",
++      "CMTimeFoldIntoRange",
++      "CMTimeGetSeconds",
++      "CMTimeMake",
++      "CMTimeMakeWithEpoch",
++      "CMTimeMakeWithSeconds",
++      "CMTimeMapDurationFromRangeToRange",
++      "CMTimeMapTimeFromRangeToRange",
++      "CMTimeMappingMake",
++      "CMTimeMappingMakeEmpty",
++      "CMTimeMaximum",
++      "CMTimeMinimum",
++      "CMTimeMultiply",
++      "CMTimeMultiplyByFloat64",
++      "CMTimeMultiplyByRatio",
++      "CMTimeRangeContainsTime",
++      "CMTimeRangeContainsTimeRange",
++      "CMTimeRangeEqual",
++      "CMTimeRangeFromTimeToTime",
++      "CMTimeRangeGetEnd",
++      "CMTimeRangeGetIntersection",
++      "CMTimeRangeGetUnion",
++      "CMTimeRangeMake",
++      "CMTimeSubtract"
++    ],
++    "CoreVideo": [
++      "CVGetCurrentHostTime",
++      "CVGetHostClockFrequency",
++      "CVGetHostClockMinimumTimeDelta"
++    ],
++    "DeviceDiscoveryExtension": [
++      "DDDeviceCategoryToString",
++      "DDDeviceMediaPlaybackStateToString",
++      "DDDeviceProtocolToString",
++      "DDDeviceStateToString",
++      "DDEventTypeToString"
++    ],
++    "Foundation": [
++      "NSConvertHostDoubleToSwapped",
++      "NSConvertHostFloatToSwapped",
++      "NSConvertSwappedDoubleToHost",
++      "NSConvertSwappedFloatToHost",
++      "NSEqualRanges",
++      "NSFullUserName",
++      "NSHomeDirectory",
++      "NSIntersectionRange",
++      "NSLocationInRange",
++      "NSLogPageSize",
++      "NSMakeRange",
++      "NSMaxRange",
++      "NSOpenStepRootDirectory",
++      "NSPageSize",
++      "NSRoundDownToMultipleOfPageSize",
++      "NSRoundUpToMultipleOfPageSize",
++      "NSStringFromRange",
++      "NSSwapBigDoubleToHost",
++      "NSSwapBigFloatToHost",
++      "NSSwapBigIntToHost",
++      "NSSwapDouble",
++      "NSSwapFloat",
++      "NSSwapHostDoubleToBig",
++      "NSSwapHostDoubleToLittle",
++      "NSSwapHostFloatToBig",
++      "NSSwapHostFloatToLittle",
++      "NSSwapHostIntToBig",
++      "NSSwapHostIntToLittle",
++      "NSSwapInt",
++      "NSSwapLittleDoubleToHost",
++      "NSSwapLittleFloatToHost",
++      "NSSwapLittleIntToHost",
++      "NSTemporaryDirectory",
++      "NSUnionRange",
++      "NSUserName"
++    ],
++    "GameController": [
++      "GCInputArcadeButtonName",
++      "GCInputBackLeftButton",
++      "GCInputBackRightButton",
++      "GCPoint2Equal",
++      "GCPoint2Make",
++      "NSStringFromGCPoint2"
++    ],
++    "MapKit": [
++      "MKCoordinateSpanMake",
++      "MKMapPointEqualToPoint",
++      "MKMapPointMake",
++      "MKMapPointsPerMeterAtLatitude",
++      "MKMapRectContainsPoint",
++      "MKMapRectContainsRect",
++      "MKMapRectEqualToRect",
++      "MKMapRectGetHeight",
++      "MKMapRectGetMaxX",
++      "MKMapRectGetMaxY",
++      "MKMapRectGetMidX",
++      "MKMapRectGetMidY",
++      "MKMapRectGetMinX",
++      "MKMapRectGetMinY",
++      "MKMapRectGetWidth",
++      "MKMapRectInset",
++      "MKMapRectIntersection",
++      "MKMapRectIntersectsRect",
++      "MKMapRectIsEmpty",
++      "MKMapRectIsNull",
++      "MKMapRectMake",
++      "MKMapRectOffset",
++      "MKMapRectRemainder",
++      "MKMapRectSpans180thMeridian",
++      "MKMapRectUnion",
++      "MKMapSizeEqualToSize",
++      "MKMapSizeMake",
++      "MKMetersBetweenMapPoints",
++      "MKMetersPerMapPointAtLatitude",
++      "MKRoadWidthAtZoomScale",
++      "MKStringFromMapPoint",
++      "MKStringFromMapRect",
++      "MKStringFromMapSize"
++    ],
++    "Matter": [
++      "MTRAttributeNameForID",
++      "MTRClusterNameForID",
++      "MTREventNameForID",
++      "MTRRequestCommandNameForID",
++      "MTRResponseCommandNameForID"
++    ],
++    "Metal": [
++      "MTLClearColorMake",
++      "MTLIndirectCommandBufferExecutionRangeMake",
++      "MTLOriginMake",
++      "MTLPackedFloatQuaternionMake",
++      "MTLRegionMake1D",
++      "MTLRegionMake2D",
++      "MTLRegionMake3D",
++      "MTLSamplePositionMake",
++      "MTLSizeMake"
++    ],
++    "MetalPerformanceShaders": [
++      "MPSDataTypeBitsCount",
++      "MPSFindIntegerDivisionParams",
++      "MPSSizeofMPSDataType"
++    ],
++    "SceneKit": [
++      "SCNMatrix4EqualToMatrix4",
++      "SCNMatrix4Invert",
++      "SCNMatrix4IsIdentity",
++      "SCNMatrix4MakeRotation",
++      "SCNMatrix4MakeScale",
++      "SCNMatrix4MakeTranslation",
++      "SCNMatrix4Mult",
++      "SCNMatrix4Rotate",
++      "SCNMatrix4Scale",
++      "SCNMatrix4Translate",
++      "SCNVector3EqualToVector3",
++      "SCNVector3Make",
++      "SCNVector4EqualToVector4",
++      "SCNVector4Make"
++    ],
++    "Security": [
++      "sec_protocol_options_get_default_max_dtls_protocol_version",
++      "sec_protocol_options_get_default_max_tls_protocol_version",
++      "sec_protocol_options_get_default_min_dtls_protocol_version",
++      "sec_protocol_options_get_default_min_tls_protocol_version"
++    ],
++    "UIKit": [
++      "NSDirectionalEdgeInsetsEqualToDirectionalEdgeInsets",
++      "NSDirectionalEdgeInsetsMake",
++      "NSStringFromCGAffineTransform",
++      "NSStringFromCGPoint",
++      "NSStringFromCGRect",
++      "NSStringFromCGSize",
++      "NSStringFromCGVector",
++      "NSStringFromDirectionalEdgeInsets",
++      "NSStringFromUIEdgeInsets",
++      "NSStringFromUIOffset",
++      "NSTextAlignmentFromCTTextAlignment",
++      "NSTextAlignmentToCTTextAlignment",
++      "UIAccessibilityHearingDevicePairedEar",
++      "UIEdgeInsetsEqualToEdgeInsets",
++      "UIEdgeInsetsInsetRect",
++      "UIEdgeInsetsMake",
++      "UIEventButtonMaskForButtonNumber",
++      "UIFloatRangeIsEqualToRange",
++      "UIFloatRangeIsInfinite",
++      "UIFloatRangeMake",
++      "UIGraphicsGetPDFContextBounds",
++      "UIInterfaceOrientationIsLandscape",
++      "UIInterfaceOrientationIsPortrait",
++      "UIOffsetEqualToOffset",
++      "UIOffsetMake",
++      "UIPointerAccessoryPositionMake",
++      "UIWritingToolsCoordinatorTextAnimationDebugDescription"
++    ],
++    "Vision": [
++      "VNElementTypeSize",
++      "VNImagePointForNormalizedPoint",
++      "VNImagePointForNormalizedPointUsingRegionOfInterest",
++      "VNImageRectForNormalizedRect",
++      "VNImageRectForNormalizedRectUsingRegionOfInterest",
++      "VNNormalizedPointForImagePoint",
++      "VNNormalizedPointForImagePointUsingRegionOfInterest",
++      "VNNormalizedRectForImageRect",
++      "VNNormalizedRectForImageRectUsingRegionOfInterest",
++      "VNNormalizedRectIsIdentityRect"
++    ]
++  },
++  "types": {
++    "AVAudio3DAngularOrientation": "AVFoundation.AVAudio3DAngularOrientation",
++    "AVAudio3DPoint": "AVFoundation.AVAudio3DPoint",
++    "AVAudio3DVector": "AVFoundation.AVAudio3DPoint",
++    "AVAudio3DVectorOrientation": "AVFoundation.AVAudio3DVectorOrientation",
++    "AVBeatRange": "AVFoundation.AVBeatRange",
++    "AVMusicTimeStamp": "double",
++    "AXHearingDeviceEar": "Accessibility.AXHearingDeviceEar",
++    "AXSettingsFeature": "Accessibility.AXSettingsFeature",
++    "AudioUnitParameterOptions": "AudioToolbox.AudioUnitParameterOptions",
++    "BOOL": "bool",
++    "Boolean": "bool",
++    "CFComparisonResult": "CoreFoundation.CFComparisonResult",
++    "CFIndex": "nint",
++    "CFStringEncoding": "uint",
++    "CFSwappedFloat32": "CoreFoundation.CFSwappedFloat32",
++    "CFSwappedFloat64": "CoreFoundation.CFSwappedFloat64",
++    "CGAffineTransform": "CoreGraphics.CGAffineTransform",
++    "CGAffineTransformComponents": "CoreGraphics.CGAffineTransformComponents",
++    "CGBitmapInfo": "CoreGraphics.CGBitmapInfo",
++    "CGFloat": "nfloat",
++    "CGImageAlphaInfo": "CoreGraphics.CGImageAlphaInfo",
++    "CGImageByteOrderInfo": "CoreGraphics.CGImageByteOrderInfo",
++    "CGImageComponentInfo": "CoreGraphics.CGImageComponentInfo",
++    "CGImagePixelFormatInfo": "CoreGraphics.CGImagePixelFormatInfo",
++    "CGPoint": "CoreGraphics.CGPoint",
++    "CGRect": "CoreGraphics.CGRect",
++    "CGSize": "CoreGraphics.CGSize",
++    "CGVector": "CoreGraphics.CGVector",
++    "CLLocationDegrees": "double",
++    "CLLocationDistance": "double",
++    "CMTag": "CoreMedia.CMTag",
++    "CMTagCategory": "CoreMedia.CMTagCategory",
++    "CMTagDataType": "CoreMedia.CMTagDataType",
++    "CMTime": "CoreMedia.CMTime",
++    "CMTimeMapping": "CoreMedia.CMTimeMapping",
++    "CMTimeRange": "CoreMedia.CMTimeRange",
++    "CMTimeRoundingMethod": "CoreMedia.CMTimeRoundingMethod",
++    "CTTextAlignment": "CoreText.CTTextAlignment",
++    "DDDeviceCategory": "DeviceDiscoveryExtension.DDDeviceCategory",
++    "DDDeviceMediaPlaybackState": "DeviceDiscoveryExtension.DDDeviceMediaPlaybackState",
++    "DDDeviceProtocol": "DeviceDiscoveryExtension.DDDeviceProtocol",
++    "DDDeviceState": "DeviceDiscoveryExtension.DDDeviceState",
++    "DDEventType": "DeviceDiscoveryExtension.DDEventType",
++    "Float32": "float",
++    "Float64": "double",
++    "GCPoint2": "GameController.GCPoint2",
++    "MIDIMessage_128": "CoreMIDI.MIDIMessage_128",
++    "MKCoordinateSpan": "MapKit.MKCoordinateSpan",
++    "MKMapPoint": "MapKit.MKMapPoint",
++    "MKMapRect": "MapKit.MKMapRect",
++    "MKMapSize": "MapKit.MKMapSize",
++    "MKZoomScale": "nfloat",
++    "MPSDataType": "MetalPerformanceShaders.MPSDataType",
++    "MPSIntegerDivisionParams": "MetalPerformanceShaders.MPSIntegerDivisionParams",
++    "MTLClearColor": "Metal.MTLClearColor",
++    "MTLIndirectCommandBufferExecutionRange": "Metal.MTLIndirectCommandBufferExecutionRange",
++    "MTLOrigin": "Metal.MTLOrigin",
++    "MTLPackedFloatQuaternion": "Metal.MTLPackedFloatQuaternion",
++    "MTLRegion": "Metal.MTLRegion",
++    "MTLSamplePosition": "Metal.MTLSamplePosition",
++    "MTLSize": "Metal.MTLSize",
++    "MTRAttributeIDType": "Matter.MTRAttributeIDType",
++    "MTRClusterIDType": "Matter.MTRClusterIDType",
++    "MTRCommandIDType": "Matter.MTRCommandIDType",
++    "MTREventIDType": "Matter.MTREventIDType",
++    "NSDirectionalEdgeInsets": "UIKit.NSDirectionalEdgeInsets",
++    "NSInteger": "nint",
++    "NSRange": "Foundation.NSRange",
++    "NSSwappedDouble": "Foundation.NSSwappedDouble",
++    "NSSwappedFloat": "Foundation.NSSwappedFloat",
++    "NSTextAlignment": "UIKit.UITextAlignment",
++    "NSUInteger": "nuint",
++    "SCNMatrix4": "SceneKit.SCNMatrix4",
++    "SCNVector3": "SceneKit.SCNVector3",
++    "SCNVector4": "SceneKit.SCNVector4",
++    "UIAccessibilityHearingDeviceEar": "UIKit.UIAccessibilityHearingDeviceEar",
++    "UIEdgeInsets": "UIKit.UIEdgeInsets",
++    "UIEventButtonMask": "UIKit.UIEventButtonMask",
++    "UIFloatRange": "UIKit.UIFloatRange",
++    "UIInterfaceOrientation": "UIKit.UIInterfaceOrientation",
++    "UIOffset": "UIKit.UIOffset",
++    "UIPointerAccessoryPosition": "UIKit.UIPointerAccessoryPosition",
++    "UIWritingToolsCoordinatorTextAnimation": "UIKit.UIWritingToolsCoordinatorTextAnimation",
++    "UniChar": "ushort",
++    "VNElementType": "Vision.VNElementType",
++    "bool": "bool",
++    "double": "double",
++    "float": "float",
++    "int32_t": "int",
++    "int64_t": "long",
++    "size_t": "nuint",
++    "tls_protocol_version_t": "Security.tls_protocol_version_t",
++    "uint16_t": "ushort",
++    "uint32_t": "uint",
++    "uint64_t": "ulong",
++    "unsigned int": "uint"
++  }
++}
+diff --git a/visionos/value_functions.py b/visionos/value_functions.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..4bd32da41ac8e2d18a992605ff2dcdd8fc9fcba4
+--- /dev/null
++++ b/visionos/value_functions.py
+@@ -0,0 +1,184 @@
++"""Bind value-returning C functions, including header-only inline definitions."""
++from collections import Counter
++import json
++import re
++import subprocess
++
++from build import HERE, OBJ, TARGETS
++
++
++STRINGS = {'NSString *', 'GCInputButtonName'}
++BOOL = {'BOOL', 'Boolean', 'bool'}
++
++
++def signature(row, types):
++    name = row['name']
++    match = re.fullmatch(r'(?:(?:extern|static|inline) )*(.+?)\s*' + re.escape(name) + r'\((.*)\);',
++                         row['declaration'])
++    if not match or (match[1] not in types and match[1] not in STRINGS):
++        raise ValueError('Unsupported value function: ' + name)
++    args = []
++    if match[2] not in ('', 'void'):
++        for item in match[2].split(', '):
++            ty, _, label = item.rpartition(' ')
++            if ty not in types or '*' in ty or not re.fullmatch(r'[A-Za-z_]\w*', label):
++                raise ValueError('Unsupported parameter in ' + name + ': ' + item)
++            args.append((ty, label))
++    return match[1], args
++
++
++def paired(catalog, functions):
++    wanted = {(m, name) for m, names in functions.items() for name in names}
++    if sum(map(len, functions.values())) != len({name for _, name in wanted}):
++        raise ValueError('Duplicate value function')
++    reference = None
++    for rid in TARGETS:
++        rows = {}
++        for row in catalog[rid]['symbols']:
++            key = row['framework'], row['name']
++            if key not in wanted or row['kind'] != 'func':
++                continue
++            if key in rows or row['status'] not in ('available', 'introduced-later'):
++                raise ValueError('Unavailable or ambiguous value function: ' + row['name'])
++            rows[key] = row
++        if rows.keys() != wanted:
++            raise ValueError(f'Missing value functions for {rid}: {sorted(wanted - rows.keys())[:8]}')
++        if reference is not None and rows != reference:
++            different = [k for k, v in rows.items() if reference[k] != v]
++            raise ValueError(f'Value functions differ between targets: {different[:8]}')
++        reference = rows
++    return [reference[key] for key in sorted(wanted)]
++
++
++def version(row):
++    return '.'.join(map(str, row['minimum'])) if row['status'] == 'introduced-later' else None
++
++
++def emit(row, types, namespaces):
++    module, name = row['framework'], row['name']
++    ns, owner = namespaces.get(module, module), module + 'Functions'
++    result, args = signature(row, types)
++    symbol = 'VisionValue_' + name
++    floor = version(row)
++    availability = f' API_AVAILABLE(visionos({floor}))' if floor else ''
++    arg_types = ', '.join(t for t, _ in args) or 'void'
++    parameters = ', '.join(f'{"uint8_t" if t in BOOL else t} a{i}' for i, (t, _) in enumerate(args)) or 'void'
++    call = name + '(' + ', '.join('a' + str(i) for i in range(len(args))) + ')'
++    # Normalize Bool at the boundary. Return NSString with independent ownership,
++    # even for an autoreleased or protocol-qualified controller key.
++    output = result
++    if result in STRINGS:
++        output, call = 'void *', '(__bridge_retained void *)' + call
++    elif result in BOOL:
++        output, call = 'uint8_t', '(' + call + ' ? 1 : 0)'
++    native = f'''{output} {symbol}({parameters}){availability} {{
++    _Static_assert(__builtin_types_compatible_p(__typeof__(&{name}), {result} (*)({arg_types})), "{name} changed");
++    return {call};
++}}
++'''
++    def cs(typ):
++        return 'global::' + types[typ] if '.' in types[typ] else types[typ]
++    ret = 'string?' if result in STRINGS else cs(result)
++    abi = 'nint' if result in STRINGS else 'byte' if result in BOOL else ret
++    args_internal = ', '.join(f'{"byte" if t in BOOL else cs(t)} a{i}' for i, (t, _) in enumerate(args))
++    args_public = ', '.join(cs(t) + ' @' + label for t, label in args)
++    values = ', '.join('@' + label + (' ? (byte)1 : (byte)0' if t in BOOL else '') for t, label in args)
++    invoke = f'{symbol} ({values})'
++    if result in STRINGS:
++        invoke = f'global::CoreFoundation.CFString.FromHandle ((NativeHandle) {invoke}, true)'
++    elif result in BOOL:
++        invoke += ' != 0'
++    managed = [f'namespace {ns} {{ public static partial class {owner} {{',
++               f'[DllImport ("__Internal")] static extern {abi} {symbol} ({args_internal});']
++    if floor:
++        managed.append(f'[SupportedOSPlatform ("visionos{floor.removesuffix(".0")}") ]')
++    managed.append(f'public static {ret} {name} ({args_public}) {{')
++    if floor:
++        managed.append(f'global::VisionOS.Platform.Require ({floor.replace(".", ", ")});')
++    managed.extend([f'return {invoke};', '} } }'])
++    return native, '\n'.join(managed), f'{ns}.{owner}.{name}'
++
++
++def prepare():
++    spec = json.loads((HERE / 'value-functions.json').read_text())
++    namespaces = json.loads((HERE / 'namespaces.json').read_text())
++    rows = paired(json.loads((OBJ / 'headers-index.json').read_text()), spec['functions'])
++    managed = ['#nullable enable']
++    native = [f'#import <{m}/{m}.h>\n' for m in sorted(spec['functions'])]
++    native.append('#import <CoreVideo/CVHostTime.h>\n')
++    members = {}
++    for row in rows:
++        shim, definition, member = emit(row, spec['types'], namespaces)
++        native.append(shim)
++        managed.append(definition)
++        members[row['id']] = member
++    source = ''.join(native)
++    for rid, (sdk, target) in TARGETS.items():
++        root = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++        path = OBJ / rid / 'value-functions.m'
++        path.write_text(source)
++        subprocess.run(['xcrun', 'clang', '-target', target, '-isysroot', root, '-fobjc-arc', '-fblocks',
++                        '-Werror=unguarded-availability', '-Werror=deprecated-declarations', '-Werror=incompatible-pointer-types',
++                        '-fsyntax-only', '-ferror-limit=0', path], check=True)
++    with (OBJ / 'Fields.m').open('a') as output:
++        output.write('\n' + source)
++    (OBJ / 'ValueFunctions.g.cs').write_text('\n'.join(managed) + '\n')
++    (OBJ / 'value-members.json').write_text(json.dumps(members))
++    print('Paired value functions', len(members), dict(Counter(r['framework'] for r in rows)))
++
++
++def match(rows, calls, members):
++    imports = [c for c in calls if c['symbol'].startswith('VisionValue_')]
++    by_name = {(c['symbol'], c['member']): c for c in imports}
++    found = {}
++    for r in rows:
++        if r['kind'] != 'func' or r['id'] not in members:
++            continue
++        name = members[r['id']]
++        item = by_name.get(('VisionValue_' + r['name'], name))
++        floor = version(r)
++        supported = 'visionos' + floor.removesuffix('.0') if floor else None
++        if (r['status'] not in ('available', 'introduced-later') or not item or
++                item['guard'] != floor or item['supported'] != supported or r.get('exports') or r['id'] in found):
++            raise ValueError('Incorrect value function or availability: ' + name)
++        found[r['id']] = r['exports'] = [name]
++    if found.keys() != members.keys() or len(imports) != len(members):
++        raise ValueError('Incomplete or duplicate value function calls')
++    return found
++
++
++def check_sizes(spec):
++    """Cross-check Clang on each SDK against the arm64 .NET layout without loading native code."""
++    native_types = spec['types']
++    source = ''.join(f'#import <{m}/{m}.h>\n' for m in sorted(spec['functions']))
++    source += ''.join(f'const unsigned int VisionWidth_{t.replace(" ", "_")} = sizeof({t});\n'
++                      for t in native_types)
++    # This separate translation unit contains only sizeof constants. The real
++    # call sites in prepare() compile with availability warnings as errors.
++    for rid, (sdk, target) in TARGETS.items():
++        root = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++        ir = subprocess.check_output(['xcrun', 'clang', '-target', target, '-isysroot', root,
++                                      '-fobjc-arc', '-fblocks', '-Wno-unguarded-availability-new',
++                                      '-x', 'objective-c', '-S', '-emit-llvm',
++                                      '-o', '-', '-'], input=source, text=True)
++        widths = dict(re.findall(r'@VisionWidth_(\w+) = .*?constant i32 (\d+)', ir))
++        if len(widths) != len(native_types):
++            raise ValueError('Incomplete native width evidence for ' + rid)
++        if rid == next(iter(TARGETS)):
++            reference = widths
++        elif widths != reference:
++            raise ValueError('Device and simulator parameter widths differ')
++    lines = ['using System;', 'using System.Runtime.CompilerServices;',
++             'using nfloat = System.Runtime.InteropServices.NFloat;', 'int failures = 0;']
++    for name, ty in native_types.items():
++        size = reference[name.replace(' ', '_')]
++        lines.append(f'if (Unsafe.SizeOf<{ty}>() != {size} || RuntimeHelpers.IsReferenceOrContainsReferences<{ty}>()) '
++                     f'{{ failures++; Console.Error.WriteLine($"{name} requires {size} bytes, got {{Unsafe.SizeOf<{ty}>()}}"); }}')
++    lines.append('return failures;')
++    source = OBJ / 'ValueWidths.cs'
++    source.write_text('\n'.join(lines))
++    check = OBJ / 'ValueWidths.dll'
++    from build import compile_cs, BGEN
++    compile_cs(check, [source], [OBJ / 'Microsoft.visionOS.dll'], 'exe', ['-nowarn:8981'])
++    subprocess.run(['dotnet', 'exec', '--runtimeconfig', BGEN.with_suffix('.runtimeconfig.json'), check], check=True)
++    print('Compared managed and paired native widths', len(native_types))
 diff --git a/visionos/workload.py b/visionos/workload.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..4da03130ecd56f18a48bcdca230f5400fc01ee46
