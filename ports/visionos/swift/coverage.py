@@ -66,6 +66,10 @@ def audit(target, output, spec):
         owners = {r['name']: r for r in rows.values() if r['kind'] in ('class', 'struct', 'enum', 'protocol')
                   and r['status'] in ('available', 'introduced-later')}
         types = {key for key, value in owners.items() if value['kind'] != 'protocol'}
+        aliases = {}
+        if config.get('canonicalSelectors'):
+            from selector_forms import renamed
+            aliases = renamed(target.inspect(name))
         common = None
         if config.get('pairedDeclarations'):
             from paired_swift import paired
@@ -137,6 +141,8 @@ def audit(target, output, spec):
             elif state in ('available', 'introduced-later'):
                 owner = owners.get(owner_name(row))
                 why = gap_reason(row, owner, types, statuses.get(key))
+                if row['id'] in aliases:
+                    why = 'alternate-selector-spelling'
                 if common is not None and row['id'] not in common:
                     why = 'different-target-declaration'
                 if config.get('noncopyableTypes'):
@@ -146,6 +152,8 @@ def audit(target, output, spec):
                 missing[key] = dict(framework=name, name=row['name'], declaration=row['declaration'],
                                     kind=row['kind'], status=state, reason=why, introduced=row['introduced'],
                                     parameters=row['parameters'], result=row['result'], generic=row['generic'])
+                if row['id'] in aliases:
+                    missing[key]['canonicalCandidate'] = aliases[row['id']]
                 if key in diagnostics:
                     missing[key]['diagnostic'] = diagnostics[key]
                 if row.get('overrides'):

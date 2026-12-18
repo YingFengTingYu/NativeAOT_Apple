@@ -108,6 +108,10 @@ def generate(target, output, module, sources, frameworks, bridge):
                 rows = target.inspect(spec.get('module', name))
             for extra in spec.get('index', []):
                 rows.extend(target.inspect(extra, extensions=True))
+            if spec.get('canonicalSelectors'):
+                from selector_forms import renamed
+                aliases = renamed(rows)
+                rows = [r for r in rows if r['id'] not in aliases]
             if name == 'ARKit' and any(r.get('result', '').removesuffix('?') == 'CVReadOnlyPixelBuffer'
                                        and r['status'] in ('available', 'introduced-later') for r in rows):
                 pixel, = [r for r in target.inspect('CoreVideo') if r['name'] == 'CVReadOnlyPixelBuffer'

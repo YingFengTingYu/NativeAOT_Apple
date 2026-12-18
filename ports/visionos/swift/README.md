@@ -2135,3 +2135,12 @@ LiveCommunicationKit.Handle 使用托管名称 HandleValue，以免覆盖包装�
 跨模块的 Attachment 使用 RealityKit 限定，避免与 FoundationModels.Attachment 混淆。
 VideoToolbox 也按两套 SDK 配对。模拟器使用本地时间线、通信标识、帧率、运动向量和枚举，
 不发起通话、申请硬件权限或运行模型推理。
+
+### Objective-C 导入名称与 Swift 重载
+
+WebKit、NaturalLanguage、SceneKit、SpriteKit、Vision、MapKit、AuthenticationServices、Speech、HealthKit、HomeKit、PassKit、MetalPerformanceShadersGraph、NetworkExtension、CoreML、ModelIO、Photos、PDFKit、FileProvider、GameplayKit、EventKit、CallKit、QuickLook 使用公开 Swift 图中的当前拼写。
+当同一接收者和选择器同时给出合成旧名及现行名称时，仅让后者进入生成器。
+如果一个类工厂只给出合成初始化器，且同一接收者仅有一个参数类型完全匹配的实例初始化器，
+将其作为排查线索。被排除的拼写仍以 alternate-selector-spelling 记录在 notGenerated，
+canonicalCandidate 指向可核对的候选 ID。不会因此算作已绑定。模拟器只在本地检查页面属性、
+坐标变换、向量构造和类型值，不加载网页、请求健康或相册访问、启动语音识别或建立网络隧道。
