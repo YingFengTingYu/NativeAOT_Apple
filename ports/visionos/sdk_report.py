@@ -588,6 +588,18 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment': [
+        'c:objc(cs)NSURL(cm)URLByResolvingAliasFileAtURL:options:error:',
+        'c:objc(cs)NSURL(cm)URLWithDataRepresentation:relativeToURL:',
+        'c:objc(cs)NSURL(cm)URLWithString:relativeToURL:',
+        'c:objc(cs)NSURL(im)initAbsoluteURLWithDataRepresentation:relativeToURL:',
+        'c:objc(cs)NSURL(im)initByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error:',
+        'c:objc(cs)NSURL(im)initFileURLWithFileSystemRepresentation:isDirectory:relativeToURL:',
+        'c:objc(cs)NSURL(im)initFileURLWithPath:isDirectory:relativeToURL:',
+        'c:objc(cs)NSURL(im)initFileURLWithPath:relativeToURL:',
+        'c:objc(cs)NSURL(im)initWithDataRepresentation:relativeToURL:',
+        'c:objc(cs)NSURL(im)initWithString:relativeToURL:',
+    ],
     'Map camera fallback, payment and subscription labels, photo ordering and overlay values': [
         's:015_PhotosUI_SwiftB00A23PickerSelectionBehaviorV2eeoiySbAC_ACtFZ',
         's:015_PhotosUI_SwiftB00A23PickerSelectionBehaviorV7defaultACvpZ',

@@ -9868,10 +9868,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..4c10520e8d7f380d942ffe85442b70b9a88e229f
+index 0000000000000000000000000000000000000000..ea281f703c2b99a0f2efa88596a2b201785a0d76
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2501 @@
+@@ -0,0 +1,2522 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -9950,6 +9950,7 @@ index 0000000000000000000000000000000000000000..4c10520e8d7f380d942ffe85442b70b9
 +var namespaces = JsonSerializer.Deserialize<Dictionary<string, string>> (File.ReadAllText ("namespaces.json"))!;
 +var legacy = JsonSerializer.Deserialize<Dictionary<string, string>> (File.ReadAllText ("obj/legacy.json"))!;
 +var versions = JsonSerializer.Deserialize<Dictionary<string, string>> (File.ReadAllText ("obj/versions.json"))!;
++var interactionPeers = new SortedSet<string> (StringComparer.Ordinal);
 +var pairedSources = new SortedDictionary<string, string> (StringComparer.Ordinal);
 +var paired = JsonSerializer.Deserialize<Dictionary<string, string>> (File.ReadAllText ("obj/paired-definitions.json"))!;
 +var metalNullability = JsonSerializer.Deserialize<Dictionary<string, bool []>> (File.ReadAllText ("obj/metal-nullability.json"))!;
@@ -11211,8 +11212,20 @@ index 0000000000000000000000000000000000000000..4c10520e8d7f380d942ffe85442b70b9
 +                        .WithTarget (AttributeTargetSpecifier (Token (SyntaxKind.ReturnKeyword))));
 +                // The upstream indexer calls these methods. Also expose their typed
 +                // selector entry points so the public surface can be audited.
-+                if (nativeName == "NSURL" && selector == "URLWithString:relativeToURL:" && trimmed is MethodDeclarationSyntax relative)
-+                    trimmed = relative.WithIdentifier (Identifier ("FromString"));
++                if (nativeName == "NSURL" && selector is "URLWithString:relativeToURL:" or "initWithString:relativeToURL:" &&
++                    trimmed is MethodDeclarationSyntax relative) {
++                    // Both declarations in NSURL.h accept a nil base URL.
++                    // Keep the two different native entry points and their ownership rules.
++                    var parameters = relative.ParameterList.Parameters;
++                    var baseUrl = parameters.Last ();
++                    if (parameters.Count != 2 || baseUrl.Type?.ToString () != "NSUrl")
++                        throw new InvalidOperationException ("Review " + selector + " base URL");
++                    var maybe = AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed"))));
++                    if (!baseUrl.AttributeLists.SelectMany (a => a.Attributes).Any (a => a.Name.ToString () == "NullAllowed"))
++                        relative = relative.WithParameterList (relative.ParameterList.WithParameters (
++                            parameters.Replace (baseUrl, baseUrl.AddAttributeLists (maybe))));
++                    trimmed = selector == "URLWithString:relativeToURL:" ? relative.WithIdentifier (Identifier ("FromString")) : relative;
++                }
 +                // Upstream convenience APIs wrap these typed Objective-C declarations.
 +                // Emit their public selectors without introducing a dependency on the HTTP handler.
 +                if (nativeName == "NSURLSessionConfiguration" && selector is "defaultSessionConfiguration" or
@@ -11426,6 +11439,13 @@ index 0000000000000000000000000000000000000000..4c10520e8d7f380d942ffe85442b70b9
 +            api.WriteLine (projection.NormalizeWhitespace ().ToFullString ());
 +            continue;
 +        }
++        // The public UIKit headers also need to accept each peer as
++        // id<UIInteraction>. The generator checks both SDKs before bgen.
++        if (framework == "UIKit" && decl.BaseList?.Types.SingleOrDefault (b => b.Type.ToString () == "UIInteraction") is { } interaction) {
++            if (!interactionPeers.Add (nativeName))
++                throw new InvalidOperationException ("Duplicate UIInteraction peer " + nativeName);
++            projection = projection.WithBaseList (BaseList (SingletonSeparatedList (interaction)));
++        }
 +        // The notification service recognizes only the native SDK providers.
 +        // Retain the actual macios conformances, including Intents categories.
 +        if (nativeName is "UNNotificationAttributedMessageContext" or "INSendMessageIntent" or "INStartCallIntent" or "MTKMeshBufferAllocator") {
@@ -11566,6 +11586,7 @@ index 0000000000000000000000000000000000000000..4c10520e8d7f380d942ffe85442b70b9
 +File.WriteAllText ("obj/Definitions.cs", NormalizeInheritance (api.ToString ()));
 +File.WriteAllText ("obj/field-members.json", JsonSerializer.Serialize (fieldNames));
 +
++File.WriteAllText ("obj/interaction-peers.json", JsonSerializer.Serialize (interactionPeers));
 +if (pairedSources.Count != paired.Count)
 +    throw new InvalidDataException ("Unprocessed paired Objective-C signatures");
 +File.WriteAllText ("obj/paired-sources.json", JsonSerializer.Serialize (pairedSources));
@@ -22414,6 +22435,73 @@ index 0000000000000000000000000000000000000000..f205d180930c081db9ffbd2a1cf6a359
 +        Console.WriteLine ("macios SwiftUI motion triggers and interpolation PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/NativeInitializers.cs b/visionos/WindowProbe/NativeInitializers.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4360f15371f3430d6473bb14f3c337157de23026
+--- /dev/null
++++ b/visionos/WindowProbe/NativeInitializers.cs
+@@ -0,0 +1,61 @@
++using Foundation;
++using System.Runtime.InteropServices;
++using UIKit;
++
++static class NativeInitializers {
++    internal static void Check () {
++        using var interaction = new UIWindowSceneActivationInteraction ((_, _) => null, _ => { });
++        using var view = new UIView ();
++        view.AddInteraction (interaction);
++        if (interaction.View?.Handle != view.Handle ||
++            !Array.Exists (view.Interactions, candidate => candidate.Handle == interaction.Handle))
++            throw new Exception ("Missing activation interaction");
++        view.RemoveInteraction (interaction);
++        if (interaction.View != null) throw new Exception ("Interaction is still attached");
++
++        const string address = "https://example.invalid/files/";
++        using var root = new NSUrl (address, null);
++        using var nilBase = NSUrl.FromString (address, null);
++        using var relative = new NSUrl ("item", root);
++        using var child = NSUrl.FromString ("item", root) ?? throw new Exception ("Relative URL");
++        using var data = child.DataRepresentation;
++        using var factory = NSUrl.CreateWithDataRepresentation (data, root);
++        using var initialized = new NSUrl (data, root);
++        using var absolute = NSUrl.FromAbsoluteData (data, root);
++        if (nilBase?.AbsoluteString != address || relative.AbsoluteString != address + "item" ||
++            factory.AbsoluteString != relative.AbsoluteString || initialized.AbsoluteString != relative.AbsoluteString ||
++            absolute.AbsoluteString != relative.AbsoluteString) throw new Exception ("Lost URL base");
++
++        var name = Guid.NewGuid ().ToString ("N") + "-路径";
++        var path = Path.Combine (Path.GetTempPath (), name);
++        using var directory = new NSUrl (Path.GetTempPath (), true);
++        using var file = new NSUrl (name, false, directory);
++        using var named = NSUrl.FromFilePath (name, directory);
++        nint bytes = Marshal.StringToCoTaskMemUTF8 (name);
++        try {
++            using var raw = new NSUrl (bytes, false, directory);
++            if (raw.AbsoluteUrl?.Path != path || file.AbsoluteUrl?.Path != path || named.AbsoluteUrl?.Path != path)
++                throw new Exception ("UTF-8 filesystem URL");
++        } finally { Marshal.FreeCoTaskMem (bytes); }
++
++        try {
++            File.WriteAllText (path, name);
++            using var source = NSUrl.FromFilePath (path);
++            using var bookmark = source.CreateBookmarkData (NSUrlBookmarkCreationOptions.SuitableForBookmarkFile,
++                null, null, out var error) ?? throw new Exception ("No bookmark " + error);
++            using var destination = NSUrl.FromFilePath (path + ".bookmark");
++            if (!NSUrl.WriteBookmarkData (bookmark, destination, 0, out error))
++                throw new Exception ("Write bookmark " + error);
++            using var alias = NSUrl.ResolveAlias (destination, NSUrlBookmarkResolutionOptions.WithoutUI, out error);
++            if (alias == null || error != null || alias.LastPathComponent != name)
++                throw new Exception ("Resolve alias " + error);
++            using var resolved = new NSUrl (bookmark, NSUrlBookmarkResolutionOptions.WithoutUI, null, out var stale, out error);
++            if (stale || error != null || resolved.LastPathComponent != name)
++                throw new Exception ("Resolve bookmark " + error);
++        } finally {
++            File.Delete (path + ".bookmark");
++            File.Delete (path);
++        }
++        Console.WriteLine ("macios NSURL relative, filesystem and bookmark selectors, UIInteraction attachment PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/NotificationValues.cs b/visionos/WindowProbe/NotificationValues.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..cc01e91565c1cbb420d90387fd016d531cd87d30
@@ -25570,10 +25658,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3c91dc4c5f5ef238b5f00fd55a7243c592dd0d81
+index 0000000000000000000000000000000000000000..610995e84ef83cf79736838df38b8fc0da5226a8
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1794 @@
+@@ -0,0 +1,1796 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -25847,6 +25935,7 @@ index 0000000000000000000000000000000000000000..3c91dc4c5f5ef238b5f00fd55a7243c5
 +    SelectorCalls.Check ();
 +    DocumentKeys.Check ();
 +    OverlayValues.Check ();
++    NativeInitializers.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -26482,7 +26571,9 @@ index 0000000000000000000000000000000000000000..3c91dc4c5f5ef238b5f00fd55a7243c5
 +    using var controller = new UIViewController (null, null);
 +    using var view = new UIView (new CGRect (0, 0, 120, 60));
 +    using var tip = new UIToolTipInteraction ("Probe") { Enabled = true };
-+    using var interaction = Runtime.GetINativeObject<IUIInteraction> (tip.Handle, false)!;
++    IUIInteraction interaction = tip;
++    if (!ReferenceEquals (interaction, Runtime.GetINativeObject<IUIInteraction> (tip.Handle, false)))
++        throw new Exception ("Protocol lookup did not return the registered interaction");
 +    if (controller.View == null || UIView.LayerClass.Handle != Class.GetHandle ("CALayer") ||
 +        tip.DefaultToolTip != "Probe" || !tip.Enabled || interaction.View != null)
 +        throw new Exception ("Unexpected view or tool tip state");
@@ -26492,21 +26583,20 @@ index 0000000000000000000000000000000000000000..3c91dc4c5f5ef238b5f00fd55a7243c5
 +        try {
 +            view.AddInteraction (interaction);
 +            var attached = view.Interactions;
-+            try {
-+                Console.WriteLine ($"macios interactions {prior.Length} -> {attached.Length}, tip={tip.Handle}, view={interaction.View?.Handle}/{view.Handle}");
-+                if (interaction.View != view || !prior.All (item => attached.Any (other => other.Handle == item.Handle)) ||
-+                    attached.Single (other => other.Handle == tip.Handle).View != view)
-+                    throw new Exception ("Interaction array failed");
-+            } finally {
-+                foreach (var item in attached) item.Dispose ();
-+            }
++            // Protocol arrays can return the original managed peer. Its owner
++            // is still using it through removal and reassignment.
++            if (!ReferenceEquals (tip, attached.Single (item => item.Handle == tip.Handle)))
++                throw new Exception ("Protocol array duplicated the interaction");
++            Console.WriteLine ($"macios interactions {prior.Length} -> {attached.Length}, tip={tip.Handle}, view={interaction.View?.Handle}/{view.Handle}");
++            if (interaction.View != view || !prior.All (item => attached.Any (other => other.Handle == item.Handle)) ||
++                attached.Single (other => other.Handle == tip.Handle).View != view)
++                throw new Exception ("Interaction array failed");
 +            view.RemoveInteraction (interaction);
 +            if (interaction.View != null) throw new Exception ("Interaction still attached");
 +            view.Interactions = [..prior, interaction];
 +            if (interaction.View != view) throw new Exception ("Interaction array assignment failed");
 +        } finally {
 +            view.Interactions = prior;
-+            foreach (var item in prior) item.Dispose ();
 +        }
 +        if (interaction.View != null) throw new Exception ("Interaction array removal failed");
 +
@@ -33098,7 +33188,7 @@ index 0000000000000000000000000000000000000000..09dbd86ec8f1149da74a11e1cec53e0a
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..12b8cc48dac6a105e5e5824d52795479fef33f96
+index 0000000000000000000000000000000000000000..5c580810bfcaa42445829c58525a3cbf4d98ea41
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -33495,7 +33585,7 @@ index 0000000000000000000000000000000000000000..12b8cc48dac6a105e5e5824d52795479
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -262821,10 +262911,10 @@ index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145
 +    return '\n'.join(lines)
 diff --git a/visionos/generate.py b/visionos/generate.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..2b773429da518b2b429224506454f4dd8d59e16e
+index 0000000000000000000000000000000000000000..7449a1cc847e5e9f2c49e6000b7d41af0f0e050f
 --- /dev/null
 +++ b/visionos/generate.py
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,136 @@
 +"""Extract verified macios definitions, then run the visionOS profile of bgen."""
 +import json
 +import re
@@ -262923,6 +263013,8 @@ index 0000000000000000000000000000000000000000..2b773429da518b2b429224506454f4dd
 +
 +
 +def generate():
++    from paired_definitions import verify_interactions
++    verify_interactions()
 +    import audio_blocks
 +    import metal_arrays
 +    block_environment = audio_blocks.signatures()
@@ -268841,10 +268933,10 @@ index 0000000000000000000000000000000000000000..442360716972fca79c4ad60c37a780d9
 +}
 diff --git a/visionos/host.py b/visionos/host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec5021f937
+index 0000000000000000000000000000000000000000..dd21aa1ed5b35a05ffa7622387a41c1a07664cb7
 --- /dev/null
 +++ b/visionos/host.py
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,384 @@
 +"""Join verified macios projections using the same priority list as NativeAOT_Apple."""
 +import argparse
 +from hashlib import sha256
@@ -268921,7 +269013,7 @@ index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec
 +    probe = HERE / 'WindowProbe'
 +    dll = OBJ / 'Microsoft.visionOS.dll'
 +    files = [OBJ / 'simulator.log', dll, HERE / 'SwiftBridge.cs', probe / 'Program.cs',
-+             probe / 'Hosting.cs', probe / 'HostingOverrides.cs']
++             probe / 'Hosting.cs', probe / 'HostingOverrides.cs', probe / 'NativeInitializers.cs']
 +    if not all(path.is_file() for path in files):
 +        return None
 +    text = files[0].read_text(errors='replace')
@@ -268969,7 +269061,64 @@ index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec
 +    return dict(status='bgen-override', detail=methods, overrides=targets[0], selectors=selectors)
 +
 +
-+def collect(selected, headers, swift, adapters=None, hosting=None):
++# The Swift importer can give a factory and a designated initializer the
++# same spelling. Count a tested bgen equivalent in the host inventory only.
++# No new Swift wrapper or additional Clang export is implied.
++INITIALIZERS = {
++    'c:objc(cs)NSURL(cm)URLByResolvingAliasFileAtURL:options:error:': (
++        'convenience init(byResolvingAliasFileAtURL url: URL, options: NSURL.BookmarkResolutionOptions = []) throws',
++        'Foundation.NSUrl.ResolveAlias'),
++    'c:objc(cs)NSURL(cm)URLWithDataRepresentation:relativeToURL:': (
++        'init(dataRepresentation data: Data, relativeToURL baseURL: URL?)',
++        'Foundation.NSUrl.CreateWithDataRepresentation'),
++    'c:objc(cs)NSURL(cm)URLWithString:relativeToURL:': (
++        'convenience init?(string URLString: String, relativeToURL baseURL: URL?)',
++        'Foundation.NSUrl.FromString'),
++    'c:objc(cs)NSURL(im)initAbsoluteURLWithDataRepresentation:relativeToURL:': (
++        'init(absoluteURLWithDataRepresentation data: Data, relativeToURL baseURL: URL?)',
++        'Foundation.NSUrl.FromAbsoluteData'),
++    'c:objc(cs)NSURL(im)initByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error:': (
++        'convenience init(byResolvingBookmarkData bookmarkData: Data, options: NSURL.BookmarkResolutionOptions = [], relativeToURL relativeURL: URL?, bookmarkDataIsStale isStale: UnsafeMutablePointer<ObjCBool>?) throws',
++        'Foundation.NSUrl..ctor'),
++    'c:objc(cs)NSURL(im)initFileURLWithFileSystemRepresentation:isDirectory:relativeToURL:': (
++        'init(fileURLWithFileSystemRepresentation path: UnsafePointer<CChar>, isDirectory isDir: Bool, relativeToURL baseURL: URL?)',
++        'Foundation.NSUrl..ctor'),
++    'c:objc(cs)NSURL(im)initFileURLWithPath:isDirectory:relativeToURL:': (
++        'init(fileURLWithPath path: String, isDirectory isDir: Bool, relativeToURL baseURL: URL?)',
++        'Foundation.NSUrl..ctor'),
++    'c:objc(cs)NSURL(im)initFileURLWithPath:relativeToURL:': (
++        'init(fileURLWithPath path: String, relativeToURL baseURL: URL?)',
++        'Foundation.NSUrl.FromFilePath'),
++    'c:objc(cs)NSURL(im)initWithDataRepresentation:relativeToURL:': (
++        'init(dataRepresentation data: Data, relativeToURL baseURL: URL?)',
++        'Foundation.NSUrl..ctor'),
++    'c:objc(cs)NSURL(im)initWithString:relativeToURL:': (
++        'init?(string URLString: String, relativeToURL baseURL: URL?)',
++        'Foundation.NSUrl..ctor'),
++    'c:objc(cs)UIWindowSceneActivationInteraction(im)initWithConfigurationProvider:errorHandler:': (
++        'init(configurationProvider: @escaping UIWindowScene.ActivationInteraction.ConfigurationProvider, errorHandler: @escaping (any Error) -> Void)',
++        'UIKit.UIWindowSceneActivationInteraction..ctor'),
++}
++
++
++def initializer_import(key, row, native):
++    if (row['kind'] != 'init' or row['status'] != 'available'
++            or row['reason'] != 'alternate-selector-spelling'):
++        return None
++    module, _, symbol = key.partition(':')
++    selector, separator, owner = symbol.partition('::SYNTHESIZED::')
++    if not separator or selector not in INITIALIZERS or not selector.startswith(owner + '('):
++        return None
++    declaration, managed = INITIALIZERS[selector]
++    source = native.get(selector)
++    if (not source or source['status'] != 'available' or source['framework'] != module
++            or row['framework'] != module or row['declaration'] != declaration
++            or source.get('exports') != [managed]):
++        return None
++    return dict(status='bgen', detail=[managed], nativeSelector=selector, testedEquivalent=True)
++
++
++def collect(selected, headers, swift, adapters=None, hosting=None, *, tested_initializers=False):
 +    owners = {module + '.' + name: Counter(total=0, pending=0) for module, names in selected.items() for name in names}
 +    members = {}
 +    declared = {rid: set() for rid in TARGETS}
@@ -269045,6 +269194,8 @@ index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec
 +            if 'diagnostic' in row:
 +                info['diagnostic'] = row['diagnostic']
 +            if mapped := hosting_override(row, native, hosting):
++                info.update(mapped)
++            elif tested_initializers and (mapped := initializer_import(key, row, native)):
 +                info.update(mapped)
 +            add(row['framework'], key.partition(':')[2], row['name'], rid, info, imported=True)
 +
@@ -269134,7 +269285,13 @@ index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec
 +    audit_compositor()
 +    headers = read(OBJ / 'inventory.json')
 +    swift = {rid: read(OBJ / rid / 'swift-inventory.json') for rid in TARGETS}
-+    doc = collect(read(SHARED / 'host-api.json'), headers, swift, verified_adapters(), tested_hosting_selectors())
++    hosting = tested_hosting_selectors()
++    # The hosting receipt already binds the log, both applications, the
++    # platform assembly and the exact probe source to this build.
++    tested = bool(hosting) and ('macios NSURL relative, filesystem and bookmark selectors, UIInteraction attachment PASS'
++                                in (OBJ / 'simulator.log').read_text(errors='replace'))
++    doc = collect(read(SHARED / 'host-api.json'), headers, swift, verified_adapters(), hosting,
++                  tested_initializers=tested)
 +    access_constraints.annotate(doc)
 +    doc['accessSummary'] = access_constraints.breakdown(doc)
 +    REPORT.mkdir(parents=True, exist_ok=True)
@@ -269166,13 +269323,13 @@ index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..a105250be52a9fa2bb798963b3a0b66cfdb9eb41
+index 0000000000000000000000000000000000000000..640b479e1e39ed98831fa0a062db6525ea28bbef
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 256
++  "packRevision": 257
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -315637,10 +315794,10 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +}
 diff --git a/visionos/paired_definitions.py b/visionos/paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b00445ceb6740abc1083ab51b6605a20d5c402e7
+index 0000000000000000000000000000000000000000..ac7c0b914ad66bb53d84285c04fce6a6120f7809
 --- /dev/null
 +++ b/visionos/paired_definitions.py
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,345 @@
 +"""Generate bgen inputs for concrete owners with matching declarations in both SDKs."""
 +from collections import Counter
 +import json
@@ -315924,6 +316081,31 @@ index 0000000000000000000000000000000000000000..b00445ceb6740abc1083ab51b6605a20
 +        if mapping.get(name) != managed:
 +            raise ValueError('Missing or renamed paired type ' + name)
 +    return expected
++
++
++def interaction_calls(peers, table):
++    available = {r['name']: r['minimum'] for r in table['symbols']
++                 if r['framework'] == 'UIKit' and r['kind'] == 'class'
++                 and r['status'] in ('available', 'introduced-later')}
++    if 'UIWindowSceneActivationInteraction' not in peers or set(peers) - available.keys():
++        raise ValueError('Review availability of UIKit interaction conformances')
++    for peer in peers:
++        floor = '.'.join(map(str, available[peer]))
++        yield (f'static id<UIInteraction> check{peer}({peer} *value) API_AVAILABLE(visionos({floor})) '
++               f'{{ return value; }}')
++
++
++def verify_interactions():
++    peers = json.loads((OBJ / 'interaction-peers.json').read_text())
++    tables = json.loads((OBJ / 'headers-index.json').read_text())
++    for rid, (sdk, triple) in TARGETS.items():
++        source = '\n'.join(['@import UIKit;', *interaction_calls(peers, tables[rid])])
++        sdkroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++        subprocess.run(['xcrun', 'clang', '-target', triple, '-isysroot', sdkroot, '-fmodules', '-fblocks',
++                        '-fobjc-arc', '-fsyntax-only', '-Werror=incompatible-pointer-types',
++                        '-Werror=unguarded-availability', '-Werror=deprecated-declarations', '-x', 'objective-c', '-'],
++                       input=source, text=True, check=True)
++        print(rid, 'macios UIInteraction conformances', len(peers))
 +
 +
 +def prepare():
@@ -320454,10 +320636,10 @@ index 0000000000000000000000000000000000000000..7cce8b55b1b33c896486f8f091c01295
 +                definitions([table, {**table, key: dict(table[key], **update)}], selected)
 diff --git a/visionos/test_host.py b/visionos/test_host.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ae1976e75b01f8b718237df00883949f9541919a
+index 0000000000000000000000000000000000000000..09969c8e2869ad0904d07668eedbf7428737e230
 --- /dev/null
 +++ b/visionos/test_host.py
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,214 @@
 +import unittest
 +
 +from build import TARGETS, XCODE_SDK, MINIMUM
@@ -320619,6 +320801,22 @@ index 0000000000000000000000000000000000000000..ae1976e75b01f8b718237df00883949f
 +        self.assertEqual((doc['total'], doc['pending']), (1, 0))
 +        row.update(status='introduced-later', minimum=[99, 0])
 +        self.assertEqual(collect(self.selected, self.headers, self.swift, evidence)['pending'], 1)
++
++    def test_initializer_requires_matching_selector_owner_signature_and_export(self):
++        from host import INITIALIZERS, initializer_import
++        selector = 'c:objc(cs)NSURL(cm)URLWithString:relativeToURL:'
++        key = 'Foundation:' + selector + '::SYNTHESIZED::c:objc(cs)NSURL'
++        declaration, managed = INITIALIZERS[selector]
++        row = dict(framework='Foundation', kind='init', status='available',
++                   declaration=declaration, reason='alternate-selector-spelling')
++        source = dict(framework='Foundation', status='available', exports=[managed])
++        native = {selector: source}
++        self.assertEqual(initializer_import(key, row, native)['nativeSelector'], selector)
++        self.assertIsNone(initializer_import(key + 'Other', row, native))
++        self.assertIsNone(initializer_import(key, dict(row, declaration='init()'), native))
++        self.assertIsNone(initializer_import(key, row, {selector: dict(source, exports=['Other'])}))
++        self.assertIsNone(initializer_import(key, row, {selector: dict(source, status='unavailable')}))
++        self.assertIsNone(initializer_import(key, row, {}))
 +
 +    def test_hosting_override_requires_exact_target_both_accessors_and_simulator(self):
 +        self.selected = {'SwiftUI': ['UIHostingController']}
@@ -320784,10 +320982,10 @@ index 0000000000000000000000000000000000000000..077c2f62220fe1602ba45aa3deb3378d
 +                             ['Metal.IMTLDevice.Convert'])
 diff --git a/visionos/test_paired_definitions.py b/visionos/test_paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..386d646b387508e8e11de10abc6195d31d07342d
+index 0000000000000000000000000000000000000000..a96b1a5fff94806c646972981944e1fa37b92137
 --- /dev/null
 +++ b/visionos/test_paired_definitions.py
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,200 @@
 +import unittest
 +
 +from paired_definitions import binding, call_site, common, VALUES
@@ -320853,6 +321051,16 @@ index 0000000000000000000000000000000000000000..386d646b387508e8e11de10abc6195d3
 +        self.assertEqual(binding(row, VALUES), '[Export ("send:")] void Send (Selector action);')
 +        self.assertIn('SEL p0', call_site(row, [1, 0, 0], 0))
 +        self.assertIsNone(binding(dict(row, declaration='- (void) send:(SEL *) actions;'), VALUES))
++
++    def test_interaction_conformance_requires_a_live_peer_and_its_version(self):
++        from paired_definitions import interaction_calls
++        name = 'UIWindowSceneActivationInteraction'
++        row = dict(name=name, framework='UIKit', kind='class', status='introduced-later', minimum=[2, 1, 0])
++        call, = interaction_calls([name], dict(symbols=[row]))
++        self.assertIn('id<UIInteraction>', call)
++        self.assertIn('API_AVAILABLE(visionos(2.1.0))', call)
++        with self.assertRaisesRegex(ValueError, 'availability'):
++            list(interaction_calls([name], dict(symbols=[dict(row, status='unavailable')])))
 +
 +    def test_completion_abi_and_call_site(self):
 +        row = dict(name='Owner.run:then:', framework='Foundation', kind='method',
