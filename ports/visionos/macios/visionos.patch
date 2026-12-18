@@ -4254,10 +4254,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..8906566d43bd6ed1f196833772c32a900a3d693d
+index 0000000000000000000000000000000000000000..568a13996a1e1186a705b916cabec06e25399b97
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,599 @@
+@@ -0,0 +1,607 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4857,6 +4857,14 @@ index 0000000000000000000000000000000000000000..8906566d43bd6ed1f196833772c32a90
 +按清单中的 namedInitializers 区分工厂，并通过 TryInitializeHandle 处理初始化失败。
 +[模拟器用例](WindowProbe/PairedFactories.cs) 检查不存在的文件、成功读取的字节、字符串复制、
 +日期基准、索引范围和几何变换。其他生成成员的覆盖状态以逐符号报告为准。
++
++### Cocoa 错误参数
++
++尾部 NSError ** 参数通过 bgen 生成 out NSError?。可能失败的 initWith…error: 生成具名工厂，
++按 Objective-C 返回值判断初始化是否成功。失败时仍将错误对象传回调用方，调用方负责释放。
++[行为检查](WindowProbe/PairedErrors.cs) 在临时目录验证文件不存在时的错误对象、
++UTF-8 文件读写、文件与卷属性，以及 NSArray 和 NSDictionary 的属性列表往返。
++Matter 命令响应初始化走同一条双端调用审计路径，未通过真实配件验证。
 diff --git a/visionos/RecordSurface.cs b/visionos/RecordSurface.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3dcc8cd6ca
@@ -9637,10 +9645,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9416ca99294983859ce6657c9c3e1cf3b365278c
+index 0000000000000000000000000000000000000000..13e9c6cc0d16e6d6a27f3a753b483d1e967c0426
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2333 @@
+@@ -0,0 +1,2340 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10883,14 +10891,19 @@ index 0000000000000000000000000000000000000000..9416ca99294983859ce6657c9c3e1cf3
 +                }
 +                // Cocoa convention: a failable factory may return nil and a successful
 +                // call leaves NSError** nil. Keep the managed signatures honest.
-+                if ((nativeName is "NSData" or "NSURL") && trimmed is MethodDeclarationSyntax operation) {
++                bool pairedError = pairedApi?.Contains ("out NSError ", StringComparison.Ordinal) == true;
++                if ((nativeName is "NSData" or "NSURL" || pairedError) && trimmed is MethodDeclarationSyntax operation) {
++                    if (pairedError && (operation.ParameterList.Parameters.Last () is not { } outputError ||
++                        outputError.Type?.ToString () != "NSError" || !outputError.Modifiers.Any (SyntaxKind.OutKeyword)))
++                        throw new InvalidOperationException ("Expected out NSError for " + selector);
 +                    var nullable = AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed"))));
 +                    var output = operation.ParameterList.Parameters.Where (p =>
 +                        p.Modifiers.Any (SyntaxKind.OutKeyword) && p.Type!.ToString () is "NSObject" or "NSError" &&
 +                        !p.AttributeLists.SelectMany (list => list.Attributes).Any (a => a.Name.ToString () == "NullAllowed"));
 +                    trimmed = operation.ReplaceNodes (output, (p, _) => p.AddAttributeLists (nullable));
 +                    if (!Attributes (member).Any (a => a.Name.ToString () == "NullAllowed") &&
-+                        (selector.StartsWith ("dataWithContentsOf", StringComparison.Ordinal) ||
++                        (pairedError && pairedApi!.Contains ("[return: NullAllowed]", StringComparison.Ordinal) ||
++                         selector.StartsWith ("dataWithContentsOf", StringComparison.Ordinal) ||
 +                         selector == "URLWithString:relativeToURL:" ||
 +                         (operation.ReturnType.ToString () is "NSData" or "NSUrl" or "NSDictionary" &&
 +                          selector.EndsWith (":error:", StringComparison.Ordinal))))
@@ -10910,9 +10923,11 @@ index 0000000000000000000000000000000000000000..9416ca99294983859ce6657c9c3e1cf3
 +                    var parameters = constructor.ParameterList.Parameters;
 +                    var publicParams = parameters.Select (p => {
 +                        var nullable = p.AttributeLists.SelectMany (a => a.Attributes).Any (a => a.Name.ToString () == "NullAllowed");
-+                        return $"{p.Type}{(nullable ? "?" : "")} {p.Identifier.Text}";
++                        var prefix = p.Modifiers.Any (SyntaxKind.OutKeyword) ? "out " : "";
++                        return $"{prefix}{p.Type}{(nullable ? "?" : "")} {p.Identifier.Text}";
 +                    });
-+                    string values = string.Join (", ", parameters.Select (p => p.Identifier.Text));
++                    string values = string.Join (", ", parameters.Select (p =>
++                        (p.Modifiers.Any (SyntaxKind.OutKeyword) ? "out " : "") + p.Identifier.Text));
 +                    var ownerName = BindingName (decl) ?? name;
 +                    pairedFactories.WriteLine ($"namespace {managedNamespace} {{ public partial class {ownerName} {{");
 +                    if (versions.TryGetValue (pairedKey, out var factoryFloor))
@@ -20556,6 +20571,75 @@ index 0000000000000000000000000000000000000000..c4fc6f215a810f60ff0350c8f935fdd6
 +        Console.WriteLine ("macios paired arrays, text dictionaries and bar items PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/PairedErrors.cs b/visionos/WindowProbe/PairedErrors.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..eaedc41ca071feba3b7ee2963c161bbf69647f39
+--- /dev/null
++++ b/visionos/WindowProbe/PairedErrors.cs
+@@ -0,0 +1,63 @@
++using Foundation;
++
++static class PairedErrors {
++    const nuint Utf8 = 4;
++
++    static void Missing (NSObject? value, NSError? error) {
++        using (value)
++        using (error) {
++            GC.Collect ();
++            if (value != null || error == null || error.Code == 0 ||
++                string.IsNullOrEmpty (error.Domain) || string.IsNullOrEmpty (error.LocalizedDescription))
++                throw new Exception ("Missing Cocoa error or unexpected result");
++        }
++    }
++
++    static void Success (bool ok, NSError? error) {
++        using (error) {
++            if (!ok || error != null)
++                throw new Exception ("Unexpected Cocoa error " + error?.LocalizedDescription);
++        }
++    }
++
++    internal static void Check () {
++        var folder = Path.GetTempPath ();
++        var path = Path.Combine (folder, Guid.NewGuid ().ToString ("N") + "资料.plist");
++        using var url = NSUrl.FromFilePath (path);
++        var files = NSFileManager.DefaultManager;
++        Missing (NSString.CreateWithContentsOfFileEncodingError (path, Utf8, out var error), error);
++        Missing (NSString.CreateWithContentsOfURLEncodingError (url, Utf8, out error), error);
++        Missing (NSString.CreateStringWithContentsOfFileEncodingError (path, Utf8, out error), error);
++        Missing (NSString.CreateStringWithContentsOfURLEncodingError (url, Utf8, out error), error);
++        Missing (files.AttributesOfItemAtPathError (path, out error), error);
++        Missing (NSArray.FromUrl (url, out error), error);
++        Missing (NSDictionary.DictionaryWithContentsOfURLError (url, out error), error);
++
++        try {
++            const string text = "视觉🌐";
++            using var source = new NSString (text);
++            Success (source.WriteToFileAtomicallyEncodingError (path, true, Utf8, out error), error);
++            using var read = NSString.CreateWithContentsOfURLEncodingError (url, Utf8, out error);
++            Success (read?.ToString () == text, error);
++            Success (source.WriteToURLAtomicallyEncodingError (url, true, Utf8, out error), error);
++            using var again = NSString.CreateStringWithContentsOfFileEncodingError (path, Utf8, out error);
++            Success (again?.ToString () == text, error);
++            using var attributes = files.AttributesOfItemAtPathError (path, out error);
++            Success (attributes?.Count > 0, error);
++            using var volume = files.AttributesOfFileSystemForPathError (folder, out error);
++            Success (volume?.Count > 0, error);
++
++            using var array = new NSArray (new NSObject[] { source });
++            Success (array.Write (url, out error), error);
++            using var items = NSArray.FromUrl (url, out error);
++            Success (items?.IsEqualToArray ([source]) == true, error);
++            using var dictionary = new NSDictionary ();
++            Success (dictionary.WriteToUrl (url, out error), error);
++            using var restored = NSDictionary.DictionaryWithContentsOfURLError (url, out error);
++            Success (restored?.Count == 0, error);
++        } finally {
++            File.Delete (path);
++        }
++        Console.WriteLine ("macios paired error outputs, failable initialization and property lists PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/PairedFactories.cs b/visionos/WindowProbe/PairedFactories.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..47122a23caa8a0cd1ad064ecc80ce146c744c3c2
@@ -22813,10 +22897,10 @@ index 0000000000000000000000000000000000000000..83eda820cd20a3f5f05eb7a319bbf0a6
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8531d528a942ac0bce9edac72f88978d8a4a5c2b
+index 0000000000000000000000000000000000000000..ff47dbfce3444b842ac7327d2f4cfcf6ef0563b5
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1730 @@
+@@ -0,0 +1,1731 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -22959,6 +23043,7 @@ index 0000000000000000000000000000000000000000..8531d528a942ac0bce9edac72f88978d
 +    StringNames.Check ();
 +    PairedCollections.Check ();
 +    PairedFactories.Check ();
++    PairedErrors.Check ();
 +#if BLOCK_CLIENT_FIXTURE
 +    BlockClients.Check ();
 +#endif
@@ -28437,7 +28522,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..c6a2a98ede92d6b79370d256d30711d88286ab4e
+index 0000000000000000000000000000000000000000..1aeb682880c9a238d5954bd5784e1d9d40a3c04a
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -28834,7 +28919,7 @@ index 0000000000000000000000000000000000000000..c6a2a98ede92d6b79370d256d30711d8
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -31739,10 +31824,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77b4240da7
+index 0000000000000000000000000000000000000000..860113738ac7b87cad4655848fd415e9f07574af
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,218515 @@
+@@ -0,0 +1,218884 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -134396,6 +134481,12 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)AVMutableCompositionTrack(im)insertEmptyTimeRange:": [
 +    "AVFoundation.AVMutableCompositionTrack.InsertEmptyTimeRange"
 +  ],
++  "c:objc(cs)AVMutableCompositionTrack(im)insertTimeRange:ofTrack:atTime:error:": [
++    "AVFoundation.AVMutableCompositionTrack.InsertTimeRangeOfTrackAtTimeError"
++  ],
++  "c:objc(cs)AVMutableCompositionTrack(im)insertTimeRanges:ofTracks:atTime:error:": [
++    "AVFoundation.AVMutableCompositionTrack.InsertTimeRangesOfTracksAtTimeError"
++  ],
 +  "c:objc(cs)AVMutableCompositionTrack(im)removeTimeRange:": [
 +    "AVFoundation.AVMutableCompositionTrack.RemoveTimeRange"
 +  ],
@@ -134510,6 +134601,15 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)AVMutableMovie": [
 +    "AVFoundation.AVMutableMovie"
 +  ],
++  "c:objc(cs)AVMutableMovie(cm)movieWithData:options:error:": [
++    "AVFoundation.AVMutableMovie.CreateMovieWithDataOptionsError"
++  ],
++  "c:objc(cs)AVMutableMovie(cm)movieWithSettingsFromMovie:options:error:": [
++    "AVFoundation.AVMutableMovie.CreateMovieWithSettingsFromMovieOptionsError"
++  ],
++  "c:objc(cs)AVMutableMovie(cm)movieWithURL:options:error:": [
++    "AVFoundation.AVMutableMovie.CreateMovieWithURLOptionsError"
++  ],
 +  "c:objc(cs)AVMutableMovie(im)addMutableTracksCopyingSettingsFromTracks:options:": [
 +    "AVFoundation.AVMutableMovie.AddMutableTracksCopyingSettingsFromTracksOptions"
 +  ],
@@ -134519,8 +134619,20 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)AVMutableMovie(im)chapterMetadataGroupsWithTitleLocale:containingItemsWithCommonKeys:": [
 +    "AVFoundation.AVMutableMovie.GetChapterMetadataGroups"
 +  ],
++  "c:objc(cs)AVMutableMovie(im)initWithData:options:error:": [
++    "AVFoundation.AVMutableMovie.CreateWithDataOptionsError"
++  ],
++  "c:objc(cs)AVMutableMovie(im)initWithSettingsFromMovie:options:error:": [
++    "AVFoundation.AVMutableMovie.CreateWithSettingsFromMovieOptionsError"
++  ],
++  "c:objc(cs)AVMutableMovie(im)initWithURL:options:error:": [
++    "AVFoundation.AVMutableMovie.CreateWithURLOptionsError"
++  ],
 +  "c:objc(cs)AVMutableMovie(im)insertEmptyTimeRange:": [
 +    "AVFoundation.AVMutableMovie.InsertEmptyTimeRange"
++  ],
++  "c:objc(cs)AVMutableMovie(im)insertTimeRange:ofAsset:atTime:copySampleData:error:": [
++    "AVFoundation.AVMutableMovie.InsertTimeRangeOfAssetAtTimeCopySampleDataError"
 +  ],
 +  "c:objc(cs)AVMutableMovie(im)mediaSelectionGroupForMediaCharacteristic:": [
 +    "AVFoundation.AVMutableMovie.GetMediaSelectionGroup"
@@ -134592,6 +134704,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)AVMutableMovieTrack(im)insertMediaTimeRange:intoTimeRange:": [
 +    "AVFoundation.AVMutableMovieTrack.InsertMediaTimeRangeIntoTimeRange"
++  ],
++  "c:objc(cs)AVMutableMovieTrack(im)insertTimeRange:ofTrack:atTime:copySampleData:error:": [
++    "AVFoundation.AVMutableMovieTrack.InsertTimeRangeOfTrackAtTimeCopySampleDataError"
 +  ],
 +  "c:objc(cs)AVMutableMovieTrack(im)metadataForFormat:": [
 +    "AVFoundation.AVMutableMovieTrack.GetMetadata"
@@ -138789,6 +138904,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)CHHapticPattern": [
 +    "CoreHaptics.CHHapticPattern"
 +  ],
++  "c:objc(cs)CHHapticPattern(im)exportDictionaryAndReturnError:": [
++    "CoreHaptics.CHHapticPattern.ExportDictionaryAndReturnError"
++  ],
 +  "c:objc(cs)CHHapticPattern(im)initWithContentsOfURL:error:": [
 +    "CoreHaptics.CHHapticPattern..ctor"
 +  ],
@@ -139044,6 +139162,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)CIContext(cm)contextWithOptions:": [
 +    "CoreImage.CIContext.ContextWithOptions"
 +  ],
++  "c:objc(cs)CIContext(im)OpenEXRRepresentationOfImage:options:error:": [
++    "CoreImage.CIContext.OpenEXRRepresentationOfImageOptionsError"
++  ],
 +  "c:objc(cs)CIContext(im)calculateHDRStatsForCGImage:": [
 +    "CoreImage.CIContext.CalculateHdrStats"
 +  ],
@@ -139059,6 +139180,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)CIContext(im)drawImage:inRect:fromRect:": [
 +    "CoreImage.CIContext.DrawImage"
 +  ],
++  "c:objc(cs)CIContext(im)estimateRender:fromRect:toDestination:atPoint:error:": [
++    "CoreImage.CIContext.EstimateRender"
++  ],
 +  "c:objc(cs)CIContext(im)init": [
 +    "CoreImage.CIContext..ctor"
 +  ],
@@ -139070,6 +139194,21 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)CIContext(im)outputImageMaximumSize": [
 +    "CoreImage.CIContext.get_OutputImageMaximumSize"
++  ],
++  "c:objc(cs)CIContext(im)prepareRender:fromRect:toDestination:atPoint:error:": [
++    "CoreImage.CIContext.PrepareRender"
++  ],
++  "c:objc(cs)CIContext(im)startTaskToClear:error:": [
++    "CoreImage.CIContext.StartTaskToClear"
++  ],
++  "c:objc(cs)CIContext(im)startTaskToRender:fromRect:toDestination:atPoint:error:": [
++    "CoreImage.CIContext.StartTaskToRender"
++  ],
++  "c:objc(cs)CIContext(im)startTaskToRender:toDestination:error:": [
++    "CoreImage.CIContext.StartTaskToRender"
++  ],
++  "c:objc(cs)CIContext(im)writeOpenEXRRepresentationOfImage:toURL:options:error:": [
++    "CoreImage.CIContext.WriteOpenEXRRepresentationOfImageToURLOptionsError"
 +  ],
 +  "c:objc(cs)CIDataMatrixCodeDescriptor": [
 +    "CoreImage.CIDataMatrixCodeDescriptor"
@@ -140221,6 +140360,15 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)CIImageProcessorKernel": [
 +    "CoreImage.CIImageProcessorKernel"
++  ],
++  "c:objc(cs)CIImageProcessorKernel(cm)applyWithExtent:inputs:arguments:error:": [
++    "CoreImage.CIImageProcessorKernel.ApplyWithExtentInputsArgumentsError"
++  ],
++  "c:objc(cs)CIImageProcessorKernel(cm)applyWithExtents:inputs:arguments:error:": [
++    "CoreImage.CIImageProcessorKernel.ApplyWithExtentsInputsArgumentsError"
++  ],
++  "c:objc(cs)CIImageProcessorKernel(cm)applyWithTiledExtent:inputs:arguments:error:": [
++    "CoreImage.CIImageProcessorKernel.ApplyWithTiledExtentInputsArgumentsError"
 +  ],
 +  "c:objc(cs)CIImageProcessorKernel(cm)roiForInput:arguments:outputRect:": [
 +    "CoreImage.CIImageProcessorKernel.RoiForInputArgumentsOutputRect"
@@ -153456,6 +153604,12 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MLFeatureValue(cm)featureValueWithImageAtURL:orientation:constraint:options:error:": [
 +    "CoreML.MLFeatureValue.Create"
 +  ],
++  "c:objc(cs)MLFeatureValue(cm)featureValueWithImageAtURL:orientation:pixelsWide:pixelsHigh:pixelFormatType:options:error:": [
++    "CoreML.MLFeatureValue.CreateFeatureValueWithImageAtURLOrientationPixelsWidePixelsHighPixelFormatTypeOptionsError"
++  ],
++  "c:objc(cs)MLFeatureValue(cm)featureValueWithImageAtURL:pixelsWide:pixelsHigh:pixelFormatType:options:error:": [
++    "CoreML.MLFeatureValue.CreateFeatureValueWithImageAtURLPixelsWidePixelsHighPixelFormatTypeOptionsError"
++  ],
 +  "c:objc(cs)MLFeatureValue(cm)featureValueWithInt64:": [
 +    "CoreML.MLFeatureValue.Create"
 +  ],
@@ -165809,6 +165963,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRAccessControlClusterReviewFabricRestrictionsResponseParams": [
 +    "Matter.MTRAccessControlClusterReviewFabricRestrictionsResponseParams"
 +  ],
++  "c:objc(cs)MTRAccessControlClusterReviewFabricRestrictionsResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRAccessControlClusterReviewFabricRestrictionsResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRAccessControlClusterReviewFabricRestrictionsResponseParams(py)token": [
 +    "Matter.MTRAccessControlClusterReviewFabricRestrictionsResponseParams.get_Token",
 +    "Matter.MTRAccessControlClusterReviewFabricRestrictionsResponseParams.set_Token"
@@ -165830,6 +165987,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRAccountLoginClusterGetSetupPINResponseParams": [
 +    "Matter.MTRAccountLoginClusterGetSetupPINResponseParams"
++  ],
++  "c:objc(cs)MTRAccountLoginClusterGetSetupPINResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRAccountLoginClusterGetSetupPINResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRAccountLoginClusterGetSetupPINResponseParams(py)setupPIN": [
 +    "Matter.MTRAccountLoginClusterGetSetupPINResponseParams.get_SetupPIN",
@@ -166356,6 +166516,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRApplicationLauncherClusterLauncherResponseParams": [
 +    "Matter.MTRApplicationLauncherClusterLauncherResponseParams"
++  ],
++  "c:objc(cs)MTRApplicationLauncherClusterLauncherResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRApplicationLauncherClusterLauncherResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRApplicationLauncherClusterLauncherResponseParams(py)data": [
 +    "Matter.MTRApplicationLauncherClusterLauncherResponseParams.get_Data",
@@ -183185,6 +183348,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRChannelClusterChangeChannelResponseParams": [
 +    "Matter.MTRChannelClusterChangeChannelResponseParams"
 +  ],
++  "c:objc(cs)MTRChannelClusterChangeChannelResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRChannelClusterChangeChannelResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRChannelClusterChangeChannelResponseParams(py)data": [
 +    "Matter.MTRChannelClusterChangeChannelResponseParams.get_Data",
 +    "Matter.MTRChannelClusterChangeChannelResponseParams.set_Data"
@@ -183328,6 +183494,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRChannelClusterProgramGuideResponseParams": [
 +    "Matter.MTRChannelClusterProgramGuideResponseParams"
++  ],
++  "c:objc(cs)MTRChannelClusterProgramGuideResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRChannelClusterProgramGuideResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRChannelClusterProgramGuideResponseParams(py)paging": [
 +    "Matter.MTRChannelClusterProgramGuideResponseParams.get_Paging",
@@ -191545,6 +191714,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRCommissionerControlClusterReverseOpenCommissioningWindowParams": [
 +    "Matter.MTRCommissionerControlClusterReverseOpenCommissioningWindowParams"
 +  ],
++  "c:objc(cs)MTRCommissionerControlClusterReverseOpenCommissioningWindowParams(im)initWithResponseValue:error:": [
++    "Matter.MTRCommissionerControlClusterReverseOpenCommissioningWindowParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRCommissionerControlClusterReverseOpenCommissioningWindowParams(py)commissioningTimeout": [
 +    "Matter.MTRCommissionerControlClusterReverseOpenCommissioningWindowParams.get_CommissioningTimeout",
 +    "Matter.MTRCommissionerControlClusterReverseOpenCommissioningWindowParams.set_CommissioningTimeout"
@@ -191586,6 +191758,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRContentAppObserverClusterContentAppMessageResponseParams": [
 +    "Matter.MTRContentAppObserverClusterContentAppMessageResponseParams"
++  ],
++  "c:objc(cs)MTRContentAppObserverClusterContentAppMessageResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRContentAppObserverClusterContentAppMessageResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRContentAppObserverClusterContentAppMessageResponseParams(py)data": [
 +    "Matter.MTRContentAppObserverClusterContentAppMessageResponseParams.get_Data",
@@ -191712,6 +191887,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRContentLauncherClusterLauncherResponseParams": [
 +    "Matter.MTRContentLauncherClusterLauncherResponseParams"
 +  ],
++  "c:objc(cs)MTRContentLauncherClusterLauncherResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRContentLauncherClusterLauncherResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRContentLauncherClusterLauncherResponseParams(py)data": [
 +    "Matter.MTRContentLauncherClusterLauncherResponseParams.get_Data",
 +    "Matter.MTRContentLauncherClusterLauncherResponseParams.set_Data"
@@ -191820,6 +191998,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRDeviceController": [
 +    "Matter.MTRDeviceController"
 +  ],
++  "c:objc(cs)MTRDeviceController(cm)computePASEVerifierForSetupPasscode:iterations:salt:error:": [
++    "Matter.MTRDeviceController.ComputePASEVerifierForSetupPasscodeIterationsSaltError"
++  ],
 +  "c:objc(cs)MTRDeviceController(cm)decodeXPCReadParams:": [
 +    "Matter.MTRDeviceController.DecodeXPCReadParams"
 +  ],
@@ -191831,6 +192012,12 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRDeviceController(cm)encodeXPCSubscribeParams:": [
 +    "Matter.MTRDeviceController.EncodeXPCSubscribeParams"
++  ],
++  "c:objc(cs)MTRDeviceController(im)cancelCommissioningForNodeID:error:": [
++    "Matter.MTRDeviceController.CancelCommissioningForNodeIDError"
++  ],
++  "c:objc(cs)MTRDeviceController(im)deviceBeingCommissionedWithNodeID:error:": [
++    "Matter.MTRDeviceController.DeviceBeingCommissionedWithNodeIDError"
 +  ],
 +  "c:objc(cs)MTRDeviceController(py)controllerNodeID": [
 +    "Matter.MTRDeviceController.get_ControllerNodeID"
@@ -192227,6 +192414,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRDeviceEnergyManagementModeClusterChangeToModeResponseParams": [
 +    "Matter.MTRDeviceEnergyManagementModeClusterChangeToModeResponseParams"
 +  ],
++  "c:objc(cs)MTRDeviceEnergyManagementModeClusterChangeToModeResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRDeviceEnergyManagementModeClusterChangeToModeResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRDeviceEnergyManagementModeClusterChangeToModeResponseParams(py)status": [
 +    "Matter.MTRDeviceEnergyManagementModeClusterChangeToModeResponseParams.get_Status",
 +    "Matter.MTRDeviceEnergyManagementModeClusterChangeToModeResponseParams.set_Status"
@@ -192286,6 +192476,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRDiagnosticLogsClusterRetrieveLogsResponseParams": [
 +    "Matter.MTRDiagnosticLogsClusterRetrieveLogsResponseParams"
++  ],
++  "c:objc(cs)MTRDiagnosticLogsClusterRetrieveLogsResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRDiagnosticLogsClusterRetrieveLogsResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRDiagnosticLogsClusterRetrieveLogsResponseParams(py)logContent": [
 +    "Matter.MTRDiagnosticLogsClusterRetrieveLogsResponseParams.get_LogContent",
@@ -192369,6 +192562,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRDishwasherModeClusterChangeToModeResponseParams": [
 +    "Matter.MTRDishwasherModeClusterChangeToModeResponseParams"
++  ],
++  "c:objc(cs)MTRDishwasherModeClusterChangeToModeResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRDishwasherModeClusterChangeToModeResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRDishwasherModeClusterChangeToModeResponseParams(py)status": [
 +    "Matter.MTRDishwasherModeClusterChangeToModeResponseParams.get_Status",
@@ -192541,6 +192737,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRDoorLockClusterGetCredentialStatusResponseParams": [
 +    "Matter.MTRDoorLockClusterGetCredentialStatusResponseParams"
 +  ],
++  "c:objc(cs)MTRDoorLockClusterGetCredentialStatusResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRDoorLockClusterGetCredentialStatusResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRDoorLockClusterGetCredentialStatusResponseParams(py)creatorFabricIndex": [
 +    "Matter.MTRDoorLockClusterGetCredentialStatusResponseParams.get_CreatorFabricIndex",
 +    "Matter.MTRDoorLockClusterGetCredentialStatusResponseParams.set_CreatorFabricIndex"
@@ -192583,6 +192782,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRDoorLockClusterGetHolidayScheduleResponseParams": [
 +    "Matter.MTRDoorLockClusterGetHolidayScheduleResponseParams"
 +  ],
++  "c:objc(cs)MTRDoorLockClusterGetHolidayScheduleResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRDoorLockClusterGetHolidayScheduleResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRDoorLockClusterGetHolidayScheduleResponseParams(py)holidayIndex": [
 +    "Matter.MTRDoorLockClusterGetHolidayScheduleResponseParams.get_HolidayIndex",
 +    "Matter.MTRDoorLockClusterGetHolidayScheduleResponseParams.set_HolidayIndex"
@@ -192620,6 +192822,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRDoorLockClusterGetUserResponseParams": [
 +    "Matter.MTRDoorLockClusterGetUserResponseParams"
++  ],
++  "c:objc(cs)MTRDoorLockClusterGetUserResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRDoorLockClusterGetUserResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRDoorLockClusterGetUserResponseParams(py)creatorFabricIndex": [
 +    "Matter.MTRDoorLockClusterGetUserResponseParams.get_CreatorFabricIndex",
@@ -192683,6 +192888,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRDoorLockClusterGetWeekDayScheduleResponseParams": [
 +    "Matter.MTRDoorLockClusterGetWeekDayScheduleResponseParams"
 +  ],
++  "c:objc(cs)MTRDoorLockClusterGetWeekDayScheduleResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRDoorLockClusterGetWeekDayScheduleResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRDoorLockClusterGetWeekDayScheduleResponseParams(py)daysMask": [
 +    "Matter.MTRDoorLockClusterGetWeekDayScheduleResponseParams.get_DaysMask",
 +    "Matter.MTRDoorLockClusterGetWeekDayScheduleResponseParams.set_DaysMask"
@@ -192736,6 +192944,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRDoorLockClusterGetYearDayScheduleResponseParams": [
 +    "Matter.MTRDoorLockClusterGetYearDayScheduleResponseParams"
++  ],
++  "c:objc(cs)MTRDoorLockClusterGetYearDayScheduleResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRDoorLockClusterGetYearDayScheduleResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRDoorLockClusterGetYearDayScheduleResponseParams(py)localEndTime": [
 +    "Matter.MTRDoorLockClusterGetYearDayScheduleResponseParams.get_LocalEndTime",
@@ -192925,6 +193136,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRDoorLockClusterSetCredentialResponseParams": [
 +    "Matter.MTRDoorLockClusterSetCredentialResponseParams"
++  ],
++  "c:objc(cs)MTRDoorLockClusterSetCredentialResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRDoorLockClusterSetCredentialResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRDoorLockClusterSetCredentialResponseParams(py)nextCredentialIndex": [
 +    "Matter.MTRDoorLockClusterSetCredentialResponseParams.get_NextCredentialIndex",
@@ -193528,6 +193742,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTREnergyEVSEClusterGetTargetsResponseParams": [
 +    "Matter.MTREnergyEVSEClusterGetTargetsResponseParams"
 +  ],
++  "c:objc(cs)MTREnergyEVSEClusterGetTargetsResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTREnergyEVSEClusterGetTargetsResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTREnergyEVSEClusterGetTargetsResponseParams(py)chargingTargetSchedules": [
 +    "Matter.MTREnergyEVSEClusterGetTargetsResponseParams.get_ChargingTargetSchedules",
 +    "Matter.MTREnergyEVSEClusterGetTargetsResponseParams.set_ChargingTargetSchedules"
@@ -193582,6 +193799,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTREnergyEVSEModeClusterChangeToModeResponseParams": [
 +    "Matter.MTREnergyEVSEModeClusterChangeToModeResponseParams"
++  ],
++  "c:objc(cs)MTREnergyEVSEModeClusterChangeToModeResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTREnergyEVSEModeClusterChangeToModeResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTREnergyEVSEModeClusterChangeToModeResponseParams(py)status": [
 +    "Matter.MTREnergyEVSEModeClusterChangeToModeResponseParams.get_Status",
@@ -193684,6 +193904,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRGeneralCommissioningClusterArmFailSafeResponseParams": [
 +    "Matter.MTRGeneralCommissioningClusterArmFailSafeResponseParams"
 +  ],
++  "c:objc(cs)MTRGeneralCommissioningClusterArmFailSafeResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRGeneralCommissioningClusterArmFailSafeResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRGeneralCommissioningClusterArmFailSafeResponseParams(py)debugText": [
 +    "Matter.MTRGeneralCommissioningClusterArmFailSafeResponseParams.get_DebugText",
 +    "Matter.MTRGeneralCommissioningClusterArmFailSafeResponseParams.set_DebugText"
@@ -193716,6 +193939,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRGeneralCommissioningClusterCommissioningCompleteResponseParams": [
 +    "Matter.MTRGeneralCommissioningClusterCommissioningCompleteResponseParams"
++  ],
++  "c:objc(cs)MTRGeneralCommissioningClusterCommissioningCompleteResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRGeneralCommissioningClusterCommissioningCompleteResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRGeneralCommissioningClusterCommissioningCompleteResponseParams(py)debugText": [
 +    "Matter.MTRGeneralCommissioningClusterCommissioningCompleteResponseParams.get_DebugText",
@@ -193750,6 +193976,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRGeneralCommissioningClusterSetRegulatoryConfigResponseParams": [
 +    "Matter.MTRGeneralCommissioningClusterSetRegulatoryConfigResponseParams"
++  ],
++  "c:objc(cs)MTRGeneralCommissioningClusterSetRegulatoryConfigResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRGeneralCommissioningClusterSetRegulatoryConfigResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRGeneralCommissioningClusterSetRegulatoryConfigResponseParams(py)debugText": [
 +    "Matter.MTRGeneralCommissioningClusterSetRegulatoryConfigResponseParams.get_DebugText",
@@ -193849,6 +194078,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRGeneralDiagnosticsClusterPayloadTestResponseParams": [
 +    "Matter.MTRGeneralDiagnosticsClusterPayloadTestResponseParams"
 +  ],
++  "c:objc(cs)MTRGeneralDiagnosticsClusterPayloadTestResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRGeneralDiagnosticsClusterPayloadTestResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRGeneralDiagnosticsClusterPayloadTestResponseParams(py)payload": [
 +    "Matter.MTRGeneralDiagnosticsClusterPayloadTestResponseParams.get_Payload",
 +    "Matter.MTRGeneralDiagnosticsClusterPayloadTestResponseParams.set_Payload"
@@ -193896,6 +194128,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRGeneralDiagnosticsClusterTimeSnapshotResponseParams": [
 +    "Matter.MTRGeneralDiagnosticsClusterTimeSnapshotResponseParams"
++  ],
++  "c:objc(cs)MTRGeneralDiagnosticsClusterTimeSnapshotResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRGeneralDiagnosticsClusterTimeSnapshotResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRGeneralDiagnosticsClusterTimeSnapshotResponseParams(py)posixTimeMs": [
 +    "Matter.MTRGeneralDiagnosticsClusterTimeSnapshotResponseParams.get_PosixTimeMs",
@@ -193997,6 +194232,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRGroupKeyManagementClusterKeySetReadAllIndicesResponseParams": [
 +    "Matter.MTRGroupKeyManagementClusterKeySetReadAllIndicesResponseParams"
 +  ],
++  "c:objc(cs)MTRGroupKeyManagementClusterKeySetReadAllIndicesResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRGroupKeyManagementClusterKeySetReadAllIndicesResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRGroupKeyManagementClusterKeySetReadAllIndicesResponseParams(py)groupKeySetIDs": [
 +    "Matter.MTRGroupKeyManagementClusterKeySetReadAllIndicesResponseParams.get_GroupKeySetIDs",
 +    "Matter.MTRGroupKeyManagementClusterKeySetReadAllIndicesResponseParams.set_GroupKeySetIDs"
@@ -194018,6 +194256,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRGroupKeyManagementClusterKeySetReadResponseParams": [
 +    "Matter.MTRGroupKeyManagementClusterKeySetReadResponseParams"
++  ],
++  "c:objc(cs)MTRGroupKeyManagementClusterKeySetReadResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRGroupKeyManagementClusterKeySetReadResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRGroupKeyManagementClusterKeySetReadResponseParams(py)groupKeySet": [
 +    "Matter.MTRGroupKeyManagementClusterKeySetReadResponseParams.get_GroupKeySet",
@@ -194094,6 +194335,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRGroupsClusterAddGroupResponseParams": [
 +    "Matter.MTRGroupsClusterAddGroupResponseParams"
 +  ],
++  "c:objc(cs)MTRGroupsClusterAddGroupResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRGroupsClusterAddGroupResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRGroupsClusterAddGroupResponseParams(py)groupID": [
 +    "Matter.MTRGroupsClusterAddGroupResponseParams.get_GroupID",
 +    "Matter.MTRGroupsClusterAddGroupResponseParams.set_GroupID"
@@ -194119,6 +194363,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRGroupsClusterGetGroupMembershipResponseParams": [
 +    "Matter.MTRGroupsClusterGetGroupMembershipResponseParams"
++  ],
++  "c:objc(cs)MTRGroupsClusterGetGroupMembershipResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRGroupsClusterGetGroupMembershipResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRGroupsClusterGetGroupMembershipResponseParams(py)capacity": [
 +    "Matter.MTRGroupsClusterGetGroupMembershipResponseParams.get_Capacity",
@@ -194157,6 +194404,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRGroupsClusterRemoveGroupResponseParams": [
 +    "Matter.MTRGroupsClusterRemoveGroupResponseParams"
 +  ],
++  "c:objc(cs)MTRGroupsClusterRemoveGroupResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRGroupsClusterRemoveGroupResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRGroupsClusterRemoveGroupResponseParams(py)groupID": [
 +    "Matter.MTRGroupsClusterRemoveGroupResponseParams.get_GroupID",
 +    "Matter.MTRGroupsClusterRemoveGroupResponseParams.set_GroupID"
@@ -194182,6 +194432,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRGroupsClusterViewGroupResponseParams": [
 +    "Matter.MTRGroupsClusterViewGroupResponseParams"
++  ],
++  "c:objc(cs)MTRGroupsClusterViewGroupResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRGroupsClusterViewGroupResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRGroupsClusterViewGroupResponseParams(py)groupID": [
 +    "Matter.MTRGroupsClusterViewGroupResponseParams.get_GroupID",
@@ -194270,6 +194523,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRICDManagementClusterRegisterClientResponseParams": [
 +    "Matter.MTRICDManagementClusterRegisterClientResponseParams"
 +  ],
++  "c:objc(cs)MTRICDManagementClusterRegisterClientResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRICDManagementClusterRegisterClientResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRICDManagementClusterRegisterClientResponseParams(py)icdCounter": [
 +    "Matter.MTRICDManagementClusterRegisterClientResponseParams.get_IcdCounter",
 +    "Matter.MTRICDManagementClusterRegisterClientResponseParams.set_IcdCounter"
@@ -194291,6 +194547,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRICDManagementClusterStayActiveResponseParams": [
 +    "Matter.MTRICDManagementClusterStayActiveResponseParams"
++  ],
++  "c:objc(cs)MTRICDManagementClusterStayActiveResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRICDManagementClusterStayActiveResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRICDManagementClusterStayActiveResponseParams(py)promisedActiveDuration": [
 +    "Matter.MTRICDManagementClusterStayActiveResponseParams.get_PromisedActiveDuration",
@@ -194367,6 +194626,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRKeypadInputClusterSendKeyResponseParams": [
 +    "Matter.MTRKeypadInputClusterSendKeyResponseParams"
 +  ],
++  "c:objc(cs)MTRKeypadInputClusterSendKeyResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRKeypadInputClusterSendKeyResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRKeypadInputClusterSendKeyResponseParams(py)status": [
 +    "Matter.MTRKeypadInputClusterSendKeyResponseParams.get_Status",
 +    "Matter.MTRKeypadInputClusterSendKeyResponseParams.set_Status"
@@ -194388,6 +194650,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRLaundryWasherModeClusterChangeToModeResponseParams": [
 +    "Matter.MTRLaundryWasherModeClusterChangeToModeResponseParams"
++  ],
++  "c:objc(cs)MTRLaundryWasherModeClusterChangeToModeResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRLaundryWasherModeClusterChangeToModeResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRLaundryWasherModeClusterChangeToModeResponseParams(py)status": [
 +    "Matter.MTRLaundryWasherModeClusterChangeToModeResponseParams.get_Status",
@@ -194839,6 +195104,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRMediaPlaybackClusterPlaybackResponseParams": [
 +    "Matter.MTRMediaPlaybackClusterPlaybackResponseParams"
 +  ],
++  "c:objc(cs)MTRMediaPlaybackClusterPlaybackResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRMediaPlaybackClusterPlaybackResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRMediaPlaybackClusterPlaybackResponseParams(py)data": [
 +    "Matter.MTRMediaPlaybackClusterPlaybackResponseParams.get_Data",
 +    "Matter.MTRMediaPlaybackClusterPlaybackResponseParams.set_Data"
@@ -195281,6 +195549,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRNetworkCommissioningClusterConnectNetworkResponseParams": [
 +    "Matter.MTRNetworkCommissioningClusterConnectNetworkResponseParams"
 +  ],
++  "c:objc(cs)MTRNetworkCommissioningClusterConnectNetworkResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRNetworkCommissioningClusterConnectNetworkResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRNetworkCommissioningClusterConnectNetworkResponseParams(py)debugText": [
 +    "Matter.MTRNetworkCommissioningClusterConnectNetworkResponseParams.get_DebugText",
 +    "Matter.MTRNetworkCommissioningClusterConnectNetworkResponseParams.set_DebugText"
@@ -195295,6 +195566,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRNetworkCommissioningClusterNetworkConfigResponseParams": [
 +    "Matter.MTRNetworkCommissioningClusterNetworkConfigResponseParams"
++  ],
++  "c:objc(cs)MTRNetworkCommissioningClusterNetworkConfigResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRNetworkCommissioningClusterNetworkConfigResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRNetworkCommissioningClusterNetworkConfigResponseParams(py)debugText": [
 +    "Matter.MTRNetworkCommissioningClusterNetworkConfigResponseParams.get_DebugText",
@@ -195382,6 +195656,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRNetworkCommissioningClusterScanNetworksResponseParams": [
 +    "Matter.MTRNetworkCommissioningClusterScanNetworksResponseParams"
++  ],
++  "c:objc(cs)MTRNetworkCommissioningClusterScanNetworksResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRNetworkCommissioningClusterScanNetworksResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRNetworkCommissioningClusterScanNetworksResponseParams(py)debugText": [
 +    "Matter.MTRNetworkCommissioningClusterScanNetworksResponseParams.get_DebugText",
@@ -195483,6 +195760,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTROTASoftwareUpdateProviderClusterApplyUpdateResponseParams": [
 +    "Matter.MTROTASoftwareUpdateProviderClusterApplyUpdateResponseParams"
 +  ],
++  "c:objc(cs)MTROTASoftwareUpdateProviderClusterApplyUpdateResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTROTASoftwareUpdateProviderClusterApplyUpdateResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTROTASoftwareUpdateProviderClusterApplyUpdateResponseParams(py)action": [
 +    "Matter.MTROTASoftwareUpdateProviderClusterApplyUpdateResponseParams.get_Action",
 +    "Matter.MTROTASoftwareUpdateProviderClusterApplyUpdateResponseParams.set_Action"
@@ -195555,6 +195835,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTROTASoftwareUpdateProviderClusterQueryImageResponseParams": [
 +    "Matter.MTROTASoftwareUpdateProviderClusterQueryImageResponseParams"
++  ],
++  "c:objc(cs)MTROTASoftwareUpdateProviderClusterQueryImageResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTROTASoftwareUpdateProviderClusterQueryImageResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTROTASoftwareUpdateProviderClusterQueryImageResponseParams(py)delayedActionTime": [
 +    "Matter.MTROTASoftwareUpdateProviderClusterQueryImageResponseParams.get_DelayedActionTime",
@@ -195855,6 +196138,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTROperationalCredentialsClusterAttestationResponseParams": [
 +    "Matter.MTROperationalCredentialsClusterAttestationResponseParams"
 +  ],
++  "c:objc(cs)MTROperationalCredentialsClusterAttestationResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTROperationalCredentialsClusterAttestationResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTROperationalCredentialsClusterAttestationResponseParams(py)attestationElements": [
 +    "Matter.MTROperationalCredentialsClusterAttestationResponseParams.get_AttestationElements",
 +    "Matter.MTROperationalCredentialsClusterAttestationResponseParams.set_AttestationElements"
@@ -195885,6 +196171,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTROperationalCredentialsClusterCSRResponseParams": [
 +    "Matter.MTROperationalCredentialsClusterCSRResponseParams"
 +  ],
++  "c:objc(cs)MTROperationalCredentialsClusterCSRResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTROperationalCredentialsClusterCSRResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTROperationalCredentialsClusterCSRResponseParams(py)attestationSignature": [
 +    "Matter.MTROperationalCredentialsClusterCSRResponseParams.get_AttestationSignature",
 +    "Matter.MTROperationalCredentialsClusterCSRResponseParams.set_AttestationSignature"
@@ -195910,6 +196199,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTROperationalCredentialsClusterCertificateChainResponseParams": [
 +    "Matter.MTROperationalCredentialsClusterCertificateChainResponseParams"
++  ],
++  "c:objc(cs)MTROperationalCredentialsClusterCertificateChainResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTROperationalCredentialsClusterCertificateChainResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTROperationalCredentialsClusterCertificateChainResponseParams(py)certificate": [
 +    "Matter.MTROperationalCredentialsClusterCertificateChainResponseParams.get_Certificate",
@@ -195944,6 +196236,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTROperationalCredentialsClusterNOCResponseParams": [
 +    "Matter.MTROperationalCredentialsClusterNOCResponseParams"
++  ],
++  "c:objc(cs)MTROperationalCredentialsClusterNOCResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTROperationalCredentialsClusterNOCResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTROperationalCredentialsClusterNOCResponseParams(py)debugText": [
 +    "Matter.MTROperationalCredentialsClusterNOCResponseParams.get_DebugText",
@@ -196054,6 +196349,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTROperationalStateClusterOperationalCommandResponseParams": [
 +    "Matter.MTROperationalStateClusterOperationalCommandResponseParams"
 +  ],
++  "c:objc(cs)MTROperationalStateClusterOperationalCommandResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTROperationalStateClusterOperationalCommandResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTROperationalStateClusterOperationalCommandResponseParams(py)commandResponseState": [
 +    "Matter.MTROperationalStateClusterOperationalCommandResponseParams.get_CommandResponseState",
 +    "Matter.MTROperationalStateClusterOperationalCommandResponseParams.set_CommandResponseState"
@@ -196153,6 +196451,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTROvenCavityOperationalStateClusterOperationalCommandResponseParams": [
 +    "Matter.MTROvenCavityOperationalStateClusterOperationalCommandResponseParams"
 +  ],
++  "c:objc(cs)MTROvenCavityOperationalStateClusterOperationalCommandResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTROvenCavityOperationalStateClusterOperationalCommandResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTROvenCavityOperationalStateClusterOperationalCommandResponseParams(py)commandResponseState": [
 +    "Matter.MTROvenCavityOperationalStateClusterOperationalCommandResponseParams.get_CommandResponseState",
 +    "Matter.MTROvenCavityOperationalStateClusterOperationalCommandResponseParams.set_CommandResponseState"
@@ -196214,6 +196515,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTROvenModeClusterChangeToModeResponseParams": [
 +    "Matter.MTROvenModeClusterChangeToModeResponseParams"
++  ],
++  "c:objc(cs)MTROvenModeClusterChangeToModeResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTROvenModeClusterChangeToModeResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTROvenModeClusterChangeToModeResponseParams(py)status": [
 +    "Matter.MTROvenModeClusterChangeToModeResponseParams.get_Status",
@@ -196300,6 +196604,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRRVCCleanModeClusterChangeToModeResponseParams": [
 +    "Matter.MTRRVCCleanModeClusterChangeToModeResponseParams"
 +  ],
++  "c:objc(cs)MTRRVCCleanModeClusterChangeToModeResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRRVCCleanModeClusterChangeToModeResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRRVCCleanModeClusterChangeToModeResponseParams(py)status": [
 +    "Matter.MTRRVCCleanModeClusterChangeToModeResponseParams.get_Status",
 +    "Matter.MTRRVCCleanModeClusterChangeToModeResponseParams.set_Status"
@@ -196378,6 +196685,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRRVCOperationalStateClusterOperationalCommandResponseParams": [
 +    "Matter.MTRRVCOperationalStateClusterOperationalCommandResponseParams"
 +  ],
++  "c:objc(cs)MTRRVCOperationalStateClusterOperationalCommandResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRRVCOperationalStateClusterOperationalCommandResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRRVCOperationalStateClusterOperationalCommandResponseParams(py)commandResponseState": [
 +    "Matter.MTRRVCOperationalStateClusterOperationalCommandResponseParams.get_CommandResponseState",
 +    "Matter.MTRRVCOperationalStateClusterOperationalCommandResponseParams.set_CommandResponseState"
@@ -196439,6 +196749,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRRVCRunModeClusterChangeToModeResponseParams": [
 +    "Matter.MTRRVCRunModeClusterChangeToModeResponseParams"
++  ],
++  "c:objc(cs)MTRRVCRunModeClusterChangeToModeResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRRVCRunModeClusterChangeToModeResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRRVCRunModeClusterChangeToModeResponseParams(py)status": [
 +    "Matter.MTRRVCRunModeClusterChangeToModeResponseParams.get_Status",
@@ -196525,6 +196838,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRRefrigeratorAndTemperatureControlledCabinetModeClusterChangeToModeResponseParams": [
 +    "Matter.MTRRefrigeratorAndTemperatureControlledCabinetModeClusterChangeToModeResponseParams"
++  ],
++  "c:objc(cs)MTRRefrigeratorAndTemperatureControlledCabinetModeClusterChangeToModeResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRRefrigeratorAndTemperatureControlledCabinetModeClusterChangeToModeResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRRefrigeratorAndTemperatureControlledCabinetModeClusterChangeToModeResponseParams(py)status": [
 +    "Matter.MTRRefrigeratorAndTemperatureControlledCabinetModeClusterChangeToModeResponseParams.get_Status",
@@ -196641,6 +196957,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRServiceAreaClusterSelectAreasResponseParams": [
 +    "Matter.MTRServiceAreaClusterSelectAreasResponseParams"
 +  ],
++  "c:objc(cs)MTRServiceAreaClusterSelectAreasResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRServiceAreaClusterSelectAreasResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRServiceAreaClusterSelectAreasResponseParams(py)status": [
 +    "Matter.MTRServiceAreaClusterSelectAreasResponseParams.get_Status",
 +    "Matter.MTRServiceAreaClusterSelectAreasResponseParams.set_Status"
@@ -196666,6 +196985,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRServiceAreaClusterSkipAreaResponseParams": [
 +    "Matter.MTRServiceAreaClusterSkipAreaResponseParams"
++  ],
++  "c:objc(cs)MTRServiceAreaClusterSkipAreaResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRServiceAreaClusterSkipAreaResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRServiceAreaClusterSkipAreaResponseParams(py)status": [
 +    "Matter.MTRServiceAreaClusterSkipAreaResponseParams.get_Status",
@@ -196875,6 +197197,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRTargetNavigatorClusterNavigateTargetResponseParams": [
 +    "Matter.MTRTargetNavigatorClusterNavigateTargetResponseParams"
 +  ],
++  "c:objc(cs)MTRTargetNavigatorClusterNavigateTargetResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRTargetNavigatorClusterNavigateTargetResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRTargetNavigatorClusterNavigateTargetResponseParams(py)data": [
 +    "Matter.MTRTargetNavigatorClusterNavigateTargetResponseParams.get_Data",
 +    "Matter.MTRTargetNavigatorClusterNavigateTargetResponseParams.set_Data"
@@ -196954,6 +197279,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRThermostatClusterAtomicResponseParams": [
 +    "Matter.MTRThermostatClusterAtomicResponseParams"
 +  ],
++  "c:objc(cs)MTRThermostatClusterAtomicResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRThermostatClusterAtomicResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRThermostatClusterAtomicResponseParams(py)attributeStatus": [
 +    "Matter.MTRThermostatClusterAtomicResponseParams.get_AttributeStatus",
 +    "Matter.MTRThermostatClusterAtomicResponseParams.set_AttributeStatus"
@@ -196998,6 +197326,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRThermostatClusterGetWeeklyScheduleResponseParams": [
 +    "Matter.MTRThermostatClusterGetWeeklyScheduleResponseParams"
++  ],
++  "c:objc(cs)MTRThermostatClusterGetWeeklyScheduleResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRThermostatClusterGetWeeklyScheduleResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRThermostatClusterGetWeeklyScheduleResponseParams(py)dayOfWeekForSequence": [
 +    "Matter.MTRThermostatClusterGetWeeklyScheduleResponseParams.get_DayOfWeekForSequence",
@@ -197219,6 +197550,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRThreadBorderRouterManagementClusterDatasetResponseParams": [
 +    "Matter.MTRThreadBorderRouterManagementClusterDatasetResponseParams"
++  ],
++  "c:objc(cs)MTRThreadBorderRouterManagementClusterDatasetResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRThreadBorderRouterManagementClusterDatasetResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRThreadBorderRouterManagementClusterDatasetResponseParams(py)dataset": [
 +    "Matter.MTRThreadBorderRouterManagementClusterDatasetResponseParams.get_Dataset",
@@ -197506,6 +197840,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRThreadNetworkDirectoryClusterOperationalDatasetResponseParams": [
 +    "Matter.MTRThreadNetworkDirectoryClusterOperationalDatasetResponseParams"
 +  ],
++  "c:objc(cs)MTRThreadNetworkDirectoryClusterOperationalDatasetResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRThreadNetworkDirectoryClusterOperationalDatasetResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRThreadNetworkDirectoryClusterOperationalDatasetResponseParams(py)operationalDataset": [
 +    "Matter.MTRThreadNetworkDirectoryClusterOperationalDatasetResponseParams.get_OperationalDataset",
 +    "Matter.MTRThreadNetworkDirectoryClusterOperationalDatasetResponseParams.set_OperationalDataset"
@@ -197625,6 +197962,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRTimeSynchronizationClusterSetTimeZoneResponseParams": [
 +    "Matter.MTRTimeSynchronizationClusterSetTimeZoneResponseParams"
 +  ],
++  "c:objc(cs)MTRTimeSynchronizationClusterSetTimeZoneResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRTimeSynchronizationClusterSetTimeZoneResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRTimeSynchronizationClusterSetTimeZoneResponseParams(py)dstOffsetRequired": [
 +    "Matter.MTRTimeSynchronizationClusterSetTimeZoneResponseParams.get_DstOffsetRequired",
 +    "Matter.MTRTimeSynchronizationClusterSetTimeZoneResponseParams.set_DstOffsetRequired"
@@ -197710,6 +198050,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterBooleanResponseParams": [
 +    "Matter.MTRUnitTestingClusterBooleanResponseParams"
++  ],
++  "c:objc(cs)MTRUnitTestingClusterBooleanResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRUnitTestingClusterBooleanResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterBooleanResponseParams(py)value": [
 +    "Matter.MTRUnitTestingClusterBooleanResponseParams.get_Value",
@@ -197872,6 +198215,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRUnitTestingClusterSimpleStructResponseParams": [
 +    "Matter.MTRUnitTestingClusterSimpleStructResponseParams"
 +  ],
++  "c:objc(cs)MTRUnitTestingClusterSimpleStructResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRUnitTestingClusterSimpleStructResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRUnitTestingClusterSimpleStructResponseParams(py)arg1": [
 +    "Matter.MTRUnitTestingClusterSimpleStructResponseParams.get_Arg1",
 +    "Matter.MTRUnitTestingClusterSimpleStructResponseParams.set_Arg1"
@@ -197897,6 +198243,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestAddArgumentsResponseParams": [
 +    "Matter.MTRUnitTestingClusterTestAddArgumentsResponseParams"
++  ],
++  "c:objc(cs)MTRUnitTestingClusterTestAddArgumentsResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRUnitTestingClusterTestAddArgumentsResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestAddArgumentsResponseParams(py)returnValue": [
 +    "Matter.MTRUnitTestingClusterTestAddArgumentsResponseParams.get_ReturnValue",
@@ -197963,6 +198312,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestComplexNullableOptionalResponseParams": [
 +    "Matter.MTRUnitTestingClusterTestComplexNullableOptionalResponseParams"
++  ],
++  "c:objc(cs)MTRUnitTestingClusterTestComplexNullableOptionalResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRUnitTestingClusterTestComplexNullableOptionalResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestComplexNullableOptionalResponseParams(py)nullableIntValue": [
 +    "Matter.MTRUnitTestingClusterTestComplexNullableOptionalResponseParams.get_NullableIntValue",
@@ -198102,6 +198454,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRUnitTestingClusterTestEmitTestEventResponseParams": [
 +    "Matter.MTRUnitTestingClusterTestEmitTestEventResponseParams"
 +  ],
++  "c:objc(cs)MTRUnitTestingClusterTestEmitTestEventResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRUnitTestingClusterTestEmitTestEventResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestEmitTestEventResponseParams(py)value": [
 +    "Matter.MTRUnitTestingClusterTestEmitTestEventResponseParams.get_Value",
 +    "Matter.MTRUnitTestingClusterTestEmitTestEventResponseParams.set_Value"
@@ -198123,6 +198478,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestEmitTestFabricScopedEventResponseParams": [
 +    "Matter.MTRUnitTestingClusterTestEmitTestFabricScopedEventResponseParams"
++  ],
++  "c:objc(cs)MTRUnitTestingClusterTestEmitTestFabricScopedEventResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRUnitTestingClusterTestEmitTestFabricScopedEventResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestEmitTestFabricScopedEventResponseParams(py)value": [
 +    "Matter.MTRUnitTestingClusterTestEmitTestFabricScopedEventResponseParams.get_Value",
@@ -198149,6 +198507,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestEnumsResponseParams": [
 +    "Matter.MTRUnitTestingClusterTestEnumsResponseParams"
++  ],
++  "c:objc(cs)MTRUnitTestingClusterTestEnumsResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRUnitTestingClusterTestEnumsResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestEnumsResponseParams(py)arg1": [
 +    "Matter.MTRUnitTestingClusterTestEnumsResponseParams.get_Arg1",
@@ -198260,6 +198621,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRUnitTestingClusterTestListInt8UReverseResponseParams": [
 +    "Matter.MTRUnitTestingClusterTestListInt8UReverseResponseParams"
 +  ],
++  "c:objc(cs)MTRUnitTestingClusterTestListInt8UReverseResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRUnitTestingClusterTestListInt8UReverseResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestListInt8UReverseResponseParams(py)arg1": [
 +    "Matter.MTRUnitTestingClusterTestListInt8UReverseResponseParams.get_Arg1",
 +    "Matter.MTRUnitTestingClusterTestListInt8UReverseResponseParams.set_Arg1"
@@ -198364,6 +198728,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRUnitTestingClusterTestNullableOptionalResponseParams": [
 +    "Matter.MTRUnitTestingClusterTestNullableOptionalResponseParams"
 +  ],
++  "c:objc(cs)MTRUnitTestingClusterTestNullableOptionalResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRUnitTestingClusterTestNullableOptionalResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestNullableOptionalResponseParams(py)originalValue": [
 +    "Matter.MTRUnitTestingClusterTestNullableOptionalResponseParams.get_OriginalValue",
 +    "Matter.MTRUnitTestingClusterTestNullableOptionalResponseParams.set_OriginalValue"
@@ -198409,6 +198776,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRUnitTestingClusterTestSimpleArgumentResponseParams": [
 +    "Matter.MTRUnitTestingClusterTestSimpleArgumentResponseParams"
 +  ],
++  "c:objc(cs)MTRUnitTestingClusterTestSimpleArgumentResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRUnitTestingClusterTestSimpleArgumentResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestSimpleArgumentResponseParams(py)returnValue": [
 +    "Matter.MTRUnitTestingClusterTestSimpleArgumentResponseParams.get_ReturnValue",
 +    "Matter.MTRUnitTestingClusterTestSimpleArgumentResponseParams.set_ReturnValue"
@@ -198441,6 +198811,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestSpecificResponseParams": [
 +    "Matter.MTRUnitTestingClusterTestSpecificResponseParams"
++  ],
++  "c:objc(cs)MTRUnitTestingClusterTestSpecificResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRUnitTestingClusterTestSpecificResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestSpecificResponseParams(py)returnValue": [
 +    "Matter.MTRUnitTestingClusterTestSpecificResponseParams.get_ReturnValue",
@@ -198498,6 +198871,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestStructArrayArgumentResponseParams": [
 +    "Matter.MTRUnitTestingClusterTestStructArrayArgumentResponseParams"
++  ],
++  "c:objc(cs)MTRUnitTestingClusterTestStructArrayArgumentResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRUnitTestingClusterTestStructArrayArgumentResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRUnitTestingClusterTestStructArrayArgumentResponseParams(py)arg1": [
 +    "Matter.MTRUnitTestingClusterTestStructArrayArgumentResponseParams.get_Arg1",
@@ -198682,6 +199058,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)MTRWaterHeaterModeClusterChangeToModeResponseParams": [
 +    "Matter.MTRWaterHeaterModeClusterChangeToModeResponseParams"
 +  ],
++  "c:objc(cs)MTRWaterHeaterModeClusterChangeToModeResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRWaterHeaterModeClusterChangeToModeResponseParams.CreateWithResponseValueError"
++  ],
 +  "c:objc(cs)MTRWaterHeaterModeClusterChangeToModeResponseParams(py)status": [
 +    "Matter.MTRWaterHeaterModeClusterChangeToModeResponseParams.get_Status",
 +    "Matter.MTRWaterHeaterModeClusterChangeToModeResponseParams.set_Status"
@@ -198765,6 +199144,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)MTRWiFiNetworkManagementClusterNetworkPassphraseResponseParams": [
 +    "Matter.MTRWiFiNetworkManagementClusterNetworkPassphraseResponseParams"
++  ],
++  "c:objc(cs)MTRWiFiNetworkManagementClusterNetworkPassphraseResponseParams(im)initWithResponseValue:error:": [
++    "Matter.MTRWiFiNetworkManagementClusterNetworkPassphraseResponseParams.CreateWithResponseValueError"
 +  ],
 +  "c:objc(cs)MTRWiFiNetworkManagementClusterNetworkPassphraseResponseParams(py)passphrase": [
 +    "Matter.MTRWiFiNetworkManagementClusterNetworkPassphraseResponseParams.get_Passphrase",
@@ -199773,6 +200155,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)NETunnelProviderSession": [
 +    "NetworkExtension.NETunnelProviderSession"
 +  ],
++  "c:objc(cs)NETunnelProviderSession(im)startTunnelWithOptions:andReturnError:": [
++    "NetworkExtension.NETunnelProviderSession.StartTunnelWithOptionsAndReturnError"
++  ],
 +  "c:objc(cs)NETunnelProviderSession(im)stopTunnel": [
 +    "NetworkExtension.NETunnelProviderSession.StopTunnel"
 +  ],
@@ -199781,6 +200166,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)NEVPNConnection(im)startVPNTunnelAndReturnError:": [
 +    "NetworkExtension.NEVpnConnection.StartVpnTunnel"
++  ],
++  "c:objc(cs)NEVPNConnection(im)startVPNTunnelWithOptions:andReturnError:": [
++    "NetworkExtension.NEVpnConnection.StartVPNTunnelWithOptionsAndReturnError"
 +  ],
 +  "c:objc(cs)NEVPNConnection(im)stopVPNTunnel": [
 +    "NetworkExtension.NEVpnConnection.StopVpnTunnel"
@@ -200149,6 +200537,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)NSArray(cm)arrayWithArray:": [
 +    "Foundation.NSArray.CreateArrayWithArray"
 +  ],
++  "c:objc(cs)NSArray(cm)arrayWithContentsOfURL:error:": [
++    "Foundation.NSArray.FromUrl"
++  ],
 +  "c:objc(cs)NSArray(im)arrayByAddingObjectsFromArray:": [
 +    "Foundation.NSArray.ArrayByAddingObjectsFromArray"
 +  ],
@@ -200196,6 +200587,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)NSArray(im)subarrayWithRange:": [
 +    "Foundation.NSArray.SubarrayWithRange"
++  ],
++  "c:objc(cs)NSArray(im)writeToURL:error:": [
++    "Foundation.NSArray.Write"
 +  ],
 +  "c:objc(cs)NSArray(py)count": [
 +    "Foundation.NSArray.get_Count"
@@ -200316,6 +200710,15 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)NSAttributedString(im)initWithAttributedString:": [
 +    "Foundation.NSAttributedString..ctor"
++  ],
++  "c:objc(cs)NSAttributedString(im)initWithContentsOfMarkdownFileAtURL:options:baseURL:error:": [
++    "Foundation.NSAttributedString.CreateWithContentsOfMarkdownFileAtURLOptionsBaseURLError"
++  ],
++  "c:objc(cs)NSAttributedString(im)initWithMarkdown:options:baseURL:error:": [
++    "Foundation.NSAttributedString.CreateWithMarkdownOptionsBaseURLError"
++  ],
++  "c:objc(cs)NSAttributedString(im)initWithMarkdownString:options:baseURL:error:": [
++    "Foundation.NSAttributedString.CreateWithMarkdownStringOptionsBaseURLError"
 +  ],
 +  "c:objc(cs)NSAttributedString(im)initWithString:": [
 +    "Foundation.NSAttributedString..ctor"
@@ -201044,6 +201447,12 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)NSCoder(im)decodeIntegerForKey:": [
 +    "Foundation.NSCoder.DecodeNInt"
++  ],
++  "c:objc(cs)NSCoder(im)decodeTopLevelObjectAndReturnError:": [
++    "Foundation.NSCoder.DecodeTopLevelObject"
++  ],
++  "c:objc(cs)NSCoder(im)decodeTopLevelObjectForKey:error:": [
++    "Foundation.NSCoder.DecodeTopLevelObject"
 +  ],
 +  "c:objc(cs)NSCoder(im)encodeBool:forKey:": [
 +    "Foundation.NSCoder.Encode"
@@ -202192,6 +202601,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)NSDictionary(cm)dictionary": [
 +    "Foundation.NSDictionary.CreateDictionary"
 +  ],
++  "c:objc(cs)NSDictionary(cm)dictionaryWithContentsOfURL:error:": [
++    "Foundation.NSDictionary.DictionaryWithContentsOfURLError"
++  ],
 +  "c:objc(cs)NSDictionary(cm)dictionaryWithDictionary:": [
 +    "Foundation.NSDictionary.FromDictionary"
 +  ],
@@ -202260,6 +202672,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)NSDictionary(im)objectForKey:": [
 +    "Foundation.NSDictionary.ObjectForKey"
++  ],
++  "c:objc(cs)NSDictionary(im)writeToURL:error:": [
++    "Foundation.NSDictionary.WriteToUrl"
 +  ],
 +  "c:objc(cs)NSDictionary(py)allKeys": [
 +    "Foundation.NSDictionary.get_Keys"
@@ -203192,6 +203607,12 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)NSFileManager(im)URLForUbiquityContainerIdentifier:": [
 +    "Foundation.NSFileManager.GetUrlForUbiquityContainer"
++  ],
++  "c:objc(cs)NSFileManager(im)attributesOfFileSystemForPath:error:": [
++    "Foundation.NSFileManager.AttributesOfFileSystemForPathError"
++  ],
++  "c:objc(cs)NSFileManager(im)attributesOfItemAtPath:error:": [
++    "Foundation.NSFileManager.AttributesOfItemAtPathError"
 +  ],
 +  "c:objc(cs)NSFileManager(im)changeCurrentDirectoryPath:": [
 +    "Foundation.NSFileManager.ChangeCurrentDirectory"
@@ -204906,6 +205327,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)NSManagedObjectModel": [
 +    "CoreData.NSManagedObjectModel"
++  ],
++  "c:objc(cs)NSManagedObjectModel(cm)checksumsForVersionedModelAtURL:error:": [
++    "CoreData.NSManagedObjectModel.ChecksumsForVersionedModelAtURLError"
 +  ],
 +  "c:objc(cs)NSManagedObjectModel(cm)mergedModelFromBundles:": [
 +    "CoreData.NSManagedObjectModel.GetMergedModel"
@@ -206941,8 +207365,14 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)NSPersistentStoreCoordinator(cm)cachedModelForPersistentStoreAtURL:options:error:": [
 +    "CoreData.NSPersistentStoreCoordinator.GetCachedModel"
 +  ],
++  "c:objc(cs)NSPersistentStoreCoordinator(cm)metadataForPersistentStoreOfType:URL:options:error:": [
++    "CoreData.NSPersistentStoreCoordinator.MetadataForPersistentStoreOfTypeURLOptionsError"
++  ],
 +  "c:objc(cs)NSPersistentStoreCoordinator(cm)registerStoreClass:forStoreType:": [
 +    "CoreData.NSPersistentStoreCoordinator.RegisterStoreClass"
++  ],
++  "c:objc(cs)NSPersistentStoreCoordinator(cm)setMetadata:forPersistentStoreOfType:URL:options:error:": [
++    "CoreData.NSPersistentStoreCoordinator.SetMetadataForPersistentStoreOfTypeURLOptionsError"
 +  ],
 +  "c:objc(cs)NSPersistentStoreCoordinator(cpy)registeredStoreTypes": [
 +    "CoreData.NSPersistentStoreCoordinator.get_RegisteredStoreTypes"
@@ -207838,6 +208268,12 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)NSString(cm)string": [
 +    "Foundation.NSString.CreateString"
 +  ],
++  "c:objc(cs)NSString(cm)stringWithContentsOfFile:encoding:error:": [
++    "Foundation.NSString.CreateStringWithContentsOfFileEncodingError"
++  ],
++  "c:objc(cs)NSString(cm)stringWithContentsOfURL:encoding:error:": [
++    "Foundation.NSString.CreateStringWithContentsOfURLEncodingError"
++  ],
 +  "c:objc(cs)NSString(cm)stringWithString:": [
 +    "Foundation.NSString.CreateStringWithString"
 +  ],
@@ -207879,6 +208315,12 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)NSString(im)initWithCoder:": [
 +    "Foundation.NSString..ctor"
++  ],
++  "c:objc(cs)NSString(im)initWithContentsOfFile:encoding:error:": [
++    "Foundation.NSString.CreateWithContentsOfFileEncodingError"
++  ],
++  "c:objc(cs)NSString(im)initWithContentsOfURL:encoding:error:": [
++    "Foundation.NSString.CreateWithContentsOfURLEncodingError"
 +  ],
 +  "c:objc(cs)NSString(im)initWithString:": [
 +    "Foundation.NSString..ctor"
@@ -207990,6 +208432,12 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)NSString(im)variantFittingPresentationWidth:": [
 +    "Foundation.NSString.GetVariantFittingPresentationWidth"
++  ],
++  "c:objc(cs)NSString(im)writeToFile:atomically:encoding:error:": [
++    "Foundation.NSString.WriteToFileAtomicallyEncodingError"
++  ],
++  "c:objc(cs)NSString(im)writeToURL:atomically:encoding:error:": [
++    "Foundation.NSString.WriteToURLAtomicallyEncodingError"
 +  ],
 +  "c:objc(cs)NSString(py)absolutePath": [
 +    "Foundation.NSString.get_IsAbsolutePath"
@@ -236152,6 +236600,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  "c:objc(cs)VNVideoProcessor": [
 +    "Vision.VNVideoProcessor"
 +  ],
++  "c:objc(cs)VNVideoProcessor(im)analyzeTimeRange:error:": [
++    "Vision.VNVideoProcessor.AnalyzeTimeRangeError"
++  ],
 +  "c:objc(cs)VNVideoProcessor(im)cancel": [
 +    "Vision.VNVideoProcessor.Cancel"
 +  ],
@@ -236366,6 +236817,9 @@ index 0000000000000000000000000000000000000000..121a3cdaee77340124a5b9a5422c4c77
 +  ],
 +  "c:objc(cs)WCSession(im)transferUserInfo:": [
 +    "WatchConnectivity.WCSession.TransferUserInfo"
++  ],
++  "c:objc(cs)WCSession(im)updateApplicationContext:error:": [
++    "WatchConnectivity.WCSession.UpdateApplicationContextError"
 +  ],
 +  "c:objc(cs)WCSession(py)activationState": [
 +    "WatchConnectivity.WCSession.get_ActivationState"
@@ -256785,20 +257239,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..30e51c43c8f953454d01c48bbe718e891a49e4e4
+index 0000000000000000000000000000000000000000..4e118d9edb39bd0b0b6cd4ec333859b5685e976d
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 189
++  "packRevision": 190
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0e84ffa83
+index 0000000000000000000000000000000000000000..68dbc3f2664d3806be7d45d1f77adf95659c9844
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,37294 @@
+@@ -0,0 +1,37417 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -256945,7 +257399,9 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "arrayWithArray:",
 +      "initWithArray:",
 +      "initWithArray:copyItems:",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "arrayWithContentsOfURL:error:",
++      "writeToURL:error:"
 +    ],
 +    "NSDictionary": [
 +      "count",
@@ -256975,7 +257431,9 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "fileSystemNumber",
 +      "fileType",
 +      "dictionary",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "dictionaryWithContentsOfURL:error:",
++      "writeToURL:error:"
 +    ],
 +    "NSURL": [
 +      "pathComponents",
@@ -257318,7 +257776,13 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "string",
 +      "stringWithString:",
 +      "initWithCoder:",
-+      "initWithString:"
++      "initWithString:",
++      "initWithContentsOfFile:encoding:error:",
++      "initWithContentsOfURL:encoding:error:",
++      "stringWithContentsOfFile:encoding:error:",
++      "stringWithContentsOfURL:encoding:error:",
++      "writeToFile:atomically:encoding:error:",
++      "writeToURL:atomically:encoding:error:"
 +    ],
 +    "NSSet": [
 +      "set",
@@ -257389,7 +257853,9 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "decodingFailurePolicy",
 +      "encodeDataObject:",
 +      "encodeInt:forKey:",
-+      "versionForClassName:"
++      "versionForClassName:",
++      "decodeTopLevelObjectAndReturnError:",
++      "decodeTopLevelObjectForKey:error:"
 +    ],
 +    "NSKeyedArchiver": [
 +      "initRequiringSecureCoding:",
@@ -257484,7 +257950,10 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "isEqualToAttributedString:",
 +      "attributedStringByInflectingString",
 +      "attributedSubstringFromRange:",
-+      "string"
++      "string",
++      "initWithContentsOfMarkdownFileAtURL:options:baseURL:error:",
++      "initWithMarkdown:options:baseURL:error:",
++      "initWithMarkdownString:options:baseURL:error:"
 +    ],
 +    "NSURLResponse": [
 +      "initWithURL:MIMEType:expectedContentLength:textEncodingName:",
@@ -258108,7 +258577,9 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "ubiquityIdentityToken",
 +      "containerURLForSecurityApplicationGroupIdentifier:",
 +      "currentDirectoryPath",
-+      "temporaryDirectory"
++      "temporaryDirectory",
++      "attributesOfFileSystemForPath:error:",
++      "attributesOfItemAtPath:error:"
 +    ],
 +    "NSFileVersion": [
 +      "URL",
@@ -269954,7 +270425,9 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "enabled",
 +      "insertEmptyTimeRange:",
 +      "removeTimeRange:",
-+      "scaleTimeRange:toDuration:"
++      "scaleTimeRange:toDuration:",
++      "insertTimeRange:ofTrack:atTime:error:",
++      "insertTimeRanges:ofTracks:atTime:error:"
 +    ],
 +    "AVMutableDateRangeMetadataGroup": [
 +      "startDate",
@@ -269981,7 +270454,14 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "removeTimeRange:",
 +      "removeTrack:",
 +      "scaleTimeRange:toDuration:",
-+      "addMutableTracksCopyingSettingsFromTracks:options:"
++      "addMutableTracksCopyingSettingsFromTracks:options:",
++      "initWithData:options:error:",
++      "initWithSettingsFromMovie:options:error:",
++      "initWithURL:options:error:",
++      "insertTimeRange:ofAsset:atTime:copySampleData:error:",
++      "movieWithData:options:error:",
++      "movieWithSettingsFromMovie:options:error:",
++      "movieWithURL:options:error:"
 +    ],
 +    "AVMutableMovieTrack": [
 +      "mediaDataStorage",
@@ -270012,7 +270492,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "removeTimeRange:",
 +      "samplePresentationTimeForTrackTime:",
 +      "scaleTimeRange:toDuration:",
-+      "segmentForTrackTime:"
++      "segmentForTrackTime:",
++      "insertTimeRange:ofTrack:atTime:copySampleData:error:"
 +    ],
 +    "AVMutableTimedMetadataGroup": [
 +      "items",
@@ -270587,7 +271068,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "initWithEvents:parameters:error:",
 +      "initWithEvents:parameterCurves:error:",
 +      "initWithDictionary:error:",
-+      "initWithContentsOfURL:error:"
++      "initWithContentsOfURL:error:",
++      "exportDictionaryAndReturnError:"
 +    ]
 +  },
 +  "Photos": {
@@ -270876,7 +271358,14 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "calculateHDRStatsForCGImage:",
 +      "calculateHDRStatsForImage:",
 +      "contextWithOptions:",
-+      "initWithOptions:"
++      "initWithOptions:",
++      "OpenEXRRepresentationOfImage:options:error:",
++      "estimateRender:fromRect:toDestination:atPoint:error:",
++      "prepareRender:fromRect:toDestination:atPoint:error:",
++      "startTaskToClear:error:",
++      "startTaskToRender:fromRect:toDestination:atPoint:error:",
++      "startTaskToRender:toDestination:error:",
++      "writeOpenEXRRepresentationOfImage:toURL:options:error:"
 +    ],
 +    "CIDetector": [
 +      "featuresInImage:",
@@ -271246,7 +271735,10 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "synchronizeInputs",
 +      "outputIsOpaque",
 +      "roiForInput:arguments:outputRect:",
-+      "roiTileArrayForInput:arguments:outputRect:"
++      "roiTileArrayForInput:arguments:outputRect:",
++      "applyWithExtent:inputs:arguments:error:",
++      "applyWithExtents:inputs:arguments:error:",
++      "applyWithTiledExtent:inputs:arguments:error:"
 +    ],
 +    "CIKernel": [
 +      "kernelsWithMetalString:error:",
@@ -271708,7 +272200,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "versionIdentifiers",
 +      "isConfiguration:compatibleWithStoreMetadata:",
 +      "entityVersionHashesByName",
-+      "versionChecksum"
++      "versionChecksum",
++      "checksumsForVersionedModelAtURL:error:"
 +    ],
 +    "NSManagedObjectModelReference": [
 +      "resolvedModel",
@@ -271835,7 +272328,9 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "destroyPersistentStoreAtURL:withType:options:error:",
 +      "replacePersistentStoreAtURL:destinationOptions:withPersistentStoreFromURL:sourceOptions:storeType:error:",
 +      "finishDeferredLightweightMigration:",
-+      "finishDeferredLightweightMigrationTask:"
++      "finishDeferredLightweightMigrationTask:",
++      "metadataForPersistentStoreOfType:URL:options:error:",
++      "setMetadata:forPersistentStoreOfType:URL:options:error:"
 +    ],
 +    "NSPersistentStoreDescription": [
 +      "persistentStoreDescriptionWithURL:",
@@ -273057,7 +273552,9 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "featureValueWithImageAtURL:constraint:options:error:",
 +      "featureValueWithCGImage:constraint:options:error:",
 +      "featureValueWithImageAtURL:orientation:constraint:options:error:",
-+      "featureValueWithCGImage:orientation:constraint:options:error:"
++      "featureValueWithCGImage:orientation:constraint:options:error:",
++      "featureValueWithImageAtURL:orientation:pixelsWide:pixelsHigh:pixelFormatType:options:error:",
++      "featureValueWithImageAtURL:pixelsWide:pixelsHigh:pixelFormatType:options:error:"
 +    ],
 +    "MLGPUComputeDevice": [
 +      "metalDevice"
@@ -276293,7 +276790,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "VNVideoProcessor": [
 +      "initWithURL:",
-+      "cancel"
++      "cancel",
++      "analyzeTimeRange:error:"
 +    ],
 +    "VNDetectedPoint": [
 +      "confidence"
@@ -278442,7 +278940,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "startVPNTunnelAndReturnError:",
 +      "stopVPNTunnel",
 +      "manager",
-+      "status"
++      "status",
++      "startVPNTunnelWithOptions:andReturnError:"
 +    ],
 +    "NEVPNIKEv2PPKConfiguration": [
 +      "initWithIdentifier:keychainReference:",
@@ -278530,7 +279029,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "routingMethod"
 +    ],
 +    "NETunnelProviderSession": [
-+      "stopTunnel"
++      "stopTunnel",
++      "startTunnelWithOptions:andReturnError:"
 +    ],
 +    "NEAppProxyProvider": [
 +      "cancelProxyWithError:"
@@ -280365,7 +280865,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "transferFile:metadata:",
 +      "transferUserInfo:",
 +      "applicationContext",
-+      "receivedApplicationContext"
++      "receivedApplicationContext",
++      "updateApplicationContext:error:"
 +    ],
 +    "WCSessionFile": [
 +      "fileURL",
@@ -280441,7 +280942,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRAccessControlClusterReviewFabricRestrictionsResponseParams": [
-+      "token"
++      "token",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRAccountLoginClusterGetSetupPINParams": [
 +      "serverSideProcessingTimeout",
@@ -280449,7 +280951,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRAccountLoginClusterGetSetupPINResponseParams": [
-+      "setupPIN"
++      "setupPIN",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRAccountLoginClusterLoggedOutEvent": [
 +      "node"
@@ -280619,7 +281122,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRApplicationLauncherClusterLauncherResponseParams": [
 +      "data",
-+      "status"
++      "status",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRApplicationLauncherClusterStopAppParams": [
 +      "application",
@@ -280725,7 +281229,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRChannelClusterChangeChannelResponseParams": [
 +      "data",
-+      "status"
++      "status",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRChannelClusterChannelInfoStruct": [
 +      "affiliateCallSign",
@@ -280771,7 +281276,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRChannelClusterProgramGuideResponseParams": [
 +      "paging",
-+      "programList"
++      "programList",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRChannelClusterProgramStruct": [
 +      "audioLanguages",
@@ -280998,7 +281504,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "discriminator",
 +      "iterations",
 +      "pakePasscodeVerifier",
-+      "salt"
++      "salt",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRContentAppObserverClusterContentAppMessageParams": [
 +      "data",
@@ -281009,7 +281516,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    "MTRContentAppObserverClusterContentAppMessageResponseParams": [
 +      "data",
 +      "encodingHint",
-+      "status"
++      "status",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRContentLauncherClusterAdditionalInfoStruct": [
 +      "name",
@@ -281048,7 +281556,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRContentLauncherClusterLauncherResponseParams": [
 +      "data",
-+      "status"
++      "status",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRContentLauncherClusterParameterStruct": [
 +      "externalIDList",
@@ -281191,7 +281700,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRDeviceEnergyManagementModeClusterChangeToModeResponseParams": [
 +      "status",
-+      "statusText"
++      "statusText",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRDeviceEnergyManagementModeClusterModeOptionStruct": [
 +      "label",
@@ -281213,7 +281723,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "logContent",
 +      "status",
 +      "timeSinceBoot",
-+      "utcTimeStamp"
++      "utcTimeStamp",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRDishwasherAlarmClusterModifyEnabledAlarmsParams": [
 +      "mask",
@@ -281238,7 +281749,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRDishwasherModeClusterChangeToModeResponseParams": [
 +      "status",
-+      "statusText"
++      "statusText",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRDishwasherModeClusterModeOptionStruct": [
 +      "label",
@@ -281301,7 +281813,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "credentialExists",
 +      "lastModifiedFabricIndex",
 +      "nextCredentialIndex",
-+      "userIndex"
++      "userIndex",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRDoorLockClusterGetHolidayScheduleParams": [
 +      "holidayIndex",
@@ -281313,7 +281826,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "localEndTime",
 +      "localStartTime",
 +      "operatingMode",
-+      "status"
++      "status",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRDoorLockClusterGetUserParams": [
 +      "serverSideProcessingTimeout",
@@ -281330,7 +281844,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "userName",
 +      "userStatus",
 +      "userType",
-+      "userUniqueID"
++      "userUniqueID",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRDoorLockClusterGetWeekDayScheduleParams": [
 +      "serverSideProcessingTimeout",
@@ -281346,7 +281861,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "startMinute",
 +      "status",
 +      "userIndex",
-+      "weekDayIndex"
++      "weekDayIndex",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRDoorLockClusterGetYearDayScheduleParams": [
 +      "serverSideProcessingTimeout",
@@ -281359,7 +281875,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "localStartTime",
 +      "status",
 +      "userIndex",
-+      "yearDayIndex"
++      "yearDayIndex",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRDoorLockClusterLockDoorParams": [
 +      "pinCode",
@@ -281413,7 +281930,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    "MTRDoorLockClusterSetCredentialResponseParams": [
 +      "nextCredentialIndex",
 +      "status",
-+      "userIndex"
++      "userIndex",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRDoorLockClusterSetHolidayScheduleParams": [
 +      "holidayIndex",
@@ -281599,7 +282117,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTREnergyEVSEClusterGetTargetsResponseParams": [
-+      "chargingTargetSchedules"
++      "chargingTargetSchedules",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTREnergyEVSEClusterRFIDEvent": [
 +      "uid"
@@ -281620,7 +282139,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTREnergyEVSEModeClusterChangeToModeResponseParams": [
 +      "status",
-+      "statusText"
++      "statusText",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTREnergyEVSEModeClusterModeOptionStruct": [
 +      "label",
@@ -281654,7 +282174,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRGeneralCommissioningClusterArmFailSafeResponseParams": [
 +      "debugText",
-+      "errorCode"
++      "errorCode",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRGeneralCommissioningClusterBasicCommissioningInfo": [
 +      "failSafeExpiryLengthSeconds",
@@ -281666,7 +282187,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRGeneralCommissioningClusterCommissioningCompleteResponseParams": [
 +      "debugText",
-+      "errorCode"
++      "errorCode",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRGeneralCommissioningClusterSetRegulatoryConfigParams": [
 +      "breadcrumb",
@@ -281677,7 +282199,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRGeneralCommissioningClusterSetRegulatoryConfigResponseParams": [
 +      "debugText",
-+      "errorCode"
++      "errorCode",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRGeneralDiagnosticsClusterBootReasonEvent": [
 +      "bootReason"
@@ -281708,7 +282231,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "value"
 +    ],
 +    "MTRGeneralDiagnosticsClusterPayloadTestResponseParams": [
-+      "payload"
++      "payload",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRGeneralDiagnosticsClusterRadioFaultChangeEvent": [
 +      "current",
@@ -281726,7 +282250,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRGeneralDiagnosticsClusterTimeSnapshotResponseParams": [
 +      "posixTimeMs",
-+      "systemTimeMs"
++      "systemTimeMs",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRGroupKeyManagementClusterGroupInfoMapStruct": [
 +      "endpoints",
@@ -281754,7 +282279,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRGroupKeyManagementClusterKeySetReadAllIndicesResponseParams": [
-+      "groupKeySetIDs"
++      "groupKeySetIDs",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRGroupKeyManagementClusterKeySetReadParams": [
 +      "groupKeySetID",
@@ -281762,7 +282288,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRGroupKeyManagementClusterKeySetReadResponseParams": [
-+      "groupKeySet"
++      "groupKeySet",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRGroupKeyManagementClusterKeySetRemoveParams": [
 +      "groupKeySetID",
@@ -281788,7 +282315,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRGroupsClusterAddGroupResponseParams": [
 +      "groupID",
-+      "status"
++      "status",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRGroupsClusterGetGroupMembershipParams": [
 +      "groupList",
@@ -281797,7 +282325,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRGroupsClusterGetGroupMembershipResponseParams": [
 +      "capacity",
-+      "groupList"
++      "groupList",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRGroupsClusterRemoveAllGroupsParams": [
 +      "serverSideProcessingTimeout",
@@ -281810,7 +282339,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRGroupsClusterRemoveGroupResponseParams": [
 +      "groupID",
-+      "status"
++      "status",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRGroupsClusterViewGroupParams": [
 +      "groupID",
@@ -281820,7 +282350,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    "MTRGroupsClusterViewGroupResponseParams": [
 +      "groupID",
 +      "groupName",
-+      "status"
++      "status",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRHEPAFilterMonitoringClusterReplacementProductStruct": [
 +      "productIdentifierType",
@@ -281846,7 +282377,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "verificationKey"
 +    ],
 +    "MTRICDManagementClusterRegisterClientResponseParams": [
-+      "icdCounter"
++      "icdCounter",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRICDManagementClusterStayActiveRequestParams": [
 +      "serverSideProcessingTimeout",
@@ -281854,7 +282386,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRICDManagementClusterStayActiveResponseParams": [
-+      "promisedActiveDuration"
++      "promisedActiveDuration",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRICDManagementClusterUnregisterClientParams": [
 +      "checkInNodeID",
@@ -281879,7 +282412,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRKeypadInputClusterSendKeyResponseParams": [
-+      "status"
++      "status",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRLaundryWasherModeClusterChangeToModeParams": [
 +      "newMode",
@@ -281888,7 +282422,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRLaundryWasherModeClusterChangeToModeResponseParams": [
 +      "status",
-+      "statusText"
++      "statusText",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRLaundryWasherModeClusterModeOptionStruct": [
 +      "label",
@@ -282033,7 +282568,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRMediaPlaybackClusterPlaybackResponseParams": [
 +      "data",
-+      "status"
++      "status",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRMediaPlaybackClusterPreviousParams": [
 +      "serverSideProcessingTimeout",
@@ -282177,12 +282713,14 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    "MTRNetworkCommissioningClusterConnectNetworkResponseParams": [
 +      "debugText",
 +      "errorValue",
-+      "networkingStatus"
++      "networkingStatus",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRNetworkCommissioningClusterNetworkConfigResponseParams": [
 +      "debugText",
 +      "networkIndex",
-+      "networkingStatus"
++      "networkingStatus",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRNetworkCommissioningClusterNetworkInfoStruct": [
 +      "connected",
@@ -282211,7 +282749,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "debugText",
 +      "networkingStatus",
 +      "threadScanResults",
-+      "wiFiScanResults"
++      "wiFiScanResults",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRNetworkCommissioningClusterThreadInterfaceScanResultStruct": [
 +      "channel",
@@ -282239,7 +282778,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTROTASoftwareUpdateProviderClusterApplyUpdateResponseParams": [
 +      "action",
-+      "delayedActionTime"
++      "delayedActionTime",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTROTASoftwareUpdateProviderClusterNotifyUpdateAppliedParams": [
 +      "serverSideProcessingTimeout",
@@ -282267,7 +282807,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "softwareVersionString",
 +      "status",
 +      "updateToken",
-+      "userConsentNeeded"
++      "userConsentNeeded",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTROTASoftwareUpdateRequestorClusterAnnounceOTAProviderParams": [
 +      "announcementReason",
@@ -282357,7 +282898,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTROperationalCredentialsClusterAttestationResponseParams": [
 +      "attestationElements",
-+      "attestationSignature"
++      "attestationSignature",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTROperationalCredentialsClusterCSRRequestParams": [
 +      "csrNonce",
@@ -282367,7 +282909,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTROperationalCredentialsClusterCSRResponseParams": [
 +      "attestationSignature",
-+      "nocsrElements"
++      "nocsrElements",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTROperationalCredentialsClusterCertificateChainRequestParams": [
 +      "certificateType",
@@ -282375,7 +282918,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTROperationalCredentialsClusterCertificateChainResponseParams": [
-+      "certificate"
++      "certificate",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTROperationalCredentialsClusterFabricDescriptorStruct": [
 +      "fabricID",
@@ -282388,7 +282932,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    "MTROperationalCredentialsClusterNOCResponseParams": [
 +      "debugText",
 +      "fabricIndex",
-+      "statusCode"
++      "statusCode",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTROperationalCredentialsClusterNOCStruct": [
 +      "fabricIndex",
@@ -282422,7 +282967,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "totalOperationalTime"
 +    ],
 +    "MTROperationalStateClusterOperationalCommandResponseParams": [
-+      "commandResponseState"
++      "commandResponseState",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTROperationalStateClusterOperationalErrorEvent": [
 +      "errorState"
@@ -282458,7 +283004,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "totalOperationalTime"
 +    ],
 +    "MTROvenCavityOperationalStateClusterOperationalCommandResponseParams": [
-+      "commandResponseState"
++      "commandResponseState",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTROvenCavityOperationalStateClusterOperationalErrorEvent": [
 +      "errorState"
@@ -282482,7 +283029,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTROvenModeClusterChangeToModeResponseParams": [
 +      "status",
-+      "statusText"
++      "statusText",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTROvenModeClusterModeOptionStruct": [
 +      "label",
@@ -282512,7 +283060,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRRVCCleanModeClusterChangeToModeResponseParams": [
 +      "status",
-+      "statusText"
++      "statusText",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRRVCCleanModeClusterModeOptionStruct": [
 +      "label",
@@ -282538,7 +283087,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "totalOperationalTime"
 +    ],
 +    "MTRRVCOperationalStateClusterOperationalCommandResponseParams": [
-+      "commandResponseState"
++      "commandResponseState",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRRVCOperationalStateClusterOperationalErrorEvent": [
 +      "errorState"
@@ -282562,7 +283112,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRRVCRunModeClusterChangeToModeResponseParams": [
 +      "status",
-+      "statusText"
++      "statusText",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRRVCRunModeClusterModeOptionStruct": [
 +      "label",
@@ -282586,7 +283137,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRRefrigeratorAndTemperatureControlledCabinetModeClusterChangeToModeResponseParams": [
 +      "status",
-+      "statusText"
++      "statusText",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRRefrigeratorAndTemperatureControlledCabinetModeClusterModeOptionStruct": [
 +      "label",
@@ -282626,7 +283178,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRServiceAreaClusterSelectAreasResponseParams": [
 +      "status",
-+      "statusText"
++      "statusText",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRServiceAreaClusterSkipAreaParams": [
 +      "serverSideProcessingTimeout",
@@ -282635,7 +283188,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRServiceAreaClusterSkipAreaResponseParams": [
 +      "status",
-+      "statusText"
++      "statusText",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRSmokeCOAlarmClusterCOAlarmEvent": [
 +      "alarmSeverityLevel"
@@ -282703,7 +283257,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRTargetNavigatorClusterNavigateTargetResponseParams": [
 +      "data",
-+      "status"
++      "status",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRTargetNavigatorClusterTargetInfoStruct": [
 +      "identifier",
@@ -282730,7 +283285,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    "MTRThermostatClusterAtomicResponseParams": [
 +      "attributeStatus",
 +      "statusCode",
-+      "timeout"
++      "timeout",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRThermostatClusterClearWeeklyScheduleParams": [
 +      "serverSideProcessingTimeout",
@@ -282746,7 +283302,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "dayOfWeekForSequence",
 +      "modeForSequence",
 +      "numberOfTransitionsForSequence",
-+      "transitions"
++      "transitions",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRThermostatClusterPresetStruct": [
 +      "builtIn",
@@ -282812,7 +283369,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "transitionTime"
 +    ],
 +    "MTRThreadBorderRouterManagementClusterDatasetResponseParams": [
-+      "dataset"
++      "dataset",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRThreadBorderRouterManagementClusterGetActiveDatasetRequestParams": [
 +      "serverSideProcessingTimeout",
@@ -282901,7 +283459,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRThreadNetworkDirectoryClusterOperationalDatasetResponseParams": [
-+      "operationalDataset"
++      "operationalDataset",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRThreadNetworkDirectoryClusterRemoveNetworkParams": [
 +      "extendedPanID",
@@ -282942,7 +283501,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRTimeSynchronizationClusterSetTimeZoneResponseParams": [
-+      "dstOffsetRequired"
++      "dstOffsetRequired",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRTimeSynchronizationClusterSetTrustedTimeSourceParams": [
 +      "serverSideProcessingTimeout",
@@ -282971,7 +283531,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "nodeID"
 +    ],
 +    "MTRUnitTestingClusterBooleanResponseParams": [
-+      "value"
++      "value",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRUnitTestingClusterDoubleNestedStructList": [
 +      "a"
@@ -283020,7 +283581,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRUnitTestingClusterSimpleStructResponseParams": [
-+      "arg1"
++      "arg1",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRUnitTestingClusterTestAddArgumentsParams": [
 +      "arg1",
@@ -283029,7 +283591,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRUnitTestingClusterTestAddArgumentsResponseParams": [
-+      "returnValue"
++      "returnValue",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRUnitTestingClusterTestComplexNullableOptionalRequestParams": [
 +      "nullableInt",
@@ -283075,7 +283638,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "optionalStringValue",
 +      "optionalStringWasPresent",
 +      "optionalStructValue",
-+      "optionalStructWasPresent"
++      "optionalStructWasPresent",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRUnitTestingClusterTestEmitTestEventRequestParams": [
 +      "arg1",
@@ -283085,7 +283649,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRUnitTestingClusterTestEmitTestEventResponseParams": [
-+      "value"
++      "value",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRUnitTestingClusterTestEmitTestFabricScopedEventRequestParams": [
 +      "arg1",
@@ -283093,7 +283658,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRUnitTestingClusterTestEmitTestFabricScopedEventResponseParams": [
-+      "value"
++      "value",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRUnitTestingClusterTestEnumsRequestParams": [
 +      "arg1",
@@ -283103,7 +283669,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRUnitTestingClusterTestEnumsResponseParams": [
 +      "arg1",
-+      "arg2"
++      "arg2",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRUnitTestingClusterTestEventEvent": [
 +      "arg1",
@@ -283137,7 +283704,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRUnitTestingClusterTestListInt8UReverseResponseParams": [
-+      "arg1"
++      "arg1",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRUnitTestingClusterTestListNestedStructListArgumentRequestParams": [
 +      "arg1",
@@ -283176,7 +283744,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "originalValue",
 +      "value",
 +      "wasNull",
-+      "wasPresent"
++      "wasPresent",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRUnitTestingClusterTestParams": [
 +      "serverSideProcessingTimeout",
@@ -283188,7 +283757,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRUnitTestingClusterTestSimpleArgumentResponseParams": [
-+      "returnValue"
++      "returnValue",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRUnitTestingClusterTestSimpleOptionalArgumentRequestParams": [
 +      "arg1",
@@ -283200,7 +283770,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRUnitTestingClusterTestSpecificResponseParams": [
-+      "returnValue"
++      "returnValue",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRUnitTestingClusterTestStructArgumentRequestParams": [
 +      "arg1",
@@ -283223,7 +283794,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "arg3",
 +      "arg4",
 +      "arg5",
-+      "arg6"
++      "arg6",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRUnitTestingClusterTestUnknownCommandParams": [
 +      "serverSideProcessingTimeout",
@@ -283281,7 +283853,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +    ],
 +    "MTRWaterHeaterModeClusterChangeToModeResponseParams": [
 +      "status",
-+      "statusText"
++      "statusText",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRWaterHeaterModeClusterModeOptionStruct": [
 +      "label",
@@ -283311,7 +283884,8 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "timedInvokeTimeoutMs"
 +    ],
 +    "MTRWiFiNetworkManagementClusterNetworkPassphraseResponseParams": [
-+      "passphrase"
++      "passphrase",
++      "initWithResponseValue:error:"
 +    ],
 +    "MTRWindowCoveringClusterDownOrCloseParams": [
 +      "serverSideProcessingTimeout",
@@ -291581,7 +292155,10 @@ index 0000000000000000000000000000000000000000..eee47704f6636bbd6d030e23e02063d0
 +      "encodeXPCReadParams:",
 +      "encodeXPCSubscribeParams:",
 +      "devices",
-+      "nodesWithStoredData"
++      "nodesWithStoredData",
++      "cancelCommissioningForNodeID:error:",
++      "computePASEVerifierForSetupPasscode:iterations:salt:error:",
++      "deviceBeingCommissionedWithNodeID:error:"
 +    ],
 +    "MTRGenericBaseCluster": [],
 +    "MTRGenericCluster": [
@@ -298530,10 +299107,10 @@ index 0000000000000000000000000000000000000000..788a2e35c9b45a11a4c52ff66b9cbba0
 +}
 diff --git a/visionos/paired-definitions.json b/visionos/paired-definitions.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a429e322f
+index 0000000000000000000000000000000000000000..1107e93dd8f5d1ea6ad041f74f1bceb6f18c3e36
 --- /dev/null
 +++ b/visionos/paired-definitions.json
-@@ -0,0 +1,1442 @@
+@@ -0,0 +1,1657 @@
 +{
 +  "members": [
 +    "AVFoundation.AVAsset.duration",
@@ -298616,19 +299193,29 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "AVFoundation.AVMutableComposition.scaleTimeRange:toDuration:",
 +    "AVFoundation.AVMutableComposition.tracks",
 +    "AVFoundation.AVMutableCompositionTrack.insertEmptyTimeRange:",
++    "AVFoundation.AVMutableCompositionTrack.insertTimeRange:ofTrack:atTime:error:",
++    "AVFoundation.AVMutableCompositionTrack.insertTimeRanges:ofTracks:atTime:error:",
 +    "AVFoundation.AVMutableCompositionTrack.removeTimeRange:",
 +    "AVFoundation.AVMutableCompositionTrack.scaleTimeRange:toDuration:",
 +    "AVFoundation.AVMutableMetadataItem.duration",
 +    "AVFoundation.AVMutableMetadataItem.time",
 +    "AVFoundation.AVMutableMovie.addMutableTracksCopyingSettingsFromTracks:options:",
++    "AVFoundation.AVMutableMovie.initWithData:options:error:",
++    "AVFoundation.AVMutableMovie.initWithSettingsFromMovie:options:error:",
++    "AVFoundation.AVMutableMovie.initWithURL:options:error:",
 +    "AVFoundation.AVMutableMovie.insertEmptyTimeRange:",
++    "AVFoundation.AVMutableMovie.insertTimeRange:ofAsset:atTime:copySampleData:error:",
 +    "AVFoundation.AVMutableMovie.interleavingPeriod",
++    "AVFoundation.AVMutableMovie.movieWithData:options:error:",
++    "AVFoundation.AVMutableMovie.movieWithSettingsFromMovie:options:error:",
++    "AVFoundation.AVMutableMovie.movieWithURL:options:error:",
 +    "AVFoundation.AVMutableMovie.mutableTrackCompatibleWithTrack:",
 +    "AVFoundation.AVMutableMovie.removeTimeRange:",
 +    "AVFoundation.AVMutableMovie.removeTrack:",
 +    "AVFoundation.AVMutableMovie.scaleTimeRange:toDuration:",
 +    "AVFoundation.AVMutableMovieTrack.insertEmptyTimeRange:",
 +    "AVFoundation.AVMutableMovieTrack.insertMediaTimeRange:intoTimeRange:",
++    "AVFoundation.AVMutableMovieTrack.insertTimeRange:ofTrack:atTime:copySampleData:error:",
 +    "AVFoundation.AVMutableMovieTrack.preferredMediaChunkDuration",
 +    "AVFoundation.AVMutableMovieTrack.removeTimeRange:",
 +    "AVFoundation.AVMutableMovieTrack.samplePresentationTimeForTrackTime:",
@@ -298777,13 +299364,24 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "CoreData.NSConstraintConflict.constraintValues",
 +    "CoreData.NSConstraintConflict.databaseSnapshot",
 +    "CoreData.NSFetchRequestExpression.expressionForFetch:context:countOnly:",
++    "CoreData.NSManagedObjectModel.checksumsForVersionedModelAtURL:error:",
++    "CoreData.NSPersistentStoreCoordinator.metadataForPersistentStoreOfType:URL:options:error:",
++    "CoreData.NSPersistentStoreCoordinator.setMetadata:forPersistentStoreOfType:URL:options:error:",
 +    "CoreData.NSPersistentStoreDescription.options",
 +    "CoreData.NSPersistentStoreDescription.sqlitePragmas",
 +    "CoreHaptics.CHHapticEngine.intendedSpatialExperience",
++    "CoreHaptics.CHHapticPattern.exportDictionaryAndReturnError:",
 +    "CoreImage.CIAztecCodeDescriptor.descriptorWithPayload:isCompact:layerCount:dataCodewordCount:",
 +    "CoreImage.CIColor.stringRepresentation",
++    "CoreImage.CIContext.OpenEXRRepresentationOfImage:options:error:",
 +    "CoreImage.CIContext.contextWithOptions:",
++    "CoreImage.CIContext.estimateRender:fromRect:toDestination:atPoint:error:",
 +    "CoreImage.CIContext.initWithOptions:",
++    "CoreImage.CIContext.prepareRender:fromRect:toDestination:atPoint:error:",
++    "CoreImage.CIContext.startTaskToClear:error:",
++    "CoreImage.CIContext.startTaskToRender:fromRect:toDestination:atPoint:error:",
++    "CoreImage.CIContext.startTaskToRender:toDestination:error:",
++    "CoreImage.CIContext.writeOpenEXRRepresentationOfImage:toURL:options:error:",
 +    "CoreImage.CIDataMatrixCodeDescriptor.descriptorWithPayload:rowCount:columnCount:eccVersion:",
 +    "CoreImage.CIDataMatrixCodeDescriptor.eccVersion",
 +    "CoreImage.CIDataMatrixCodeDescriptor.initWithPayload:rowCount:columnCount:eccVersion:",
@@ -298796,6 +299394,9 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "CoreImage.CIImage.properties",
 +    "CoreImage.CIImageAccumulator.image",
 +    "CoreImage.CIImageAccumulator.setImage:",
++    "CoreImage.CIImageProcessorKernel.applyWithExtent:inputs:arguments:error:",
++    "CoreImage.CIImageProcessorKernel.applyWithExtents:inputs:arguments:error:",
++    "CoreImage.CIImageProcessorKernel.applyWithTiledExtent:inputs:arguments:error:",
 +    "CoreImage.CIImageProcessorKernel.roiForInput:arguments:outputRect:",
 +    "CoreImage.CIImageProcessorKernel.roiTileArrayForInput:arguments:outputRect:",
 +    "CoreImage.CIPDF417CodeDescriptor.descriptorWithPayload:isCompact:rowCount:columnCount:",
@@ -298806,6 +299407,8 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "CoreImage.CISampler.samplerWithImage:options:",
 +    "CoreImage.CIVector.stringRepresentation",
 +    "CoreLocation.CLLocationManager.authorizationStatus",
++    "CoreML.MLFeatureValue.featureValueWithImageAtURL:orientation:pixelsWide:pixelsHigh:pixelFormatType:options:error:",
++    "CoreML.MLFeatureValue.featureValueWithImageAtURL:pixelsWide:pixelsHigh:pixelFormatType:options:error:",
 +    "CoreML.MLModelDescription.metadata",
 +    "CoreML.MLMultiArray.objectForKeyedSubscript:",
 +    "CoreML.MLMultiArray.setObject:forKeyedSubscript:",
@@ -298832,6 +299435,7 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "Foundation.NSArray.array",
 +    "Foundation.NSArray.arrayByAddingObjectsFromArray:",
 +    "Foundation.NSArray.arrayWithArray:",
++    "Foundation.NSArray.arrayWithContentsOfURL:error:",
 +    "Foundation.NSArray.componentsJoinedByString:",
 +    "Foundation.NSArray.initWithArray:",
 +    "Foundation.NSArray.initWithArray:copyItems:",
@@ -298844,12 +299448,18 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "Foundation.NSArray.sortedArrayHint",
 +    "Foundation.NSArray.sortedArrayUsingDescriptors:",
 +    "Foundation.NSArray.subarrayWithRange:",
++    "Foundation.NSArray.writeToURL:error:",
 +    "Foundation.NSAttributedString.attributedSubstringFromRange:",
++    "Foundation.NSAttributedString.initWithContentsOfMarkdownFileAtURL:options:baseURL:error:",
++    "Foundation.NSAttributedString.initWithMarkdown:options:baseURL:error:",
++    "Foundation.NSAttributedString.initWithMarkdownString:options:baseURL:error:",
 +    "Foundation.NSAttributedString.string",
 +    "Foundation.NSCalendar.autoupdatingCurrentCalendar",
 +    "Foundation.NSCharacterSet.initWithCoder:",
 +    "Foundation.NSCoder.decodeDataObject",
 +    "Foundation.NSCoder.decodeIntForKey:",
++    "Foundation.NSCoder.decodeTopLevelObjectAndReturnError:",
++    "Foundation.NSCoder.decodeTopLevelObjectForKey:error:",
 +    "Foundation.NSCoder.decodingFailurePolicy",
 +    "Foundation.NSCoder.encodeDataObject:",
 +    "Foundation.NSCoder.encodeInt:forKey:",
@@ -298871,6 +299481,7 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "Foundation.NSDateInterval.initWithCoder:",
 +    "Foundation.NSDecimalNumber.decimalNumberWithString:",
 +    "Foundation.NSDictionary.dictionary",
++    "Foundation.NSDictionary.dictionaryWithContentsOfURL:error:",
 +    "Foundation.NSDictionary.fileCreationDate",
 +    "Foundation.NSDictionary.fileExtensionHidden",
 +    "Foundation.NSDictionary.fileGroupOwnerAccountID",
@@ -298885,6 +299496,7 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "Foundation.NSDictionary.fileSystemNumber",
 +    "Foundation.NSDictionary.fileType",
 +    "Foundation.NSDictionary.initWithCoder:",
++    "Foundation.NSDictionary.writeToURL:error:",
 +    "Foundation.NSDirectoryEnumerator.skipDescendants",
 +    "Foundation.NSEnumerator.allObjects",
 +    "Foundation.NSExpression.arguments",
@@ -298904,6 +299516,8 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "Foundation.NSFileHandle.fileHandleWithStandardInput",
 +    "Foundation.NSFileHandle.fileHandleWithStandardOutput",
 +    "Foundation.NSFileHandle.initWithCoder:",
++    "Foundation.NSFileManager.attributesOfFileSystemForPath:error:",
++    "Foundation.NSFileManager.attributesOfItemAtPath:error:",
 +    "Foundation.NSFileManager.currentDirectoryPath",
 +    "Foundation.NSFileManager.temporaryDirectory",
 +    "Foundation.NSFileWrapper.initWithCoder:",
@@ -299038,6 +299652,8 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "Foundation.NSString.doubleValue",
 +    "Foundation.NSString.floatValue",
 +    "Foundation.NSString.initWithCoder:",
++    "Foundation.NSString.initWithContentsOfFile:encoding:error:",
++    "Foundation.NSString.initWithContentsOfURL:encoding:error:",
 +    "Foundation.NSString.initWithString:",
 +    "Foundation.NSString.intValue",
 +    "Foundation.NSString.integerValue",
@@ -299066,11 +299682,15 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "Foundation.NSString.stringByReplacingOccurrencesOfString:withString:",
 +    "Foundation.NSString.stringByReplacingOccurrencesOfString:withString:options:range:",
 +    "Foundation.NSString.stringByTrimmingCharactersInSet:",
++    "Foundation.NSString.stringWithContentsOfFile:encoding:error:",
++    "Foundation.NSString.stringWithContentsOfURL:encoding:error:",
 +    "Foundation.NSString.stringWithString:",
 +    "Foundation.NSString.substringFromIndex:",
 +    "Foundation.NSString.substringToIndex:",
 +    "Foundation.NSString.substringWithRange:",
 +    "Foundation.NSString.uppercaseString",
++    "Foundation.NSString.writeToFile:atomically:encoding:error:",
++    "Foundation.NSString.writeToURL:atomically:encoding:error:",
 +    "Foundation.NSTextCheckingResult.regularExpression",
 +    "Foundation.NSThread.callStackReturnAddresses",
 +    "Foundation.NSThread.threadDictionary",
@@ -299177,13 +299797,89 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "MapKit.MKOverlayRenderer.setNeedsDisplayInMapRect:",
 +    "MapKit.MKTileOverlay.URLForTilePath:",
 +    "MapKit.MKUserTrackingBarButtonItem.initWithMapView:",
++    "Matter.MTRAccessControlClusterReviewFabricRestrictionsResponseParams.initWithResponseValue:error:",
++    "Matter.MTRAccountLoginClusterGetSetupPINResponseParams.initWithResponseValue:error:",
++    "Matter.MTRApplicationLauncherClusterLauncherResponseParams.initWithResponseValue:error:",
++    "Matter.MTRChannelClusterChangeChannelResponseParams.initWithResponseValue:error:",
++    "Matter.MTRChannelClusterProgramGuideResponseParams.initWithResponseValue:error:",
++    "Matter.MTRCommissionerControlClusterReverseOpenCommissioningWindowParams.initWithResponseValue:error:",
++    "Matter.MTRContentAppObserverClusterContentAppMessageResponseParams.initWithResponseValue:error:",
++    "Matter.MTRContentLauncherClusterLauncherResponseParams.initWithResponseValue:error:",
 +    "Matter.MTRDevice.readAttributeWithEndpointID:clusterID:attributeID:params:",
++    "Matter.MTRDeviceController.cancelCommissioningForNodeID:error:",
++    "Matter.MTRDeviceController.computePASEVerifierForSetupPasscode:iterations:salt:error:",
 +    "Matter.MTRDeviceController.decodeXPCReadParams:",
 +    "Matter.MTRDeviceController.decodeXPCSubscribeParams:",
++    "Matter.MTRDeviceController.deviceBeingCommissionedWithNodeID:error:",
 +    "Matter.MTRDeviceController.devices",
 +    "Matter.MTRDeviceController.encodeXPCReadParams:",
 +    "Matter.MTRDeviceController.encodeXPCSubscribeParams:",
 +    "Matter.MTRDeviceController.nodesWithStoredData",
++    "Matter.MTRDeviceEnergyManagementModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDiagnosticLogsClusterRetrieveLogsResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDishwasherModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDoorLockClusterGetCredentialStatusResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDoorLockClusterGetHolidayScheduleResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDoorLockClusterGetUserResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDoorLockClusterGetWeekDayScheduleResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDoorLockClusterGetYearDayScheduleResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDoorLockClusterSetCredentialResponseParams.initWithResponseValue:error:",
++    "Matter.MTREnergyEVSEClusterGetTargetsResponseParams.initWithResponseValue:error:",
++    "Matter.MTREnergyEVSEModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGeneralCommissioningClusterArmFailSafeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGeneralCommissioningClusterCommissioningCompleteResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGeneralCommissioningClusterSetRegulatoryConfigResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGeneralDiagnosticsClusterPayloadTestResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGeneralDiagnosticsClusterTimeSnapshotResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGroupKeyManagementClusterKeySetReadAllIndicesResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGroupKeyManagementClusterKeySetReadResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGroupsClusterAddGroupResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGroupsClusterGetGroupMembershipResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGroupsClusterRemoveGroupResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGroupsClusterViewGroupResponseParams.initWithResponseValue:error:",
++    "Matter.MTRICDManagementClusterRegisterClientResponseParams.initWithResponseValue:error:",
++    "Matter.MTRICDManagementClusterStayActiveResponseParams.initWithResponseValue:error:",
++    "Matter.MTRKeypadInputClusterSendKeyResponseParams.initWithResponseValue:error:",
++    "Matter.MTRLaundryWasherModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRMediaPlaybackClusterPlaybackResponseParams.initWithResponseValue:error:",
++    "Matter.MTRNetworkCommissioningClusterConnectNetworkResponseParams.initWithResponseValue:error:",
++    "Matter.MTRNetworkCommissioningClusterNetworkConfigResponseParams.initWithResponseValue:error:",
++    "Matter.MTRNetworkCommissioningClusterScanNetworksResponseParams.initWithResponseValue:error:",
++    "Matter.MTROTASoftwareUpdateProviderClusterApplyUpdateResponseParams.initWithResponseValue:error:",
++    "Matter.MTROTASoftwareUpdateProviderClusterQueryImageResponseParams.initWithResponseValue:error:",
++    "Matter.MTROperationalCredentialsClusterAttestationResponseParams.initWithResponseValue:error:",
++    "Matter.MTROperationalCredentialsClusterCSRResponseParams.initWithResponseValue:error:",
++    "Matter.MTROperationalCredentialsClusterCertificateChainResponseParams.initWithResponseValue:error:",
++    "Matter.MTROperationalCredentialsClusterNOCResponseParams.initWithResponseValue:error:",
++    "Matter.MTROperationalStateClusterOperationalCommandResponseParams.initWithResponseValue:error:",
++    "Matter.MTROvenCavityOperationalStateClusterOperationalCommandResponseParams.initWithResponseValue:error:",
++    "Matter.MTROvenModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRRVCCleanModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRRVCOperationalStateClusterOperationalCommandResponseParams.initWithResponseValue:error:",
++    "Matter.MTRRVCRunModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRRefrigeratorAndTemperatureControlledCabinetModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRServiceAreaClusterSelectAreasResponseParams.initWithResponseValue:error:",
++    "Matter.MTRServiceAreaClusterSkipAreaResponseParams.initWithResponseValue:error:",
++    "Matter.MTRTargetNavigatorClusterNavigateTargetResponseParams.initWithResponseValue:error:",
++    "Matter.MTRThermostatClusterAtomicResponseParams.initWithResponseValue:error:",
++    "Matter.MTRThermostatClusterGetWeeklyScheduleResponseParams.initWithResponseValue:error:",
++    "Matter.MTRThreadBorderRouterManagementClusterDatasetResponseParams.initWithResponseValue:error:",
++    "Matter.MTRThreadNetworkDirectoryClusterOperationalDatasetResponseParams.initWithResponseValue:error:",
++    "Matter.MTRTimeSynchronizationClusterSetTimeZoneResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterBooleanResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterSimpleStructResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestAddArgumentsResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestComplexNullableOptionalResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestEmitTestEventResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestEmitTestFabricScopedEventResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestEnumsResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestListInt8UReverseResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestNullableOptionalResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestSimpleArgumentResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestSpecificResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestStructArrayArgumentResponseParams.initWithResponseValue:error:",
++    "Matter.MTRWaterHeaterModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRWiFiNetworkManagementClusterNetworkPassphraseResponseParams.initWithResponseValue:error:",
 +    "MediaPlayer.MPNowPlayingInfoCenter.nowPlayingInfo",
 +    "MediaPlayer.MPVolumeView.setMinimumVolumeSliderImage:forState:",
 +    "MediaPlayer.MPVolumeView.showsVolumeSlider",
@@ -299243,6 +299939,8 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "NetworkExtension.NEHotspotEAPSettings.supportedEAPTypes",
 +    "NetworkExtension.NEHotspotEAPSettings.ttlsInnerAuthenticationType",
 +    "NetworkExtension.NERelay.additionalHTTPHeaderFields",
++    "NetworkExtension.NETunnelProviderSession.startTunnelWithOptions:andReturnError:",
++    "NetworkExtension.NEVPNConnection.startVPNTunnelWithOptions:andReturnError:",
 +    "NetworkExtension.NEVPNConnection.status",
 +    "NetworkExtension.NEVPNIKEv2SecurityAssociationParameters.diffieHellmanGroup",
 +    "NetworkExtension.NEVPNIKEv2SecurityAssociationParameters.encryptionAlgorithm",
@@ -299634,11 +300332,13 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "Vision.VNCircle.initWithCenter:diameter:",
 +    "Vision.VNCircle.initWithCenter:radius:",
 +    "Vision.VNVector.initWithR:theta:",
++    "Vision.VNVideoProcessor.analyzeTimeRange:error:",
 +    "WatchConnectivity.WCSession.applicationContext",
 +    "WatchConnectivity.WCSession.receivedApplicationContext",
 +    "WatchConnectivity.WCSession.transferCurrentComplicationUserInfo:",
 +    "WatchConnectivity.WCSession.transferFile:metadata:",
 +    "WatchConnectivity.WCSession.transferUserInfo:",
++    "WatchConnectivity.WCSession.updateApplicationContext:error:",
 +    "WatchConnectivity.WCSessionFile.metadata",
 +    "WatchConnectivity.WCSessionUserInfoTransfer.userInfo",
 +    "WebKit.WKPreferences.isLookToScrollEnabled",
@@ -299676,6 +300376,7 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "AVMovie *": "AVMovie",
 +    "AVMovieTrack *": "AVMovieTrack",
 +    "AVMutableComposition *": "AVMutableComposition",
++    "AVMutableMovie *": "AVFoundation.AVMutableMovie",
 +    "AVMutableMovieTrack *": "AVMutableMovieTrack",
 +    "AVPixelAspectRatio": "AVPixelAspectRatio",
 +    "AVPlayerInterstitialEvent *": "AVPlayerInterstitialEvent",
@@ -299700,6 +300401,7 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "CBPeripheralManagerConnectionLatency": "CBPeripheralManagerConnectionLatency",
 +    "CBService *": "CBService",
 +    "CGBlendMode": "CGBlendMode",
++    "CGImagePropertyOrientation": "ImageIO.CGImagePropertyOrientation",
 +    "CGLineCap": "CGLineCap",
 +    "CGLineJoin": "CGLineJoin",
 +    "CGRectEdge": "CGRectEdge",
@@ -299712,6 +300414,8 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "CIPDF417CodeDescriptor *": "CIPdf417CodeDescriptor",
 +    "CIQRCodeDescriptor *": "CIQRCodeDescriptor",
 +    "CIRAWFilter *": "CIRawFilter",
++    "CIRenderDestination *": "CoreImage.CIRenderDestination",
++    "CIRenderTask *": "CoreImage.CIRenderTask",
 +    "CISampler *": "CISampler",
 +    "CLAuthorizationStatus": "CLAuthorizationStatus",
 +    "CMAcceleration": "CMAcceleration",
@@ -299735,6 +300439,7 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "MKMapRect": "MKMapRect",
 +    "MKMapView *": "MKMapView",
 +    "MKTileOverlayPath": "MKTileOverlayPath",
++    "MLFeatureValue *": "CoreML.MLFeatureValue",
 +    "MPSGraphCompilationDescriptor *": "MPSGraphCompilationDescriptor",
 +    "MPSMatrix *": "MPSMatrix",
 +    "MPSMatrixCopyDescriptor *": "MPSMatrixCopyDescriptor",
@@ -299744,6 +300449,7 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "MPSVector *": "MPSVector",
 +    "MTLBindingAccess": "MTLBindingAccess",
 +    "MTLCPUCacheMode": "MTLCPUCacheMode",
++    "MTRBaseDevice *": "Matter.MTRBaseDevice",
 +    "MTRReadParams *": "MTRReadParams",
 +    "MTRSubscribeParams *": "MTRSubscribeParams",
 +    "NEDNSProtocol": "NEDNSProtocol",
@@ -299769,6 +300475,7 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "NSArray<CBPeripheral *> *": "CBPeripheral[]",
 +    "NSArray<CBUUID *> *": "CBUUID[]",
 +    "NSArray<CIFilter *> *": "CIFilter[]",
++    "NSArray<CIImage *> *": "CoreImage.CIImage[]",
 +    "NSArray<CIVector *> *": "CIVector[]",
 +    "NSArray<CMAccelerometerData *> *": "CMAccelerometerData[]",
 +    "NSArray<INSpeakableString *> *": "INSpeakableString[]",
@@ -299793,6 +300500,7 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "NSArray<UITabBarItem *> *": "UITabBarItem[]",
 +    "NSArray<id> *": "NSObject[]",
 +    "NSAttributedString *": "NSAttributedString",
++    "NSAttributedStringMarkdownParsingOptions *": "Foundation.NSAttributedStringMarkdownParsingOptions",
 +    "NSBundle *": "NSBundle",
 +    "NSCalendar *": "NSCalendar",
 +    "NSCharacterSet *": "NSCharacterSet",
@@ -299838,6 +300546,7 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "NSSortDescriptor *": "NSSortDescriptor",
 +    "NSString *": "string",
 +    "NSStringCompareOptions": "NSStringCompareOptions",
++    "NSStringEncoding": "nuint",
 +    "NSTextAlignment": "UITextAlignment",
 +    "NSTextAttachment *": "NSTextAttachment",
 +    "NSTextBlockLayer": "NSTextBlockLayer",
@@ -299850,6 +300559,7 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "NSUUID *": "NSUuid",
 +    "NSUserActivity *": "NSUserActivity",
 +    "NSWritingDirection": "NSWritingDirection",
++    "OSType": "uint",
 +    "PDFAccessPermissions": "PDFAccessPermissions",
 +    "PDFBorderStyle": "PDFBorderStyle",
 +    "PDFDisplayBox": "PDFDisplayBox",
@@ -299943,13 +300653,20 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "WCSessionFileTransfer *": "WCSessionFileTransfer",
 +    "WCSessionUserInfoTransfer *": "WCSessionUserInfoTransfer",
 +    "WKWebpagePreferencesUpgradeToHTTPSPolicy": "WKWebpagePreferencesUpgradeToHTTPSPolicy",
++    "id": "NSObject",
 +    "tls_protocol_version_t": "tls_protocol_version_t"
 +  },
 +  "namedInitializers": [
++    "AVFoundation.AVMutableMovie.initWithData:options:error:",
++    "AVFoundation.AVMutableMovie.initWithSettingsFromMovie:options:error:",
++    "AVFoundation.AVMutableMovie.initWithURL:options:error:",
 +    "AVFoundation.AVPlayerItemVideoOutput.initWithOutputSettings:",
 +    "AVFoundation.AVPlayerItemVideoOutput.initWithPixelBufferAttributes:",
 +    "CloudKit.CKUserIdentityLookupInfo.initWithEmailAddress:",
 +    "CloudKit.CKUserIdentityLookupInfo.initWithPhoneNumber:",
++    "Foundation.NSAttributedString.initWithContentsOfMarkdownFileAtURL:options:baseURL:error:",
++    "Foundation.NSAttributedString.initWithMarkdown:options:baseURL:error:",
++    "Foundation.NSAttributedString.initWithMarkdownString:options:baseURL:error:",
 +    "Foundation.NSData.initWithContentsOfFile:",
 +    "Foundation.NSData.initWithContentsOfURL:",
 +    "Foundation.NSDate.initWithTimeIntervalSince1970:",
@@ -299957,10 +300674,85 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +    "Foundation.NSDate.initWithTimeIntervalSinceReferenceDate:",
 +    "Foundation.NSFileWrapper.initWithSerializedRepresentation:",
 +    "Foundation.NSMutableData.initWithLength:",
++    "Foundation.NSString.initWithContentsOfFile:encoding:error:",
++    "Foundation.NSString.initWithContentsOfURL:encoding:error:",
 +    "Foundation.NSURLProtectionSpace.initWithHost:port:protocol:realm:authenticationMethod:",
 +    "Foundation.NSURLProtectionSpace.initWithProxyHost:port:type:realm:authenticationMethod:",
 +    "Intents.INPriceRange.initWithMaximumPrice:currencyCode:",
 +    "Intents.INPriceRange.initWithMinimumPrice:currencyCode:",
++    "Matter.MTRAccessControlClusterReviewFabricRestrictionsResponseParams.initWithResponseValue:error:",
++    "Matter.MTRAccountLoginClusterGetSetupPINResponseParams.initWithResponseValue:error:",
++    "Matter.MTRApplicationLauncherClusterLauncherResponseParams.initWithResponseValue:error:",
++    "Matter.MTRChannelClusterChangeChannelResponseParams.initWithResponseValue:error:",
++    "Matter.MTRChannelClusterProgramGuideResponseParams.initWithResponseValue:error:",
++    "Matter.MTRCommissionerControlClusterReverseOpenCommissioningWindowParams.initWithResponseValue:error:",
++    "Matter.MTRContentAppObserverClusterContentAppMessageResponseParams.initWithResponseValue:error:",
++    "Matter.MTRContentLauncherClusterLauncherResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDeviceEnergyManagementModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDiagnosticLogsClusterRetrieveLogsResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDishwasherModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDoorLockClusterGetCredentialStatusResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDoorLockClusterGetHolidayScheduleResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDoorLockClusterGetUserResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDoorLockClusterGetWeekDayScheduleResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDoorLockClusterGetYearDayScheduleResponseParams.initWithResponseValue:error:",
++    "Matter.MTRDoorLockClusterSetCredentialResponseParams.initWithResponseValue:error:",
++    "Matter.MTREnergyEVSEClusterGetTargetsResponseParams.initWithResponseValue:error:",
++    "Matter.MTREnergyEVSEModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGeneralCommissioningClusterArmFailSafeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGeneralCommissioningClusterCommissioningCompleteResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGeneralCommissioningClusterSetRegulatoryConfigResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGeneralDiagnosticsClusterPayloadTestResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGeneralDiagnosticsClusterTimeSnapshotResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGroupKeyManagementClusterKeySetReadAllIndicesResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGroupKeyManagementClusterKeySetReadResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGroupsClusterAddGroupResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGroupsClusterGetGroupMembershipResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGroupsClusterRemoveGroupResponseParams.initWithResponseValue:error:",
++    "Matter.MTRGroupsClusterViewGroupResponseParams.initWithResponseValue:error:",
++    "Matter.MTRICDManagementClusterRegisterClientResponseParams.initWithResponseValue:error:",
++    "Matter.MTRICDManagementClusterStayActiveResponseParams.initWithResponseValue:error:",
++    "Matter.MTRKeypadInputClusterSendKeyResponseParams.initWithResponseValue:error:",
++    "Matter.MTRLaundryWasherModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRMediaPlaybackClusterPlaybackResponseParams.initWithResponseValue:error:",
++    "Matter.MTRNetworkCommissioningClusterConnectNetworkResponseParams.initWithResponseValue:error:",
++    "Matter.MTRNetworkCommissioningClusterNetworkConfigResponseParams.initWithResponseValue:error:",
++    "Matter.MTRNetworkCommissioningClusterScanNetworksResponseParams.initWithResponseValue:error:",
++    "Matter.MTROTASoftwareUpdateProviderClusterApplyUpdateResponseParams.initWithResponseValue:error:",
++    "Matter.MTROTASoftwareUpdateProviderClusterQueryImageResponseParams.initWithResponseValue:error:",
++    "Matter.MTROperationalCredentialsClusterAttestationResponseParams.initWithResponseValue:error:",
++    "Matter.MTROperationalCredentialsClusterCSRResponseParams.initWithResponseValue:error:",
++    "Matter.MTROperationalCredentialsClusterCertificateChainResponseParams.initWithResponseValue:error:",
++    "Matter.MTROperationalCredentialsClusterNOCResponseParams.initWithResponseValue:error:",
++    "Matter.MTROperationalStateClusterOperationalCommandResponseParams.initWithResponseValue:error:",
++    "Matter.MTROvenCavityOperationalStateClusterOperationalCommandResponseParams.initWithResponseValue:error:",
++    "Matter.MTROvenModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRRVCCleanModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRRVCOperationalStateClusterOperationalCommandResponseParams.initWithResponseValue:error:",
++    "Matter.MTRRVCRunModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRRefrigeratorAndTemperatureControlledCabinetModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRServiceAreaClusterSelectAreasResponseParams.initWithResponseValue:error:",
++    "Matter.MTRServiceAreaClusterSkipAreaResponseParams.initWithResponseValue:error:",
++    "Matter.MTRTargetNavigatorClusterNavigateTargetResponseParams.initWithResponseValue:error:",
++    "Matter.MTRThermostatClusterAtomicResponseParams.initWithResponseValue:error:",
++    "Matter.MTRThermostatClusterGetWeeklyScheduleResponseParams.initWithResponseValue:error:",
++    "Matter.MTRThreadBorderRouterManagementClusterDatasetResponseParams.initWithResponseValue:error:",
++    "Matter.MTRThreadNetworkDirectoryClusterOperationalDatasetResponseParams.initWithResponseValue:error:",
++    "Matter.MTRTimeSynchronizationClusterSetTimeZoneResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterBooleanResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterSimpleStructResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestAddArgumentsResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestComplexNullableOptionalResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestEmitTestEventResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestEmitTestFabricScopedEventResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestEnumsResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestListInt8UReverseResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestNullableOptionalResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestSimpleArgumentResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestSpecificResponseParams.initWithResponseValue:error:",
++    "Matter.MTRUnitTestingClusterTestStructArrayArgumentResponseParams.initWithResponseValue:error:",
++    "Matter.MTRWaterHeaterModeClusterChangeToModeResponseParams.initWithResponseValue:error:",
++    "Matter.MTRWiFiNetworkManagementClusterNetworkPassphraseResponseParams.initWithResponseValue:error:",
 +    "MetalPerformanceShadersGraph.MPSGraphExecutable.initWithCoreMLPackageAtURL:compilationDescriptor:",
 +    "MetalPerformanceShadersGraph.MPSGraphExecutable.initWithMPSGraphPackageAtURL:compilationDescriptor:",
 +    "NetworkExtension.NEHotspotConfiguration.initWithSSID:",
@@ -299978,10 +300770,10 @@ index 0000000000000000000000000000000000000000..a4e5547df336435977d985c59c78947a
 +}
 diff --git a/visionos/paired_definitions.py b/visionos/paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ec40c3e87b644c2eae290878a7e1086c67455cdb
+index 0000000000000000000000000000000000000000..ebf3e9aedacd3cee65f15bcffe6bf049c39ca41c
 --- /dev/null
 +++ b/visionos/paired_definitions.py
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,192 @@
 +"""Generate bgen inputs for concrete owners with matching declarations in both SDKs."""
 +from collections import Counter
 +import json
@@ -300062,7 +300854,7 @@ index 0000000000000000000000000000000000000000..ec40c3e87b644c2eae290878a7e1086c
 +            result = 'NSString'
 +    if not result or result == 'instancetype':
 +        return None
-+    if factory or '*' in match[2]:
++    if factory or '*' in match[2] or match[2] == 'id':
 +        # Method fragments omit nullability in extract-api. Never promise a non-null peer.
 +        export += '[return: NullAllowed] '
 +    args, labels = [], []
@@ -300073,11 +300865,18 @@ index 0000000000000000000000000000000000000000..ec40c3e87b644c2eae290878a7e1086c
 +    else:
 +        while text:
 +            arg = re.match(r'(\w+):\(([^()]+)\) (\w+)(?: |$)', text)
-+            if not arg or arg[2] not in types:
++            if not arg or arg[2] not in types and arg[2] != 'NSError **':
 +                return None
 +            param = arg[3]
 +            labels.append(arg[1] + ':')
-+            args.append(types[arg[2]] + ' ' + ('@' if param in KEYWORDS else '') + param)
++            managed = types.get(arg[2])
++            if arg[2] == 'NSError **':
++                # Only support a trailing Cocoa error output. bgen supplies
++                # autoreleasing storage and wraps the object after the send.
++                if arg.end() != len(text):
++                    return None
++                managed = '[NullAllowed] out NSError'
++            args.append(managed + ' ' + ('@' if param in KEYWORDS else '') + param)
 +            text = text[arg.end():]
 +        if ''.join(labels) != name:
 +            return None
@@ -300157,6 +300956,9 @@ index 0000000000000000000000000000000000000000..ec40c3e87b644c2eae290878a7e1086c
 +            raise ValueError('Ambiguous or unsupported Objective-C signature: ' + key)
 +        definitions[key] = definition
 +    named = spec['namedInitializers']
++    for key, definition in definitions.items():
++        if 'NativeHandle Constructor (' in definition and 'out NSError ' in definition and key not in named:
++            raise ValueError('Failable initializer requires a named factory: ' + key)
 +    if (len(set(named)) != len(named) or
 +            any(key not in definitions or 'NativeHandle Constructor (' not in definitions[key] for key in named)):
 +        raise ValueError('Expected distinct paired initializers for named factories')
@@ -300166,10 +300968,10 @@ index 0000000000000000000000000000000000000000..ec40c3e87b644c2eae290878a7e1086c
 +    print('Paired Objective-C definitions', len(definitions))
 diff --git a/visionos/payloads.py b/visionos/payloads.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b734d3eeccb54e4fc012d1d304e555379ddc2173
+index 0000000000000000000000000000000000000000..14ff8c1d625fe4fe9305ae7e1ffbc18cafedb19e
 --- /dev/null
 +++ b/visionos/payloads.py
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,161 @@
 +"""Draft bgen definitions for Matter value objects absent from macios.
 +
 +The pinned member list still controls what ships. Restrict inherited init to
@@ -300306,7 +301108,11 @@ index 0000000000000000000000000000000000000000..b734d3eeccb54e4fc012d1d304e55537
 +    import cluster_bindings
 +    all_members = json.loads((HERE / 'members.json').read_text())['Matter']
 +    parents, methods = cluster_bindings.discover(index, cluster_bindings.headers(roots), allowed & all_members.keys())
-+    selected = {k: v for k, v in all_members.items() if k not in parents}
++    paired = set(json.loads((HERE / 'paired-definitions.json').read_text())['members'])
++    # Command response initializers belong to the paired-call audit. Keep every
++    # property in the payload round-trip tests, including overlapping selections.
++    selected = {k: [name for name in v if not (name.startswith('initWith') and f'Matter.{k}.{name}' in paired)]
++                for k, v in all_members.items() if k not in parents}
 +    clusters = {k: v for k, v in all_members.items() if k in parents}
 +    source, marker, evidence = cluster_bindings.cache_probe(index, clusters)
 +    (OBJ / 'CacheProbe.g.cs').write_text(source)
@@ -300319,7 +301125,6 @@ index 0000000000000000000000000000000000000000..b734d3eeccb54e4fc012d1d304e55537
 +    # The paired Clang path validates these signatures separately, including
 +    # members missing from the command/attribute schema. Slice supplies the
 +    # declaration once when assembling the API definitions for bgen.
-+    paired = set(json.loads((HERE / 'paired-definitions.json').read_text())['members'])
 +    commands = {owner: [name for name in names if f'Matter.{owner}.{name}' not in paired]
 +                for owner, names in clusters.items()}
 +    lines = [*definitions(tables, allowed, selected), *cluster_bindings.emit(parents, methods, commands)]
@@ -304642,10 +305447,10 @@ index 0000000000000000000000000000000000000000..f0f5a23da5d9a9a575b663281583f549
 +            self.assertTrue({'NewProbe.cs', 'Custom.cs'} <= files)
 diff --git a/visionos/test_paired_definitions.py b/visionos/test_paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..8036ee609c3f1c0c86a41155784a518b4149610f
+index 0000000000000000000000000000000000000000..80dd6085206a570e623c81e574ebe00b7afefecd
 --- /dev/null
 +++ b/visionos/test_paired_definitions.py
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,96 @@
 +import unittest
 +
 +from paired_definitions import binding, call_site, common, VALUES
@@ -304659,6 +305464,17 @@ index 0000000000000000000000000000000000000000..8036ee609c3f1c0c86a41155784a518b
 +
 +
 +class PairedTests(unittest.TestCase):
++    def test_only_trailing_cocoa_error(self):
++        row = dict(name='File.read:error:', framework='Foundation', kind='method',
++                   declaration='- (BOOL) read:(NSUInteger) count error:(NSError **) error;')
++        self.assertEqual(binding(row, VALUES),
++                         '[Export ("read:error:")] bool ReadError (nuint count, [NullAllowed] out NSError error);')
++        self.assertIn('NSError ** p1', call_site(row, [1, 0, 0], 0))
++        for invalid in ('NSError *', 'NSError ***', 'id *', 'NSError *const *'):
++            self.assertIsNone(binding(dict(row, declaration=row['declaration'].replace('NSError **', invalid)), VALUES))
++        self.assertIsNone(binding(dict(row, name='File.read:count:',
++                                       declaration='- (BOOL) read:(NSError **) error count:(NSUInteger) count;'), VALUES))
++
 +    def test_both_sdks_and_unique_identity(self):
 +        row = property_row()
 +        key = 'UIKit.UIButton.tintColor'
