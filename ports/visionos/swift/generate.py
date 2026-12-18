@@ -463,8 +463,11 @@ def generate(target, output, module, sources, frameworks, bridge):
         if 'SwiftUI' in frameworks:
             import environment
             emitter.swift.append(environment.SUPPORT)
-        from paired_swift import bridge_target
-        target = bridge_target(target, work, emitter.report)
+        # App projects ship only the Swift source generator. Paired SDK
+        # imports are needed solely when building the platform assembly.
+        if frameworks:
+            from paired_swift import bridge_target
+            target = bridge_target(target, work, emitter.report)
         if frameworks.get('RealityKit', {}).get('deviceOnlyTypes'):
             import physical
             physical.guard(emitter, target, frameworks['RealityKit'])

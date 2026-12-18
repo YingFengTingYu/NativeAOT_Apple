@@ -18,6 +18,26 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class AppGeneratorTests(unittest.TestCase):
+    def test_staged_app_generation_does_not_import_platform_audits(self):
+        from generate import generate
+        class ReachedBridge(Exception):
+            pass
+
+        def compile_app(target, module, sources, work, emit_module=False):
+            if emit_module:
+                return work / 'App.o'
+            self.assertEqual(module, 'AppSwiftBridge')
+            self.assertTrue(sources[0].is_file())
+            raise ReachedBridge
+
+        target = SimpleNamespace(inspect=lambda module, work: [])
+        with tempfile.TemporaryDirectory() as root, patch.dict('sys.modules', {'paired_swift': None}), \
+                patch('generate.compile_swift', side_effect=compile_app), patch('generate.exported', return_value=set()):
+            with self.assertRaises(ReachedBridge):
+                generate(target, Path(root), 'Sample', [Path(root) / 'Sample.swift'], {}, 'AppSwiftBridge')
+
+
 class TraitChangeTests(unittest.TestCase):
     def test_handler_specializations_validate_each_owner_and_overload(self):
         import trait_changes as tc
