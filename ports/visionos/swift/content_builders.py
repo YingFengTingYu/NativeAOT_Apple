@@ -8,6 +8,23 @@ import tab_builders
 VALUE_VIEWS = {'Button', 'Label', 'ProgressView', 'ContentUnavailableView', 'ShareLink', 'Link', 'LabeledContent'}
 
 
+# Match the labels as well as their types. Swift has overloads where the
+# same owner constructs content with a different result builder.
+LAYOUT_ARGUMENTS = {
+    'HStack': {'alignment': 'VerticalAlignment', 'spacing': 'CGFloat?'},
+    'LazyHStack': {'alignment': 'VerticalAlignment', 'spacing': 'CGFloat?', 'pinnedViews': 'PinnedScrollableViews'},
+    'LazyVStack': {'alignment': 'HorizontalAlignment', 'spacing': 'CGFloat?', 'pinnedViews': 'PinnedScrollableViews'},
+    'Grid': {'alignment': 'Alignment', 'horizontalSpacing': 'CGFloat?', 'verticalSpacing': 'CGFloat?'},
+    'GridRow': {'alignment': 'VerticalAlignment?'},
+    'LazyHGrid': {'rows': '[GridItem]', 'alignment': 'VerticalAlignment', 'spacing': 'CGFloat?',
+                  'pinnedViews': 'PinnedScrollableViews'},
+    'LazyVGrid': {'columns': '[GridItem]', 'alignment': 'HorizontalAlignment', 'spacing': 'CGFloat?',
+                  'pinnedViews': 'PinnedScrollableViews'},
+    'ZStack': {'alignment': 'Alignment', 'spacing': 'CGFloat?'},
+    'ViewThatFits': {'in': 'Axis.Set'},
+}
+
+
 def document_button(labels, parameters, text):
     if labels == ['_', 'for', 'contentType', 'prepareDocument']:
         if len(parameters) != 4 or parameters[1:] != ['D.Type', 'UTType?', '() async throws -> D?']:
@@ -58,6 +75,14 @@ def shape(row, owners):
     labels = member[5:-1].split(':')[:-1]
     if len(labels) != len(row['parameters']):
         return None
+    layout = LAYOUT_ARGUMENTS.get(owner)
+    if layout:
+        required = list(layout)
+        if owner == 'ZStack' and 'spacing' not in labels:
+            required.remove('spacing')
+        if (labels != [*required, 'content'] or row['parameters'][:-1] != [layout[k] for k in required]
+                or row['parameters'][-1] != ('() -> V' if owner == 'ZStack' and 'spacing' in labels else '() -> Content')):
+            return None
     multi = owner in ('Picker', 'Toggle') and 'sources' in labels
     if multi:
         start = labels.index('sources')
@@ -71,7 +96,9 @@ def shape(row, owners):
             return None
     kinds = []
     for label, typ in zip(labels, row['parameters']):
-        if typ in ('() -> Void', '@MainActor () -> Void') and label in ('action', 'primaryAction'):
+        if layout and label in layout:
+            kinds.append(typ)
+        elif typ in ('() -> Void', '@MainActor () -> Void') and label in ('action', 'primaryAction'):
             kinds.append('action')
         elif typ in ('Binding<Bool>', 'Binding<String>') and label in ('isOn', 'isExpanded', 'text'):
             kinds.append(typ)
@@ -186,6 +213,16 @@ def append(emitter, rows, owners, *, selection=False):
                 setup.append(f'let {local} = Foundation.Date(timeIntervalSince1970: start)...Foundation.Date(timeIntervalSince1970: end)')
                 inputs.append(prefix + local)
                 continue
+            if kind == 'CGFloat?':
+                formals.append(f'double? {var}')
+                abi.extend([f'byte has{index}', f'double {raw}'])
+                args.extend([f'{var}.HasValue ? (byte)1 : (byte)0', f'{var}.GetValueOrDefault()'])
+                native.extend([f'_ has{index}: UInt8', f'_ {raw}: Double'])
+                setup.append(f'let {local}: CGFloat? = has{index} != 0 ? CGFloat({raw}) : nil')
+                inputs.append(prefix + local)
+                continue
+            if kind == 'Axis.Set':
+                var = 'axes'
             if kind in ('Double?', 'Double', 'Bool'):
                 if kind == 'Bool':
                     formals.append(f'bool {var}')
@@ -237,6 +274,19 @@ def append(emitter, rows, owners, *, selection=False):
             abi.append(f'SwiftHandle {raw}')
             # VSBBoundContent reconstructs the control on each state update.
             # Copy values and retain callbacks before leaving the P/Invoke frame.
+            if kind == '[GridItem]':
+                formals.append(f'GridItem[] {var}')
+                steps.append(f'using var {local} = SwiftHandle.Pack({var}, static item => item.Handle);')
+                args.append(local)
+                setup.append(f'let {local} = vsbUnpackArray({raw}, SwiftUI.GridItem.self)')
+                inputs.append(prefix + local)
+                continue
+            if kind in ('Axis.Set', 'Alignment', 'VerticalAlignment', 'HorizontalAlignment', 'PinnedScrollableViews'):
+                formals.append(f"{kind.replace('.', '')} {var}")
+                args.append(f'{var}.Handle')
+                setup.append(f'let {local} = vsbBorrow({raw}, SwiftUI.{kind}.self).value')
+                inputs.append(prefix + local)
+                continue
             if kind == 'PickerSources':
                 value = 'String' if owner == 'Picker' else 'Bool'
                 formals.append(f'{value}Binding[] sources')

@@ -71,6 +71,23 @@ def constructor_targets(name, symbol):
         # These initializers have the inverse spelling. The symbol graph
         # includes the extension context and the exported ABI omits it.
         aliases.add(target.replace('7SwiftUI7ForEachVAAE_', '7SwiftUI7ForEachV_', 1))
-    if name == 'VStack.init(alignment:spacing:content:)' or name.startswith('ScrollPosition.init('):
+    # Graphs spell CGFloat as CoreFoundation.CGFloat. SIL may carry
+    # CoreGraphics.CGFloat instead. Preserve the owner, generic constraints,
+    # optionality, builder and all remaining argument types.
+    if name in (
+        'VStack.init(alignment:spacing:content:)', 'HStack.init(alignment:spacing:content:)',
+        'LazyHStack.init(alignment:spacing:pinnedViews:content:)',
+        'LazyVStack.init(alignment:spacing:pinnedViews:content:)',
+        'LazyHGrid.init(rows:alignment:spacing:pinnedViews:content:)',
+        'LazyVGrid.init(columns:alignment:spacing:pinnedViews:content:)',
+        'Grid.init(alignment:horizontalSpacing:verticalSpacing:content:)',
+        'ZStack.init(alignment:spacing:content:)',
+    ) or name.startswith('ScrollPosition.init('):
         aliases.add(target.replace('14CoreFoundation7CGFloatV', '12CoreGraphics7CGFloatV'))
+    if name == 'ZStack.init(alignment:spacing:content:)':
+        # The depth-aware overload is declared in an extension, but both
+        # xros targets omit AAE in its allocating initializer. Match only
+        # this owner and keep the ZStackContent3D same-type constraint.
+        aliases.add(target.replace('7SwiftUI6ZStackVAAE9alignment', '7SwiftUI6ZStackV9alignment', 1)
+                    .replace('14CoreFoundation7CGFloatV', '12CoreGraphics7CGFloatV'))
     return aliases

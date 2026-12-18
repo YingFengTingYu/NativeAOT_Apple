@@ -13,6 +13,39 @@ class ContentBuilders(unittest.TestCase):
                            parameters=['() -> Void', '() -> Label'])
         self.emitter = SimpleNamespace(swift=[], managed=[], wrappers={}, report=[])
 
+    def test_depth_stack_sil_preserves_the_content_constraint(self):
+        symbol = ('s:7SwiftUI6ZStackVAAE9alignment7spacing7contentACyAA0C9Content3DVyqd__GGAA9AlignmentV_'
+                  '14CoreFoundation7CGFloatVSgqd__yXEtcAIRszAA4ViewRd__lufc')
+        actual = ('$s7SwiftUI6ZStackV9alignment7spacing7contentACyAA0C9Content3DVyqd__GGAA9AlignmentV_'
+                  '12CoreGraphics7CGFloatVSgqd__yXEtcAIRszAA4ViewRd__lufC')
+        targets = constructor_targets('ZStack.init(alignment:spacing:content:)', symbol)
+        self.assertIn(actual, targets)
+        self.assertNotIn(actual.replace('Content3D', 'Content2D'), targets)
+        self.assertNotIn(actual, constructor_targets('ZStack.init(alignment:content:)', symbol))
+
+    def test_grid_item_array_and_optional_spacing_are_distinct(self):
+        row = dict(self.button, name='LazyVGrid.init(columns:alignment:spacing:pinnedViews:content:)',
+                   parameters=['[GridItem]', 'HorizontalAlignment', 'CGFloat?', 'PinnedScrollableViews', '() -> Content'],
+                   declaration='nonisolated init(columns: [GridItem], alignment: HorizontalAlignment = .center, '
+                               'spacing: CGFloat? = nil, pinnedViews: PinnedScrollableViews = .init(), '
+                               '@ContentBuilder content: () -> Content)')
+        append(self.emitter, [row], ['LazyVGrid'])
+        self.assertIn('vsbUnpackArray(raw0, SwiftUI.GridItem.self)', self.emitter.swift[0])
+        self.assertIn('CGFloat? = has2 != 0 ? CGFloat(raw2) : nil', self.emitter.swift[0])
+        self.assertIn('using var item0 = SwiftHandle.Pack(columns', self.emitter.managed[1])
+        self.assertIn('spacing.HasValue', self.emitter.managed[1])
+        for i, value in enumerate(['[Any]', 'VerticalAlignment', 'Double', 'String', '() -> Void']):
+            types = row['parameters'].copy()
+            types[i] = value
+            self.assertIsNone(shape(dict(row, parameters=types), ['LazyVGrid']))
+
+    def test_view_that_fits_uses_swift_axis_set(self):
+        row = dict(self.button, name='ViewThatFits.init(in:content:)', parameters=['Axis.Set', '() -> Content'],
+                   declaration='nonisolated init(in axes: Axis.Set, @ContentBuilder content: () -> Content)')
+        append(self.emitter, [row], ['ViewThatFits'])
+        self.assertIn('AxisSet axes', self.emitter.managed[1])
+        self.assertIn('ViewThatFits(in: item0, content:', self.emitter.swift[0])
+
     def test_action_and_content_have_distinct_lifetimes(self):
         append(self.emitter, [self.button] * 2, ['Button'])
         self.assertEqual(len(self.emitter.report), 1)

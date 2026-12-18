@@ -16,6 +16,15 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(window_identity('swift:' + key), ('swift', key))
         self.assertEqual(window_identity('s:example'), ('swift', 's:example'))
 
+    def test_window_markers_only_claim_executed_paths(self):
+        from sdk_report import WINDOW_EXERCISES as evidence
+        metal = evidence['Metal library data, shared buffer deallocation and log state result']
+        self.assertIn('c:objc(pl)MTLDevice(im)newLogStateWithDescriptor:error:', metal)
+        self.assertNotIn('c:objc(pl)MTLLogState(im)addLogHandler:', metal)
+        actions = evidence['scene activation metadata, placement and optional zoom rectangles']
+        self.assertTrue(any(key.startswith('swift:c:objc(cs)UIWindowSceneActivationInteraction') for key in actions))
+        self.assertFalse(any('sourceBarButtonItemProvider' in key for key in actions))
+
     def test_payload_evidence_requires_exact_declarations_and_success(self):
         from sdk_report import payload_exercised
         import json
