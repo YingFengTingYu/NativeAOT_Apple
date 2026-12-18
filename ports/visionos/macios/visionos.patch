@@ -18147,10 +18147,10 @@ index 0000000000000000000000000000000000000000..f5d234915fa26dd9d3bf89a1fea8d608
 +}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..cb7575ae0c8062aec28fca36f21997af2169a933
+index 0000000000000000000000000000000000000000..ee8391c6acfa65e25ef5175ff1eafc9df01bd7a1
 --- /dev/null
 +++ b/visionos/WindowProbe/Hosting.cs
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,227 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -18332,6 +18332,7 @@ index 0000000000000000000000000000000000000000..cb7575ae0c8062aec28fca36f21997af
 +                await ChangeProbe.Check (host);
 +                await GeometryReaders.Check (host);
 +                await ScenePreferences.Check (host);
++                await ModelViews.Check (host);
 +                await FocusProbe.Check (host);
 +                await FocusedTextProbe.Check (host);
 +                await EnvironmentTextProbe.Check (host);
@@ -19514,6 +19515,178 @@ index 0000000000000000000000000000000000000000..596d88823ede1215ae66cd9653bca971
 +        Expect<ObjectDisposedException> (() => _ = points.Count);
 +        Expect<ObjectDisposedException> (() => _ = part[position]);
 +        Console.WriteLine ("macios RealityKit mesh buffers and ownership PASS");
++    }
++}
+diff --git a/visionos/WindowProbe/ModelViews.cs b/visionos/WindowProbe/ModelViews.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9c1dbcd3e11d0a4ef6fcb94b0b75601fc4ebb62d
+--- /dev/null
++++ b/visionos/WindowProbe/ModelViews.cs
+@@ -0,0 +1,166 @@
++using Foundation;
++using Path = System.IO.Path;
++using SwiftBindings.RealityKit;
++using SwiftBindings.SwiftUI;
++using System.Runtime.CompilerServices;
++using System.Runtime.Versioning;
++using UIKit;
++
++static class ModelViews {
++    sealed class Result {
++        internal int Loaded, Failed, Placeholder;
++        internal Model3DPhase? Borrowed;
++    }
++
++    sealed class Builder (Result state) {
++        internal View Fallback () {
++            ++state.Placeholder;
++            return Text.CreateVerbatim ("Waiting");
++        }
++
++        internal View Loaded (ResolvedModel3D model) {
++            ++state.Loaded;
++            return model;
++        }
++
++        internal View Phase (Model3DPhase phase) {
++            state.Borrowed = phase;
++            using var model = phase.Model;
++            if (model is not null) {
++                using var copy = Model3DPhase.Success (model);
++                using var again = copy.Model ?? throw new Exception ("Lost a resolved model");
++                if (copy.Error != null || phase.Error != null) throw new Exception ("Success also contained an error");
++                ++state.Loaded;
++                return again.Resizable (true);
++            }
++            using var error = phase.Error;
++            if (error != null) {
++                ++state.Failed;
++                Console.WriteLine ($"Model3D load failed {error.Domain} {error.Code}");
++            }
++            return Fallback ();
++        }
++    }
++
++    [SupportedOSPlatform ("visionos26.0")]
++    static Task Save (string path) {
++        using var root = Entity.Create ();
++        using var mesh = MeshResource.GenerateBox (0.04f, 0);
++        using var model = ModelEntity.Create (mesh);
++        using var child = model.AsEntity ();
++        child.Name = "Cube";
++        root.AddChild (child, false);
++        using var url = NSUrl.FromFilePath (path);
++        return root.WriteAsync (url);
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    [SupportedOSPlatform ("visionos26.0")]
++    static WeakReference Mount (UIHostingController host, int step, string path, Model3DAsset asset, Result result) {
++        using var url = NSUrl.FromFilePath (path);
++        using var transaction = Transaction.Create ();
++        var builder = new Builder (result);
++        const string missing = "does-not-exist-visionos-model";
++        if (step == 0) {
++            using var errorDomain = new NSString ("ModelViews");
++            using var error = new NSError (errorDomain, 123, null);
++            using var phase = Model3DPhase.Failure (error);
++            using var recovered = phase.Error;
++            if (recovered?.Code != 123 || phase.Model != null || recovered.Domain != "ModelViews")
++                throw new Exception ("NSError did not survive Model3DPhase conversion");
++            using var direct = Model3D.FromUrl (url);
++            using var fromName = Model3D.FromName (missing, null);
++            using var fromAsset = Model3D.FromAsset (asset);
++            using var empty = Model3DPhase.Empty;
++            if (empty.Error != null || empty.Model != null) throw new Exception ("Initial load phase");
++        }
++        using var view = step switch {
++            0 => Model3D.FromUrlPhase (url, transaction, builder.Phase),
++            1 => Model3D.FromNamePhase (missing, null, transaction, builder.Phase),
++            2 => Model3D.FromAssetContent (asset, builder.Loaded),
++            3 => Model3D.FromUrlContent (url, builder.Loaded, builder.Fallback),
++            4 => Model3D.FromNameContent (missing, null, builder.Loaded, builder.Fallback),
++            _ => CatalogView (builder, transaction, step)
++        };
++        host.RootView = view;
++        return new WeakReference (builder);
++    }
++
++    [SupportedOSPlatform ("visionos26.0")]
++    static AnyView CatalogView (Builder builder, Transaction transaction, int step) {
++        const string key = "finish";
++        using var matte = EntityConfigurationCatalogConfiguration.CreateId ("matte");
++        using var group = EntityConfigurationCatalogConfigurationSet.CreateIdConfigurationsDefaultConfigurationId (
++            key, new Dictionary<string, EntityConfigurationCatalogConfiguration> { [matte.Id] = matte }, matte.Id);
++        using var mesh = MeshResource.GenerateBox (0.04f, 0);
++        using var model = ModelEntity.Create (mesh);
++        using var entity = model.AsEntity ();
++        var map = new Dictionary<string, string> { [key] = matte.Id };
++        using var combo = EntityConfigurationCatalogConfigurationCombination.CreateEntityConfigurationSpecifications (entity, map);
++        using var catalog = EntityConfigurationCatalog.CreateConfigurationSetsCombinations (
++            new Dictionary<string, EntityConfigurationCatalogConfigurationSet> { [key] = group }, [combo]);
++        using var direct = Model3D.FromCatalog (catalog, null);
++        var view = step == 5 ? Model3D.FromCatalogPhase (catalog, map, transaction, builder.Phase) :
++            Model3D.FromCatalogContent (catalog, map, builder.Loaded, builder.Fallback);
++        map.Clear ();
++        return view;
++    }
++
++    internal static async Task Check (UIHostingController host) {
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) await Run (host);
++    }
++
++    [SupportedOSPlatform ("visionos26.0")]
++    static async Task Run (UIHostingController host) {
++        var path = Path.Combine (Path.GetTempPath (), "模型-" + Guid.NewGuid ().ToString ("N") + ".reality");
++        try {
++            Task? save = null;
++            await MainThread.InvokeAsync (() => save = Save (path));
++            await save!;
++            Task<Model3DAsset>? load = null;
++            await MainThread.InvokeAsync (() => {
++                using var url = NSUrl.FromFilePath (path);
++                load = Model3DAsset.CreateUrlAsync (url);
++            });
++            using var asset = await load!;
++            var clients = new List<WeakReference> ();
++            for (int step = 0; step < 7; step++) {
++                var result = new Result ();
++                await MainThread.InvokeAsync (() => clients.Add (Mount (host, step, path, asset, result)));
++                bool ready = false;
++                for (int n = 0; n < 100 && !ready; ++n) {
++                    await Task.Delay (40);
++                    await MainThread.InvokeAsync (() => {
++                        ready = step switch {
++                            1 => result.Failed > 0,
++                            4 => result.Placeholder > 0,
++                            _ => result.Loaded > 0
++                        };
++                        if (result.Borrowed != null) {
++                            try {
++                                using var _ = result.Borrowed.Model;
++                                throw new Exception ("Retained borrowed phase");
++                            } catch (ObjectDisposedException) { }
++                        }
++                    });
++                }
++                if (!ready) throw new Exception ($"Model3D {step} callbacks {result.Loaded}, {result.Failed}, {result.Placeholder}");
++                await MainThread.InvokeAsync (() => {
++                    using var label = Text.CreateVerbatim ("Reset");
++                    using var reset = label.AsAnyView ();
++                    host.RootView = reset;
++                });
++                await Task.Delay (80);
++            }
++            for (int i = 0; i < 60 && clients.Any (c => c.IsAlive); ++i) {
++                GC.Collect ();
++                GC.WaitForPendingFinalizers ();
++                await Task.Delay (50);
++            }
++            if (clients.Any (c => c.IsAlive)) throw new Exception ("Model3D retained its builders");
++            Console.WriteLine ("macios Model3D URL, name, catalog, loaded asset, phase and release PASS");
++        } finally {
++            File.Delete (path);
++        }
 +    }
 +}
 diff --git a/visionos/WindowProbe/Motion.cs b/visionos/WindowProbe/Motion.cs
@@ -26360,7 +26533,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..090b7b496c637f4399fccb79a1e29f119b523809
+index 0000000000000000000000000000000000000000..e76ba74b499d4cabf11ba9ad2ee06975ed51382b
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,769 @@
@@ -26749,7 +26922,7 @@ index 0000000000000000000000000000000000000000..090b7b496c637f4399fccb79a1e29f11
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Foundation input stream factories and file URL bytes', 'AVFoundation local URL asset and format queries', 'Core Image QR descriptor and UIKit image orientation', 'Foundation ordered differences and native transform block', 'UIKit diffable item and section identifiers', 'UIKit hierarchical snapshots and expansion', 'UIKit diffable table and collection native cell providers', 'Symbols factories, directions and repeat options', 'UIKit bar item, button and image view symbol transitions', 'UIKit symbol completion context and release', 'Metal layer device and drawable', 'CoreGraphics boolean paths, CTM and pixel readback', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'audio and controller functions, ranges, geometry and endian conversion', 'typed record constants and native equality', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'audio and controller functions, ranges, geometry and endian conversion', 'typed record constants and native equality', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'Model3D URL, name, catalog, loaded asset, phase and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit WorldAnchor update events and native hashing', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -252348,13 +252521,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..df90834afb4f06fc0449b67f83d41f4c83dcb2d9
+index 0000000000000000000000000000000000000000..af2ce523fd900419e5d4fb2d0db3722978b89013
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 179
++  "packRevision": 180
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -295817,10 +295990,10 @@ index 0000000000000000000000000000000000000000..285920bac841d3c7797ef709db685b47
 +    suggest(parser.parse_args().classes)
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a3e04bc5e6de00c63eb2fc4aee6c7683db9baa23
+index 0000000000000000000000000000000000000000..5ce620478f09a76c59362f510fc48ef1d4f9751d
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,681 @@
+@@ -0,0 +1,691 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import hashlib
@@ -296275,6 +296448,14 @@ index 0000000000000000000000000000000000000000..a3e04bc5e6de00c63eb2fc4aee6c7683
 +            record['name'].startswith(('WindowGroup.init(', 'ImmersiveSpace.init(', 'Text.init(', 'ForEach.init(', 'VStack.init(', 'ScrollView.init(',
 +             'ScrollPosition.init(', 'TabViewCustomization.init()',
 +             'Button.init(', 'TextField.init(', 'NavigationStack.init(', 'GeometryReader.init(', 'GeometryReader3D.init(')))
++        model = key.startswith('RealityKit:') and record['name'].startswith('Model3D.init(')
++        if model:
++            import model_views
++            recipe = model_views.plan(record['name'], declaration.get('declaration', ''), declaration.get('parameters', []))
++            if (not recipe or record.get('builderSpecialization') != recipe[1] or
++                    declaration.get('specialization') != recipe[1] or
++                    record.get('managed') != 'SwiftBindings.RealityKit.Model3D.' + recipe[0]):
++                raise ValueError('Mismatched Model3D specialization for ' + key)
 +        material = (key.startswith('RealityKit:') and record['name'] in reality_materials.CONSTRUCTORS
 +                    and record['status'] == 'swift-wrapper')
 +        entity = key.startswith('RealityKit:') and record['name'] in reality_entities.CONSTRUCTORS
@@ -296298,7 +296479,7 @@ index 0000000000000000000000000000000000000000..a3e04bc5e6de00c63eb2fc4aee6c7683
 +        if (declaration.get('specialization') and not sequence and not anchor and not record.get('animationValue')
 +                and not record.get('builderSpecialization') and not record.get('meshElement')):
 +            raise ValueError('Missing generic specialization for ' + key)
-+        if record.get('builderSpecialization') and not record['name'].startswith('ModifiedContent.accessibility'):
++        if not model and record.get('builderSpecialization') and not record['name'].startswith('ModifiedContent.accessibility'):
 +            text = declaration.get('declaration', '')
 +            spec = record['builderSpecialization']
 +            picker = (record['name'].startswith('Picker.init(') and spec == {'SelectionValue': 'String'}
@@ -296366,7 +296547,7 @@ index 0000000000000000000000000000000000000000..a3e04bc5e6de00c63eb2fc4aee6c7683
 +                    declaration.get('specialization') != {'Value': value} or
 +                    not record['managed'].startswith('SwiftBindings.RealityKit.' + reality_animation.prefix(value, owner) + '.')):
 +                raise ValueError('Mismatched animation value specialization for ' + key)
-+        if not (spatial or swiftui or material or entity or mesh or sequence or (animation and '.init(' in record['name'])) and 'binaryFloat' not in record:
++        if not (spatial or swiftui or model or material or entity or mesh or sequence or (animation and '.init(' in record['name'])) and 'binaryFloat' not in record:
 +            continue
 +        if spatial or 'binaryFloat' in record:
 +            owner = record['name'].partition('.')[0]
@@ -296378,6 +296559,8 @@ index 0000000000000000000000000000000000000000..a3e04bc5e6de00c63eb2fc4aee6c7683
 +        entry = proof.get('entryPoint')
 +        swift_id = key.partition(':')[2]
 +        expected = reality_materials.targets(record['name'], swift_id) if material else {'$s' + swift_id[2:-1] + 'C'}
++        if model:
++            expected = model_views.constructor_targets(record['name'], swift_id)
 +        if animation or sequence:
 +            expected = reality_animation.targets(record['name'], swift_id)
 +        if swiftui:

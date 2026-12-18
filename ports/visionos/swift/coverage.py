@@ -29,7 +29,6 @@ def audit(target, output, spec):
     report = json.loads((output / 'swift-bound.json').read_text())
     if (report['target'], report['sdk']) != (target.triple, target.sdk_version):
         raise ValueError('Rebuild the Swift platform bindings for this Xcode SDK.')
-    overloads = audit_overloads(target, output, report['symbols'])
     managed = imports(report)
     attachments = {s['module'] + ':' + s['id']: s.get('builderSpecialization') for s in report['symbols']
                    if s['name'].startswith('ModifiedContent.accessibility') and s['status'] in BOUND}
@@ -113,6 +112,8 @@ def audit(target, output, spec):
                                      ('name', 'kind', 'declaration', 'introduced', 'generic')}
                 if name == 'SwiftUI' and row['name'].startswith(('Tab.init(', 'TabView.init(', 'List.init(', 'ForEach.init(', 'ShareLink.init(', 'SharePreview.init(', 'TableColumn.init(')):
                     declarations[key]['parameters'] = row['parameters']
+                if name == 'RealityKit' and row['name'].startswith('Model3D.init('):
+                    declarations[key]['parameters'] = row['parameters']
                 if name == 'SwiftUI' and '.buildBlock(' in row['name']:
                     declarations[key]['parameters'] = row['parameters']
             elif state in ('available', 'introduced-later'):
@@ -144,6 +145,16 @@ def audit(target, output, spec):
             action = row['name'].partition('.')[0] in reality_animation.ACTION_OWNERS
             param = 'ActionType' if action else 'Value'
             declarations[row['module'] + ':' + row['id']]['specialization'] = {param: row['animationValue']}
+    # Custom builders also construct enum payloads. Use the SDK declaration,
+    # even when a specialization bypasses the ordinary associated-case emitter.
+    evidence = []
+    for row in report['symbols']:
+        declaration = declarations.get(row['module'] + ':' + row['id'], {})
+        if (row['status'] == 'swift-wrapper' and declaration.get('kind') == 'enum.case' and
+                '(' in row['name'] and row['name'] != 'Accessory.Source.device(_:)'):
+            row = dict(row, associatedCase=True)
+        evidence.append(row)
+    overloads = audit_overloads(target, output, evidence)
     for key, call in overloads.items():
         if 'enumPayload' in call:
             declarations[key]['enumPayload'] = call['enumPayload']

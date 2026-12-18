@@ -119,7 +119,8 @@ def check_calls(sil, linked, rows):
         entity = row['module'] == 'RealityKit' and row['name'] in reality_entities.CONSTRUCTORS
         mesh = row['module'] == 'RealityKit' and row.get('meshElement') and row['name'].startswith('MeshBuffer.init(')
         animation = (row.get('animationValue') or row.get('sequenceElement')) and '.init(' in row['name']
-        if row['module'] != 'SwiftUI' and not (spatial or material or entity or mesh or animation):
+        model = row['module'] == 'RealityKit' and row.get('contentBuilder') and row['name'].startswith('Model3D.init(')
+        if row['module'] != 'SwiftUI' and not (spatial or material or entity or mesh or animation or model):
             continue
         if row['status'] not in ('swift-wrapper', 'adapter'):
             continue
@@ -196,6 +197,9 @@ def check_calls(sil, linked, rows):
         if entry not in linked or entry not in functions:
             raise ValueError('Missing compiled initializer wrapper for ' + key)
         targets = reality_materials.targets(row['name'], row['id']) if material else {constructor}
+        if model:
+            import model_views
+            targets = model_views.constructor_targets(row['name'], row['id'])
         if animation:
             targets = reality_animation.targets(row['name'], row['id'])
         if row['module'] == 'SwiftUI':

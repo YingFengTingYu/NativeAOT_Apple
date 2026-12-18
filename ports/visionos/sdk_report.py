@@ -584,6 +584,26 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Model3D URL, name, catalog, loaded asset, phase and release': [
+        's:19_RealityKit_SwiftUI12Model3DAssetC3urlAC10Foundation3URLV_tYaKcfc',
+        's:19_RealityKit_SwiftUI12Model3DPhaseO5emptyyA2CmF',
+        's:19_RealityKit_SwiftUI12Model3DPhaseO5errors5Error_pSgvp',
+        's:19_RealityKit_SwiftUI12Model3DPhaseO5modelAA08ResolvedE1DVSgvp',
+        's:19_RealityKit_SwiftUI12Model3DPhaseO7failureyACs5Error_pcACmF',
+        's:19_RealityKit_SwiftUI12Model3DPhaseO7successyAcA08ResolvedE1DVcACmF',
+        's:19_RealityKit_SwiftUI15ResolvedModel3DV9resizableyACSbF',
+        's:19_RealityKit_SwiftUI7Model3DV3url11transaction7contentACyxG10Foundation3URLV_0cD011TransactionVxAA0E6DPhaseOctcfc',
+        's:19_RealityKit_SwiftUI7Model3DV3url7content11placeholderACyAA0E19DPlaceholderContentVyqd__qd_0_GG10Foundation3URLV_qd__AA08ResolvedE1DVcqd_0_yctcAIRsz0cD04ViewRd__ApQRd_0_r0_lufc',
+        's:19_RealityKit_SwiftUI7Model3DV3urlACyAA08ResolvedE1DVG10Foundation3URLV_tcAFRszrlufc',
+        's:19_RealityKit_SwiftUI7Model3DV4from14configurations11transaction7contentACyxG0A10Foundation6EntityC20ConfigurationCatalogV_SDyS2SGSg0cD011TransactionVxAA0E6DPhaseOctcfc',
+        's:19_RealityKit_SwiftUI7Model3DV4from14configurations7content11placeholderACyAA0E19DPlaceholderContentVyqd__qd_0_GG0A10Foundation6EntityC20ConfigurationCatalogV_SDyS2SGSgqd__AA08ResolvedE1DVcqd_0_yctcAJRsz0cD04ViewRd__AuVRd_0_r0_lufc',
+        's:19_RealityKit_SwiftUI7Model3DV4from14configurationsACyAA08ResolvedE1DVG0A10Foundation6EntityC20ConfigurationCatalogV_SDyS2SGSgtcAGRszrlufc',
+        's:19_RealityKit_SwiftUI7Model3DV5asset7contentACyAA0E19DPlaceholderContentVyqd__0cD09EmptyViewVGGAA0E6DAssetC_qd__AA08ResolvedE1DVctcAKRszAH0K0Rd__lufc',
+        's:19_RealityKit_SwiftUI7Model3DV5assetACyAA08ResolvedE1DVGAA0E6DAssetC_tcAFRszrlufc',
+        's:19_RealityKit_SwiftUI7Model3DV5named6bundle11transaction7contentACyxGSS_So8NSBundleCSg0cD011TransactionVxAA0E6DPhaseOctcfc',
+        's:19_RealityKit_SwiftUI7Model3DV5named6bundle7content11placeholderACyAA0E19DPlaceholderContentVyqd__qd_0_GGSS_So8NSBundleCSgqd__AA08ResolvedE1DVcqd_0_yctcAJRsz0cD04ViewRd__AqRRd_0_r0_lufc',
+        's:19_RealityKit_SwiftUI7Model3DV5named6bundleACyAA08ResolvedE1DVGSS_So8NSBundleCSgtcAGRszrlufc',
+    ],
     'typed record constants and native equality': [
         'c:@CAFrameRateRangeDefault',
         'c:@CATransform3DIdentity',

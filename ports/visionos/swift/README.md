@@ -2008,3 +2008,21 @@ return SwiftBindings.SwiftUI.VisionApplication.Main (content);
 StorageProbe 在 SwiftUI 原生场景验证副本与 Binding 双向写入和两次重绘。
 WindowProbe 在 UIKit 嵌入的 UIHostingController 验证初值和回调释放，该环境下未观察到写入后的重绘。
 没有验证跨进程重启后的场景恢复。
+
+### RealityKit Model3D
+
+[Model3D 工厂](model_views.py) 接收文件 URL、资源名与 Bundle、EntityConfigurationCatalog 与可选配置字典，或已加载的 Model3DAsset。
+工厂在主线程上返回 SwiftUI.AnyView。FromUrlPhase 等重载接收事务及加载阶段回调，可读取 Model 和 Error。
+FromUrlContent 等重载将模型内容和占位内容分别交给 C# 构建。已加载的资源不需要占位视图。
+每个闭包的结果都在 Swift 端具体化为 AnyView，使用 Swift 编译产物核对初始化重载。
+
+```csharp
+using var url = Foundation.NSUrl.FromFilePath (path);
+using var content = SwiftBindings.RealityKit.Model3D.FromUrlContent (
+    url, model => model.Resizable (true),
+    () => SwiftBindings.SwiftUI.Text.CreateVerbatim ("正在加载"));
+```
+
+回调参数仅在调用期间有效。模型回调可以直接返回收到的模型，桥接层会在释放参数前复制视图。
+从阶段读取的 Model 是独立对象，使用后应释放。Error 以 Foundation.NSError 形式提供。
+回调可在工厂返回后重复执行，避免捕获长期持有视图的宿主对象。

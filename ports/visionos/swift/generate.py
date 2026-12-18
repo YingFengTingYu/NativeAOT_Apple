@@ -293,6 +293,11 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('adapters'):
                 from adapters import append
                 append(emitter, name, rows, spec['adapters'], types, spec.get('scenes'))
+            if spec.get('modelViews'):
+                if name != 'RealityKit' or 'SwiftUI' not in frameworks:
+                    raise ValueError('Model3D requires RealityKit and SwiftUI')
+                import model_views
+                model_views.append(emitter, rows)
             if spec.get('contentBuilders'):
                 if name != 'SwiftUI' or not spec.get('scenes'):
                     raise ValueError('Content builders require the SwiftUI callback adapters')
