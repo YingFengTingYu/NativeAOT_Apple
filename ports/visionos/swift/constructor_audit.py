@@ -210,6 +210,8 @@ def check_calls(sil, linked, rows):
     verified.update(environment_keys.audit(functions, linked, rows))
     verified.update(coordinate_calls(functions, linked, rows))
     verified.update(mesh_calls(functions, linked, rows))
+    import app_storage
+    verified.update(app_storage.audit(functions, linked, rows))
     import result_builders
     verified.update(result_builders.audit(functions, linked, rows))
     import reality_ik

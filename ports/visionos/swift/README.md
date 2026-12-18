@@ -1977,3 +1977,17 @@ Console.WriteLine($"存储的四元数 {rotation.Quaternion}");
 在与当前 Xcode 匹配的 visionOS 模拟器上运行 `python3 ports/visionos/swift/check_storage.py --device "$VISION_SIM"`，可比较单精度和双精度构造结果。这个独立测试只使用当前 SDK 的公开头文件和 Swift 模块。省略 `--device` 可只编译两个平台的探针。
 
 `Ray3D` 的 Swift 构造器会把非单位方向向量归一化，底层结构体初始化保留原向量。例如 `(2, 3, -5)` 经过 Swift 构造后约为 `(0.324, 0.487, -0.811)`。`Rotation3D`、`AffineTransform3D` 和 `ProjectiveTransform3D` 的 Swift 默认值为恒等变换，底层零值不等价。检查器也会比较角度的符号位、矩形的有符号尺寸和位姿各分量。探针不会增加 SDK 覆盖率。
+
+### SwiftUI AppStorage
+
+[生成器](app_storage.py) 根据实际签名实例化 Bool、Int、Double、String、Data、URL、Date 以及以 Int 或 String 为原始值的 RawRepresentable。
+对应的 C# 入口是 `StoredBool.Open`、`StoredInt.Open` 等，允许指定 `Foundation.NSUserDefaults`。Int 使用 64 位 long，Date 对应毫秒精度的 DateTimeOffset，URL 使用绝对 Uri。
+`StoredOptionalString.Open` 等可选入口没有初始值。给它们的 Value 写入 null 会移除键。RawInt 和 RawString 对应生成器提供的 Swift RawRepresentable 类型。
+请在主线程上使用这些对象，分别释放存储包装和它的 ProjectedValue。投影持有自己的 SwiftUI.Binding 引用。
+每个初始化重载都由 SIL 核对调用的函数，两个通用属性按原始符号 ID 各计一次。
+
+```csharp
+using var name = SwiftBindings.SwiftUI.StoredString.Open ("displayName", "访客");
+using var edit = name.ProjectedValue;
+edit.Value = "来宾";
+```

@@ -572,6 +572,28 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'AppStorage 18 initializers, binding ownership and nil removal': [
+        's:7SwiftUI10AppStorageV12wrappedValue_5storeACy10Foundation3URLVGAH_SSSo14NSUserDefaultsCSgtcAHRszlufc',
+        's:7SwiftUI10AppStorageV12wrappedValue_5storeACy10Foundation4DataVGAH_SSSo14NSUserDefaultsCSgtcAHRszlufc',
+        's:7SwiftUI10AppStorageV12wrappedValue_5storeACy10Foundation4DateVGAH_SSSo14NSUserDefaultsCSgtcAHRszlufc',
+        's:7SwiftUI10AppStorageV12wrappedValue_5storeACySSGSS_SSSo14NSUserDefaultsCSgtcSSRszlufc',
+        's:7SwiftUI10AppStorageV12wrappedValue_5storeACySbGSb_SSSo14NSUserDefaultsCSgtcSbRszlufc',
+        's:7SwiftUI10AppStorageV12wrappedValue_5storeACySdGSd_SSSo14NSUserDefaultsCSgtcSdRszlufc',
+        's:7SwiftUI10AppStorageV12wrappedValue_5storeACySiGSi_SSSo14NSUserDefaultsCSgtcSiRszlufc',
+        's:7SwiftUI10AppStorageV12wrappedValue_5storeACyxGx_SSSo14NSUserDefaultsCSgtcSYRzSS03RawF0Rtzlufc',
+        's:7SwiftUI10AppStorageV12wrappedValue_5storeACyxGx_SSSo14NSUserDefaultsCSgtcSYRzSi03RawF0Rtzlufc',
+        's:7SwiftUI10AppStorageV12wrappedValuexvp',
+        's:7SwiftUI10AppStorageV14projectedValueAA7BindingVyxGvp',
+        's:7SwiftUI10AppStorageVAAs23ExpressibleByNilLiteralRzlE_5storeACy10Foundation3URLVSgGSS_So14NSUserDefaultsCSgtcAIRszrlufc',
+        's:7SwiftUI10AppStorageVAAs23ExpressibleByNilLiteralRzlE_5storeACy10Foundation4DataVSgGSS_So14NSUserDefaultsCSgtcAIRszrlufc',
+        's:7SwiftUI10AppStorageVAAs23ExpressibleByNilLiteralRzlE_5storeACy10Foundation4DateVSgGSS_So14NSUserDefaultsCSgtcAIRszrlufc',
+        's:7SwiftUI10AppStorageVAAs23ExpressibleByNilLiteralRzlE_5storeACySSSgGSS_So14NSUserDefaultsCSgtcAFRszrlufc',
+        's:7SwiftUI10AppStorageVAAs23ExpressibleByNilLiteralRzlE_5storeACySbSgGSS_So14NSUserDefaultsCSgtcAFRszrlufc',
+        's:7SwiftUI10AppStorageVAAs23ExpressibleByNilLiteralRzlE_5storeACySdSgGSS_So14NSUserDefaultsCSgtcAFRszrlufc',
+        's:7SwiftUI10AppStorageVAAs23ExpressibleByNilLiteralRzlE_5storeACySiSgGSS_So14NSUserDefaultsCSgtcAFRszrlufc',
+        's:7SwiftUI10AppStorageV_5storeACyqd__SgGSS_So14NSUserDefaultsCSgtcAERszSYRd__SS8RawValueRtd__lufc',
+        's:7SwiftUI10AppStorageV_5storeACyqd__SgGSS_So14NSUserDefaultsCSgtcAERszSYRd__Si8RawValueRtd__lufc',
+    ],
     'paired locale, text, CMTime and SceneKit transforms': [
         'c:objc(cs)AVPlayerItem(py)forwardPlaybackEndTime',
         'c:objc(cs)AVPlayerItem(py)reversePlaybackEndTime',

@@ -150,7 +150,7 @@ def audit(target, output, spec):
             call = {k: v for k, v in call.items() if k != 'enumPayload'}
             if not call:
                 continue
-        if call.keys() & {'resultBuilderCall', 'factoryCall', 'spatialCall', 'componentCalls', 'subscriptCalls', 'meshCalls', 'metalCalls', 'compositorCalls', 'sceneCalls', 'coordinateCall', 'environmentCalls', 'inputCalls', 'ikCalls'}:
+        if call.keys() & {'preferenceCalls', 'resultBuilderCall', 'factoryCall', 'spatialCall', 'componentCalls', 'subscriptCalls', 'meshCalls', 'metalCalls', 'compositorCalls', 'sceneCalls', 'coordinateCall', 'environmentCalls', 'inputCalls', 'ikCalls'}:
             declarations[key].update(call)
             continue
         field = 'constructorCall' if 'constructor' in call else ('eventCall' if key.startswith('RealityKit:') else 'dialogCall')
