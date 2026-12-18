@@ -306,7 +306,21 @@ def swift_inventory(inventories):
             totals[module]['bound' if key in bound else 'missing'] += 1
             member = members.setdefault(key, dict(module=module, name=name, kind=row.get('kind'), targets={}))
             if member['name'] != name:
-                raise ValueError('Inconsistent Swift names across targets for ' + key)
+                # Keep one pending selector when both SDKs prove different Swift
+                # labels. Never allow a generated entry to use this exception.
+                if len(member['targets']) != 1:
+                    raise ValueError('Inconsistent Swift names across targets for ' + key)
+                peer, previous = next(iter(member['targets'].items()))
+                for source, other, left, right in ((rid, peer, target, previous), (peer, rid, previous, target)):
+                    report = inventories[source].get('targetComparison', {}).get(module, {})
+                    diff = report.get('declarations', {}).get(symbol, {})
+                    if (left['status'] != 'pending' or left['detail'] != 'different-target-declaration'
+                            or report.get('current') != source or report.get('other') != other
+                            or diff.get('reason') != 'signature' or left['declaration'] == right['declaration']
+                            or left['declaration'] not in diff.get('current', ())
+                            or right['declaration'] not in diff.get('other', ())):
+                        raise ValueError('Inconsistent Swift names across targets for ' + key)
+                previous['name'], target['name'] = member['name'], name
             member['targets'][rid] = target
         for module, counts in totals.items():
             if any(n != doc['frameworks'][module][k] for k, n in counts.items()):

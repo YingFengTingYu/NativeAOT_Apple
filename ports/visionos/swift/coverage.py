@@ -57,6 +57,7 @@ def audit(target, output, spec):
     diagnostics = {s['module'] + ':' + s['id']: s['diagnostic'] for s in report['symbols'] if 'diagnostic' in s}
     requires = {s['module'] + ':' + s['id']: s['requires'] for s in report['symbols'] if 'requires' in s}
     summary, missing, found, declarations = {}, {}, {}, {}
+    target_comparison = {}
     for name, config in spec.items():
         rows = {}
         for module in [config.get('module', name), *config.get('index', [])]:
@@ -65,6 +66,10 @@ def audit(target, output, spec):
         owners = {r['name']: r for r in rows.values() if r['kind'] in ('class', 'struct', 'enum', 'protocol')
                   and r['status'] in ('available', 'introduced-later')}
         types = {key for key, value in owners.items() if value['kind'] != 'protocol'}
+        common = None
+        if config.get('pairedDeclarations'):
+            from paired_swift import paired
+            common = paired(target, name, target.inspect(name), target_comparison)
         available = Counter()
         for row in rows.values():
             if row['kind'] not in MEMBERS:
@@ -132,6 +137,8 @@ def audit(target, output, spec):
             elif state in ('available', 'introduced-later'):
                 owner = owners.get(owner_name(row))
                 why = gap_reason(row, owner, types, statuses.get(key))
+                if common is not None and row['id'] not in common:
+                    why = 'different-target-declaration'
                 if config.get('noncopyableTypes'):
                     from move_only import references
                     if references(row, config['noncopyableTypes']):
@@ -196,6 +203,7 @@ def audit(target, output, spec):
             field = 'codingCall'
         declarations[key][field] = call
     document = dict(target=target.triple, sdk=target.sdk_version, minimum=target.minimum,
+                    targetComparison=target_comparison,
                     frameworks=summary, bound=found, boundDeclarations=declarations, requires=requires, notGenerated=missing)
     (output / 'coverage.json').write_text(json.dumps(document, indent=2, sort_keys=True) + '\n')
     print(f'{target.rid}: {len(found)} bound, {len(missing)} pending')

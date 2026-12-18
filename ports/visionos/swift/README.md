@@ -2109,6 +2109,21 @@ TabletopKit 中的 TableState、EquipmentCollection、EquipmentStateCollection �
 [检查程序](move_only.py) 在每套 SDK 的公开 Swift 接口中验证这些声明。它们不能放入现有的可复制值容器，
 相关成员以 noncopyable-type 记录为缺口。升级 SDK 后若所有权约束发生变化，需要重新检查这些排除项。
 模拟器使用本地元数据、标识符、类型和枚举值，不启动共享活动、媒体授权、多玩家会话或网络请求。
+
+### Metal 与应用服务
+
+Metal 的 Swift 接口在两个目标上的可用性有差异。[签名比较](paired_swift.py) 以稳定的符号 ID
+配对，逐组比较声明、类型、参数和系统版本。同一个 Objective-C 选择器可同时导入回调和异步重载。
+仅在一侧可用或有差异的声明继续留在原目标的缺口清单中。生成器仍需通过两端的实际编译和托管接口比较。
+
+AVKit、MetalKit、Metal、GameController、AudioToolbox、Network、WeatherKit、CoreLocation 和 CoreSpotlight
+使用公开类型发现。模拟器检查值转换、位置更新配置、手柄按键、音频通道、网络地址及天气枚举等本地操作。
+测试不会申请定位权限、发起网络请求、写入搜索索引或连接外设。
 原生 GroupActivityMetadata 的 JSON 保留 supportsContinuationOnTV，省略本地显示的标题、副标题与活动类型。测试将内存读写和编码检查分开。
 模拟器的 USDKit 原生对照程序报告 Sdf 类型注册失败，float 和 double 均为空且相等。这两个类型常量和相等比较仍为未验证。维度测试使用独立的 TupleDimensions，检查标量、向量和矩阵的分量数及比较结果。
+
+每个目标的 coverage.json 中，targetComparison 单列两端独有声明、同 ID 签名变化及同 ID 多重载。
+以 SDK 27.2 为例，Metal 的 moveTextureMappings 首个参数标签有差异，textureID 仅在模拟器出现。
+MTLDevice 的 newComputePipelineStateWithDescriptor:options:completionHandler: 同时有 async 和回调形式，
+两端一致。协议接收者和反射结果仍需支持，比较通过本身不计作绑定或实测。
 当同一 Objective-C 选择器导出回调和异步属性时，按模块、标识和实际生成的名称匹配 Swift 声明。GameKit 的 hasPendingGameActivities 属于这种情况。同一个选择器只计一次，异步属性成功不表示回调形式已支持。

@@ -114,6 +114,9 @@ def generate(target, output, module, sources, frameworks, bridge):
                           and r['kind'] == 'class' and r['status'] in ('available', 'introduced-later')]
                 emitter.pixel_minimum = pixel['introduced']
             common = None
+            if spec.get('pairedDeclarations'):
+                from paired_swift import paired
+                common = paired(target, name, rows)
             if spec.get('componentSets'):
                 from reality_components import common_surface
                 components, common = common_surface(target, rows, spec)

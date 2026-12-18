@@ -94,6 +94,26 @@ class CatalogTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             catalog.render(current)
 
+    def test_label_difference_needs_two_opposing_pending_reports(self):
+        key = 'Kit:c:selector'
+
+        def make(rid, other, a, b):
+            left, right = [f'func go({s}: Int)' for s in (a, b)]
+            row = dict(name=f'Thing.go({a}:)', declaration=left, introduced=None, framework='Kit',
+                       reason='different-target-declaration', status='available')
+            proof = dict(reason='signature', current=[left], other=[right])
+            pair = dict(current=rid, other=other, declarations={'c:selector': proof})
+            return dict(sdk='one', minimum='1.0', frameworks={'Kit': dict(public=1, bound=0, missing=1)},
+                        bound={}, boundDeclarations={}, requires={}, notGenerated={key: row},
+                        targetComparison={'Kit': pair})
+        docs = dict(device=make('device', 'sim', 'from', 'source'), sim=make('sim', 'device', 'source', 'from'))
+        data = catalog.swift_inventory(docs)
+        self.assertEqual((data['pending'], data['total']), (1, 1))
+        self.assertEqual(data['members'][key]['targets']['sim']['name'], 'Thing.go(source:)')
+        docs['sim']['targetComparison']['Kit']['declarations']['c:selector']['other'] = []
+        with self.assertRaisesRegex(ValueError, 'Inconsistent Swift names'):
+            catalog.swift_inventory(docs)
+
     def test_swift_index_uses_target_union_and_checked_declarations(self):
         from copy import deepcopy
         row = dict(declaration='func go()', name='Thing.go()', introduced=None)
