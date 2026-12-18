@@ -1,0 +1,103 @@
+namespace SwiftBindings.SwiftUI
+{
+    public delegate void ImageRenderHandler(global::CoreGraphics.CGSize size, scoped ImageRenderPass pass);
+
+    // Swift's drawing function only lives for the duration of the callback.
+    public readonly ref struct ImageRenderPass
+    {
+        private readonly nint draw;
+        internal ImageRenderPass(nint pointer) => draw = pointer;
+
+@ImageRenderPassImports@
+
+        public void Draw(global::CoreGraphics.CGContext context)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            if (draw == 0) throw new InvalidOperationException("No active draw callback.");
+            ArgumentNullException.ThrowIfNull(context);
+            nint raw = context.Handle;
+            if (raw == 0) throw new ObjectDisposedException(nameof(context));
+            vsbimgrdraw(draw, raw);
+            GC.KeepAlive(context);
+        }
+    }
+
+    public sealed class ImageRendererChanges : IDisposable
+    {
+        private readonly SwiftHandle handle;
+        internal ImageRendererChanges(nint retained) => handle = new SwiftHandle(retained);
+        public void Dispose() => handle.Dispose();
+
+@ImageRendererChangesImports@
+
+        public IDisposable Subscribe(Action callback)
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(callback);
+            using var target = ViewAction.Retain(callback)!;
+            return new SwiftHandle(vsbimgrsubscribe(handle, target));
+        }
+
+        public void Send()
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            vsbimgrsend(handle);
+        }
+
+        public void Complete()
+        {
+            global::UIKit.MainThread.VerifyAccess();
+            vsbimgrcomplete(handle);
+        }
+    }
+
+    public sealed class ImageRenderer : IDisposable
+    {
+        private readonly SwiftHandle handle;
+        private ImageRenderer(nint retained) => handle = new SwiftHandle(retained);
+        public void Dispose() => handle.Dispose();
+
+@ImageRendererImports@
+
+        /*available:vsbimgrcreate*/public static ImageRenderer Create(View content)
+        {
+            /*guard:vsbimgrcreate*/ global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(content);
+            using var view = content.AsAnyView();
+            return new ImageRenderer(vsbimgrcreate(view.Handle));
+        }
+
+        private static double ValidScale(double value) =>
+            double.IsFinite(value) && value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(value));
+
+@Properties@
+
+        private sealed class Request(ImageRenderHandler render)
+        {
+            internal readonly ImageRenderHandler Handler = render;
+            internal global::System.Runtime.ExceptionServices.ExceptionDispatchInfo? Failure;
+        }
+
+        [UnmanagedCallersOnly]
+        private static void Invoke(nint context, double width, double height, nint draw)
+        {
+            var request = (Request)GCHandle.FromIntPtr(context).Target!;
+            try { request.Handler(new global::CoreGraphics.CGSize(width, height), new ImageRenderPass(draw)); }
+            catch (Exception error)
+            {
+                request.Failure = global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
+            }
+        }
+
+        /*available:vsbimgrrender*/public unsafe void Render(ImageRenderHandler renderer, double rasterizationScale = 1)
+        {
+            /*guard:vsbimgrrender*/ global::UIKit.MainThread.VerifyAccess();
+            ArgumentNullException.ThrowIfNull(renderer);
+            var request = new Request(renderer);
+            var token = GCHandle.Alloc(request);
+            try { vsbimgrrender(handle, ValidScale(rasterizationScale), GCHandle.ToIntPtr(token), &Invoke); }
+            finally { token.Free(); }
+            request.Failure?.Throw();
+        }
+    }
+}

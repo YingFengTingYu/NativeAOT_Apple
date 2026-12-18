@@ -67,6 +67,10 @@ def check_calls(sil, linked, rows):
 
     verified = {}
     for row in rows:
+        if row.get('module') == 'SwiftUI' and row['name'].startswith('ImageRenderer.'):
+            import image_renderer
+            image_renderer.verify(row, functions, linked, references)
+            continue
         if protocol := row.get('factoryProtocol'):
             from view_protocols import factory_call
             proof = factory_call(protocol, row['name'], row['id'], row['imports'])

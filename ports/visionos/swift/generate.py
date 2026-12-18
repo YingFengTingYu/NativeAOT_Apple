@@ -174,6 +174,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                     raise ValueError('View property wrappers require the UIKit overlay')
                 import view_wrappers
                 reserved.update(view_wrappers.MEMBERS)
+            if spec.get('imageRenderer'):
+                if name != 'SwiftUI' or not spec.get('adapters'):
+                    raise ValueError('ImageRenderer requires the SwiftUI adapters')
+                import image_renderer
+                reserved.update(image_renderer.MEMBERS)
             if name in spatial_modules:
                 spatial_modules[name] = rows
                 reserved.update(decl[0] for decl in spatial_input.SOURCE[name])
@@ -364,6 +369,8 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('adapters'):
                 from adapters import append
                 append(emitter, name, rows, spec['adapters'], types, spec.get('scenes'))
+            if spec.get('imageRenderer'):
+                image_renderer.append(emitter, rows)
             if spec.get('modelViews'):
                 if name != 'RealityKit' or 'SwiftUI' not in frameworks:
                     raise ValueError('Model3D requires RealityKit and SwiftUI')

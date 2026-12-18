@@ -25447,10 +25447,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ac0d47af72ce5243e9589e9006b34a2e00c30006
+index 0000000000000000000000000000000000000000..3a614fb1657ee1076bc58faeff9929460e982586
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1788 @@
+@@ -0,0 +1,1789 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -25718,6 +25718,7 @@ index 0000000000000000000000000000000000000000..ac0d47af72ce5243e9589e9006b34a2e
 +    LayoutBuilders.Check ();
 +    ObjectPeers.Check ();
 +    PeerArrays.Check ();
++    RenderedImages.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -27396,6 +27397,81 @@ index 0000000000000000000000000000000000000000..42ba527d6ecdbe52c99c2addbb483fc5
 +            System.Runtime.InteropServices.NativeLibrary.Free (library);
 +        }
 +        Console.WriteLine ("macios typed record constants and native equality PASS");
++    }
++}
+diff --git a/visionos/WindowProbe/RenderedImages.cs b/visionos/WindowProbe/RenderedImages.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..60f8710ca263c5f7a1141bbd7e77c04e3941ba10
+--- /dev/null
++++ b/visionos/WindowProbe/RenderedImages.cs
+@@ -0,0 +1,69 @@
++using CoreGraphics;
++using System.Runtime.InteropServices;
++using SwiftBindings.SwiftUI;
++
++static class RenderedImages {
++    internal static void Check () {
++        using var color = Color.Red;
++        using var renderer = ImageRenderer.Create (color);
++        using var erased = color.AsAnyView ();
++        renderer.Content = erased;
++        using var current = renderer.Content;
++        using var size = ProposedViewSize.CreateWidthHeight (12, 8);
++        renderer.ProposedSize = size;
++        using var actual = renderer.ProposedSize;
++        using var mode = ColorRenderingMode.NonLinear;
++        renderer.ColorMode = mode;
++        using var currentMode = renderer.ColorMode;
++        renderer.Scale = 2;
++        renderer.IsOpaque = true;
++        renderer.IsObservationEnabled = true;
++        if (!ProposedViewSize.AreEqual (size, actual) || !ColorRenderingMode.AreEqual (mode, currentMode) ||
++            renderer.Scale != 2 || !renderer.IsOpaque || !renderer.IsObservationEnabled)
++            throw new Exception ("Render parameters changed");
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++            using var range = ImageDynamicRange.Standard;
++            renderer.AllowedDynamicRange = range;
++            using var result = renderer.AllowedDynamicRange;
++            if (result == null || !ImageDynamicRange.AreEqual (range, result)) throw new Exception ("Dynamic range");
++            renderer.AllowedDynamicRange = null;
++            if (renderer.AllowedDynamicRange != null) throw new Exception ("Expected default range");
++        }
++        using var changes = renderer.ObjectWillChange;
++        int events = 0;
++        using (var subscription = changes.Subscribe (() => ++events)) {
++            changes.Send ();
++            if (events != 1) throw new Exception ("Missing image change");
++        }
++        changes.Send ();
++        if (events != 1) throw new Exception ("Subscription outlived disposal");
++        using var cg = renderer.CGImage ?? throw new Exception ("Missing CGImage");
++        using var ui = renderer.UIImage ?? throw new Exception ("Missing UIImage");
++        if (cg.Width != 24 || cg.Height != 16 || ui.Size.Width != 12 || ui.Size.Height != 8)
++            throw new Exception ("Incorrect scaled dimensions");
++        using var space = CGColorSpace.CreateDeviceRGB ();
++        using var bitmap = new CGBitmapContext (0, 12, 8, 8, 12 * 4, space, CGImageAlphaInfo.PremultipliedLast);
++        int draws = 0;
++        renderer.Render ((dimensions, pass) => {
++            if (dimensions.Width != 12 || dimensions.Height != 8) throw new Exception ("Wrong render dimensions");
++            pass.Draw (bitmap);
++            ++draws;
++        }, 2);
++        int p = (4 * 12 + 6) * 4;
++        if (draws != 1 || Marshal.ReadByte (bitmap.Data, p + 3) != 255 ||
++            Marshal.ReadByte (bitmap.Data, p) <= Marshal.ReadByte (bitmap.Data, p + 1))
++            throw new Exception ("Missing red pixel");
++        var problem = new InvalidOperationException ("draw");
++        try {
++            renderer.Render ((_, _) => throw problem);
++            throw new Exception ("Swallowed draw exception");
++        } catch (InvalidOperationException error) when (error == problem) { }
++        changes.Complete ();
++        renderer.Dispose ();
++        try {
++            renderer.Scale = 1;
++            throw new Exception ("Disposed renderer accepted");
++        } catch (ObjectDisposedException) { }
++        Console.WriteLine ("macios ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal PASS");
 +    }
 +}
 diff --git a/visionos/WindowProbe/RendererValues.cs b/visionos/WindowProbe/RendererValues.cs
@@ -32818,7 +32894,7 @@ index 0000000000000000000000000000000000000000..09dbd86ec8f1149da74a11e1cec53e0a
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a653b767d3a7dfdab6814ddf2be375ee70dae930
+index 0000000000000000000000000000000000000000..875a04873653424596ee995b5be9a99fe0c8f681
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -33215,7 +33291,7 @@ index 0000000000000000000000000000000000000000..a653b767d3a7dfdab6814ddf2be375ee
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -268507,13 +268583,13 @@ index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..85ee21c93053950334791acfd2482d539cd646de
+index 0000000000000000000000000000000000000000..85a5de41d70487d057b124bad089c4a3ec2a0334
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 250
++  "packRevision": 251
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644

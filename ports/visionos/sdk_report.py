@@ -588,6 +588,20 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal': [
+        's:7SwiftUI13ImageRendererC02cgC0So10CGImageRefaSgvp',
+        's:7SwiftUI13ImageRendererC12proposedSizeAA012ProposedViewF0Vvp',
+        's:7SwiftUI13ImageRendererC16objectWillChange7Combine18PassthroughSubjectCyyts5NeverOGvp',
+        's:7SwiftUI13ImageRendererC19allowedDynamicRangeAA0C0V0fG0VSgvp',
+        's:7SwiftUI13ImageRendererC20isObservationEnabledSbvp',
+        's:7SwiftUI13ImageRendererC5scale14CoreFoundation7CGFloatVvp',
+        's:7SwiftUI13ImageRendererC6render18rasterizationScale8renderery14CoreFoundation7CGFloatV_ySo6CGSizeV_ySo12CGContextRefaXEtXEtF',
+        's:7SwiftUI13ImageRendererC7contentACyxGx_tcfc',
+        's:7SwiftUI13ImageRendererC7contentxvp',
+        's:7SwiftUI13ImageRendererC8isOpaqueSbvp',
+        's:7SwiftUI13ImageRendererC9colorModeAA014ColorRenderingF0Ovp',
+        's:7SwiftUI13ImageRendererCAAE02uiC0So7UIImageCSgvp',
+    ],
     'UIKit prepared bitmap and thumbnail, WebKit identifier array': [
         'c:objc(cs)UIImage(im)prepareForDisplayWithCompletionHandler:',
         'c:objc(cs)UIImage(im)prepareThumbnailOfSize:completionHandler:',
