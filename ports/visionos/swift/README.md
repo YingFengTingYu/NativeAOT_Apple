@@ -22,6 +22,10 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### 文本范围
+
+Swift 的 `NSRange` 使用 macios 提供的 `Foundation.NSRange`。位置和长度按 UTF-16 代码单元计数。字符串搜索失败时可通过 `range.Location == nint.MaxValue` 判断。visionOS 26 起，`SwiftBindings.UIKit.UITextView.SelectedRanges` 可读写多个范围，数组在调用边界复制。可选范围有独立的存在标记。
+
 ### 跨框架使用媒体时间
 
 `SwiftBindings.CoreMedia` 的 `CMTime`、`CMTimeRange`、`CMTimeMapping` 和 `CMTimebase` 可用于 AVFoundation、MediaPlayer、Speech 等框架。数值、时间刻度和 epoch 使用有符号的 64、32 和 64 位整数。可选结果保留 `null`，异步调用在挂起前获取参数值。下例在释放原始区间后仍可读取广告时段。

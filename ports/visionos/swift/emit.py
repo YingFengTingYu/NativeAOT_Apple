@@ -265,7 +265,7 @@ def write_array(element, code):
                 f'p.storeBytes(of: item, as: {element}.self) }}')
     scalar = numerics.scalar(element)
     count = numerics.TYPES[element][1]
-    size = count * (8 if scalar == 'Double' else 4)
+    size = count * (8 if scalar in ('Double', 'Int') else 4)
     return (f'vsbCopyValues({code}, {size}) {{ item, p in '
             f'let output = p.bindMemory(to: {scalar}.self, capacity: {count}); '
             + numerics.write(element, 'item') + ' }')
@@ -1654,6 +1654,8 @@ def qualify_platform_types(row, module):
                    result=optional.get(row['result'], row['result']))
     def qualify(t):
         name = t.removesuffix('?')
+        if name in ('NSRange', '[NSRange]'):
+            return t.replace('NSRange', numerics.RANGE)
         if module != 'CoreMedia' and 'CoreMedia.' + name in MEDIA_VALUES:
             return 'CoreMedia.' + t
         if t in MEDIA_ALIASES:

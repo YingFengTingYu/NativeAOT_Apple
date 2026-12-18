@@ -8,8 +8,12 @@ GEOMETRY = {
     'CoreGraphics.CGVector': ('dx', 'dy'),
     'CoreGraphics.CGRect': ('origin.x', 'origin.y', 'size.width', 'size.height'),
 }
+# macios NSRange.Location and Length are signed native integers.
+# Swift's NSNotFound sentinel must make a bit-exact round trip.
+RANGE = 'Foundation.NSRange'
 AXIS = '(x: CGFloat, y: CGFloat, z: CGFloat)'
 TYPES = {
+    RANGE: (RANGE, 2),
     AXIS: ('Double3', 3),
     **{key: (key, len(components)) for key, components in GEOMETRY.items()},
     'SIMD2<Float>': ('Vector2', 2), 'SIMD3<Float>': ('Vector3', 3), 'SIMD4<Float>': ('Vector4', 4),
@@ -25,7 +29,7 @@ OPTIONAL = {t + "?" for t in TYPES}
 
 
 def managed(typ):
-    if typ in GEOMETRY:
+    if typ == RANGE or typ in GEOMETRY:
         return 'global::' + typ
     name = TYPES[typ][0]
     package = 'SwiftBindings.Simd' if name.startswith(('Double', 'Float')) or name == 'QuaternionD' else 'System.Numerics'
@@ -33,12 +37,16 @@ def managed(typ):
 
 
 def scalar(typ):
+    if typ == RANGE:
+        return 'Int'
     return 'Double' if typ == AXIS or typ in GEOMETRY or 'double' in typ or 'Double' in typ or typ == 'simd_quatd' else 'Float'
 
 
 def read(typ, pointer):
     name, count = TYPES[typ]
     values = [f'{pointer}[{i}]' for i in range(count)]
+    if typ == RANGE:
+        return f'Foundation.NSRange(location: {values[0]}, length: {values[1]})'
     if typ == AXIS:
         return '(' + ', '.join(f'{k}: CGFloat({v})' for k, v in zip('xyz', values)) + ')'
     if typ in GEOMETRY:
@@ -59,7 +67,9 @@ def write(typ, expression, output='output'):
     name, count = TYPES[typ]
     values = []
     for i in range(count):
-        if typ == AXIS:
+        if typ == RANGE:
+            field = 'value.' + ('location', 'length')[i]
+        elif typ == AXIS:
             field = 'Double(value.' + 'xyz'[i] + ')'
         elif typ in GEOMETRY:
             field = 'value.' + GEOMETRY[typ][i]

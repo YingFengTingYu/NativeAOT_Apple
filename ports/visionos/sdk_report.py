@@ -1623,6 +1623,16 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'UTF-16 ranges, sentinel and text selection copies': [
+        'swift:c:objc(cs)NSAttributedString(im)attributedSubstringFromRange:',
+        'swift:c:objc(cs)NSString(im)rangeOfComposedCharacterSequenceAtIndex:',
+        'swift:c:objc(cs)NSString(im)rangeOfComposedCharacterSequencesForRange:',
+        'swift:c:objc(cs)NSString(im)rangeOfString:',
+        'swift:c:objc(cs)NSString(im)stringByReplacingCharactersInRange:withString:',
+        'swift:c:objc(cs)NSString(im)substringWithRange:',
+        'swift:c:objc(cs)UITextView(im)scrollRangeToVisible:',
+        's:So10UITextViewC5UIKitE14selectedRangesSaySo8_NSRangeVGvp',
+    ],
     'CoreMedia exact epochs, retained ranges, playback and optional time': [
         'swift:c:@SA@CMTime@FI@epoch',
         'swift:c:@SA@CMTime@FI@timescale',

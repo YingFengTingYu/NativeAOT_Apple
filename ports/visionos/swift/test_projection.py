@@ -18,6 +18,27 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class NativeRangeTests(unittest.TestCase):
+    def test_native_integer_fields_optional_tag_and_array_stride(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('UIKit', [
+            item(['Selection'], 'class', 'class Selection'),
+            item(['Selection', 'range'], 'property', 'var range: NSRange? { get set }', 'NSRange?'),
+            item(['Selection', 'slices(_:)'], 'method', 'func slices(_ xs: [NSRange]) -> [NSRange]',
+                 '[NSRange]', ['[NSRange]']),
+        ], ['Selection'])
+        swift = '\n'.join(emitter.swift)
+        managed = '\n'.join(emitter.managed)
+        self.assertIn('Foundation.NSRange(location: a0[0], length: a0[1])', swift)
+        self.assertIn('output[0] = value.location; output[1] = value.length', swift)
+        self.assertIn('UnsafeMutablePointer<Int>', swift)
+        self.assertIn(', 16) { item, p in', swift)
+        self.assertIn('global::Foundation.NSRange?', managed)
+        self.assertIn('MemoryMarshal.Cast<global::Foundation.NSRange, nint>', managed)
+        self.assertIn('data == 0 ? null : lanes', managed)
+        self.assertIn('SwiftHandle.ReadValues<global::Foundation.NSRange>', managed)
+
+
 class MediaTimeTests(unittest.TestCase):
     def test_shared_time_boxes_optional_result_and_capture_before_suspension(self):
         emitter = Emitter('Bridge', set())
