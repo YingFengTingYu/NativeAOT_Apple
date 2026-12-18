@@ -9287,10 +9287,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..dade70b19860cde25743104541801b4d76b9781c
+index 0000000000000000000000000000000000000000..fd7f23b3dcb401658d01900356bcb6c9b499c787
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2230 @@
+@@ -0,0 +1,2225 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -11139,22 +11139,6 @@ index 0000000000000000000000000000000000000000..dade70b19860cde25743104541801b4d
 +}
 +support.WriteLine ("}");
 +
-+// CGImage is a Core Foundation object. Preserve the native retain and
-+// release overrides instead of entering it in the Objective-C peer table.
-+var cgImage = Read ("CoreGraphics/CGImage").DescendantNodes ().OfType<ClassDeclarationSyntax> ()
-+    .Single (c => c.Identifier.Text == "CGImage");
-+var imageMembers = cgImage.Members.Where (m => m switch {
-+    ConstructorDeclarationSyntax ctor => ctor.ParameterList.Parameters [0].Type!.ToString () == "NativeHandle",
-+    MethodDeclarationSyntax method => method.Identifier.Text is
-+        "Retain" or "Release" or "CGImageRetain" or "CGImageRelease" or "CGImageGetWidth" or "CGImageGetHeight"
-+        or "CGImageGetBitsPerComponent" or "CGImageGetBitsPerPixel" or "CGImageGetBytesPerRow",
-+    PropertyDeclarationSyntax property => property.Identifier.Text is "Width" or "Height" or "BitsPerComponent" or "BitsPerPixel" or "BytesPerRow",
-+    _ => false,
-+}).Select (m => m is ConstructorDeclarationSyntax ? m.WithAttributeLists (default) : m);
-+support.WriteLine ("namespace CoreGraphics { using CoreFoundation;");
-+support.WriteLine (ActiveSyntax (cgImage.WithAttributeLists (default).WithMembers (List (imageMembers))).NormalizeWhitespace ().ToFullString ());
-+support.WriteLine ("}");
-+
 +// Reuse the ImageIO declarations and CF ownership from macios. The public
 +// overloads accept raw ImageIO options dictionaries, including future keys.
 +var imageSource = Read ("ImageIO/CGImageSource").DescendantNodes ().OfType<ClassDeclarationSyntax> ()
@@ -11207,32 +11191,43 @@ index 0000000000000000000000000000000000000000..dade70b19860cde25743104541801b4d
 +var alphaInfo = Read ("CoreGraphics/CGImage").DescendantNodes ().OfType<EnumDeclarationSyntax> ()
 +    .Single (d => d.Identifier.Text == "CGImageAlphaInfo");
 +support.WriteLine (ActiveSyntax (alphaInfo.WithAttributeLists (default)).NormalizeWhitespace ().ToFullString ());
++// Follow the P/Invokes from the selected public macios wrappers. The
++// platform audit checks the emitted calls against both Clang header sets.
 +void WriteGraphics (string name, string apiNames) {
 +    var source = Read ("CoreGraphics/" + name).DescendantNodes ().OfType<ClassDeclarationSyntax> ()
 +        .Single (c => c.Identifier.Text == name);
-+    var keep = apiNames.Split (' ').ToHashSet ();
-+    var members = source.Members.Where (m => m switch {
++    var keep = apiNames.Split (' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet ();
++    var publicApi = source.Members.Where (m => m switch {
 +        ConstructorDeclarationSyntax ctor =>
 +            ctor.ParameterList.Parameters.FirstOrDefault ()?.Type?.ToString () == "NativeHandle" ||
 +            name == "CGPath" && ctor.ParameterList.Parameters.Count == 0 ||
 +            name == "CGBitmapContext" && ctor.ParameterList.Parameters.FirstOrDefault ()?.Type?.ToString () == "IntPtr" &&
 +                ctor.ParameterList.Parameters.Last ().Type?.ToString () == "CGImageAlphaInfo",
 +        PropertyDeclarationSyntax prop => keep.Contains (prop.Identifier.Text),
-+        MethodDeclarationSyntax method => method.Identifier.Text == "SetFillColor"
-+            ? method.ParameterList.Parameters.Count == 4 || method.ParameterList.Parameters.First ().Type?.ToString () == "CGColor?"
-+            : method.Identifier.Text == "CGBitmapContextCreate"
-+                ? method.ParameterList.Parameters.First ().Type?.ToString () == "IntPtr"
-+                : keep.Contains (method.Identifier.Text) || method.Identifier.Text is "Retain" or "Release" ||
-+                    method.Identifier.Text == name + "Retain" || method.Identifier.Text == name + "Release",
-+        _ => false
-+    }).Select (m => ActiveSyntax (m.WithAttributeLists (SelectAttributes (m, "DllImport"))));
++        // Use the array-length overloads. The source's explicit int counts
++        // can be negative when converted to Core Graphics size_t.
++        MethodDeclarationSyntax method when method.Identifier.Text is "AddRects" or "AddLines" or "SetLineDash" =>
++            keep.Contains (method.Identifier.Text) && !method.ParameterList.Parameters.Any (p => p.Type?.ToString () == "int"),
++        MethodDeclarationSyntax method => method.Identifier.Text is "SetFillColor" or "SetStrokeColor"
++            ? method.ParameterList.Parameters.Count > 1 || method.ParameterList.Parameters.First ().Type?.ToString () == "CGColor?"
++            : keep.Contains (method.Identifier.Text) || method.Identifier.Text is "Retain" or "Release",
++        _ => false,
++    }).ToHashSet ();
++    var imports = publicApi.SelectMany (m => m.DescendantNodes ().OfType<InvocationExpressionSyntax> ())
++        .Select (i => i.Expression.ToString ()).ToHashSet ();
++    var members = source.Members.Where (m => publicApi.Contains (m) ||
++        m is MethodDeclarationSyntax method && method.Modifiers.Any (SyntaxKind.ExternKeyword) &&
++        imports.Contains (method.Identifier.Text) && (method.Identifier.Text != "CGBitmapContextCreate" ||
++            method.ParameterList.Parameters.First ().Type?.ToString () == "IntPtr"))
++        .Select (m => ActiveSyntax (m.WithAttributeLists (SelectAttributes (m, "DllImport"))));
 +    support.WriteLine (ActiveSyntax (source.WithAttributeLists (default).WithMembers (List (members))).NormalizeWhitespace ().ToFullString ());
 +}
-+WriteGraphics ("CGColor", "CGColorCreateSRGB CreateSrgb CGColorGetAlpha Alpha CGColorGetComponents Components CGColorGetNumberOfComponents NumberOfComponents CGColorGetColorSpace ColorSpace");
-+WriteGraphics ("CGColorSpace", "CGColorSpaceCreateDeviceRGB CreateDeviceRGB CGColorSpaceGetNumberOfComponents Components");
-+WriteGraphics ("CGPath", "CGPathCreateMutable CGPathAddRect AddRect CGPathAddEllipseInRect AddEllipseInRect CGPathIsEmpty IsEmpty CGPathGetBoundingBox BoundingBox");
-+WriteGraphics ("CGContext", "CGContextSaveGState SaveState CGContextRestoreGState RestoreState CGContextSetFillColorWithColor CGContextSetRGBFillColor CGContextFillRect FillRect CGContextClearRect ClearRect");
-+WriteGraphics ("CGBitmapContext", "CGBitmapContextGetData Data CGBitmapContextGetWidth Width CGBitmapContextGetHeight Height CGBitmapContextGetBytesPerRow BytesPerRow CGBitmapContextCreateImage ToImage");
++WriteGraphics ("CGColor", "CreateSrgb Alpha Components NumberOfComponents ColorSpace");
++WriteGraphics ("CGColorSpace", "CreateDeviceRGB Components CreateDeviceGray Model IsWideGamutRgb SupportsOutput IsHdr UsesExtendedRange UsesItur2100TF CreateLinearized CreateExtended CreateExtendedLinearized CreateCopyWithStandardRange IsHlgBased IsPQBased FromHandle");
++WriteGraphics ("CGImage", "Width Height BitsPerComponent BitsPerPixel BytesPerRow WithColorSpace WithImageInRect WithMask IsMask ColorSpace AlphaInfo ShouldInterpolate RenderingIntent PixelFormatInfo ByteOrderInfo FromHandle");
++WriteGraphics ("CGPath", "AddRect AddEllipseInRect IsEmpty BoundingBox MoveToPoint AddLineToPoint AddQuadCurveToPoint AddCurveToPoint CloseSubpath AddRects AddLines AddArc AddArcToPoint AddRelativeArc AddPath IsRect CurrentPoint PathBoundingBox ContainsPoint CreateByNormalizing CreateByUnioningPath CreateByIntersectingPath CreateBySubtractingPath CreateBySymmetricDifferenceOfPath CreateLineBySubtractingPath CreateLineByIntersectingPath CreateByFlattening DoesIntersect MakeMutable CopyByDashingPath Copy CopyByTransformingPath AddRoundedRect");
++WriteGraphics ("CGContext", "SaveState RestoreState FillRect ClearRect ScaleCTM TranslateCTM RotateCTM ConcatCTM SetLineWidth SetMiterLimit SetLineDash SetFlatness SetAlpha SetBlendMode GetCTM BeginPath MoveTo AddLineToPoint AddCurveToPoint AddQuadCurveToPoint ClosePath AddRect AddRects AddLines AddEllipseInRect AddArc AddArcToPoint AddPath ReplacePathWithStrokedPath IsPathEmpty GetPathCurrentPoint GetPathBoundingBox PathContainsPoint DrawPath FillPath EOFillPath StrokePath ContextFillRects StrokeRect StrokeRectWithWidth FillEllipseInRect StrokeEllipseInRect StrokeLineSegments Clip EOClip ResetClip ClipToMask GetClipBoundingBox ClipToRect ClipToRects SetFillColorSpace SetStrokeColorSpace SetPatternPhase SetRenderingIntent DrawImage DrawTiledImage InterpolationQuality SetShadow SetCharacterSpacing TextPosition TextMatrix SetTextDrawingMode SetFontSize BeginPage EndPage Flush Synchronize SetShouldAntialias SetAllowsAntialiasing SetShouldSmoothFonts PointToDeviceSpace ConvertPointToUserSpace ConvertSizeToDeviceSpace ConvertSizeToUserSpace ConvertRectToDeviceSpace ConvertRectToUserSpace CopyPath SetAllowsFontSmoothing SetAllowsSubpixelPositioning SetAllowsFontSubpixelQuantization SetShouldSubpixelPositionFonts ShouldSubpixelQuantizeFonts BeginTransparencyLayer EndTransparencyLayer");
++WriteGraphics ("CGBitmapContext", "Data Width Height BitsPerComponent BitsPerPixel BytesPerRow ColorSpace AlphaInfo ToImage");
 +support.WriteLine ("}");
 +
 +// WKWebView.serverTrust is a borrowed SecTrustRef, with CF ownership.
@@ -17357,10 +17352,10 @@ index 0000000000000000000000000000000000000000..046a6f45cef7ad6d799138c2eb43f788
 +}
 diff --git a/visionos/WindowProbe/Graphics.cs b/visionos/WindowProbe/Graphics.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e36933b189c75f0bc29b9db078bee17a8fee3565
+index 0000000000000000000000000000000000000000..f5d234915fa26dd9d3bf89a1fea8d60890fb41c7
 --- /dev/null
 +++ b/visionos/WindowProbe/Graphics.cs
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,333 @@
 +using RK = SwiftBindings.RealityKit;
 +using CoreAnimation;
 +using CoreGraphics;
@@ -17499,6 +17494,131 @@ index 0000000000000000000000000000000000000000..e36933b189c75f0bc29b9db078bee17a
 +        if (layer.Device != null) throw new Exception ("Metal device remained attached");
 +    }
 +
++    static void CheckDrawing (CGBitmapContext bitmap, CGImage image, CGColorSpace rgb) {
++        var rect = new CGRect (1, 1, 6, 4);
++        var other = new CGRect (5, 1, 4, 4);
++        var point = new CGPoint (2, 2);
++        using var left = new CGPath ();
++        using var right = new CGPath ();
++        left.AddRect (rect);
++        right.AddRects ([other]);
++        if (!left.IsRect (out var bounds) || !bounds.Equals (rect) || !left.PathBoundingBox.Equals (rect) ||
++            !left.ContainsPoint (point, false) || !left.DoesIntersect (right, false))
++            throw new Exception ("Core Graphics rectangle path queries");
++        using var normalized = left.CreateByNormalizing (false);
++        using var union = left.CreateByUnioningPath (right, false);
++        using var intersection = left.CreateByIntersectingPath (right, false);
++        using var difference = left.CreateBySubtractingPath (right, false);
++        using var xor = left.CreateBySymmetricDifferenceOfPath (right, false);
++        var overlap = new CGPoint (6, 2);
++        if (normalized == null || !normalized.ContainsPoint (point, false) ||
++            union == null || !union.ContainsPoint (new CGPoint (8, 3), false) ||
++            intersection == null || !intersection.ContainsPoint (overlap, false) ||
++            difference == null || difference.ContainsPoint (overlap, false) ||
++            xor == null || xor.ContainsPoint (overlap, false) || !xor.ContainsPoint (point, false))
++            throw new Exception ("Core Graphics boolean path operations");
++        using var curves = new CGPath ();
++        curves.MoveToPoint (0, 0);
++        curves.AddLineToPoint (3, 2);
++        curves.AddQuadCurveToPoint (1, 3, 4, 4);
++        curves.AddCurveToPoint (2, 1, 4, 2, 7, 6);
++        if (!curves.CurrentPoint.Equals (new CGPoint (7, 6))) throw new Exception ("Path end point");
++        curves.CloseSubpath ();
++        curves.AddRoundedRect (rect, 1, 1);
++        curves.AddLines ([point, overlap]);
++        curves.AddArc (2, 2, 1, 0, 1, true);
++        curves.AddRelativeArc (2, 2, 1, 0, 1);
++        curves.AddArcToPoint (2, 4, 4, 5, 1);
++        curves.AddPath (left);
++        using var flat = curves.CreateByFlattening (0.25f);
++        using var dashed = left.CopyByDashingPath ([1, 2]);
++        if (flat == null || flat.IsEmpty || dashed.IsEmpty) throw new Exception ("Path flatten and dash");
++
++        using var gray = CGColorSpace.CreateDeviceGray ();
++        using var original = image.ColorSpace;
++        using var contextSpace = bitmap.ColorSpace;
++        using var clipped = image.WithImageInRect (rect);
++        using var recolored = image.WithColorSpace (rgb);
++        if (gray.Components != 1 || gray.Model.Equals (rgb.Model) || original?.Components != 3 ||
++            contextSpace?.Components != 3 || bitmap.BitsPerComponent != 8 || bitmap.BitsPerPixel != 32 ||
++            image.IsMask || image.AlphaInfo != bitmap.AlphaInfo || clipped?.Width != 6 || clipped.Height != 4 ||
++            recolored?.Width != image.Width)
++            throw new Exception ("Bitmap image metadata and crop");
++
++        bitmap.SaveState ();
++        bitmap.TranslateCTM (2, 3);
++        bitmap.ScaleCTM (2, 2);
++        var ctm = bitmap.GetCTM ();
++        using var moved = left.CopyByTransformingPath (ctm);
++        if (!bitmap.ConvertPointToUserSpace (bitmap.PointToDeviceSpace (point)).Equals (point) ||
++            !bitmap.ConvertSizeToUserSpace (bitmap.ConvertSizeToDeviceSpace (rect.Size)).Equals (rect.Size) ||
++            !bitmap.ConvertRectToUserSpace (bitmap.ConvertRectToDeviceSpace (rect)).Equals (rect) ||
++            // Bitmap device coordinates include the flipped backing store.
++            // Applying the context CTM to a path keeps the user-space Y axis.
++            !moved.BoundingBox.Equals (new CGRect (4, 5, 12, 8)) ||
++            !bitmap.ConvertRectToDeviceSpace (rect).Equals (new CGRect (4, -5, 12, 8)))
++            throw new Exception ("Core Graphics CTM round trip");
++        bitmap.RotateCTM (0);
++        bitmap.RestoreState ();
++
++        bitmap.SaveState ();
++        bitmap.SetAllowsAntialiasing (false);
++        bitmap.SetShouldAntialias (false);
++        bitmap.SetBlendMode (CGBlendMode.Normal);
++        bitmap.SetAlpha (1);
++        bitmap.SetFillColorSpace (rgb);
++        bitmap.SetStrokeColorSpace (rgb);
++        bitmap.SetStrokeColor (1, 0, 0, 1);
++        bitmap.SetLineWidth (1);
++        bitmap.SetMiterLimit (5);
++        bitmap.SetLineDash (0, [2, 1]);
++        bitmap.SetFlatness (1);
++        bitmap.BeginPath ();
++        bitmap.AddPath (left);
++        using var path = bitmap.CopyPath ();
++        if (bitmap.IsPathEmpty () || !bitmap.GetPathBoundingBox ().Equals (rect) ||
++            !bitmap.PathContainsPoint (point, CGPathDrawingMode.kCGPathFill) || path.IsEmpty)
++            throw new Exception ("Context lost its current path");
++        bitmap.StrokePath ();
++        bitmap.MoveTo (1, 1);
++        bitmap.AddLineToPoint (1, 4);
++        bitmap.AddQuadCurveToPoint (2, 3, 4, 5);
++        bitmap.AddCurveToPoint (5, 3, 5, 6, 6, 6);
++        if (!bitmap.GetPathCurrentPoint ().Equals (new CGPoint (6, 6))) throw new Exception ("Context path end");
++        bitmap.ClosePath ();
++        bitmap.DrawPath (CGPathDrawingMode.kCGPathFillStroke);
++        bitmap.AddRects ([rect, other]);
++        bitmap.EOFillPath ();
++        bitmap.AddLines ([point, overlap]);
++        bitmap.ReplacePathWithStrokedPath ();
++        bitmap.FillPath ();
++        bitmap.AddEllipseInRect (rect);
++        bitmap.Clip ();
++        bitmap.ResetClip ();
++        bitmap.StrokeRect (rect);
++        bitmap.StrokeRectWithWidth (rect, 2);
++        bitmap.StrokeLineSegments ([point, overlap]);
++        bitmap.FillEllipseInRect (rect);
++        bitmap.StrokeEllipseInRect (rect);
++        bitmap.InterpolationQuality = CGInterpolationQuality.kCGInterpolationNone;
++        if (bitmap.InterpolationQuality != CGInterpolationQuality.kCGInterpolationNone)
++            throw new Exception ("Bitmap interpolation");
++        bitmap.DrawImage (rect, image);
++        bitmap.DrawTiledImage (other, clipped);
++        bitmap.ClipToRect (rect);
++        bitmap.ClipToRects ([rect]);
++        if (!bitmap.GetClipBoundingBox ().Equals (rect)) throw new Exception ("Context clip bounds");
++        bitmap.SetFillColor (0, 1, 0, 1);
++        bitmap.ContextFillRects ([rect]);
++        bitmap.Flush ();
++        bitmap.RestoreState ();
++        int p = 3 * (int) bitmap.BytesPerRow + 2 * 4;
++        if (Marshal.ReadByte (bitmap.Data, p) != 0 || Marshal.ReadByte (bitmap.Data, p + 1) != 255 ||
++            Marshal.ReadByte (bitmap.Data, p + 3) != 255)
++            throw new Exception ("Clipped fill did not produce a green pixel");
++        Console.WriteLine ("macios CoreGraphics boolean paths, CTM and pixel readback PASS");
++    }
++
 +    public static void Check () {
 +        using var layer = new CALayer { Bounds = new CGRect (0, 0, 12, 8) };
 +        using var color = CGColor.CreateSrgb (1, 0, 0, 1) ?? throw new Exception ("Could not create red");
@@ -17517,6 +17637,7 @@ index 0000000000000000000000000000000000000000..e36933b189c75f0bc29b9db078bee17a
 +        using var image = bitmap.ToImage ();
 +        if (image == null || image.Width != 12 || image.Height != 8)
 +            throw new Exception ("Missing bitmap image");
++        CheckDrawing (bitmap, image, space);
 +        using (var source = UIColor.SystemBlue.CGColor) {
 +            layer.BorderColor = source;
 +            layer.ShadowColor = source;
@@ -24611,10 +24732,10 @@ index 0000000000000000000000000000000000000000..fc7f28022cec327bc3a8e027bd8861ea
 +    return {'XROS_BLOCK_' + name: signature for name, signature in device.items()}
 diff --git a/visionos/audit.py b/visionos/audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..1a6aeda4424fb7f268aeda991b62f2821cf02f61
+index 0000000000000000000000000000000000000000..1feaca9f1deb0a3d35bd2025908ce8c109af8c39
 --- /dev/null
 +++ b/visionos/audit.py
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,207 @@
 +"""Cross-check published macios metadata against each Clang symbol graph."""
 +from collections import Counter, defaultdict
 +import json
@@ -24705,6 +24826,26 @@ index 0000000000000000000000000000000000000000..1a6aeda4424fb7f268aeda991b62f282
 +    return {row['id']: row['exports'] for row in rows if 'exports' in row}
 +
 +
++def verify_function_headers(catalog, spec):
++    expected = {(module, name) for module, names in spec.items() for name in names}
++    reference = None
++    for target in TARGETS:
++        declarations = {}
++        for row in catalog[target]['symbols']:
++            key = row['framework'], row['name']
++            if row['kind'] != 'func' or key not in expected:
++                continue
++            if key in declarations or row['status'] != 'available' or not row.get('declaration'):
++                raise ValueError(f'Unavailable or ambiguous function for {target}: {key}')
++            declarations[key] = (row['id'], row['declaration'])
++        if expected != declarations.keys():
++            raise ValueError(f'Missing function headers for {target}: {sorted(expected - declarations.keys())[:5]}')
++        if reference is not None and reference != declarations:
++            bad = sorted(key for key in expected if declarations[key] != reference[key])
++            raise ValueError(f'Different function declarations for {target}: {bad[:5]}')
++        reference = declarations
++
++
 +def match_functions(rows, evidence, spec):
 +    calls = {(item['symbol'], item['member']) for item in evidence}
 +    found = {}
@@ -24751,6 +24892,7 @@ index 0000000000000000000000000000000000000000..1a6aeda4424fb7f268aeda991b62f282
 +    namespaces = json.loads((HERE / 'namespaces.json').read_text())
 +    functions = json.loads((HERE / 'functions.json').read_text())
 +    functions.setdefault('UIKit', {}).update(json.loads((OBJ / 'accessibility-members.json').read_text()))
++    verify_function_headers(catalog, functions)
 +    evidence = json.loads((OBJ / 'swift-exports.json').read_text())['nativeCalls']
 +    import device_surface
 +    extra = device_surface.read()
@@ -25051,7 +25193,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0ff11cce64c80ae33a9c182b5ea462af978ca323
+index 0000000000000000000000000000000000000000..0c90d49e4074c2a27bea07ec55808e2ac344f37a
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,752 @@
@@ -25439,7 +25581,7 @@ index 0000000000000000000000000000000000000000..0ff11cce64c80ae33a9c182b5ea462af
 +def run(app, identifier, device, markers=None, log_name='simulator', *, screenshot_delay=1.5, options=(), timeout=45):
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
-+    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Foundation input stream factories and file URL bytes', 'AVFoundation local URL asset and format queries', 'Core Image QR descriptor and UIKit image orientation', 'Foundation ordered differences and native transform block', 'UIKit diffable item and section identifiers', 'UIKit hierarchical snapshots and expansion', 'UIKit diffable table and collection native cell providers', 'Symbols factories, directions and repeat options', 'UIKit bar item, button and image view symbol transitions', 'UIKit symbol completion context and release', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
++    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Foundation input stream factories and file URL bytes', 'AVFoundation local URL asset and format queries', 'Core Image QR descriptor and UIKit image orientation', 'Foundation ordered differences and native transform block', 'UIKit diffable item and section identifiers', 'UIKit hierarchical snapshots and expansion', 'UIKit diffable table and collection native cell providers', 'Symbols factories, directions and repeat options', 'UIKit bar item, button and image view symbol transitions', 'UIKit symbol completion context and release', 'Metal layer device and drawable', 'CoreGraphics boolean paths, CTM and pixel readback', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
 +               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit WorldAnchor update events and native hashing', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
@@ -28335,10 +28477,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..0b88afef8a7243fc5667ee4ce683cc612f258b97
+index 0000000000000000000000000000000000000000..c840393654f580f1463461f232400f97c74926c3
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,212337 @@
+@@ -0,0 +1,212772 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -96761,8 +96903,20 @@ index 0000000000000000000000000000000000000000..0b88afef8a7243fc5667ee4ce683cc61
 +  "c:@F@CGBitmapContextCreateImage": [
 +    "CoreGraphics.CGBitmapContext.ToImage"
 +  ],
++  "c:@F@CGBitmapContextGetAlphaInfo": [
++    "CoreGraphics.CGBitmapContext.get_AlphaInfo"
++  ],
++  "c:@F@CGBitmapContextGetBitsPerComponent": [
++    "CoreGraphics.CGBitmapContext.get_BitsPerComponent"
++  ],
++  "c:@F@CGBitmapContextGetBitsPerPixel": [
++    "CoreGraphics.CGBitmapContext.get_BitsPerPixel"
++  ],
 +  "c:@F@CGBitmapContextGetBytesPerRow": [
 +    "CoreGraphics.CGBitmapContext.get_BytesPerRow"
++  ],
++  "c:@F@CGBitmapContextGetColorSpace": [
++    "CoreGraphics.CGBitmapContext.get_ColorSpace"
 +  ],
 +  "c:@F@CGBitmapContextGetData": [
 +    "CoreGraphics.CGBitmapContext.get_Data"
@@ -96788,29 +96942,353 @@ index 0000000000000000000000000000000000000000..0b88afef8a7243fc5667ee4ce683cc61
 +  "c:@F@CGColorGetNumberOfComponents": [
 +    "CoreGraphics.CGColor.get_NumberOfComponents"
 +  ],
++  "c:@F@CGColorSpaceCreateCopyWithStandardRange": [
++    "CoreGraphics.CGColorSpace.CreateCopyWithStandardRange"
++  ],
++  "c:@F@CGColorSpaceCreateDeviceGray": [
++    "CoreGraphics.CGColorSpace.CreateDeviceGray"
++  ],
 +  "c:@F@CGColorSpaceCreateDeviceRGB": [
 +    "CoreGraphics.CGColorSpace.CreateDeviceRGB"
++  ],
++  "c:@F@CGColorSpaceCreateExtended": [
++    "CoreGraphics.CGColorSpace.CreateExtended"
++  ],
++  "c:@F@CGColorSpaceCreateExtendedLinearized": [
++    "CoreGraphics.CGColorSpace.CreateExtendedLinearized"
++  ],
++  "c:@F@CGColorSpaceCreateLinearized": [
++    "CoreGraphics.CGColorSpace.CreateLinearized"
++  ],
++  "c:@F@CGColorSpaceGetModel": [
++    "CoreGraphics.CGColorSpace.get_Model"
 +  ],
 +  "c:@F@CGColorSpaceGetNumberOfComponents": [
 +    "CoreGraphics.CGColorSpace.get_Components"
 +  ],
++  "c:@F@CGColorSpaceIsHDR": [
++    "CoreGraphics.CGColorSpace.get_IsHdr"
++  ],
++  "c:@F@CGColorSpaceIsHLGBased": [
++    "CoreGraphics.CGColorSpace.get_IsHlgBased"
++  ],
++  "c:@F@CGColorSpaceIsPQBased": [
++    "CoreGraphics.CGColorSpace.get_IsPQBased"
++  ],
++  "c:@F@CGColorSpaceIsWideGamutRGB": [
++    "CoreGraphics.CGColorSpace.get_IsWideGamutRgb"
++  ],
++  "c:@F@CGColorSpaceSupportsOutput": [
++    "CoreGraphics.CGColorSpace.get_SupportsOutput"
++  ],
++  "c:@F@CGColorSpaceUsesExtendedRange": [
++    "CoreGraphics.CGColorSpace.get_UsesExtendedRange"
++  ],
++  "c:@F@CGColorSpaceUsesITUR_2100TF": [
++    "CoreGraphics.CGColorSpace.get_UsesItur2100TF"
++  ],
++  "c:@F@CGContextAddArc": [
++    "CoreGraphics.CGContext.AddArc"
++  ],
++  "c:@F@CGContextAddArcToPoint": [
++    "CoreGraphics.CGContext.AddArcToPoint"
++  ],
++  "c:@F@CGContextAddCurveToPoint": [
++    "CoreGraphics.CGContext.AddCurveToPoint"
++  ],
++  "c:@F@CGContextAddEllipseInRect": [
++    "CoreGraphics.CGContext.AddEllipseInRect"
++  ],
++  "c:@F@CGContextAddLineToPoint": [
++    "CoreGraphics.CGContext.AddLineToPoint"
++  ],
++  "c:@F@CGContextAddLines": [
++    "CoreGraphics.CGContext.AddLines"
++  ],
++  "c:@F@CGContextAddPath": [
++    "CoreGraphics.CGContext.AddPath"
++  ],
++  "c:@F@CGContextAddQuadCurveToPoint": [
++    "CoreGraphics.CGContext.AddQuadCurveToPoint"
++  ],
++  "c:@F@CGContextAddRect": [
++    "CoreGraphics.CGContext.AddRect"
++  ],
++  "c:@F@CGContextAddRects": [
++    "CoreGraphics.CGContext.AddRects"
++  ],
++  "c:@F@CGContextBeginPage": [
++    "CoreGraphics.CGContext.BeginPage"
++  ],
++  "c:@F@CGContextBeginPath": [
++    "CoreGraphics.CGContext.BeginPath"
++  ],
++  "c:@F@CGContextBeginTransparencyLayer": [
++    "CoreGraphics.CGContext.BeginTransparencyLayer"
++  ],
++  "c:@F@CGContextBeginTransparencyLayerWithRect": [
++    "CoreGraphics.CGContext.BeginTransparencyLayer"
++  ],
 +  "c:@F@CGContextClearRect": [
 +    "CoreGraphics.CGContext.ClearRect"
++  ],
++  "c:@F@CGContextClip": [
++    "CoreGraphics.CGContext.Clip"
++  ],
++  "c:@F@CGContextClipToMask": [
++    "CoreGraphics.CGContext.ClipToMask"
++  ],
++  "c:@F@CGContextClipToRect": [
++    "CoreGraphics.CGContext.ClipToRect"
++  ],
++  "c:@F@CGContextClipToRects": [
++    "CoreGraphics.CGContext.ClipToRects"
++  ],
++  "c:@F@CGContextClosePath": [
++    "CoreGraphics.CGContext.ClosePath"
++  ],
++  "c:@F@CGContextConcatCTM": [
++    "CoreGraphics.CGContext.ConcatCTM"
++  ],
++  "c:@F@CGContextConvertPointToDeviceSpace": [
++    "CoreGraphics.CGContext.PointToDeviceSpace"
++  ],
++  "c:@F@CGContextConvertPointToUserSpace": [
++    "CoreGraphics.CGContext.ConvertPointToUserSpace"
++  ],
++  "c:@F@CGContextConvertRectToDeviceSpace": [
++    "CoreGraphics.CGContext.ConvertRectToDeviceSpace"
++  ],
++  "c:@F@CGContextConvertRectToUserSpace": [
++    "CoreGraphics.CGContext.ConvertRectToUserSpace"
++  ],
++  "c:@F@CGContextConvertSizeToDeviceSpace": [
++    "CoreGraphics.CGContext.ConvertSizeToDeviceSpace"
++  ],
++  "c:@F@CGContextConvertSizeToUserSpace": [
++    "CoreGraphics.CGContext.ConvertSizeToUserSpace"
++  ],
++  "c:@F@CGContextCopyPath": [
++    "CoreGraphics.CGContext.CopyPath"
++  ],
++  "c:@F@CGContextDrawImage": [
++    "CoreGraphics.CGContext.DrawImage"
++  ],
++  "c:@F@CGContextDrawPath": [
++    "CoreGraphics.CGContext.DrawPath"
++  ],
++  "c:@F@CGContextDrawTiledImage": [
++    "CoreGraphics.CGContext.DrawTiledImage"
++  ],
++  "c:@F@CGContextEOClip": [
++    "CoreGraphics.CGContext.EOClip"
++  ],
++  "c:@F@CGContextEOFillPath": [
++    "CoreGraphics.CGContext.EOFillPath"
++  ],
++  "c:@F@CGContextEndPage": [
++    "CoreGraphics.CGContext.EndPage"
++  ],
++  "c:@F@CGContextEndTransparencyLayer": [
++    "CoreGraphics.CGContext.EndTransparencyLayer"
++  ],
++  "c:@F@CGContextFillEllipseInRect": [
++    "CoreGraphics.CGContext.FillEllipseInRect"
++  ],
++  "c:@F@CGContextFillPath": [
++    "CoreGraphics.CGContext.FillPath"
 +  ],
 +  "c:@F@CGContextFillRect": [
 +    "CoreGraphics.CGContext.FillRect"
 +  ],
++  "c:@F@CGContextFillRects": [
++    "CoreGraphics.CGContext.ContextFillRects"
++  ],
++  "c:@F@CGContextFlush": [
++    "CoreGraphics.CGContext.Flush"
++  ],
++  "c:@F@CGContextGetCTM": [
++    "CoreGraphics.CGContext.GetCTM"
++  ],
++  "c:@F@CGContextGetClipBoundingBox": [
++    "CoreGraphics.CGContext.GetClipBoundingBox"
++  ],
++  "c:@F@CGContextGetInterpolationQuality": [
++    "CoreGraphics.CGContext.get_InterpolationQuality"
++  ],
++  "c:@F@CGContextGetPathBoundingBox": [
++    "CoreGraphics.CGContext.GetPathBoundingBox"
++  ],
++  "c:@F@CGContextGetPathCurrentPoint": [
++    "CoreGraphics.CGContext.GetPathCurrentPoint"
++  ],
++  "c:@F@CGContextGetTextMatrix": [
++    "CoreGraphics.CGContext.get_TextMatrix"
++  ],
++  "c:@F@CGContextGetTextPosition": [
++    "CoreGraphics.CGContext.get_TextPosition"
++  ],
++  "c:@F@CGContextIsPathEmpty": [
++    "CoreGraphics.CGContext.IsPathEmpty"
++  ],
++  "c:@F@CGContextMoveToPoint": [
++    "CoreGraphics.CGContext.MoveTo"
++  ],
++  "c:@F@CGContextPathContainsPoint": [
++    "CoreGraphics.CGContext.PathContainsPoint"
++  ],
++  "c:@F@CGContextReplacePathWithStrokedPath": [
++    "CoreGraphics.CGContext.ReplacePathWithStrokedPath"
++  ],
++  "c:@F@CGContextResetClip": [
++    "CoreGraphics.CGContext.ResetClip"
++  ],
 +  "c:@F@CGContextRestoreGState": [
 +    "CoreGraphics.CGContext.RestoreState"
++  ],
++  "c:@F@CGContextRotateCTM": [
++    "CoreGraphics.CGContext.RotateCTM"
 +  ],
 +  "c:@F@CGContextSaveGState": [
 +    "CoreGraphics.CGContext.SaveState"
 +  ],
++  "c:@F@CGContextScaleCTM": [
++    "CoreGraphics.CGContext.ScaleCTM"
++  ],
++  "c:@F@CGContextSetAllowsAntialiasing": [
++    "CoreGraphics.CGContext.SetAllowsAntialiasing"
++  ],
++  "c:@F@CGContextSetAllowsFontSmoothing": [
++    "CoreGraphics.CGContext.SetAllowsFontSmoothing"
++  ],
++  "c:@F@CGContextSetAllowsFontSubpixelPositioning": [
++    "CoreGraphics.CGContext.SetAllowsSubpixelPositioning"
++  ],
++  "c:@F@CGContextSetAllowsFontSubpixelQuantization": [
++    "CoreGraphics.CGContext.SetAllowsFontSubpixelQuantization"
++  ],
++  "c:@F@CGContextSetAlpha": [
++    "CoreGraphics.CGContext.SetAlpha"
++  ],
++  "c:@F@CGContextSetBlendMode": [
++    "CoreGraphics.CGContext.SetBlendMode"
++  ],
++  "c:@F@CGContextSetCMYKFillColor": [
++    "CoreGraphics.CGContext.SetFillColor"
++  ],
++  "c:@F@CGContextSetCMYKStrokeColor": [
++    "CoreGraphics.CGContext.SetStrokeColor"
++  ],
++  "c:@F@CGContextSetCharacterSpacing": [
++    "CoreGraphics.CGContext.SetCharacterSpacing"
++  ],
++  "c:@F@CGContextSetFillColorSpace": [
++    "CoreGraphics.CGContext.SetFillColorSpace"
++  ],
 +  "c:@F@CGContextSetFillColorWithColor": [
 +    "CoreGraphics.CGContext.SetFillColor"
 +  ],
++  "c:@F@CGContextSetFlatness": [
++    "CoreGraphics.CGContext.SetFlatness"
++  ],
++  "c:@F@CGContextSetFontSize": [
++    "CoreGraphics.CGContext.SetFontSize"
++  ],
++  "c:@F@CGContextSetGrayFillColor": [
++    "CoreGraphics.CGContext.SetFillColor"
++  ],
++  "c:@F@CGContextSetGrayStrokeColor": [
++    "CoreGraphics.CGContext.SetStrokeColor"
++  ],
++  "c:@F@CGContextSetInterpolationQuality": [
++    "CoreGraphics.CGContext.set_InterpolationQuality"
++  ],
++  "c:@F@CGContextSetLineDash": [
++    "CoreGraphics.CGContext.SetLineDash"
++  ],
++  "c:@F@CGContextSetLineWidth": [
++    "CoreGraphics.CGContext.SetLineWidth"
++  ],
++  "c:@F@CGContextSetMiterLimit": [
++    "CoreGraphics.CGContext.SetMiterLimit"
++  ],
++  "c:@F@CGContextSetPatternPhase": [
++    "CoreGraphics.CGContext.SetPatternPhase"
++  ],
 +  "c:@F@CGContextSetRGBFillColor": [
 +    "CoreGraphics.CGContext.SetFillColor"
++  ],
++  "c:@F@CGContextSetRGBStrokeColor": [
++    "CoreGraphics.CGContext.SetStrokeColor"
++  ],
++  "c:@F@CGContextSetRenderingIntent": [
++    "CoreGraphics.CGContext.SetRenderingIntent"
++  ],
++  "c:@F@CGContextSetShadow": [
++    "CoreGraphics.CGContext.SetShadow"
++  ],
++  "c:@F@CGContextSetShadowWithColor": [
++    "CoreGraphics.CGContext.SetShadow"
++  ],
++  "c:@F@CGContextSetShouldAntialias": [
++    "CoreGraphics.CGContext.SetShouldAntialias"
++  ],
++  "c:@F@CGContextSetShouldSmoothFonts": [
++    "CoreGraphics.CGContext.SetShouldSmoothFonts"
++  ],
++  "c:@F@CGContextSetShouldSubpixelPositionFonts": [
++    "CoreGraphics.CGContext.SetShouldSubpixelPositionFonts"
++  ],
++  "c:@F@CGContextSetShouldSubpixelQuantizeFonts": [
++    "CoreGraphics.CGContext.ShouldSubpixelQuantizeFonts"
++  ],
++  "c:@F@CGContextSetStrokeColorSpace": [
++    "CoreGraphics.CGContext.SetStrokeColorSpace"
++  ],
++  "c:@F@CGContextSetStrokeColorWithColor": [
++    "CoreGraphics.CGContext.SetStrokeColor"
++  ],
++  "c:@F@CGContextSetTextDrawingMode": [
++    "CoreGraphics.CGContext.SetTextDrawingMode"
++  ],
++  "c:@F@CGContextSetTextMatrix": [
++    "CoreGraphics.CGContext.set_TextMatrix"
++  ],
++  "c:@F@CGContextSetTextPosition": [
++    "CoreGraphics.CGContext.set_TextPosition"
++  ],
++  "c:@F@CGContextStrokeEllipseInRect": [
++    "CoreGraphics.CGContext.StrokeEllipseInRect"
++  ],
++  "c:@F@CGContextStrokeLineSegments": [
++    "CoreGraphics.CGContext.StrokeLineSegments"
++  ],
++  "c:@F@CGContextStrokePath": [
++    "CoreGraphics.CGContext.StrokePath"
++  ],
++  "c:@F@CGContextStrokeRect": [
++    "CoreGraphics.CGContext.StrokeRect"
++  ],
++  "c:@F@CGContextStrokeRectWithWidth": [
++    "CoreGraphics.CGContext.StrokeRectWithWidth"
++  ],
++  "c:@F@CGContextSynchronize": [
++    "CoreGraphics.CGContext.Synchronize"
++  ],
++  "c:@F@CGContextTranslateCTM": [
++    "CoreGraphics.CGContext.TranslateCTM"
++  ],
++  "c:@F@CGImageCreateCopyWithColorSpace": [
++    "CoreGraphics.CGImage.WithColorSpace"
++  ],
++  "c:@F@CGImageCreateWithImageInRect": [
++    "CoreGraphics.CGImage.WithImageInRect"
++  ],
++  "c:@F@CGImageCreateWithMask": [
++    "CoreGraphics.CGImage.WithMask"
++  ],
++  "c:@F@CGImageGetAlphaInfo": [
++    "CoreGraphics.CGImage.get_AlphaInfo"
 +  ],
 +  "c:@F@CGImageGetBitsPerComponent": [
 +    "CoreGraphics.CGImage.get_BitsPerComponent"
@@ -96818,14 +97296,32 @@ index 0000000000000000000000000000000000000000..0b88afef8a7243fc5667ee4ce683cc61
 +  "c:@F@CGImageGetBitsPerPixel": [
 +    "CoreGraphics.CGImage.get_BitsPerPixel"
 +  ],
++  "c:@F@CGImageGetByteOrderInfo": [
++    "CoreGraphics.CGImage.get_ByteOrderInfo"
++  ],
 +  "c:@F@CGImageGetBytesPerRow": [
 +    "CoreGraphics.CGImage.get_BytesPerRow"
++  ],
++  "c:@F@CGImageGetColorSpace": [
++    "CoreGraphics.CGImage.get_ColorSpace"
 +  ],
 +  "c:@F@CGImageGetHeight": [
 +    "CoreGraphics.CGImage.get_Height"
 +  ],
++  "c:@F@CGImageGetPixelFormatInfo": [
++    "CoreGraphics.CGImage.get_PixelFormatInfo"
++  ],
++  "c:@F@CGImageGetRenderingIntent": [
++    "CoreGraphics.CGImage.get_RenderingIntent"
++  ],
++  "c:@F@CGImageGetShouldInterpolate": [
++    "CoreGraphics.CGImage.get_ShouldInterpolate"
++  ],
 +  "c:@F@CGImageGetWidth": [
 +    "CoreGraphics.CGImage.get_Width"
++  ],
++  "c:@F@CGImageIsMask": [
++    "CoreGraphics.CGImage.get_IsMask"
 +  ],
 +  "c:@F@CGImageSourceCreateImageAtIndex": [
 +    "ImageIO.CGImageSource.CreateImage"
@@ -96842,11 +97338,77 @@ index 0000000000000000000000000000000000000000..0b88afef8a7243fc5667ee4ce683cc61
 +  "c:@F@CGImageSourceGetTypeID": [
 +    "ImageIO.CGImageSource.GetTypeID"
 +  ],
++  "c:@F@CGPathAddArc": [
++    "CoreGraphics.CGPath.AddArc"
++  ],
++  "c:@F@CGPathAddArcToPoint": [
++    "CoreGraphics.CGPath.AddArcToPoint"
++  ],
++  "c:@F@CGPathAddCurveToPoint": [
++    "CoreGraphics.CGPath.AddCurveToPoint"
++  ],
 +  "c:@F@CGPathAddEllipseInRect": [
 +    "CoreGraphics.CGPath.AddEllipseInRect"
 +  ],
++  "c:@F@CGPathAddLineToPoint": [
++    "CoreGraphics.CGPath.AddLineToPoint"
++  ],
++  "c:@F@CGPathAddLines": [
++    "CoreGraphics.CGPath.AddLines"
++  ],
++  "c:@F@CGPathAddPath": [
++    "CoreGraphics.CGPath.AddPath"
++  ],
++  "c:@F@CGPathAddQuadCurveToPoint": [
++    "CoreGraphics.CGPath.AddQuadCurveToPoint"
++  ],
 +  "c:@F@CGPathAddRect": [
 +    "CoreGraphics.CGPath.AddRect"
++  ],
++  "c:@F@CGPathAddRects": [
++    "CoreGraphics.CGPath.AddRects"
++  ],
++  "c:@F@CGPathAddRelativeArc": [
++    "CoreGraphics.CGPath.AddRelativeArc"
++  ],
++  "c:@F@CGPathAddRoundedRect": [
++    "CoreGraphics.CGPath.AddRoundedRect"
++  ],
++  "c:@F@CGPathCloseSubpath": [
++    "CoreGraphics.CGPath.CloseSubpath"
++  ],
++  "c:@F@CGPathContainsPoint": [
++    "CoreGraphics.CGPath.ContainsPoint"
++  ],
++  "c:@F@CGPathCreateCopyByDashingPath": [
++    "CoreGraphics.CGPath.CopyByDashingPath"
++  ],
++  "c:@F@CGPathCreateCopyByFlattening": [
++    "CoreGraphics.CGPath.CreateByFlattening"
++  ],
++  "c:@F@CGPathCreateCopyByIntersectingPath": [
++    "CoreGraphics.CGPath.CreateByIntersectingPath"
++  ],
++  "c:@F@CGPathCreateCopyByNormalizing": [
++    "CoreGraphics.CGPath.CreateByNormalizing"
++  ],
++  "c:@F@CGPathCreateCopyBySubtractingPath": [
++    "CoreGraphics.CGPath.CreateBySubtractingPath"
++  ],
++  "c:@F@CGPathCreateCopyBySymmetricDifferenceOfPath": [
++    "CoreGraphics.CGPath.CreateBySymmetricDifferenceOfPath"
++  ],
++  "c:@F@CGPathCreateCopyByTransformingPath": [
++    "CoreGraphics.CGPath.CopyByTransformingPath"
++  ],
++  "c:@F@CGPathCreateCopyByUnioningPath": [
++    "CoreGraphics.CGPath.CreateByUnioningPath"
++  ],
++  "c:@F@CGPathCreateCopyOfLineByIntersectingPath": [
++    "CoreGraphics.CGPath.CreateLineByIntersectingPath"
++  ],
++  "c:@F@CGPathCreateCopyOfLineBySubtractingPath": [
++    "CoreGraphics.CGPath.CreateLineBySubtractingPath"
 +  ],
 +  "c:@F@CGPathCreateMutable": [
 +    "CoreGraphics.CGPath..ctor"
@@ -96854,8 +97416,23 @@ index 0000000000000000000000000000000000000000..0b88afef8a7243fc5667ee4ce683cc61
 +  "c:@F@CGPathGetBoundingBox": [
 +    "CoreGraphics.CGPath.get_BoundingBox"
 +  ],
++  "c:@F@CGPathGetCurrentPoint": [
++    "CoreGraphics.CGPath.get_CurrentPoint"
++  ],
++  "c:@F@CGPathGetPathBoundingBox": [
++    "CoreGraphics.CGPath.get_PathBoundingBox"
++  ],
++  "c:@F@CGPathIntersectsPath": [
++    "CoreGraphics.CGPath.DoesIntersect"
++  ],
 +  "c:@F@CGPathIsEmpty": [
 +    "CoreGraphics.CGPath.get_IsEmpty"
++  ],
++  "c:@F@CGPathIsRect": [
++    "CoreGraphics.CGPath.IsRect"
++  ],
++  "c:@F@CGPathMoveToPoint": [
++    "CoreGraphics.CGPath.MoveToPoint"
 +  ],
 +  "c:@F@CVPixelBufferGetBaseAddress": [
 +    "CoreVideo.CVPixelBuffer.get_BaseAddress"
@@ -241032,15 +241609,19 @@ index 0000000000000000000000000000000000000000..c675d98adc82228afd794b05843c8fd5
 +    return '\n'.join([*body, '}', '']), marker, members
 diff --git a/visionos/functions.json b/visionos/functions.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..bc4ad2e07bb2a8ddc6a6db17df6c50a3a3fc6a73
+index 0000000000000000000000000000000000000000..4cc2f654b1abb9d9dd39f7a295070ef7266c97cb
 --- /dev/null
 +++ b/visionos/functions.json
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,235 @@
 +{
 +  "CoreGraphics": {
 +    "CGBitmapContextCreate": "CoreGraphics.CGBitmapContext..ctor",
 +    "CGBitmapContextCreateImage": "CoreGraphics.CGBitmapContext.ToImage",
++    "CGBitmapContextGetAlphaInfo": "CoreGraphics.CGBitmapContext.get_AlphaInfo",
++    "CGBitmapContextGetBitsPerComponent": "CoreGraphics.CGBitmapContext.get_BitsPerComponent",
++    "CGBitmapContextGetBitsPerPixel": "CoreGraphics.CGBitmapContext.get_BitsPerPixel",
 +    "CGBitmapContextGetBytesPerRow": "CoreGraphics.CGBitmapContext.get_BytesPerRow",
++    "CGBitmapContextGetColorSpace": "CoreGraphics.CGBitmapContext.get_ColorSpace",
 +    "CGBitmapContextGetData": "CoreGraphics.CGBitmapContext.get_Data",
 +    "CGBitmapContextGetHeight": "CoreGraphics.CGBitmapContext.get_Height",
 +    "CGBitmapContextGetWidth": "CoreGraphics.CGBitmapContext.get_Width",
@@ -241049,24 +241630,165 @@ index 0000000000000000000000000000000000000000..bc4ad2e07bb2a8ddc6a6db17df6c50a3
 +    "CGColorGetColorSpace": "CoreGraphics.CGColor.get_ColorSpace",
 +    "CGColorGetComponents": "CoreGraphics.CGColor.get_Components",
 +    "CGColorGetNumberOfComponents": "CoreGraphics.CGColor.get_NumberOfComponents",
++    "CGColorSpaceCreateCopyWithStandardRange": "CoreGraphics.CGColorSpace.CreateCopyWithStandardRange",
++    "CGColorSpaceCreateDeviceGray": "CoreGraphics.CGColorSpace.CreateDeviceGray",
 +    "CGColorSpaceCreateDeviceRGB": "CoreGraphics.CGColorSpace.CreateDeviceRGB",
++    "CGColorSpaceCreateExtended": "CoreGraphics.CGColorSpace.CreateExtended",
++    "CGColorSpaceCreateExtendedLinearized": "CoreGraphics.CGColorSpace.CreateExtendedLinearized",
++    "CGColorSpaceCreateLinearized": "CoreGraphics.CGColorSpace.CreateLinearized",
++    "CGColorSpaceGetModel": "CoreGraphics.CGColorSpace.get_Model",
 +    "CGColorSpaceGetNumberOfComponents": "CoreGraphics.CGColorSpace.get_Components",
++    "CGColorSpaceIsHDR": "CoreGraphics.CGColorSpace.get_IsHdr",
++    "CGColorSpaceIsHLGBased": "CoreGraphics.CGColorSpace.get_IsHlgBased",
++    "CGColorSpaceIsPQBased": "CoreGraphics.CGColorSpace.get_IsPQBased",
++    "CGColorSpaceIsWideGamutRGB": "CoreGraphics.CGColorSpace.get_IsWideGamutRgb",
++    "CGColorSpaceSupportsOutput": "CoreGraphics.CGColorSpace.get_SupportsOutput",
++    "CGColorSpaceUsesExtendedRange": "CoreGraphics.CGColorSpace.get_UsesExtendedRange",
++    "CGColorSpaceUsesITUR_2100TF": "CoreGraphics.CGColorSpace.get_UsesItur2100TF",
++    "CGContextAddArc": "CoreGraphics.CGContext.AddArc",
++    "CGContextAddArcToPoint": "CoreGraphics.CGContext.AddArcToPoint",
++    "CGContextAddCurveToPoint": "CoreGraphics.CGContext.AddCurveToPoint",
++    "CGContextAddEllipseInRect": "CoreGraphics.CGContext.AddEllipseInRect",
++    "CGContextAddLineToPoint": "CoreGraphics.CGContext.AddLineToPoint",
++    "CGContextAddLines": "CoreGraphics.CGContext.AddLines",
++    "CGContextAddPath": "CoreGraphics.CGContext.AddPath",
++    "CGContextAddQuadCurveToPoint": "CoreGraphics.CGContext.AddQuadCurveToPoint",
++    "CGContextAddRect": "CoreGraphics.CGContext.AddRect",
++    "CGContextAddRects": "CoreGraphics.CGContext.AddRects",
++    "CGContextBeginPage": "CoreGraphics.CGContext.BeginPage",
++    "CGContextBeginPath": "CoreGraphics.CGContext.BeginPath",
++    "CGContextBeginTransparencyLayer": "CoreGraphics.CGContext.BeginTransparencyLayer",
++    "CGContextBeginTransparencyLayerWithRect": "CoreGraphics.CGContext.BeginTransparencyLayer",
 +    "CGContextClearRect": "CoreGraphics.CGContext.ClearRect",
++    "CGContextClip": "CoreGraphics.CGContext.Clip",
++    "CGContextClipToMask": "CoreGraphics.CGContext.ClipToMask",
++    "CGContextClipToRect": "CoreGraphics.CGContext.ClipToRect",
++    "CGContextClipToRects": "CoreGraphics.CGContext.ClipToRects",
++    "CGContextClosePath": "CoreGraphics.CGContext.ClosePath",
++    "CGContextConcatCTM": "CoreGraphics.CGContext.ConcatCTM",
++    "CGContextConvertPointToDeviceSpace": "CoreGraphics.CGContext.PointToDeviceSpace",
++    "CGContextConvertPointToUserSpace": "CoreGraphics.CGContext.ConvertPointToUserSpace",
++    "CGContextConvertRectToDeviceSpace": "CoreGraphics.CGContext.ConvertRectToDeviceSpace",
++    "CGContextConvertRectToUserSpace": "CoreGraphics.CGContext.ConvertRectToUserSpace",
++    "CGContextConvertSizeToDeviceSpace": "CoreGraphics.CGContext.ConvertSizeToDeviceSpace",
++    "CGContextConvertSizeToUserSpace": "CoreGraphics.CGContext.ConvertSizeToUserSpace",
++    "CGContextCopyPath": "CoreGraphics.CGContext.CopyPath",
++    "CGContextDrawImage": "CoreGraphics.CGContext.DrawImage",
++    "CGContextDrawPath": "CoreGraphics.CGContext.DrawPath",
++    "CGContextDrawTiledImage": "CoreGraphics.CGContext.DrawTiledImage",
++    "CGContextEOClip": "CoreGraphics.CGContext.EOClip",
++    "CGContextEOFillPath": "CoreGraphics.CGContext.EOFillPath",
++    "CGContextEndPage": "CoreGraphics.CGContext.EndPage",
++    "CGContextEndTransparencyLayer": "CoreGraphics.CGContext.EndTransparencyLayer",
++    "CGContextFillEllipseInRect": "CoreGraphics.CGContext.FillEllipseInRect",
++    "CGContextFillPath": "CoreGraphics.CGContext.FillPath",
 +    "CGContextFillRect": "CoreGraphics.CGContext.FillRect",
++    "CGContextFillRects": "CoreGraphics.CGContext.ContextFillRects",
++    "CGContextFlush": "CoreGraphics.CGContext.Flush",
++    "CGContextGetCTM": "CoreGraphics.CGContext.GetCTM",
++    "CGContextGetClipBoundingBox": "CoreGraphics.CGContext.GetClipBoundingBox",
++    "CGContextGetInterpolationQuality": "CoreGraphics.CGContext.get_InterpolationQuality",
++    "CGContextGetPathBoundingBox": "CoreGraphics.CGContext.GetPathBoundingBox",
++    "CGContextGetPathCurrentPoint": "CoreGraphics.CGContext.GetPathCurrentPoint",
++    "CGContextGetTextMatrix": "CoreGraphics.CGContext.get_TextMatrix",
++    "CGContextGetTextPosition": "CoreGraphics.CGContext.get_TextPosition",
++    "CGContextIsPathEmpty": "CoreGraphics.CGContext.IsPathEmpty",
++    "CGContextMoveToPoint": "CoreGraphics.CGContext.MoveTo",
++    "CGContextPathContainsPoint": "CoreGraphics.CGContext.PathContainsPoint",
++    "CGContextReplacePathWithStrokedPath": "CoreGraphics.CGContext.ReplacePathWithStrokedPath",
++    "CGContextResetClip": "CoreGraphics.CGContext.ResetClip",
 +    "CGContextRestoreGState": "CoreGraphics.CGContext.RestoreState",
++    "CGContextRotateCTM": "CoreGraphics.CGContext.RotateCTM",
 +    "CGContextSaveGState": "CoreGraphics.CGContext.SaveState",
++    "CGContextScaleCTM": "CoreGraphics.CGContext.ScaleCTM",
++    "CGContextSetAllowsAntialiasing": "CoreGraphics.CGContext.SetAllowsAntialiasing",
++    "CGContextSetAllowsFontSmoothing": "CoreGraphics.CGContext.SetAllowsFontSmoothing",
++    "CGContextSetAllowsFontSubpixelPositioning": "CoreGraphics.CGContext.SetAllowsSubpixelPositioning",
++    "CGContextSetAllowsFontSubpixelQuantization": "CoreGraphics.CGContext.SetAllowsFontSubpixelQuantization",
++    "CGContextSetAlpha": "CoreGraphics.CGContext.SetAlpha",
++    "CGContextSetBlendMode": "CoreGraphics.CGContext.SetBlendMode",
++    "CGContextSetCMYKFillColor": "CoreGraphics.CGContext.SetFillColor",
++    "CGContextSetCMYKStrokeColor": "CoreGraphics.CGContext.SetStrokeColor",
++    "CGContextSetCharacterSpacing": "CoreGraphics.CGContext.SetCharacterSpacing",
++    "CGContextSetFillColorSpace": "CoreGraphics.CGContext.SetFillColorSpace",
 +    "CGContextSetFillColorWithColor": "CoreGraphics.CGContext.SetFillColor",
++    "CGContextSetFlatness": "CoreGraphics.CGContext.SetFlatness",
++    "CGContextSetFontSize": "CoreGraphics.CGContext.SetFontSize",
++    "CGContextSetGrayFillColor": "CoreGraphics.CGContext.SetFillColor",
++    "CGContextSetGrayStrokeColor": "CoreGraphics.CGContext.SetStrokeColor",
++    "CGContextSetInterpolationQuality": "CoreGraphics.CGContext.set_InterpolationQuality",
++    "CGContextSetLineDash": "CoreGraphics.CGContext.SetLineDash",
++    "CGContextSetLineWidth": "CoreGraphics.CGContext.SetLineWidth",
++    "CGContextSetMiterLimit": "CoreGraphics.CGContext.SetMiterLimit",
++    "CGContextSetPatternPhase": "CoreGraphics.CGContext.SetPatternPhase",
 +    "CGContextSetRGBFillColor": "CoreGraphics.CGContext.SetFillColor",
++    "CGContextSetRGBStrokeColor": "CoreGraphics.CGContext.SetStrokeColor",
++    "CGContextSetRenderingIntent": "CoreGraphics.CGContext.SetRenderingIntent",
++    "CGContextSetShadow": "CoreGraphics.CGContext.SetShadow",
++    "CGContextSetShadowWithColor": "CoreGraphics.CGContext.SetShadow",
++    "CGContextSetShouldAntialias": "CoreGraphics.CGContext.SetShouldAntialias",
++    "CGContextSetShouldSmoothFonts": "CoreGraphics.CGContext.SetShouldSmoothFonts",
++    "CGContextSetShouldSubpixelPositionFonts": "CoreGraphics.CGContext.SetShouldSubpixelPositionFonts",
++    "CGContextSetShouldSubpixelQuantizeFonts": "CoreGraphics.CGContext.ShouldSubpixelQuantizeFonts",
++    "CGContextSetStrokeColorSpace": "CoreGraphics.CGContext.SetStrokeColorSpace",
++    "CGContextSetStrokeColorWithColor": "CoreGraphics.CGContext.SetStrokeColor",
++    "CGContextSetTextDrawingMode": "CoreGraphics.CGContext.SetTextDrawingMode",
++    "CGContextSetTextMatrix": "CoreGraphics.CGContext.set_TextMatrix",
++    "CGContextSetTextPosition": "CoreGraphics.CGContext.set_TextPosition",
++    "CGContextStrokeEllipseInRect": "CoreGraphics.CGContext.StrokeEllipseInRect",
++    "CGContextStrokeLineSegments": "CoreGraphics.CGContext.StrokeLineSegments",
++    "CGContextStrokePath": "CoreGraphics.CGContext.StrokePath",
++    "CGContextStrokeRect": "CoreGraphics.CGContext.StrokeRect",
++    "CGContextStrokeRectWithWidth": "CoreGraphics.CGContext.StrokeRectWithWidth",
++    "CGContextSynchronize": "CoreGraphics.CGContext.Synchronize",
++    "CGContextTranslateCTM": "CoreGraphics.CGContext.TranslateCTM",
++    "CGImageCreateCopyWithColorSpace": "CoreGraphics.CGImage.WithColorSpace",
++    "CGImageCreateWithImageInRect": "CoreGraphics.CGImage.WithImageInRect",
++    "CGImageCreateWithMask": "CoreGraphics.CGImage.WithMask",
++    "CGImageGetAlphaInfo": "CoreGraphics.CGImage.get_AlphaInfo",
 +    "CGImageGetBitsPerComponent": "CoreGraphics.CGImage.get_BitsPerComponent",
 +    "CGImageGetBitsPerPixel": "CoreGraphics.CGImage.get_BitsPerPixel",
++    "CGImageGetByteOrderInfo": "CoreGraphics.CGImage.get_ByteOrderInfo",
 +    "CGImageGetBytesPerRow": "CoreGraphics.CGImage.get_BytesPerRow",
++    "CGImageGetColorSpace": "CoreGraphics.CGImage.get_ColorSpace",
 +    "CGImageGetHeight": "CoreGraphics.CGImage.get_Height",
++    "CGImageGetPixelFormatInfo": "CoreGraphics.CGImage.get_PixelFormatInfo",
++    "CGImageGetRenderingIntent": "CoreGraphics.CGImage.get_RenderingIntent",
++    "CGImageGetShouldInterpolate": "CoreGraphics.CGImage.get_ShouldInterpolate",
 +    "CGImageGetWidth": "CoreGraphics.CGImage.get_Width",
++    "CGImageIsMask": "CoreGraphics.CGImage.get_IsMask",
++    "CGPathAddArc": "CoreGraphics.CGPath.AddArc",
++    "CGPathAddArcToPoint": "CoreGraphics.CGPath.AddArcToPoint",
++    "CGPathAddCurveToPoint": "CoreGraphics.CGPath.AddCurveToPoint",
 +    "CGPathAddEllipseInRect": "CoreGraphics.CGPath.AddEllipseInRect",
++    "CGPathAddLineToPoint": "CoreGraphics.CGPath.AddLineToPoint",
++    "CGPathAddLines": "CoreGraphics.CGPath.AddLines",
++    "CGPathAddPath": "CoreGraphics.CGPath.AddPath",
++    "CGPathAddQuadCurveToPoint": "CoreGraphics.CGPath.AddQuadCurveToPoint",
 +    "CGPathAddRect": "CoreGraphics.CGPath.AddRect",
++    "CGPathAddRects": "CoreGraphics.CGPath.AddRects",
++    "CGPathAddRelativeArc": "CoreGraphics.CGPath.AddRelativeArc",
++    "CGPathAddRoundedRect": "CoreGraphics.CGPath.AddRoundedRect",
++    "CGPathCloseSubpath": "CoreGraphics.CGPath.CloseSubpath",
++    "CGPathContainsPoint": "CoreGraphics.CGPath.ContainsPoint",
++    "CGPathCreateCopyByDashingPath": "CoreGraphics.CGPath.CopyByDashingPath",
++    "CGPathCreateCopyByFlattening": "CoreGraphics.CGPath.CreateByFlattening",
++    "CGPathCreateCopyByIntersectingPath": "CoreGraphics.CGPath.CreateByIntersectingPath",
++    "CGPathCreateCopyByNormalizing": "CoreGraphics.CGPath.CreateByNormalizing",
++    "CGPathCreateCopyBySubtractingPath": "CoreGraphics.CGPath.CreateBySubtractingPath",
++    "CGPathCreateCopyBySymmetricDifferenceOfPath": "CoreGraphics.CGPath.CreateBySymmetricDifferenceOfPath",
++    "CGPathCreateCopyByTransformingPath": "CoreGraphics.CGPath.CopyByTransformingPath",
++    "CGPathCreateCopyByUnioningPath": "CoreGraphics.CGPath.CreateByUnioningPath",
++    "CGPathCreateCopyOfLineByIntersectingPath": "CoreGraphics.CGPath.CreateLineByIntersectingPath",
++    "CGPathCreateCopyOfLineBySubtractingPath": "CoreGraphics.CGPath.CreateLineBySubtractingPath",
 +    "CGPathCreateMutable": "CoreGraphics.CGPath..ctor",
 +    "CGPathGetBoundingBox": "CoreGraphics.CGPath.get_BoundingBox",
-+    "CGPathIsEmpty": "CoreGraphics.CGPath.get_IsEmpty"
++    "CGPathGetCurrentPoint": "CoreGraphics.CGPath.get_CurrentPoint",
++    "CGPathGetPathBoundingBox": "CoreGraphics.CGPath.get_PathBoundingBox",
++    "CGPathIntersectsPath": "CoreGraphics.CGPath.DoesIntersect",
++    "CGPathIsEmpty": "CoreGraphics.CGPath.get_IsEmpty",
++    "CGPathIsRect": "CoreGraphics.CGPath.IsRect",
++    "CGPathMoveToPoint": "CoreGraphics.CGPath.MoveToPoint"
 +  },
 +  "CoreVideo": {
 +    "CVPixelBufferGetBaseAddress": "CoreVideo.CVPixelBuffer.get_BaseAddress",
@@ -247038,13 +247760,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..8ca8f5e027409df65f8d9976f8ae4aba8242dc8e
+index 0000000000000000000000000000000000000000..04ef2759d3b1adbc263987400727c714ce839ba3
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 169
++  "packRevision": 170
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -287808,7 +288530,7 @@ index 0000000000000000000000000000000000000000..bdb210a2c6e85a2050ea76bbcef157b4
 +    print(json.dumps(prepare(False), indent=2))
 diff --git a/visionos/platform_build.py b/visionos/platform_build.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..6ff969c3170148d0aa1251df1d60ecf0faf6ec72
+index 0000000000000000000000000000000000000000..8b4891864c20c5440d2e1105d24ab3cb6f03484a
 --- /dev/null
 +++ b/visionos/platform_build.py
 @@ -0,0 +1,48 @@
@@ -287839,7 +288561,7 @@ index 0000000000000000000000000000000000000000..6ff969c3170148d0aa1251df1d60ecf0
 +    sources = [Path(line) for line in (OBJ / 'sources.txt').read_text().splitlines()]
 +    shared = [SRC / (name + '.cs') for name in (
 +        'ObjCRuntime/BlockCallbackAttribute', 'ObjCRuntime/BlockProxyAttribute', 'ObjCRuntime/TrampolineBlockBase', 'ObjCRuntime/UserDelegateTypeAttribute',
-+        'ObjCRuntime/TransientString', 'ObjCRuntime/ObjCSuper', 'ObjCRuntime/ThrowHelper', 'ObjCRuntime/Selector',
++        'ObjCRuntime/Extensions', 'ObjCRuntime/TransientString', 'ObjCRuntime/ObjCSuper', 'ObjCRuntime/ThrowHelper', 'ObjCRuntime/Selector',
 +        'ObjCRuntime/Messaging', 'ObjCRuntime/TransientAttribute', 'ObjCRuntime/IManagedRegistrar', 'ObjCRuntime/BindingImplAttribute',
 +        'ObjCRuntime/DisposableObject', 'ObjCRuntime/BaseWrapper', 'ObjCRuntime/ErrorConstants',
 +        'Foundation/FieldAttribute', 'Foundation/NSRange', 'Foundation/ModelAttribute', 'Foundation/ProtocolAttribute', 'Foundation/ModelNotImplementedException',
@@ -290248,10 +290970,10 @@ index 0000000000000000000000000000000000000000..f27fff2e7061797d2478adb03d6e061a
 +        self.assertTrue(signatures['XROS_BLOCK_AURenderBlock'].endswith('@?'))
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..92b78867f94d0da4276f0f6e479f45b3f9ac4d74
+index 0000000000000000000000000000000000000000..ca03ec1195dc0f826e0aabadc2102d4724bc120b
 --- /dev/null
 +++ b/visionos/test_audit.py
-@@ -0,0 +1,828 @@
+@@ -0,0 +1,840 @@
 +import json
 +import subprocess
 +import unittest
@@ -290389,6 +291111,18 @@ index 0000000000000000000000000000000000000000..92b78867f94d0da4276f0f6e479f45b3
 +
 +
 +class FunctionTests(unittest.TestCase):
++    def test_device_and_simulator_must_agree_on_the_c_signature(self):
++        from audit import TARGETS, verify_function_headers
++        row = dict(id='c:@F@Probe', name='Probe', framework='CoreGraphics', kind='func',
++                   status='available', declaration='void Probe(CGRect rect);')
++        spec = {'CoreGraphics': {'Probe': 'CoreGraphics.Context.Draw'}}
++        catalog = {rid: {'symbols': [row.copy()]} for rid in TARGETS}
++        verify_function_headers(catalog, spec)
++        for symbols in [[], [row, row], [dict(row, status='deprecated')],
++                        [dict(row, declaration='void Probe(CGPoint origin);')]]:
++            with self.assertRaises(ValueError):
++                verify_function_headers({**catalog, 'visionossimulator-arm64': {'symbols': symbols}}, spec)
++
 +    def test_requires_public_call_and_available_function(self):
 +        from audit import match_functions
 +        item = dict(id='c:@F@Test', framework='ImageIO', name='Test', kind='func', status='available')
