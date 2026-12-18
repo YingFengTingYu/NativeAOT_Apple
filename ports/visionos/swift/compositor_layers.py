@@ -302,13 +302,17 @@ def native_target(key, role):
     raise ValueError('Unsupported compositor projection ' + key + ' ' + role)
 
 
+import layer_metal
+CONTRACTS = {**MEMBERS, **layer_metal.MEMBERS}
+
+
 def audit(sil, functions, linked, rows):
     # Some Clang imports carry an additional selector after their linker name.
     clang = {m[2]: m[1] for m in re.finditer(
         r'^sil [^\n]*?\[asmname "(cp_\w+)"\](?: \[clang [\w.]+\])? @(\$s\S+) : ', sil, re.M)}
     verified = {}
     for row in rows:
-        if row['module'] != 'CompositorServices' or row['name'] not in MEMBERS or row['status'] != 'swift-wrapper':
+        if row['module'] != 'CompositorServices' or row['name'] not in CONTRACTS or row['status'] != 'swift-wrapper':
             continue
         key = 'CompositorServices:' + row['id']
         calls = {}
@@ -325,7 +329,7 @@ def audit(sil, functions, linked, rows):
 
 
 def verify(key, row, calls):
-    signature, member, roles = MEMBERS[row['name']]
+    signature, member, roles = CONTRACTS[row['name']]
     imports = row.get('imports', {})
     if (not key.startswith('CompositorServices:') or row['managed'] != 'SwiftBindings.CompositorServices.' + member
             or row['status'] != 'swift-wrapper' or calls.keys() != roles.keys() or imports.keys() != roles.keys()):

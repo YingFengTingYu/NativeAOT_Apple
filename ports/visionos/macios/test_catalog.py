@@ -16,6 +16,22 @@ def decode(html):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_layer_command_queue_requires_device_and_exact_dispatch(self):
+        target = dict(status='swift-wrapper', detail='SwiftBindings.CompositorServices.LayerRenderer.CommandQueue',
+                      declaration='var commandQueue: any MTL4CommandQueue { get }',
+                      compositorCalls={'get': dict(entryPoint='entry', target='cp_layer_renderer_get_mtl4_command_queue')})
+        row = dict(module='CompositorServices', name='LayerRenderer.commandQueue', targets={'visionos-arm64': target})
+        key = 'CompositorServices:c:@F@cp_layer_renderer_get_mtl4_command_queue'
+        doc = dict(members={key: row}, pending=0, total=1, sdk='test', minimum='1.0')
+        catalog.validate(doc)
+        row['targets']['visionossimulator-arm64'] = target
+        with self.assertRaisesRegex(ValueError, 'Physical compositor'):
+            catalog.validate(doc)
+        del row['targets']['visionossimulator-arm64']
+        target['compositorCalls']['get']['target'] = 'cp_layer_renderer_get_device'
+        with self.assertRaisesRegex(ValueError, 'Invalid compositor'):
+            catalog.validate(doc)
+
     def test_mapped_member_can_lack_a_public_receiver(self):
         doc = inventory('swift-wrapper')
         row = doc['members']['test']

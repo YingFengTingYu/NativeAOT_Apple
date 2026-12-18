@@ -64,6 +64,8 @@ public func vsblayerframe(_ raw: UnsafeMutableRawPointer, _ wait: UInt8, _ conte
     defer { session.lock.unlock() }
     let renderer = session.renderer
     guard renderer.state == .running else { return 0 }
+    // Do not submit legacy buffers to a layer configured for the Metal 4 queue.
+    if vsbMetal4Layer(session.renderer) { return 6 }
     guard let queue = session.queue else { return 3 }
     return autoreleasepool {
         guard let frame = renderer.queryNextFrame(), let timing = frame.predictTiming() else { return 0 }

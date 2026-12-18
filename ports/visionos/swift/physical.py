@@ -51,9 +51,9 @@ def guard(emitter, target, spec):
     device = target.sdk == 'xros'
     excluded = set()
     for index, (method, row, floor) in emitter.wrappers.items():
-        if row['module'] != 'RealityKit' or row['name'].partition('.')[0] not in owners:
+        key = row['module'] + ':' + row['id']
+        if key not in signature_set and not (row['module'] == 'RealityKit' and row['name'].partition('.')[0] in owners):
             continue
-        key = 'RealityKit:' + row['id']
         if row['status'] != 'swift-wrapper' or signature_set.get(key) != row['managed']:
             raise ValueError('Review device-only Swift projection ' + key + ' ' + row['managed'])
         found[key] = row['managed']

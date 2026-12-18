@@ -44,6 +44,8 @@ public func vsbqueryframe(_ raw: UnsafeMutableRawPointer, _ wait: UInt8, _ conte
     guard session.lock.try() else { return 2 }
     defer { session.lock.unlock() }
     guard session.renderer.state == .running else { return 0 }
+    // Do not submit legacy buffers to a layer configured for the Metal 4 queue.
+    if vsbMetal4Layer(session.renderer) { return 6 }
     guard let buffer = session.queue?.makeCommandBuffer() else { return 3 }
     guard let frame = session.renderer.queryNextFrame() else { return 0 }
     let transaction = VSBFrameTransaction(session, frame, buffer, wait != 0)

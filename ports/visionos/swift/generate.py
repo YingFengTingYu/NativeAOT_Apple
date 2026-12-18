@@ -180,9 +180,9 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('layerDrawables'):
                 from compositor_layers import MEMBERS as layer_members
                 reserved.update(layer_members)
-                # Only physical devices expose this setter. Keep it pending
-                # until a target-guarded projection can share the same DLL.
-                reserved.add('LayerRenderer.Configuration.supportsMTL4')
+                import layer_metal
+                reserved.update(layer_metal.MEMBERS)
+                metal_properties = layer_metal.select(target, rows)
             protocols = spec.get('protocols')
             if name == 'Symbols':
                 import symbol_effects
@@ -459,6 +459,7 @@ def generate(target, output, module, sources, frameworks, bridge):
                 if 'DeviceAnchor' not in frameworks.get('ARKit', {}).get('types', ()):
                     raise ValueError('Layer drawables require ARKit.DeviceAnchor')
                 append_drawables(emitter, rows, types)
+                layer_metal.append(emitter, metal_properties)
             if spec.get('sceneAnchorCollections'):
                 reality_anchors.append(emitter, rows)
             if spec.get('coordinateSpaces'):
