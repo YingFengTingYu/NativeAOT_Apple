@@ -3809,12 +3809,14 @@ def window_exercised(obj):
     probe = obj.parent / 'WindowProbe'
     log, dll = obj / 'simulator.log', obj / 'Microsoft.visionOS.dll'
     paths = [log, dll, obj.parent / 'SwiftBridge.cs', probe / 'Program.cs',
-             probe / 'Hosting.cs', probe / 'HostingOverrides.cs']
+             probe / 'Hosting.cs', probe / 'HostingOverrides.cs', probe / 'NativeInitializers.cs']
     for rid in TARGETS:
         folder = probe / 'bin/Release' / (FRAMEWORK + '-visionos') / rid
-        if (folder / dll.name).read_bytes() != dll.read_bytes():
+        if not (folder / dll.name).is_file() or not dll.is_file() or (folder / dll.name).read_bytes() != dll.read_bytes():
             return {}
         paths.extend([folder / 'WindowProbe.dll', obj / rid / 'WindowProbe.app/WindowProbe'])
+    if not all(path.is_file() for path in paths):
+        return {}
     digest = hashlib.sha256(b''.join(hashlib.sha256(path.read_bytes()).digest() for path in paths))
     if digest.hexdigest() != receipt.read_text().strip():
         return {}

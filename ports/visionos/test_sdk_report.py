@@ -16,6 +16,36 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(window_identity('swift:' + key), ('swift', key))
         self.assertEqual(window_identity('s:example'), ('swift', 's:example'))
 
+    def test_window_proof_requires_native_initializers_and_both_binary_pairs(self):
+        from sdk_report import FRAMEWORK, TARGETS, WINDOW_EXERCISES, window_exercised
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as base:
+            obj, probe = Path(base) / 'obj', Path(base) / 'WindowProbe'
+            marker, symbols = next(iter(WINDOW_EXERCISES.items()))
+            inputs = [obj / 'simulator.log', obj / 'Microsoft.visionOS.dll', Path(base) / 'SwiftBridge.cs',
+                      probe / 'Program.cs', probe / 'Hosting.cs', probe / 'HostingOverrides.cs',
+                      probe / 'NativeInitializers.cs']
+            for rid in TARGETS:
+                build = probe / 'bin/Release' / (FRAMEWORK + '-visionos') / rid
+                build.mkdir(parents=True)
+                (build / 'Microsoft.visionOS.dll').write_bytes(b'dll')
+                inputs.extend([build / 'WindowProbe.dll', obj / rid / 'WindowProbe.app/WindowProbe'])
+            for item in inputs:
+                item.parent.mkdir(parents=True, exist_ok=True)
+                item.write_bytes(b'dll')
+            inputs[0].write_text('macios ' + marker + ' PASS')
+            receipt = hashlib.sha256(b''.join(hashlib.sha256(p.read_bytes()).digest() for p in inputs))
+            (obj / 'hosting.sha256').write_text(receipt.hexdigest())
+            self.assertEqual(set(window_exercised(obj)), set(symbols))
+            for item in inputs[6:]:
+                item.write_bytes(b'changed')
+                self.assertEqual(window_exercised(obj), {})
+                item.write_bytes(b'dll')
+            (probe / 'NativeInitializers.cs').unlink()
+            self.assertEqual(window_exercised(obj), {})
+
     def test_window_markers_only_claim_executed_paths(self):
         from sdk_report import WINDOW_EXERCISES as evidence
         metal = evidence['Metal library data, shared buffer deallocation and log state result']
