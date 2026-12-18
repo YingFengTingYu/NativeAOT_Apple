@@ -32,7 +32,8 @@ private class VSBLayerTiming {
 
 private final class VSBLayerDrawable: VSBLayerTiming {
     let drawable: LayerRenderer.Drawable
-    let buffer: any MTLCommandBuffer
+    let buffer: (any MTLCommandBuffer)?
+    var allowsMetal4Context = false
     let flippedMapsEnabled: Bool
     // Borrowed C handles cannot outlive the encoder callback. Cache them
     // on this drawable, never in independent managed SwiftHandle boxes.
@@ -44,7 +45,7 @@ private final class VSBLayerDrawable: VSBLayerTiming {
     var context: AnyObject?
     var stencilFormat: MTLPixelFormat = .invalid
     var sampleCount = 0
-    init(_ drawable: LayerRenderer.Drawable, _ buffer: any MTLCommandBuffer,
+    init(_ drawable: LayerRenderer.Drawable, _ buffer: (any MTLCommandBuffer)?,
          flippedMapsEnabled: Bool = false, trackingLimit: Int = 0) {
         self.trackingLimit = trackingLimit
         self.drawable = drawable
@@ -126,7 +127,7 @@ public func vsblayerframe(_ raw: UnsafeMutableRawPointer, _ wait: UInt8, _ conte
 
 public func vsblayertarget(_ raw: UnsafeMutableRawPointer, _ index: Int, _ kind: UInt8) -> UnsafeMutableRawPointer? {
     let target = VSBLayerDrawable.read(raw)
-    if kind == 0 { return Unmanaged.passUnretained(target.buffer as AnyObject).toOpaque() }
+    if kind == 0 { return target.buffer.map { Unmanaged.passUnretained($0 as AnyObject).toOpaque() } }
     let textures = kind == 1 ? target.drawable.colorTextures : target.drawable.depthTextures
     guard textures.indices.contains(index) else { return nil }
     return Unmanaged.passUnretained(textures[index] as AnyObject).toOpaque()
@@ -144,6 +145,7 @@ public func vsblayerclear(_ raw: UnsafeMutableRawPointer, _ red: Double, _ green
 
 private func vsbEncodeClear(_ target: VSBLayerDrawable, _ red: Double, _ green: Double,
         _ blue: Double, _ alpha: Double, _ depth: Double) -> UInt8 {
+    guard let buffer = target.buffer else { return 0 }
     let colors = target.drawable.colorTextures
     let depths = target.drawable.depthTextures
     guard !colors.isEmpty, colors.count == depths.count else { return 0 }
@@ -159,7 +161,7 @@ private func vsbEncodeClear(_ target: VSBLayerDrawable, _ red: Double, _ green: 
         pass.depthAttachment.loadAction = .clear
         pass.depthAttachment.storeAction = .store
         pass.depthAttachment.clearDepth = depth
-        guard let encoder = target.buffer.makeRenderCommandEncoder(descriptor: pass) else { return 0 }
+        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return 0 }
         encoder.endEncoding()
     }
     return 1

@@ -275,6 +275,8 @@ def raw_values(emitter, rows, types):
 def native_target(key, role):
     if key.startswith('c:@F@'):
         name = key[5:]
+        if role == 'call' and key in layer_metal.CALLS:
+            return name
         if role == 'get':
             return name
         if role == 'call' and name in ('cp_layer_renderer_wait_until_running', 'cp_drawable_add_tracking_area',
@@ -306,13 +308,19 @@ import layer_metal
 CONTRACTS = {**MEMBERS, **layer_metal.MEMBERS}
 
 
+def contract(ident, name):
+    if ident in layer_metal.CALLS:
+        return layer_metal.contract(ident, name)
+    return CONTRACTS.get(name)
+
+
 def audit(sil, functions, linked, rows):
     # Some Clang imports carry an additional selector after their linker name.
     clang = {m[2]: m[1] for m in re.finditer(
         r'^sil [^\n]*?\[asmname "(cp_\w+)"\](?: \[clang [\w.]+\])? @(\$s\S+) : ', sil, re.M)}
     verified = {}
     for row in rows:
-        if row['module'] != 'CompositorServices' or row['name'] not in CONTRACTS or row['status'] != 'swift-wrapper':
+        if row['module'] != 'CompositorServices' or not contract(row['id'], row['name']) or row['status'] != 'swift-wrapper':
             continue
         key = 'CompositorServices:' + row['id']
         calls = {}
@@ -329,7 +337,7 @@ def audit(sil, functions, linked, rows):
 
 
 def verify(key, row, calls):
-    signature, member, roles = CONTRACTS[row['name']]
+    signature, member, roles = contract(key.partition(':')[2], row['name'])
     imports = row.get('imports', {})
     if (not key.startswith('CompositorServices:') or row['managed'] != 'SwiftBindings.CompositorServices.' + member
             or row['status'] != 'swift-wrapper' or calls.keys() != roles.keys() or imports.keys() != roles.keys()):

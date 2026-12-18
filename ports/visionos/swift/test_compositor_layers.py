@@ -40,8 +40,9 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(['26.0.0'], [floor for token, _, floor in self.emitter.wrappers.values()
                                       if token == 'vsbquerydrawables'])
         self.assertEqual(native_target(present['id'], 'call'), 'cp_drawable_encode_present')
+        self.assertEqual(native_target(other['id'], 'call'), 'cp_drawable_mtl4_encode_present')
         with self.assertRaisesRegex(ValueError, 'Unsupported compositor projection'):
-            native_target(other['id'], 'call')
+            native_target('c:@F@cp_drawable_mtl5_encode_present', 'call')
 
     def test_signature_and_roles(self):
         append_drawables(self.emitter, self.rows, DEPENDENCIES)

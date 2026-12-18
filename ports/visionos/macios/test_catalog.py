@@ -16,6 +16,23 @@ def decode(html):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_layer_context_end_identifies_which_encoder_overload(self):
+        name = 'LayerRenderer.Drawable.RenderContext.endEncoding(commandEncoder:)'
+        native = 'cp_drawable_render_context_mtl4_end_encoding'
+        target = dict(status='swift-wrapper', detail='SwiftBindings.CompositorServices.LayerMetal4RenderContext.EndEncoding',
+                      declaration='func endEncoding(commandEncoder command_encoder: any MTL4RenderCommandEncoder)',
+                      compositorCalls={'call': dict(entryPoint='entry', target=native)})
+        row = dict(module='CompositorServices', name=name, targets={'visionos-arm64': target})
+        doc = dict(members={'CompositorServices:c:@F@' + native: row}, pending=0, total=1, sdk='test', minimum='1.0')
+        catalog.validate(doc)
+        row['targets']['visionossimulator-arm64'] = target
+        with self.assertRaisesRegex(ValueError, 'Physical compositor'):
+            catalog.validate(doc)
+        del row['targets']['visionossimulator-arm64']
+        target['compositorCalls']['call']['target'] = native.replace('_mtl4_', '_')
+        with self.assertRaisesRegex(ValueError, 'Invalid compositor'):
+            catalog.validate(doc)
+
     def test_layer_command_queue_requires_device_and_exact_dispatch(self):
         target = dict(status='swift-wrapper', detail='SwiftBindings.CompositorServices.LayerRenderer.CommandQueue',
                       declaration='var commandQueue: any MTL4CommandQueue { get }',

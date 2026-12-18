@@ -1,0 +1,113 @@
+namespace SwiftBindings.CompositorServices
+{
+    /// <summary>The SDK begins, ends and commits the borrowed command buffer. Finish
+    /// all encoders before returning, including when the callback throws.</summary>
+    public delegate void LayerMetal4RenderHandler(scoped LayerDrawable drawable, global::Metal.IMTL4CommandBuffer buffer);
+
+    public sealed partial class LayerRenderer
+    {
+        private sealed class Metal4Submission(LayerMetal4RenderHandler encode)
+        {
+            internal System.Runtime.ExceptionServices.ExceptionDispatchInfo? Error;
+            internal void Render(LayerFrame frame, nint drawable, nint buffer)
+            {
+                var peer = global::ObjCRuntime.Runtime.GetINativeObject<global::Metal.IMTL4CommandBuffer>(buffer, owns: false)!;
+                encode(new LayerDrawable(drawable, frame), peer);
+            }
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsblayermetalframe@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern unsafe byte vsblayermetalframe(SwiftHandle renderer, nint context,
+            delegate* unmanaged<nint, ulong, double, nint, nint, byte> invoke);
+
+        [UnmanagedCallersOnly]
+        private static byte OnMetal4Drawable(nint context, ulong index, double time, nint drawable, nint buffer)
+        {
+            var submission = (Metal4Submission)GCHandle.FromIntPtr(context).Target!;
+            try { submission.Render(new LayerFrame(index, time), drawable, buffer); return 1; }
+            catch (Exception error)
+            {
+                submission.Error = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
+                return 0;
+            }
+        }
+
+        /// <summary>Submit a frame on the layer's Metal 4 queue and present every acquired drawable.
+        /// Waits for GPU feedback. Keep resources resident and alive until this method returns.
+        /// Returns false when the layer is not running or no drawable is available.</summary>
+        /*available:vsblayermetalframe*/public unsafe bool TryRenderMetal4Frame(LayerMetal4RenderHandler encode)
+        {
+            /*guard:vsblayermetalframe*/ ArgumentNullException.ThrowIfNull(encode);
+            if (global::UIKit.MainThread.IsMainThread)
+                throw new InvalidOperationException("Render frames off the main thread.");
+            var submission = new Metal4Submission(encode);
+            var token = GCHandle.Alloc(submission);
+            try
+            {
+                byte result = vsblayermetalframe(handle, GCHandle.ToIntPtr(token), &OnMetal4Drawable);
+                submission.Error?.Throw();
+                return result switch
+                {
+                    0 => false,
+                    1 => true,
+                    2 => throw new InvalidOperationException("A frame submission is already active."),
+                    3 => throw new InvalidOperationException("Unable to allocate the Metal 4 command buffer."),
+                    6 => throw new InvalidOperationException("Enable Metal 4 in the layer configuration first."),
+                    _ => throw new InvalidOperationException("Incomplete render context or failed GPU work.")
+                };
+            }
+            finally { token.Free(); }
+        }
+    }
+
+    public readonly ref partial struct LayerDrawable
+    {
+        [DllImport("__Internal", EntryPoint = "@vsbaddmetalcontext@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint vsbaddmetalcontext(nint raw);
+
+        /// <summary>Assign the device anchor first. Requires a layered layout or a single view.</summary>
+        /*available:vsbaddmetalcontext*/public LayerMetal4RenderContext AddMetal4RenderContext()
+        {
+            /*guard:vsbaddmetalcontext*/ nint context = vsbaddmetalcontext(Handle);
+            return context != 0 ? new(context) : throw new InvalidOperationException(
+                "Expected a compatible Metal 4 drawable without an existing render context.");
+        }
+    }
+
+    /// <summary>Use a matching color, depth, stencil, view count and rasterization rate map.
+    /// All calls must use the same encoder from this frame's Metal 4 buffer.</summary>
+    public readonly ref struct LayerMetal4RenderContext
+    {
+        private readonly nint pointer;
+        private nint Handle => pointer != 0 ? pointer : throw new InvalidOperationException("No active render context.");
+        internal LayerMetal4RenderContext(nint raw) => pointer = raw;
+
+        [DllImport("__Internal", EntryPoint = "@vsbmetalcontextmask@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte vsbmetalcontextmask(nint raw, nint encoder, byte value);
+
+        /// <summary>Reapply depth, viewport, vertex amplification and texture bindings after drawing the mask.</summary>
+        /*available:vsbmetalcontextmask*/public void DrawMaskOnStencilAttachment(global::Metal.IMTL4RenderCommandEncoder encoder, byte value)
+        {
+            /*guard:vsbmetalcontextmask*/ nint raw = global::ObjCRuntime.NativeObjectExtensions.GetNonNullHandle(encoder, nameof(encoder));
+            byte result = vsbmetalcontextmask(Handle, raw, value);
+            GC.KeepAlive(encoder);
+            if (result == 0) throw new InvalidOperationException("Expected the active Metal 4 encoder.");
+        }
+
+        [DllImport("__Internal", EntryPoint = "@vsbendmetalcontext@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern byte vsbendmetalcontext(nint raw, nint encoder);
+
+        /// <summary>End the encoder through the compositor exactly once.</summary>
+        /*available:vsbendmetalcontext*/public void EndEncoding(global::Metal.IMTL4RenderCommandEncoder encoder)
+        {
+            /*guard:vsbendmetalcontext*/ nint raw = global::ObjCRuntime.NativeObjectExtensions.GetNonNullHandle(encoder, nameof(encoder));
+            byte result = vsbendmetalcontext(Handle, raw);
+            GC.KeepAlive(encoder);
+            if (result == 0) throw new InvalidOperationException("Expected the active Metal 4 encoder.");
+        }
+    }
+}

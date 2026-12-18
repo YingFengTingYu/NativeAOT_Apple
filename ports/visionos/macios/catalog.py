@@ -50,14 +50,15 @@ def validate(doc):
             if 'compositorCalls' in target:
                 sys.path.insert(0, str(HERE.parent / 'swift'))
                 try:
-                    from compositor_layers import CONTRACTS, native_target
-                    from layer_metal import MEMBERS as device_properties
+                    from compositor_layers import contract, native_target
+                    from layer_metal import MEMBERS as device_properties, CALLS as device_calls
                     from symbols import TARGETS
                 finally:
                     sys.path.pop(0)
                 calls = target['compositorCalls']
-                spec = CONTRACTS.get(member['name'])
-                if member['name'] in device_properties and TARGETS[rid][0] != 'xros':
+                ident = key.partition(':')[2]
+                spec = contract(ident, member['name'])
+                if (member['name'] in device_properties or ident in device_calls) and TARGETS[rid][0] != 'xros':
                     raise ValueError('Physical compositor API on simulator: ' + key)
                 if (member['module'] != 'CompositorServices' or not spec or target['status'] != 'swift-wrapper'
                         or target['detail'] != 'SwiftBindings.CompositorServices.' + spec[1]

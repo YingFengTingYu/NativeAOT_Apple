@@ -32,6 +32,7 @@ private final class VSBRenderContext {
 public func vsbcontextencoder(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
     let state = VSBRenderContext.read(raw)
     let target = state.target
+    guard let command = target.buffer else { return nil }
     guard !state.finished, state.encoder == nil, target.sampleCount == 1,
           let color = target.drawable.colorTextures.first, let depth = target.drawable.depthTextures.first else { return nil }
     let stencil: any MTLTexture
@@ -45,7 +46,7 @@ public func vsbcontextencoder(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRa
         spec.arrayLength = color.arrayLength
         spec.usage = .renderTarget
         spec.storageMode = .private
-        guard let separate = target.buffer.device.makeTexture(descriptor: spec) else { return nil }
+        guard let separate = command.device.makeTexture(descriptor: spec) else { return nil }
         stencil = separate
     } else {
         return nil
@@ -62,7 +63,7 @@ public func vsbcontextencoder(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRa
     pass.stencilAttachment.texture = stencil
     pass.stencilAttachment.loadAction = .clear
     pass.stencilAttachment.storeAction = .dontCare
-    guard let encoder = target.buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+    guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return nil }
     state.encoder = encoder
     return Unmanaged.passRetained(encoder as AnyObject).toOpaque()
 }
@@ -70,10 +71,11 @@ public func vsbcontextencoder(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRa
 // wrapper:vsbaddcontext
 public func vsbaddcontext(_ raw: UnsafeMutableRawPointer, _ buffer: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? {
     let owner = VSBLayerDrawable.read(raw)
-    if let buffer, buffer != Unmanaged.passUnretained(owner.buffer as AnyObject).toOpaque() { return nil }
+    guard let command = owner.buffer else { return nil }
+    if let buffer, buffer != Unmanaged.passUnretained(command as AnyObject).toOpaque() { return nil }
     guard owner.context == nil, owner.drawable.colorTextures.count == 1,
           owner.drawable.views.count == 1 || owner.drawable.colorTextures[0].arrayLength == owner.drawable.views.count else { return nil }
-    let context = owner.drawable.addRenderContext(commandBuffer: owner.buffer)
+    let context = owner.drawable.addRenderContext(commandBuffer: command)
     let box = VSBRenderContext(owner, context)
     owner.context = box
     return Unmanaged.passUnretained(box).toOpaque()
