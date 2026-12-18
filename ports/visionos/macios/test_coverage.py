@@ -232,6 +232,28 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'same SDK'):
             compare(old, new, **allow)
 
+    def test_c_functions_do_not_prevent_first_full_scan(self):
+        old = dict(report(), scope='headers')
+        data = old['members'].pop('Kit:s:frame')
+        key = 'Kit:c:@F@MIDI1UPNoteOn'
+        old['members'][key] = dict(data, kind='func')
+        new = deepcopy(old)
+        new['members']['Kit:c:objc(cs)Host'] = dict(module='Kit', name='Host', kind='class',
+                                                   targets={'device': dict(status='bgen', detail=['Kit.Host'])})
+        new['total'] += 1
+        allow = dict(allow_new_header_members=['Kit'])
+        self.assertEqual(compare(old, new, **allow), {'Kit': 1})
+        dropped = deepcopy(new)
+        del dropped['members'][key]
+        dropped.update(total=1, pending=0)
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(old, dropped, **allow)
+        for inventory in (old, new):
+            members = inventory['members']
+            members['Kit:c:objc(cs)Host(im)call'] = members.pop(key)
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(old, new, **allow)
+
     def test_c_fields_do_not_prevent_first_full_scan(self):
         old = dict(report(), scope='headers')
         data = old['members'].pop('Kit:s:frame')

@@ -2505,6 +2505,18 @@ WINDOW_EXERCISES = {
         's:17RealityFoundation17FromToByAnimationVA2A17BlendShapeWeightsVRszrlE11weightNames4name4from2to2by8duration6timing10isAdditive10bindTarget10blendLayer10repeatMode04fillY09trimStart7trimEnd12trimDuration6offset5delay5speedACyAEGSaySSG_SSAESgA2ZSdAA0F14TimingFunctionVSbAA04BindU0OSgs5Int32VAA0f6RepeatY0OAA0f4FillY0VSdSgA10_A10_S2dSftcfc',
         's:17RealityFoundation17FromToByAnimationVA2A17BlendShapeWeightsVRszrlE11weightNamesSaySSGvp',
     ],
+    'MIDI network host, audio layout and document camera support': [
+        'c:objc(cs)AUAudioUnitViewConfiguration(im)initWithWidth:height:hostHasController:',
+        'c:objc(cs)AUAudioUnitViewConfiguration(py)height',
+        'c:objc(cs)AUAudioUnitViewConfiguration(py)hostHasController',
+        'c:objc(cs)AUAudioUnitViewConfiguration(py)width',
+        'c:objc(cs)MIDINetworkHost(cm)hostWithName:address:port:',
+        'c:objc(cs)MIDINetworkHost(im)hasSameAddressAs:',
+        'c:objc(cs)MIDINetworkHost(py)address',
+        'c:objc(cs)MIDINetworkHost(py)name',
+        'c:objc(cs)MIDINetworkHost(py)port',
+        'c:objc(cs)VNDocumentCameraViewController(cpy)supported',
+    ],
     'Swift audio decoding, scene activity and Spotlight numbers': [
         'swift:c:objc(cs)AVAudioFormat(py)sampleRate',
         'swift:c:objc(cs)CSSearchableItemAttributeSet(py)GPSDestDistance',

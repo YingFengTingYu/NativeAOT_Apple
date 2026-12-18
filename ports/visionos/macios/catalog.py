@@ -437,6 +437,10 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
         # fields as properties, distinct from Objective-C accessors.
         if scope == 'headers' and kind == 'property' and '@FI@' in key and ':c:objc' not in key:
             kind = 'struct.field'
+        # A previous C value-function scan (e.g. CoreMIDI) does not
+        # enumerate ObjC classes. Match the exact C function USR prefix.
+        if scope == 'headers' and kind == 'func' and key.startswith(item['module'] + ':c:@F@'):
+            kind = 'c.function'
         kinds.setdefault(item['module'], set()).add(kind)
 
     def allowed(key):
@@ -451,7 +455,7 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
             # unbound declarations. Never allow removal or changes to existing
             # enum values, availability or projected selectors.
             if (scope == 'headers' and module in allow_new_header_members
-                    and kinds[module] <= {'enum', 'enum.case', 'var', 'struct', 'struct.field'}):
+                    and kinds[module] <= {'enum', 'enum.case', 'var', 'struct', 'struct.field', 'c.function'}):
                 # A nested public framework can add entire enums to the
                 # umbrella. Existing enums retain their exact case sets.
                 if item.get('kind') == 'enum':
