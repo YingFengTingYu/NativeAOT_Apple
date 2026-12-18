@@ -607,6 +607,13 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Vision joint names, pose groups and segmentation formats': [
+        'c:objc(cs)VNDetectHumanBodyPoseRequest(im)supportedJointNamesAndReturnError:',
+        'c:objc(cs)VNDetectHumanBodyPoseRequest(im)supportedJointsGroupNamesAndReturnError:',
+        'c:objc(cs)VNDetectHumanHandPoseRequest(im)supportedJointNamesAndReturnError:',
+        'c:objc(cs)VNDetectHumanHandPoseRequest(im)supportedJointsGroupNamesAndReturnError:',
+        'c:objc(cs)VNGeneratePersonSegmentationRequest(im)supportedOutputPixelFormatsAndReturnError:',
+    ],
     'Vision rectangle detection, observation identity and request completion': [
         'c:objc(cs)VNDetectRectanglesRequest(py)maximumObservations',
         'c:objc(cs)VNDetectRectanglesRequest(py)minimumAspectRatio',
