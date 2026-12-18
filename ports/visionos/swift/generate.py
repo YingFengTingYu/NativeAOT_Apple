@@ -125,6 +125,9 @@ def generate(target, output, module, sources, frameworks, bridge):
                 import physical
                 rows, common = physical.select(target, spec, rows, common)
             common_rows = rows if common is None else [r for r in rows if r['id'] in common]
+            if spec.get('noncopyableTypes'):
+                from move_only import verify
+                verify(target, name, spec['noncopyableTypes'])
             types = discover_types(common_rows, spec)
             reserved = set(spec.get('adapters', {}))
             if name in spatial_modules:

@@ -25,11 +25,22 @@ def regressions(previous, current):
         raise ValueError(f'{len(lost)} lost or renamed Swift imports: ' + ', '.join(sorted(lost)[:10]))
 
 
+def select_declaration(rows, row, module, projected):
+    # Swift can import a single Clang selector as both a completion-handler
+    # method and an async method/property. The USR by itself is ambiguous.
+    key = row['id']
+    name = projected.get(module + ':' + key)
+    previous = rows.setdefault(key, row)
+    if name and previous['name'] != name and row['name'] == name:
+        rows[key] = row
+
+
 def audit(target, output, spec):
     report = json.loads((output / 'swift-bound.json').read_text())
     if (report['target'], report['sdk']) != (target.triple, target.sdk_version):
         raise ValueError('Rebuild the Swift platform bindings for this Xcode SDK.')
     managed = imports(report)
+    projected = {s['module'] + ':' + s['id']: s['name'] for s in report['symbols'] if s['status'] in BOUND}
     attachments = {s['module'] + ':' + s['id']: s.get('builderSpecialization') for s in report['symbols']
                    if s['name'].startswith('ModifiedContent.accessibility') and s['status'] in BOUND}
     columns = {s['module'] + ':' + s['id']: s.get('builderSpecialization', {}) for s in report['symbols']
@@ -50,7 +61,7 @@ def audit(target, output, spec):
         rows = {}
         for module in [config.get('module', name), *config.get('index', [])]:
             for row in target.inspect(module, extensions=True):
-                rows.setdefault(row['id'], row)
+                select_declaration(rows, row, name, projected)
         owners = {r['name']: r for r in rows.values() if r['kind'] in ('class', 'struct', 'enum', 'protocol')
                   and r['status'] in ('available', 'introduced-later')}
         types = {key for key, value in owners.items() if value['kind'] != 'protocol'}
@@ -61,6 +72,8 @@ def audit(target, output, spec):
             key = name + ':' + row['id']
             state = row['status']
             if key in managed:
+                if projected[key] != row['name']:
+                    raise ValueError('Swift import has no matching declaration for ' + key)
                 if state not in ('available', 'introduced-later'):
                     raise ValueError(f'Unexpected {state} import: {key}')
                 state = 'bound' if state == 'available' and key not in requires else 'bound-later'
@@ -119,6 +132,10 @@ def audit(target, output, spec):
             elif state in ('available', 'introduced-later'):
                 owner = owners.get(owner_name(row))
                 why = gap_reason(row, owner, types, statuses.get(key))
+                if config.get('noncopyableTypes'):
+                    from move_only import references
+                    if references(row, config['noncopyableTypes']):
+                        why = 'noncopyable-type'
                 missing[key] = dict(framework=name, name=row['name'], declaration=row['declaration'],
                                     kind=row['kind'], status=state, reason=why, introduced=row['introduced'],
                                     parameters=row['parameters'], result=row['result'], generic=row['generic'])

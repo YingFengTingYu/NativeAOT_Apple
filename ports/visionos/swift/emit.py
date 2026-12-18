@@ -1336,7 +1336,10 @@ def discover_types(rows, spec):
     adapters = set(spec.get('adapterTypes', ()))
     if adapters.intersection(seeds):
         raise ValueError('A seed type cannot also be an adapter type')
-    return sorted(selected - adapters)
+    blocked = set(spec.get('noncopyableTypes', ()))
+    if blocked.intersection(seeds):
+        raise ValueError('A noncopyable type cannot be a boxed seed')
+    return sorted(selected - adapters - blocked)
 
 
 def scalar_aliases(rows, types):
