@@ -129,6 +129,14 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(('swift', 'SwiftUI', key),
                          match_key('swift', 'SwiftUICore', key, {'SwiftUICore': 'SwiftUI'}, spec))
 
+    def test_public_header_reexport_does_not_remap_swift_or_other_modules(self):
+        module = '_LocationEssentials'
+        spec = {'CoreLocation': {module: {'import': module + '/CLLocationEssentials.h', 'kind': 'header'}}}
+        for key in ['c:@S@CLLocationCoordinate2D@FI@latitude', 'c:objc(cs)CLLocation(py)coordinate']:
+            self.assertEqual(('clang', 'CoreLocation', key), match_key('clang', module, key, {}, spec))
+            self.assertEqual(('clang', 'Other', key), match_key('clang', 'Other', key, {}, spec))
+            self.assertEqual(('swift', module, key), match_key('swift', module, key, {}, spec))
+
     def test_enum_reexports_preserve_origin_and_exact_owner(self):
         spec = {'UIKit': {'UIRectEdge': {'import': 'UIUtilities/UIGeometry.h', 'kind': 'enum'}}}
         key = 'c:@E@UIRectEdge@UIRectEdgeBottom'

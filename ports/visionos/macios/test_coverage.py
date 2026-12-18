@@ -239,6 +239,31 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'became pending'):
             compare(before, after, **options)
 
+    def test_known_umbrella_requires_a_new_exact_header_source(self):
+        old = dict(report(), scope='headers')
+        old['members']['Kit:s:frame']['kind'] = 'method'
+        new = deepcopy(old)
+        key = 'Kit:c:@S@Point'
+        item = dict(module='Kit', name='Point', kind='struct',
+                    targets={'device': dict(status='bgen', detail=['Kit.Point'], sourceModule='_Geometry')})
+        new['members'][key] = item
+        new['total'] += 1
+        for name in ('Kit', 'Other:_Geometry', 'Kit:Geometry'):
+            with self.assertRaisesRegex(ValueError, 'same SDK'):
+                compare(old, new, allow_new_header_members=[name])
+        allow = dict(allow_new_header_members=['Kit:_Geometry'])
+        self.assertEqual(compare(old, new, **allow), {'Kit': 1})
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(new, old, **allow)
+        repeated = deepcopy(new)
+        repeated['members']['Kit:c:@S@Size'] = dict(item, name='Size')
+        repeated['total'] += 1
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(new, repeated, **allow)
+        item['targets']['simulator'] = dict(status='bgen', detail=['Kit.Point'])
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(old, new, **allow)
+
     def test_first_full_header_scan_preserves_every_previous_target(self):
         old = dict(report(), scope='headers')
         old['members']['Kit:s:frame']['kind'] = 'enum'

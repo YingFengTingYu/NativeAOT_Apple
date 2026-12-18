@@ -381,6 +381,8 @@ def header_inventory(inventories):
                 detail = row.get('unboundReason', 'missing' if status == 'available' else status)
             member['targets'][rid] = dict(status='bgen' if bound else 'pending', detail=detail,
                                           declaration=row['declaration'], introduced='.'.join(map(str, row['minimum'])))
+            if row.get('sourceModule'):
+                member['targets'][rid]['sourceModule'] = row['sourceModule']
         if dict(counts) != doc['counts']:
             raise ValueError('Header summary disagrees with individual symbols on ' + rid)
     return dict(scope='headers', members=members, total=len(members), pending=sum(map(pending, members.values())),
@@ -451,6 +453,8 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
     # selector or a change within an existing framework still fails below.
     scope = current.get('scope')
     known_graphs = swift_graphs(before) if scope == 'swift' else set()
+    imported = {(item['module'], target['sourceModule']) for item in before.values()
+                for target in item['targets'].values() if 'sourceModule' in target}
     kinds = {}
     for key, item in before.items():
         kind = item.get('kind')
@@ -474,6 +478,15 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
         if scope == 'swift' and module in original:
             return new_reexport(item, known_graphs, allow_new_swift_frameworks)
         if module in original:
+            if scope == 'headers':
+                # A public import may contribute classes, functions, records
+                # and constants to an already scanned umbrella. Require the
+                # exact new source module on every eligible target.
+                sources = {t.get('sourceModule') for t in item['targets'].values()}
+                if len(sources) == 1 and None not in sources:
+                    source, = sources
+                    return (source and source != module and (module, source) not in imported
+                            and module + ':' + source in allow_new_header_members)
             # Permit the first full scan of a named framework, including
             # unbound declarations. Never allow removal or changes to existing
             # enum values, availability or projected selectors.
@@ -550,7 +563,7 @@ if __name__ == '__main__':
     parser.add_argument('--allow-new-header-frameworks', action='store_true',
                         help='Permit additions from previously unaudited header frameworks only')
     parser.add_argument('--allow-new-header-members', dest='header_members', action='append', default=[],
-                        help='Expand this enum/constant-only framework to its full public header inventory')
+                        help='Expand an enum-only module or add a named public header import (umbrella:source)')
     parser.add_argument('--allow-new-header-fields', dest='header_fields', action='append', default=[],
                         help='Add the first audited global variables of a named enum-only framework (repeatable)')
     parser.add_argument('--allow-new-host-framework', dest='host_frameworks', action='append', default=[],

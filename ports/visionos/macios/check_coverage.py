@@ -183,7 +183,7 @@ if __name__ == '__main__':
     parser.add_argument('--allow-new-header-frameworks', action='store_true',
                         help='Allow new header frameworks while checking all earlier symbols')
     parser.add_argument('--allow-new-header-members', dest='header_members', action='append', default=[],
-                        help='Expand this enum/constant-only framework to its full public header inventory')
+                        help='Expand an enum-only module or add a named public header import (umbrella:source)')
     parser.add_argument('--allow-new-header-fields', dest='header_fields', action='append', default=[],
                         help='Add the first audited global variables of a named enum-only framework (repeatable)')
     parser.add_argument('--allow-new-host-framework', dest='host_frameworks', action='append', default=[],

@@ -588,6 +588,35 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Location coordinate ABI, distance, source, camera, map point and region round trips': [
+        'c:@F@CLLocationCoordinate2DIsValid',
+        'c:@F@CLLocationCoordinate2DMake',
+        'c:@F@MKCoordinateForMapPoint',
+        'c:@F@MKCoordinateRegionForMapRect',
+        'c:@F@MKCoordinateRegionMake',
+        'c:@F@MKCoordinateRegionMakeWithDistance',
+        'c:@F@MKMapPointForCoordinate',
+        'c:@kCLLocationCoordinate2DInvalid',
+        'c:objc(cs)CLLocation(im)distanceFromLocation:',
+        'c:objc(cs)CLLocation(im)initWithCoordinate:altitude:horizontalAccuracy:verticalAccuracy:course:courseAccuracy:speed:speedAccuracy:timestamp:sourceInfo:',
+        'c:objc(cs)CLLocation(im)initWithLatitude:longitude:',
+        'c:objc(cs)CLLocation(py)altitude',
+        'c:objc(cs)CLLocation(py)coordinate',
+        'c:objc(cs)CLLocation(py)course',
+        'c:objc(cs)CLLocation(py)courseAccuracy',
+        'c:objc(cs)CLLocation(py)sourceInformation',
+        'c:objc(cs)CLLocation(py)speed',
+        'c:objc(cs)CLLocation(py)speedAccuracy',
+        'c:objc(cs)CLLocationSourceInformation(im)initWithSoftwareSimulationState:andExternalAccessoryState:',
+        'c:objc(cs)CLLocationSourceInformation(py)isProducedByAccessory',
+        'c:objc(cs)CLLocationSourceInformation(py)isSimulatedBySoftware',
+        'c:objc(cs)MKLocalPointsOfInterestRequest(im)initWithCenterCoordinate:radius:',
+        'c:objc(cs)MKLocalPointsOfInterestRequest(im)initWithCoordinateRegion:',
+        'c:objc(cs)MKLocalPointsOfInterestRequest(py)coordinate',
+        'c:objc(cs)MKLocalPointsOfInterestRequest(py)region',
+        'c:objc(cs)MKMapCamera(cm)cameraLookingAtCenterCoordinate:fromDistance:pitch:heading:',
+        'c:objc(cs)MKMapCamera(py)centerCoordinate',
+    ],
     'Static and instance dispatch, text scopes, highlight round trip and color components': [
         's:10Foundation15AttributeScopesO13AccessibilityE0D10AttributesV013AdjustedPitchB0O4nameSSvpZ',
         's:10Foundation15AttributeScopesO7SwiftUIE0D12UIAttributesV04FontB0O4nameSSvpZ',
@@ -3735,6 +3764,10 @@ def match_key(lang, module, precise, aliases, reexports):
             for name, definition in mappings.items():
                 if module != definition['import'].split('/')[0]:
                     continue
+                if definition.get('kind') == 'header' and name == module:
+                    # The macios scanner only imports declarations from the
+                    # exact public header. Still require a matching Clang ID.
+                    return lang, owner, precise
                 if definition.get('kind') == 'enum' and precise.startswith('c:@E@' + name + '@'):
                     return lang, owner, precise
                 if precise.startswith('c:objc(pl)' + name + '(') or precise in (
