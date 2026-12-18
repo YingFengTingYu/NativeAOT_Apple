@@ -198,7 +198,7 @@ class Target:
         sdk = subprocess.check_output(['xcrun', '--sdk', self.sdk, '--show-sdk-path'], text=True).strip()
         self.flags = ['-target', self.triple, '-sdk', sdk]
 
-    def inspect(self, module, search=None, *, extensions=False):
+    def inspect(self, module, search=None, *, extensions=False, value_overlay=None):
         identifier(module)
         with tempfile.TemporaryDirectory() as folder:
             subprocess.run(['xcrun', 'swift-symbolgraph-extract', '-module-name', module, *self.flags,
@@ -207,6 +207,9 @@ class Target:
                             '-output-dir', folder], check=True)
             main = Path(folder) / (module + '.symbols.json')
             graph = json.loads(main.read_text())
+            if value_overlay:
+                import value_overlay as overlays
+                overlay = overlays.load(self, Path(folder), module, value_overlay)
             if extensions:
                 # The compiler emits separate graphs for extensions and cross-import overlays.
                 for file in sorted(Path(folder).glob('*.symbols.json')):
@@ -216,7 +219,10 @@ class Target:
                         graph['relationships'].extend(extra['relationships'])
         if graph['module']['name'] != module:
             raise ValueError(f'Unexpected module {graph["module"]["name"]}')
-        return inventory(graph, self.minimum)
+        primary = inventory(graph, self.minimum)
+        if value_overlay:
+            return overlays.select(primary, inventory(overlay, self.minimum))
+        return primary
 
 
 if __name__ == '__main__':

@@ -101,7 +101,10 @@ def generate(target, output, module, sources, frameworks, bridge):
             spatial_modules = dict.fromkeys(spatial_input.SOURCE)
         # Collect Spatial value types before frameworks which reference them.
         for name, spec in sorted(frameworks.items(), key=lambda item: item[0] != 'Spatial'):
-            if spec.get('layerDrawables'):
+            if companion := spec.get('valueOverlay'):
+                emitter.swift.append('import ' + identifier(companion))
+                rows = target.inspect(name, value_overlay=companion)
+            elif spec.get('layerDrawables'):
                 # CompositorLayer lives in the SwiftUI cross-import overlay.
                 rows = target.inspect(name, extensions=True)
             else:
@@ -167,7 +170,9 @@ def generate(target, output, module, sources, frameworks, bridge):
             common_rows = rows if common is None else [r for r in rows if r['id'] in common]
             if spec.get('noncopyableTypes'):
                 from move_only import verify_storage
-                verify_storage(target, name, spec, 'noncopyableTypes', 'Copyable')
+                import value_overlay
+                storage = value_overlay.module_name(name, companion) if companion else name
+                verify_storage(target, storage, spec, 'noncopyableTypes', 'Copyable')
             types = discover_types(common_rows, spec)
             reserved = set(spec.get('adapters', {}))
             if parents:

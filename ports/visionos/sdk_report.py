@@ -588,6 +588,26 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Map camera fallback, payment and subscription labels, photo ordering and overlay values': [
+        's:015_PhotosUI_SwiftB00A23PickerSelectionBehaviorV2eeoiySbAC_ACtFZ',
+        's:015_PhotosUI_SwiftB00A23PickerSelectionBehaviorV7defaultACvpZ',
+        's:015_PhotosUI_SwiftB00A23PickerSelectionBehaviorV7orderedACvpZ',
+        's:15_MapKit_SwiftUI0A14CameraPositionV08fallbackF0ACSgvp',
+        's:15_MapKit_SwiftUI0A14CameraPositionV12userLocation14followsHeading8fallbackACSb_ACtFZ',
+        's:15_MapKit_SwiftUI0A14CameraPositionV18followsUserHeadingSbvp',
+        's:15_MapKit_SwiftUI0A14CameraPositionV19followsUserLocationSbvp',
+        's:15_MapKit_SwiftUI0A14CameraPositionV2eeoiySbAC_ACtFZ',
+        's:15_MapKit_SwiftUI0A14CameraPositionV9automaticACvpZ',
+        's:16_PassKit_SwiftUI012PayWithAppleE11ButtonLabelV2eeoiySbAC_ACtFZ',
+        's:16_PassKit_SwiftUI012PayWithAppleE11ButtonLabelV3buyACvpZ',
+        's:16_PassKit_SwiftUI012PayWithAppleE11ButtonLabelV6donateACvpZ',
+        's:17_StoreKit_SwiftUI012SubscriptionA11ButtonLabelV2eeoiySbAC_ACtFZ',
+        's:17_StoreKit_SwiftUI012SubscriptionA11ButtonLabelV5priceACvp',
+        's:17_StoreKit_SwiftUI012SubscriptionA11ButtonLabelV6actionACvp',
+        's:17_StoreKit_SwiftUI012SubscriptionA11ButtonLabelV9automaticACvpZ',
+        's:18_USDKit_RealityKit9USDPlayerC8MeshDataV0E4TypeO5rigidyA2GmF',
+        's:31_CoreSpotlight_FoundationModels0B10SearchToolV13ContentDomainV9documentsAEvpZ',
+    ],
     'UIKit document keys, embedded NUL and inherited Swift hashes': [
         's:10Foundation15AttributeScopesO5UIKitE0D10AttributesV04KernB0O4nameSSvpZ',
         's:So30NSAttributedStringDocumentTypea8rawValueABSS_tcfc',
