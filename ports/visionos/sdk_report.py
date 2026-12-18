@@ -588,6 +588,18 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'UIKit document keys, embedded NUL and inherited Swift hashes': [
+        's:10Foundation15AttributeScopesO5UIKitE0D10AttributesV04KernB0O4nameSSvpZ',
+        's:So30NSAttributedStringDocumentTypea8rawValueABSS_tcfc',
+        's:So38NSAttributedStringDocumentAttributeKeya8rawValueABSS_tcfc',
+        's:So42NSAttributedStringDocumentReadingOptionKeya8rawValueABSS_tcfc',
+        's:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE04hashE0Sivp::SYNTHESIZED::c:@T@NSAttributedStringDocumentAttributeKey',
+        's:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE04hashE0Sivp::SYNTHESIZED::c:@T@UIApplicationOpenURLOptionsKey',
+        's:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@NSAttributedStringDocumentAttributeKey',
+        's:s20_SwiftNewtypeWrapperPsSHRzSH8RawValueSYRpzrlE4hash4intoys6HasherVz_tF::SYNTHESIZED::c:@T@UIApplicationOpenURLOptionsKey',
+        'swift:c:@E@UIPreferredPresentationStyle@UIPreferredPresentationStyleInline',
+        'swift:c:@NSBackgroundColorDocumentAttribute',
+    ],
     'NSArray selectors sort strings, set label text and detach views': [
         'c:objc(cs)NSArray(im)makeObjectsPerformSelector:',
         'c:objc(cs)NSArray(im)makeObjectsPerformSelector:withObject:',

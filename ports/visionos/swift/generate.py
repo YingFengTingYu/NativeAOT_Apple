@@ -106,6 +106,12 @@ def generate(target, output, module, sources, frameworks, bridge):
                 rows = target.inspect(name, extensions=True)
             else:
                 rows = target.inspect(spec.get('module', name))
+            if parents := spec.get('foundationValueParents'):
+                if name != 'UIKit' or not spec.get('typeDiscovery'):
+                    raise ValueError('Nested UIKit values require type discovery')
+                import uikit_values
+                rows = uikit_values.collect(rows, target.inspect(name, extensions=True),
+                                            target.inspect('Foundation'), parents)
             for extra in spec.get('index', []):
                 rows.extend(target.inspect(extra, extensions=True))
             if spec.get('storageModules'):
@@ -164,6 +170,9 @@ def generate(target, output, module, sources, frameworks, bridge):
                 verify_storage(target, name, spec, 'noncopyableTypes', 'Copyable')
             types = discover_types(common_rows, spec)
             reserved = set(spec.get('adapters', {}))
+            if parents:
+                types = [t for t in types if t not in parents]
+                reserved.update(uikit_values.LEGACY)
             if spec.get('traitObservations'):
                 if name != 'UIKit':
                     raise ValueError('Trait observations require the UIKit overlay')
@@ -357,6 +366,9 @@ def generate(target, output, module, sources, frameworks, bridge):
                 symbol_effects.append_protocols(emitter, rows, types, target)
             if spec.get('symbolEffects'):
                 symbol_effects.append_modifiers(emitter, rows)
+            if parents:
+                uikit_values.raw_values(emitter, rows, parents)
+                uikit_values.legacy_hashes(emitter, rows)
             if spec.get('sceneHosting'):
                 if name != 'UIKit':
                     raise ValueError('Scene hosting requires UIKit')

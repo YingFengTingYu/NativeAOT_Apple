@@ -14,13 +14,13 @@ def qualify(t, module):
     return VALUES.get(name, name) + t[len(name):]
 
 
-def append(emitter, rows):
+def append(emitter, rows, module='Foundation', keys=KEYS):
     # RawRepresentable.rawValue is inherited and is not an additional
     # framework declaration. Audit its generated import as a helper only.
-    for owner in KEYS:
+    for owner in keys:
         create = owner + '.init(rawValue:)'
         matches = [r for r in rows if r['name'] == create and r['kind'] == 'init'
-                   and r['status'] == 'available' and r['parameters'] == ['String']
+                   and r['status'] in ('available', 'introduced-later') and r['parameters'] == ['String']
                    and r['declaration'] == 'init(rawValue: String)']
         if len(matches) != 1 or any(r['name'] == owner + '.rawValue' for r in rows):
             raise ValueError('Recheck RawRepresentable conformance of ' + owner)
@@ -29,8 +29,10 @@ def append(emitter, rows):
         name = owner + '.rawValue'
         row = dict(path=name.split('.'), name=name, id=key, kind='property',
                    parameters=[], result='String', declaration='var rawValue: String { get }')
-        entry = dict(module='Foundation', name=name, id=key)
-        emitter.managed.append('namespace SwiftBindings.Foundation { public sealed partial class ' + method + ' {')
-        emitter.member('Foundation', owner, {}, row, 'RawValue', entry)
+        entry = dict(module=module, name=name, id=key)
+        if matches[0]['status'] == 'introduced-later':
+            row['requires'] = matches[0]['introduced']
+        emitter.managed.append('namespace SwiftBindings.' + module + ' { public sealed partial class ' + method + ' {')
+        emitter.member(module, owner, {}, row, 'RawValue', entry)
         emitter.managed.append('} }')
         emitter.specializations.append(entry)
