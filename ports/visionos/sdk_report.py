@@ -1627,6 +1627,11 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'Metal shader errors, copied callbacks and pipeline reflection': [
+        'c:objc(pl)MTLDevice(im)newComputePipelineStateWithFunction:completionHandler:',
+        'c:objc(pl)MTLDevice(im)newComputePipelineStateWithFunction:options:completionHandler:',
+        'c:objc(pl)MTLDevice(im)newLibraryWithSource:options:completionHandler:',
+    ],
     'Metal byte copy, sample pattern and span guards': [
         'c:objc(pl)MTLDevice(im)getDefaultSamplePositions:count:',
         'c:objc(pl)MTLDevice(im)newBufferWithBytes:length:options:',
