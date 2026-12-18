@@ -301,7 +301,34 @@ def array_element(typ):
     return match[1] if match else None
 
 
+# Both SDKs must accept K(rawValue: String) -> K and K.rawValue -> String.
+OPTION_KEYS = frozenset((
+    'AVContentKeySessionServerPlaybackContextOption AVMetadataExtraAttributeKey CIContextOption '
+    'CIImageAutoAdjustmentOption CIImageOption CIImageRepresentationOption FileAttributeKey '
+    'HTTPCookiePropertyKey MAFlashingLightsProcessor.OptionKey MLFeatureValue.ImageOption '
+    'MLModelMetadataKey MTKTextureLoader.Option NLContextualEmbeddingKey '
+    'NSAttributedString.DocumentAttributeKey NSAttributedString.DocumentReadingOptionKey '
+    'NSAttributedString.Key NSKeyValueChangeKey NSTextTab.OptionKey PDFDocumentWriteOption '
+    'PDFPage.ImageInitializationOption ProgressUserInfoKey SCNHitTestOption SCNPhysicsShape.Option '
+    'SCNPhysicsWorld.TestOption SCNSceneSource.LoadingOption SHMediaItemProperty '
+    'StringEncodingDetectionOptionsKey UIApplication.LaunchOptionsKey '
+    'UIApplication.OpenExternalURLOptionsKey UIFontDescriptor.AttributeName UIImagePickerController.InfoKey '
+    'UIPageViewController.OptionsKey UIPasteboard.OptionsKey URLResourceKey VNImageOption '
+    'VSCheckAccessOption '
+).split())
+HASHABLE_MAP = '[AnyHashable : Any]'
+
+
+def option_key(typ):
+    key, sep, member = typ.removesuffix('?').partition(' : ')
+    if sep and member == 'SwiftAny]' and key.startswith('[') and key[1:] in OPTION_KEYS:
+        return key[1:]
+    return None
+
+
 def map_value(typ):
+    if option_key(typ):
+        return 'SwiftAny'
     match = re.fullmatch(r'\[String\s*:\s*([A-Za-z]\w*(?:\.[A-Za-z]\w*)*)\]\??', typ)
     return match[1] if match else None
 
@@ -314,7 +341,7 @@ def read_map(typ):
 
 
 def boxed(typ, types):
-    if typ.removesuffix('?') in ('[SwiftAny]', '[String : SwiftAny]'):
+    if typ.removesuffix('?') in ('[SwiftAny]', '[String : SwiftAny]') or option_key(typ):
         return True
     if element := map_value(typ):
         return element == 'String' or element in types
@@ -1586,6 +1613,7 @@ PROTOCOL_IMPORTS = {
     for spelling, suffix in (('any ' + name, ''), ('(any ' + name + ')?', '?'))
 }
 OBJC_OBJECTS = {
+    HASHABLE_MAP: ('global::Foundation.NSDictionary', 'Foundation.NSDictionary', 'AdoptDictionary'),
     **{key: (managed, 'AnyObject', None) for key, managed in METAL_PROTOCOLS.items()},
     **{'Metal.' + cls: ('global::Metal.' + cls, 'Metal.' + cls, None)
        for cls in ('MTLRenderPassDescriptor', 'MTL4RenderPassDescriptor')},
@@ -1698,6 +1726,8 @@ def qualify_platform_types(row, module):
         name = t.removesuffix('?')
         if module != 'Foundation' and name.startswith('[') and ('[Foundation.' + name[1:]) in OBJC_ARRAYS:
             return '[Foundation.' + t[1:]
+        if name.removesuffix('!').endswith(' : Any]') and name[1:].partition(' : ')[0] in OPTION_KEYS:
+            return t.replace(' : Any]', ' : SwiftAny]').replace('!', '?')
         if name in ('Any', '[Any]', '[String : Any]') and module != 'ObjectiveC':
             return t.replace('Any', 'SwiftAny')
         if t in PROTOCOL_IMPORTS and module in (
@@ -2230,7 +2260,7 @@ class Emitter:
                 if name == 'RealityKit' and row['name'] in mesh_inputs.TARGETS:
                     row = mesh_inputs.lower(row)
                 row = qualify_platform_types(lower_sets(row, types), name)
-                if any('SwiftAny' in t for t in (*row['parameters'], row['result'])):
+                if any('SwiftAny' in t or HASHABLE_MAP in t for t in (*row['parameters'], row['result'])):
                     import any_values
                     if any_values.SWIFT not in self.swift:
                         self.swift.append(any_values.SWIFT)
@@ -3143,8 +3173,11 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append(f'map{i}' + (' ?? SwiftHandle.Nil' if nullable else ''))
                     base_type = f'{element}.self' if element in ('String', 'SwiftAny') else f'{module}.{element}.self'
-                    sw = (f'{sw}.map {{ vsbUnpackMap($0, {base_type}) }}' if nullable else
-                          f'vsbUnpackMap({sw}, {base_type})')
+                    unpack = 'vsbUnpackMap'
+                    if key := option_key(typ):
+                        unpack, base_type = 'vsbUnpackOptions', f'{key}.init(rawValue:)'
+                    sw = (f'{sw}.map {{ {unpack}($0, {base_type}) }}' if nullable else
+                          f'{unpack}({sw}, {base_type})')
                     if asynchronous:
                         copies.append(f'let map{i} = {sw}')
                         sw = f'map{i}'
@@ -3215,6 +3248,19 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     steps.append(f'if (!Enum.IsDefined({variable})) throw new ArgumentOutOfRangeException(nameof({variable}));')
                     call.append(f'(uint){variable}')
                     sw = f'ImageIO.CGImagePropertyOrientation(rawValue: {sw})!'
+                elif typ.removesuffix('?') == HASHABLE_MAP:
+                    if not nullable:
+                        steps.append(f'ArgumentNullException.ThrowIfNull({variable});')
+                    steps.append(f'using var dict{i} = global::SwiftBindings.SwiftAny.HashableMap({variable});')
+                    swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
+                    pinvoke_params.append(f'SwiftHandle {sw}')
+                    call.append(f'dict{i}' + (' ?? SwiftHandle.Nil' if nullable else '!'))
+                    raw = '$0' if nullable else sw
+                    copied = f'vsbBorrow({raw}, [AnyHashable: Any].self).value'
+                    sw = f'{sw}.map {{ {copied} }}' if nullable else copied
+                    if asynchronous:
+                        copies.append(f'let dictionary{i} = {sw}')
+                        sw = f'dictionary{i}'
                 elif typ.removesuffix('?') in OBJC_OBJECTS:
                     swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
                     pinvoke_params.append(f'global::Foundation.ObjCHandle {sw}')
@@ -3494,7 +3540,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                         code = '(' + code + ').map { UInt64($0.rawValue) }'
                     code = write_array(element, code)
                 elif map_value(ret):
-                    code = f'({code}).map {{ vsbPackMap($0) }}' if ret.endswith('?') else f'vsbPackMap({code})'
+                    pack = 'vsbPackOptions' if option_key(ret) else 'vsbPackMap'
+                    code = f'({code}).map {{ {pack}($0) }}' if ret.endswith('?') else f'{pack}({code})'
                 elif array_element(ret):
                     code = f'({code}).map {{ vsbPackArray($0) }}' if ret.endswith('?') else f'vsbPackArray({code})'
                 elif ret == SWIZZLE:
@@ -3736,7 +3783,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             value = write_array(element, 'result')
         elif pointer:
             pack = ('vsbCopy' if ret in ('String', 'String?') else 'vsbRetain' if ret in ('[String]', '[String]?')
-                    else 'vsbPackMap' if map_value(ret)
+                    else 'vsbPackOptions' if option_key(ret) else 'vsbPackMap' if map_value(ret)
                     else 'vsbPackArray' if array_element(ret) else 'vsbRetain')
             value = f'result.map {{ {pack}($0) }}' if ret.endswith('?') else f'{pack}(result)'
         else:

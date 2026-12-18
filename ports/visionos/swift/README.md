@@ -22,6 +22,20 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### 使用选项字典
+
+`MTKTextureLoader.Option` 等以字符串为原始值的键使用 `IReadOnlyDictionary<string, SwiftAny>`。调用时把 macios 常量的值作为键，Swift 侧还原具体选项类型。异步调用会在挂起前取得字典快照。下例中的 `loader` 和 `data` 分别是 `SwiftBindings.MetalKit.MTKTextureLoader` 和 `Foundation.NSData`。
+
+```csharp
+using var key = MetalKit.MetalKitConstants.MTKTextureLoaderOptionGenerateMipmaps;
+using var flag = Foundation.NSNumber.FromBoolean (true);
+using var enabled = SwiftBindings.SwiftAny.FromObject (flag);
+var options = new Dictionary<string, SwiftBindings.SwiftAny> { [key.ToString ()] = enabled };
+using var texture = await loader.NewTextureAsync (data, options);
+```
+
+`[AnyHashable: Any]` 使用 `Foundation.NSDictionary`，可以保留数字键。传入无法桥接的键会抛出 `ArgumentException`。可选的字典参数允许传入 `null`。
+
 ### 跨框架传递对象数组
 
 CoreML、MetalPerformanceShadersGraph 等框架直接接收 macios 对象数组。例如 `MLMultiArray.CreateShapeDataType` 的形状参数是 `Foundation.NSNumber[]`。输入的数组会被复制，非可选元素为 `null` 时会抛出 `ArgumentException`。可选数组保留 `null` 和空数组的区别，例如 `MPSGraph.Placeholder` 用 `null` 表示未指定维度。

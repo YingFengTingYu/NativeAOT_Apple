@@ -18,6 +18,37 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class OptionMapTests(unittest.TestCase):
+    def test_option_keys_and_hashable_keys_follow_distinct_paths(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('MetalKit', [
+            item(['Loader'], 'class', 'class Loader'),
+            item(['Loader', 'settings'], 'property', 'var settings: [MTKTextureLoader.Option : Any]? { get set }',
+                 '[MTKTextureLoader.Option : Any]?'),
+            item(['Loader', 'load(_:)'], 'method',
+                 'func load(_ opts: [MTKTextureLoader.Option : Any]) async throws -> [AnyHashable : Any]?',
+                 '[AnyHashable : Any]?', ['[MTKTextureLoader.Option : Any]']),
+            item(['Loader', 'userInfo'], 'property', 'var userInfo: [AnyHashable : Any]? { get set }', '[AnyHashable : Any]?'),
+        ], ['Loader'])
+        native, cs = '\n'.join(emitter.swift), '\n'.join(emitter.managed)
+        self.assertIn('vsbUnpackOptions($0, MTKTextureLoader.Option.init(rawValue:))', native)
+        self.assertIn('let map0 = vsbUnpackOptions(a0, MTKTextureLoader.Option.init(rawValue:))', native)
+        self.assertIn('vsbPackOptions($0)', native)
+        self.assertIn('source as? [AnyHashable: Any]', native)
+        self.assertIn('vsbBorrow($0, [AnyHashable: Any].self).value', native)
+        self.assertIn('SwiftAny.HashableMap(value)', cs)
+        self.assertIn('IReadOnlyDictionary<string, SwiftAny>? Settings', cs)
+        self.assertIn('Task<global::Foundation.NSDictionary?>', cs)
+        self.assertIn('SwiftFoundation.AdoptDictionary(data)', cs)
+
+    def test_no_raw_string_assumption_for_other_key_types(self):
+        from emit import qualify_platform_types
+        for key in ('NSNumber', 'MLParameterKey', 'UnknownOption'):
+            typ = '[' + key + ' : Any]'
+            row = item(['Example', 'read()'], 'method', 'func read()', typ, [typ])
+            self.assertEqual(qualify_platform_types(row, 'CoreML')['parameters'], [typ])
+
+
 class ObjectArrayTests(unittest.TestCase):
     def test_bridge_macios_arrays_and_copy_values_before_suspension(self):
         emitter = Emitter('Bridge', set())

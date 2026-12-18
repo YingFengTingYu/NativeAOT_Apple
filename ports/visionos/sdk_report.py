@@ -1623,6 +1623,12 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'MetalKit mip options, asynchronous data and notification keys': [
+        'swift:c:objc(cs)MTKTextureLoader(im)newTextureWithData:options:completionHandler:',
+        'swift:c:objc(cs)MTKTextureLoader(im)newTextureWithData:options:error:',
+        's:10Foundation12NotificationV4name6object8userInfoACSo18NSNotificationNamea_ypSgSDys11AnyHashableVypGSgtcfc',
+        's:10Foundation12NotificationV8userInfoSDys11AnyHashableVypGSgvp',
+    ],
     'CoreML object arrays, strides, null rejection and graph shapes': [
         'swift:c:objc(cs)MLMultiArray(im)initWithShape:dataType:error:',
         'swift:c:objc(cs)MLMultiArray(py)shape',

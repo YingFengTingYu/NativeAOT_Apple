@@ -1,6 +1,21 @@
 """Retain Swift Any without coercing heterogeneous values to strings."""
 SWIFT = """private typealias SwiftAny = Any
 
+private func vsbUnpackOptions<K: Hashable>(_ raw: UnsafeMutableRawPointer, _ make: (String) -> K) -> [K: Any] {
+    Dictionary(uniqueKeysWithValues: vsbUnpackMap(raw, Any.self).map { (make($0.key), $0.value) })
+}
+
+private func vsbPackOptions<K: Hashable & RawRepresentable>(_ values: [K: Any]) -> UnsafeMutableRawPointer
+    where K.RawValue == String {
+    vsbRetain(VSBMap(pairs: values.map { ($0.key.rawValue, VSBStorage($0.value) as AnyObject) }))
+}
+
+public func vsbanydictionary(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer? {
+    let source = Unmanaged<Foundation.NSDictionary>.fromOpaque(raw).takeUnretainedValue()
+    guard let copy = source as? [AnyHashable: Any] else { return nil }
+    return vsbRetain(copy)
+}
+
 public func vsbanyobject(_ object: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
     vsbRetain(Unmanaged<AnyObject>.fromOpaque(object).takeUnretainedValue() as Any)
 }
@@ -53,6 +68,16 @@ MANAGED = """namespace SwiftBindings {
         [DllImport("__Internal", EntryPoint = "@vsbanynumber@")]
         [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
         private static extern byte Number(SwiftHandle value, out long result);
+
+        [DllImport("__Internal", EntryPoint = "@vsbanydictionary@")]
+        [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+        private static extern nint CopyDictionary(global::Foundation.ObjCHandle value);
+        internal static SwiftHandle? HashableMap(global::Foundation.NSDictionary? value) {
+            if (value == null) return null;
+            var retained = CopyDictionary(global::Foundation.SwiftFoundation.Borrow(value));
+            if (retained == 0) throw new ArgumentException("Keys must bridge to Swift AnyHashable.", nameof(value));
+            return new SwiftHandle(retained);
+        }
 
         public static SwiftAny FromObject(global::Foundation.NSObject value) {
             ArgumentNullException.ThrowIfNull(value);
