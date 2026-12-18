@@ -1770,7 +1770,48 @@ MEDIA_VALUES = frozenset('CoreMedia.' + t for t in (
     'CMTime', 'CMTimeFlags', 'CMTimeRange', 'CMTimeMapping', 'CMTimeRoundingMethod', 'CMTimebase',
 ))
 MEDIA_ALIASES = {'CMTimeScale': 'Int32', 'CMTimeEpoch': 'Int64', 'CMTimeValue': 'Int64'}
-EXTERNAL_BOXES = MEDIA_VALUES | {'Metal.MTLClearColor', 'SwiftAny'} | frozenset(MESH_VALUES.values()) | {LINE_HEIGHT} | frozenset(foundation_keys.VALUES.values())
+# Only share existing Swift owners. A borrowed handle must contain the
+# exact Swift nominal type, including for optional arguments. Never treat
+# a macios NSObject or CF peer as a VSBStorage box.
+SHARED_OWNERS = {
+    name: module + '.' + name for module, names in {
+        'Foundation': ('AttributedString AttributeContainer LocalizedStringResource Decimal '
+                       'PersonNameComponents DateInterval UnitLength IndexSet ComparisonResult '
+                       'URLComponents URLQueryItem DateIntervalFormatter NumberFormatter '
+                       'Progress OperationQueue Timer RunLoop'),
+        'ObjectiveC': 'Selector ObjCBool',
+        'CoreMedia': 'CMSampleBuffer CMClock',
+        'Spatial': 'Pose3D Point3D Rect3D Rotation3D Angle2D Vector3D Size3D',
+        'CoreGraphics': 'CGBlendMode',
+        'UIKit': 'UIEdgeInsets UIUserInterfaceStyle UIAccessibilityTraits',
+        'QuartzCore': 'CATransform3D',
+        'AudioToolbox': 'AudioComponentDescription',
+        'CoreML': 'MLComputeDevice',
+        'Metal': 'MTLDataType',
+    }.items() for name in names.split()
+}
+
+
+def share_owners(row, module, types):
+    if re.search(r'\b(inout|borrowing|consuming|sending|isolated)\b', row['declaration']):
+        return row
+
+    def qualify(t):
+        name = t.removesuffix('?')
+        # Inputs to ARKit already use the public ImageIO uint enum. Keep
+        # getter and setter representations identical, including mutable
+        # orientation properties in PaperKit and CoreImage.
+        if t == 'CGImagePropertyOrientation' and module != 'ImageIO' and name not in types:
+            return ORIENTATION
+        shared = SHARED_OWNERS.get(name)
+        if not shared or name in types or shared.startswith(module + '.'):
+            return t
+        return shared + t[len(name):]
+
+    return dict(row, parameters=[qualify(t) for t in row['parameters']], result=qualify(row['result']))
+
+
+EXTERNAL_BOXES = frozenset(SHARED_OWNERS.values()) | MEDIA_VALUES | {'Metal.MTLClearColor', 'SwiftAny'} | frozenset(MESH_VALUES.values()) | {LINE_HEIGHT} | frozenset(foundation_keys.VALUES.values())
 
 
 # Input-only Core Foundation and Objective-C values. Keep these separate
@@ -2000,7 +2041,7 @@ def cs_type(typ, *, mesh_text=False, custom_content=False):
 
 
 def abi_type(typ):
-    if typ == SWIZZLE:
+    if typ in (SWIZZLE, ORIENTATION):
         return 'UInt32', 'uint'
     if typ in METAL_ENUMS:
         return 'UInt64', 'ulong'
@@ -2407,10 +2448,19 @@ class Emitter:
                 # Preserve all existing value-type projections. Use the paired class
                 # registry only for a previously unrepresentable signature.
                 lowered = lower_cf_references(objc_peers.lower(row, name), types)
+                if reason(lowered, owners.get(owner), types) in ('unsupported-parameter', 'unsupported-result'):
+                    # PhysicalMetricsConverter overloads must preserve the input
+                    # shape and UnitLength. Never bypass metric validation by
+                    # independently qualifying the parameter and result types.
+                    metric = (name == 'SwiftUI' and owner == 'PhysicalMetricsConverter'
+                              and row['path'][-1] in ('convert(_:from:)', 'convert(_:to:)'))
+                    if not metric or row['parameters'] == [row['result'], 'UnitLength']:
+                        lowered = share_owners(lowered, name, types)
                 if not reason(lowered, owners.get(owner), types):
                     row, skip = lowered, None
                     for typ in [*row['parameters'], row['result']]:
-                        if typ.removesuffix('?') in CF_PEERS.values():
+                        if (typ.removesuffix('?') in CF_PEERS.values() or typ == ORIENTATION or
+                                typ.removesuffix('?') in SHARED_OWNERS.values()):
                             dependency = 'import ' + typ.partition('.')[0]
                             if dependency not in self.swift:
                                 self.swift.append(dependency)
@@ -3698,7 +3748,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                             '(UInt32(v.blue.rawValue) << 16) | (UInt32(v.alpha.rawValue) << 24) }(' + code + ')')
                 elif ret in METAL_ENUMS:
                     code = f'UInt64(({code}).rawValue)'
-                elif ret in LINE_ENUMS:
+                elif ret == ORIENTATION or ret in LINE_ENUMS:
                     code = f'({code}).rawValue'
                 elif ret.removesuffix('?') == DURATION:
                     swift_params.extend(['_ seconds: UnsafeMutablePointer<Int64>', '_ attos: UnsafeMutablePointer<Int64>'])
@@ -3864,7 +3914,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     parts = [f'{key} = (global::Metal.MTLTextureSwizzle)((data >> {shift}) & 255)'
                              for key, shift in zip(('Red', 'Green', 'Blue', 'Alpha'), (0, 8, 16, 24))]
                     value = 'new global::Metal.MTLTextureSwizzleChannels { ' + ', '.join(parts) + ' }'
-                elif ret in LINE_ENUMS or ret in METAL_ENUMS:
+                elif ret == ORIENTATION or ret in LINE_ENUMS or ret in METAL_ENUMS:
                     value = f'({cs_type(ret)})data'
                 elif ret in OPTIONAL_SCALARS:
                     value = 'data == 0 ? null : ' + ('scalar != 0' if ret == 'Bool?' else 'scalar')

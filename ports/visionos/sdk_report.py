@@ -607,6 +607,13 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'shared Swift values across RealityKit, SwiftUI, UIKit and audio': [
+        's:10RealityKit19AccessibilityEventsO12CustomActionV3key10Foundation23LocalizedStringResourceVvp',
+        's:10RealityKit19AccessibilityEventsO12CustomActionV3key6entityAE10Foundation23LocalizedStringResourceV_0aI06EntityCtcfc',
+        's:7SwiftUI11ColorSchemeOAAEyACSgSo20UIUserInterfaceStyleVcfc',
+        's:So52AVAudioVoiceProcessingOtherAudioDuckingConfigurationV014enableAdvancedF012duckingLevelAB10ObjectiveC8ObjCBoolV_So0abcdefK0Vtcfc',
+        'swift:c:@S@AVAudioVoiceProcessingOtherAudioDuckingConfiguration@FI@enableAdvancedDucking',
+    ],
     'scanner widths, XML errors, drawing bounds and converted measurements': [
         'c:objc(cs)NSMeasurement(im)canBeConvertedToUnit:',
         'c:objc(cs)NSMeasurement(im)initWithDoubleValue:unit:',
