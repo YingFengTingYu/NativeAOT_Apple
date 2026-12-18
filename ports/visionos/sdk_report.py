@@ -572,6 +572,15 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'ARKit WorldAnchor update events and native hashing': [
+        's:5ARKit12AnchorUpdateV5EventO11descriptionSSvp',
+        's:5ARKit12AnchorUpdateV5EventO2eeoiySbAEyx_G_AGtFZ',
+        's:5ARKit12AnchorUpdateV5EventO4hash4intoys6HasherVz_tF',
+        's:5ARKit12AnchorUpdateV5EventO5addedyAEyx_GAGmAA0B0RzlF',
+        's:5ARKit12AnchorUpdateV5EventO7removedyAEyx_GAGmAA0B0RzlF',
+        's:5ARKit12AnchorUpdateV5EventO7updatedyAEyx_GAGmAA0B0RzlF',
+        's:5ARKit12AnchorUpdateV5EventO9hashValueSivp',
+    ],
     'AVFoundation local URL asset and format queries': [
         'c:objc(cs)AVURLAsset(cm)audiovisualMIMETypes',
         'c:objc(cs)AVURLAsset(cm)isPlayableExtendedMIMEType:',

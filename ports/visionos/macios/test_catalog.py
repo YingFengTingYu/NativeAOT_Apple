@@ -115,6 +115,21 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual((union['pending'], union['total']), (1, 2))
         self.assertEqual(list(union['members'][key]['targets']), ['device'])
 
+    def test_anchor_event_requires_the_same_specialization(self):
+        key = 'ARKit:s:added'
+        name = 'AnchorUpdate.Event.added'
+        row = dict(declaration='case added', name=name, introduced='1.0.0',
+                   specialization={'AnchorType': 'WorldAnchor'})
+        doc = dict(sdk='one', minimum='1.0', frameworks={'ARKit': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=name, status='swift-wrapper', managed='WorldAnchorUpdateEvent.Added',
+                                    anchorType='WorldAnchor',
+                                    imports={'get': dict(method='wrapper', entryPoint='$sBridge')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        catalog.swift_inventory({'device': doc})
+        row['specialization'] = {'AnchorType': 'HandAnchor'}
+        with self.assertRaisesRegex(ValueError, 'generic specialization'):
+            catalog.swift_inventory({'device': doc})
+
     def test_sequence_uses_concrete_array_element(self):
         key = 'RealityKit:s:init'
         name = 'JointTransforms.init(_:)'

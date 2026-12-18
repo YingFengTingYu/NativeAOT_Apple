@@ -160,6 +160,7 @@ public func vsbevents(_ session: UnsafeMutableRawPointer) -> UnsafeMutableRawPoi
 private struct VSBAnchorSample {
     let kind: UInt8
     let timestamp: Double
+    let description: String
     let retainAnchor: () -> UnsafeMutableRawPointer
 
     init<A: ARKit.Anchor>(_ update: ARKit.AnchorUpdate<A>) {
@@ -170,6 +171,7 @@ private struct VSBAnchorSample {
         @unknown default: kind = 0
         }
         timestamp = update.timestamp
+        description = update.description
         let anchor = update.anchor
         retainAnchor = { vsbRetain(anchor) }
     }
@@ -206,6 +208,10 @@ public func vsbcameraiterator(_ sequence: UnsafeMutableRawPointer) -> UnsafeMuta
 
 public func vsbanchoriterator(_ sequence: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
     vsbRetain(vsbBorrow(sequence, VSBUpdateStream.self).value.make())
+}
+
+public func vsbanchorheading(_ handle: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    vsbCopy(vsbBorrow(handle, VSBAnchorSample.self).value.description)
 }
 
 public func vsbanchorvalue(_ handle: UnsafeMutableRawPointer, _ kind: UnsafeMutablePointer<UInt8>,

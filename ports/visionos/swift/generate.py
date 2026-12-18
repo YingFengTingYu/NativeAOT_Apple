@@ -240,6 +240,9 @@ def generate(target, output, module, sources, frameworks, bridge):
             if name == 'ARKit' and frameworks.get('RealityKit', {}).get('trackedAnchors'):
                 import reality_tracked
                 reality_tracked.anchor_contract(emitter, rows, types)
+            if name == 'ARKit' and spec.get('anchorUpdateEvents'):
+                import reality_tracked
+                rows, types = reality_tracked.project_events(rows, types)
             if spec.get('trackedAnchors'):
                 import reality_tracked
                 if name != 'RealityKit' or 'ARKit' not in frameworks or 'AnchorEntity' not in (types or ()):

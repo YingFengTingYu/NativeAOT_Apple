@@ -141,6 +141,8 @@ def swift_inventory(inventories):
                 specialization = value.get('builderSpecialization')
                 if 'meshElement' in value:
                     specialization = {'Element': value['meshElement']}
+                if 'anchorType' in value:
+                    specialization = {'AnchorType': value['anchorType']}
                 if 'sequenceElement' in value:
                     specialization = {'S': '[' + value['sequenceElement'] + ']'}
                 if 'animationValue' in value:

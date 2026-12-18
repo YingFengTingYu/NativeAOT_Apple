@@ -7,6 +7,20 @@ from reality_tracked import ID, KEY, MANAGED, MEMBERS, NAME, anchor_contract, ap
 
 
 class TrackedAnchors(unittest.TestCase):
+    def test_anchor_events_require_a_frozen_nested_enum_and_world_conformance(self):
+        from reality_tracked import verify_events
+        world = dict(status='available', arkit_anchor=True, id='s:5ARKit11WorldAnchorV')
+        event = dict(status='available', id='s:5ARKit12AnchorUpdateV5EventO', declaration='@frozen enum Event')
+        parent = dict(status='available', id='s:5ARKit12AnchorUpdateV',
+                      declaration='struct AnchorUpdate<AnchorType> where AnchorType : Anchor')
+        owners = {'WorldAnchor': world, 'AnchorUpdate.Event': event, 'AnchorUpdate': parent}
+        verify_events(owners)
+        for key, changes in [('WorldAnchor', dict(arkit_anchor=False)), ('WorldAnchor', dict(id='s:Other')),
+                             ('AnchorUpdate', dict(status='introduced-later')),
+                             ('AnchorUpdate.Event', dict(declaration='enum Event'))]:
+            with self.assertRaisesRegex(ValueError, 'AnchorUpdate.Event'):
+                verify_events({**owners, key: dict(owners[key], **changes)})
+
     def setUp(self):
         self.device = SimpleNamespace(sdk='xros', sdk_version='27.2', minimum='1.0')
         self.simulator = SimpleNamespace(sdk='xrsimulator', sdk_version='27.2', minimum='1.0')

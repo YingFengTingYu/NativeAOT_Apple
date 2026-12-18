@@ -2274,6 +2274,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             entry['coding'] = row['coding']
         if row.get('attachment'):
             entry['builderSpecialization'] = row['attachment']
+        if row.get('anchorType'):
+            entry['anchorType'] = row['anchorType']
         if row.get('sequenceElement'):
             entry['sequenceElement'] = row['sequenceElement']
         if row.get('animationValue'):

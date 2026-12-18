@@ -35,6 +35,8 @@ def audit(target, output, spec):
                    if s['name'].startswith('ModifiedContent.accessibility') and s['status'] in BOUND}
     columns = {s['module'] + ':' + s['id']: s.get('builderSpecialization', {}) for s in report['symbols']
                if s['name'].startswith('TableColumn.init(') and s['status'] in BOUND}
+    anchor_types = {s['module'] + ':' + s['id']: s['anchorType'] for s in report['symbols']
+                    if s.get('anchorType') and s['status'] in BOUND}
     sequences = {s['module'] + ':' + s['id']: s['sequenceElement'] for s in report['symbols']
                  if s.get('sequenceElement') and s['status'] in BOUND}
     animations = {s['module'] + ':' + s['id']: s['animationValue'] for s in report['symbols']
@@ -73,6 +75,14 @@ def audit(target, output, spec):
                     import table_builders
                     if not table_builders.sort_matches(row, columns[key]):
                         raise ValueError('Incorrect TableColumn sort constraint for ' + key)
+                if key in anchor_types:
+                    import reality_tracked
+                    reality_tracked.verify_events(owners)
+                    if (not config.get('anchorUpdateEvents') or name != 'ARKit' or anchor_types[key] != 'WorldAnchor' or
+                            row['path'][:2] != ['AnchorUpdate', 'Event'] or
+                            row['declaration'] != reality_tracked.EVENT_SHAPES.get(row['path'][-1]) or
+                            not managed[key].startswith('SwiftBindings.ARKit.' + reality_tracked.EVENT_BOX + '.')):
+                        raise ValueError('Unverified AnchorUpdate event ' + key)
                 if key in sequences and (not config.get('animationSequences') or
                                          sequences[key] != row.get('sequenceElement')):
                     raise ValueError('Incorrect sequence specialization for ' + key)
@@ -124,6 +134,8 @@ def audit(target, output, spec):
             declarations[row['module'] + ':' + row['id']]['specialization'] = row['builderSpecialization']
         if row.get('meshElement') and row['status'] in BOUND:
             declarations[row['module'] + ':' + row['id']]['specialization'] = {'Element': row['meshElement']}
+        if row.get('anchorType') and row['status'] in BOUND:
+            declarations[row['module'] + ':' + row['id']]['specialization'] = {'AnchorType': row['anchorType']}
         if row.get('sequenceElement') and row['status'] in BOUND:
             declarations[row['module'] + ':' + row['id']]['specialization'] = {'S': '[' + row['sequenceElement'] + ']'}
         if row.get('animationValue') and row['status'] in BOUND:
