@@ -533,6 +533,17 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'Matter read filters and subscription intervals': [
+        'c:objc(cs)MTRReadParams(py)assumeUnknownAttributesReportable',
+        'c:objc(cs)MTRReadParams(py)filterByFabric',
+        'c:objc(cs)MTRReadParams(py)minEventNumber',
+        'c:objc(cs)MTRSubscribeParams(im)initWithMinInterval:maxInterval:',
+        'c:objc(cs)MTRSubscribeParams(py)maxInterval',
+        'c:objc(cs)MTRSubscribeParams(py)minInterval',
+        'c:objc(cs)MTRSubscribeParams(py)replaceExistingSubscriptions',
+        'c:objc(cs)MTRSubscribeParams(py)reportEventsUrgently',
+        'c:objc(cs)MTRSubscribeParams(py)resubscribeAutomatically',
+    ],
     'SwiftUI 120 mounted sortable table columns with typed cells and release': [
         's:7SwiftUI11TableColumnVAASo8NSObjectCRbz10Foundation14SortDescriptorVyxGRs_AA4TextVRs1_rlE_5value7contentACyxAIq0_AKGAA18LocalizedStringKeyV_s0N4PathCyxAF4DateVGq0_xctcfc',
         's:7SwiftUI11TableColumnVAASo8NSObjectCRbz10Foundation14SortDescriptorVyxGRs_AA4TextVRs1_rlE_5value7contentACyxAIq0_AKGAA18LocalizedStringKeyV_s0N4PathCyxAF4DateVSgGq0_xctcfc',
@@ -1333,6 +1344,9 @@ def window_exercised(obj):
     payloads = obj / 'payload-members.json'
     if payloads.is_file():
         exercised.update(payload_exercised(read(payloads), contents))
+    cache = obj / 'cache-members.json'
+    if cache.is_file():
+        exercised.update(payload_exercised(read(cache), contents, 'Matter empty cache readers'))
     filters = obj / 'filter-members.json'
     if filters.is_file():
         exercised.update(payload_exercised(read(filters), contents, 'Core Image factories'))
