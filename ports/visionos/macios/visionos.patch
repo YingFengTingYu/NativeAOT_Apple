@@ -4079,10 +4079,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..cc8d6e5199ab66322fbb5da8dd8026775a950c9a
+index 0000000000000000000000000000000000000000..39cc2f1b54fe5e851659769e9157f59c2289be54
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,493 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4570,6 +4570,12 @@ index 0000000000000000000000000000000000000000..cc8d6e5199ab66322fbb5da8dd802677
 +JointTransforms、BlendShapeWeights 和 RenderLayerSet 的 Create 重载接收具体数组。生成器核对 Swift Sequence 的元素类型标识符，用 Swift 编译器中间表示检查实际选中的初始化方法。在系统提供骨骼处理 API 时，JointTransformsSampledAnimation 支持 JointSkeletalOperation 数组和 JointRootMotionOptions 选项，由 Swift 保存 AnimationDefinition 的协议值。
 +
 +[模拟器用例](WindowProbe/AnimationValues.cs) 使用同一关节的两帧样本，检查加法转换、名称和时长，核对缺少骨架时的异常。接收 RetargetingConfiguration 的重载只验证了编译。
++
++### UIKit 差量数据源和有序集合
++
++UITableViewDiffableDataSource 与 UICollectionViewDiffableDataSource 使用 NSObject 标识符。请传递可复制、相等性和哈希值稳定的对象，例如 NSString。NSDiffableDataSourceSnapshot 的 GetItemIndex 和 GetSectionIndex 分别查询条目和分区，避免两个泛型参数擦除后重载冲突。SectionSnapshot 维护子树的折叠与展开状态。使用不包含对象数组的 NSOrderedCollectionDifference 时，附加变更也要省略对象。
++
++[模拟器用例](WindowProbe/DiffableLists.cs) 验证变更反转与转换回调、分区和条目的增删移动、树形快照与两个控件的原生单元格提供器。未模拟交互式拖动重排及其事务回调。
 diff --git a/visionos/RecordSurface.cs b/visionos/RecordSurface.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3dcc8cd6ca
@@ -9275,10 +9281,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..da4d6a230b0f91578203ea0898bbd5783e570ccd
+index 0000000000000000000000000000000000000000..6d80b6dca3e3a34d615dea271fd827548fe45637
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2126 @@
+@@ -0,0 +1,2220 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -9563,6 +9569,16 @@ index 0000000000000000000000000000000000000000..da4d6a230b0f91578203ea0898bbd578
 +        root = root.ReplaceNodes (named, (n, _) => aliases [n.Identifier.Text].WithTriviaFrom (n));
 +    }
 +    var interfaces = root.DescendantNodes ().OfType<InterfaceDeclarationSyntax> ().ToList ();
++    if (framework == "Foundation" && types.ContainsKey ("NSOrderedCollectionChange")) {
++        // macios issue 15577 leaves both ordered change definitions behind
++        // #if false. Parse only the two concrete definitions, never the other
++        // disabled APIs or the generic convenience wrappers.
++        var ordered = root.DescendantTrivia ().Single (t => t.IsKind (SyntaxKind.DisabledTextTrivia) &&
++            t.ToString ().Contains ("interface NSOrderedCollectionChange ", StringComparison.Ordinal));
++        interfaces.AddRange (CSharpSyntaxTree.ParseText (ordered.ToString (), parse).GetRoot ()
++            .DescendantNodes ().OfType<InterfaceDeclarationSyntax> ().Where (i =>
++                i.TypeParameterList == null && i.Identifier.Text is "NSOrderedCollectionChange" or "NSOrderedCollectionDifference"));
++    }
 +    if (framework == "GameController") {
 +        // The current macios API uses blittable SDK records for the ten
 +        // independent motor positions. Do not route through legacy array helpers.
@@ -9703,7 +9719,9 @@ index 0000000000000000000000000000000000000000..da4d6a230b0f91578203ea0898bbd578
 +                d.Identifier.Text.StartsWith ("NSTextSelectionDataSourceEnumerate", StringComparison.Ordinal)))
 +            api.WriteLine (ActiveSyntax (callback).NormalizeWhitespace ().ToFullString ());
 +        var delegates = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ();
-+        foreach (var handler in new [] { "UIOperationHandler", "UIAccessibilityCustomRotorSearch", "UIPrintInteractionCompletionHandler", "UIActivityViewControllerCompletion", "UITextAttributesConversionHandler", "UICompletionHandler", "UIActionHandler", "UIDeferredMenuElementCompletionHandler",
++        foreach (var handler in new [] { "UICollectionViewDiffableDataSourceCellProvider",
++                 "UITableViewDiffableDataSourceCellProvider", "UICollectionViewDiffableDataSourceSupplementaryViewProvider",
++                 "UIOperationHandler", "UIAccessibilityCustomRotorSearch", "UIPrintInteractionCompletionHandler", "UIActivityViewControllerCompletion", "UITextAttributesConversionHandler", "UICompletionHandler", "UIActionHandler", "UIDeferredMenuElementCompletionHandler",
 +                 "UIDeferredMenuElementProviderHandler", "UIMenuElementProviderCreateHandler", "UIMenuElementProviderCompletion" })
 +            api.WriteLine (ActiveSyntax (delegates.Single (d => d.Identifier.Text == handler)).NormalizeWhitespace ().ToFullString ());
 +    }
@@ -9781,7 +9799,8 @@ index 0000000000000000000000000000000000000000..da4d6a230b0f91578203ea0898bbd578
 +        var declarations = interfaces.Where (i => {
 +            // Collections have both typed and untyped declarations. NSLayoutAnchor
 +            // only has the typed base, with concrete X, Y and dimension subclasses.
-+            if (i.TypeParameterList != null && nativeName != "NSLayoutAnchor") return false;
++            if (i.TypeParameterList != null && nativeName != "NSLayoutAnchor" &&
++                !(framework == "UIKit" && nativeName.Contains ("DiffableDataSource", StringComparison.Ordinal))) return false;
 +            var baseType = Attributes (i).SingleOrDefault (a => a.Name.ToString () == "BaseType");
 +            if (nativeOnly || models.ContainsKey (nativeName))
 +                return i.Identifier.Text == nativeName && Attributes (i).Any (a => a.Name.ToString () == "Protocol");
@@ -9792,6 +9811,45 @@ index 0000000000000000000000000000000000000000..da4d6a230b0f91578203ea0898bbd578
 +        if (declarations.Length != 1)
 +            throw new InvalidOperationException ($"{framework}.{nativeName} has {declarations.Length} source definitions");
 +        var decl = declarations [0];
++        if (framework == "UIKit" && nativeName.Contains ("DiffableDataSource", StringComparison.Ordinal)) {
++            // UIKit uses lightweight Objective-C generics. Use the NSObject
++            // constraint for every identifier so copied blocks and native
++            // peers have a single statically registered NativeAOT type.
++            var parameters = decl.TypeParameterList!.Parameters.Select (p => p.Identifier.Text).ToHashSet ();
++            decl = decl.WithTypeParameterList (null).WithConstraintClauses (default);
++            decl = decl.ReplaceNodes (decl.DescendantNodes ().OfType<GenericNameSyntax> ().Where (n =>
++                n.Identifier.Text.Contains ("DiffableDataSource", StringComparison.Ordinal)),
++                (n, _) => IdentifierName (n.Identifier.Text).WithTriviaFrom (n));
++            decl = decl.ReplaceNodes (decl.DescendantNodes ().OfType<IdentifierNameSyntax> ().Where (n =>
++                parameters.Contains (n.Identifier.Text)), (n, _) => IdentifierName ("NSObject").WithTriviaFrom (n));
++            // The two generic GetIndex signatures become identical.
++            if (nativeName == "NSDiffableDataSourceSnapshot")
++                decl = decl.ReplaceNodes (decl.Members.OfType<MethodDeclarationSyntax> ().Where (m =>
++                    m.Identifier.Text == "GetIndex"), (m, _) => m.WithIdentifier (Identifier (
++                        Export (m) == "indexOfItemIdentifier:" ? "GetItemIndex" : "GetSectionIndex")));
++            // The upstream block templates are disabled for generic owners.
++            // These concrete declarations are checked against both SDKs.
++            string[] callbacks = nativeName switch {
++                "UICollectionViewDiffableDataSourceReorderingHandlers" => new [] {
++                    "Func<NSObject, bool> CanReorderItemHandler",
++                    "Action<NSDiffableDataSourceTransaction> WillReorderHandler",
++                    "Action<NSDiffableDataSourceTransaction> DidReorderHandler" },
++                "UICollectionViewDiffableDataSourceSectionSnapshotHandlers" => new [] {
++                    "Func<NSObject, bool> ShouldExpandItemHandler", "Action<NSObject> WillExpandItemHandler",
++                    "Func<NSObject, bool> ShouldCollapseItemHandler", "Action<NSObject> WillCollapseItemHandler",
++                    "Func<NSObject, NSDiffableDataSourceSectionSnapshot, NSDiffableDataSourceSectionSnapshot> SnapshotForExpandingParentItemHandler" },
++                _ => Array.Empty<string> ()
++            };
++            foreach (var callback in callbacks) {
++                var property = callback.Split (' ').Last ();
++                var key = char.ToLowerInvariant (property [0]) + property.Substring (1);
++                decl = decl.AddMembers (ParseMemberDeclaration (
++                    $"[NullAllowed, Export (\"{key}\", ArgumentSemantic.Copy)] {callback} {{ get; set; }}")!);
++            }
++            if (nativeName.EndsWith ("Transaction", StringComparison.Ordinal))
++                decl = decl.AddMembers (ParseMemberDeclaration (
++                    "[Export (\"difference\")] NSOrderedCollectionDifference Difference { get; }")!);
++        }
 +        if (framework == "CoreImage" && nativeOnly &&
 +            filterContracts.TryGetValue (nativeName, out var originalContract)) {
 +            // Only keep a macios member when its selector, ABI, nullability
@@ -9871,6 +9929,48 @@ index 0000000000000000000000000000000000000000..da4d6a230b0f91578203ea0898bbd578
 +                    p.Type.ToString () == "UISymbolContentTransition" && p.Identifier.Text == "UISymbolContentTransition");
 +                candidates = new [] { symbol.WithIdentifier (Identifier ("SymbolContentTransition"))
 +                    .WithAttributeLists (SelectAttributes (symbol, "Export", "NullAllowed")) };
++            }
++            if (nativeName == "NSOrderedCollectionChange" && candidates.Single () is MethodDeclarationSyntax change) {
++                var first = change.ParameterList.Parameters [0];
++                change = change.ReplaceNode (first, Parameter (first.Identifier).WithType (IdentifierName ("NSObject"))
++                    .AddAttributeLists (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed"))))));
++                if (selector.StartsWith ("changeWithObject:", StringComparison.Ordinal))
++                    change = change.WithIdentifier (Identifier ("Create")).WithReturnType (IdentifierName (nativeName));
++                candidates = new [] { change.WithAttributeLists (SelectAttributes (change, "Static", "Export")) };
++            }
++            if ((nativeName == "NSOrderedCollectionChange" && selector == "object") ||
++                (nativeName == "NSOrderedCollectionDifference" && selector is "insertions" or "removals")) {
++                var original = (PropertyDeclarationSyntax) candidates.Single ();
++                candidates = new [] { original.WithIdentifier (Identifier (original.Identifier.Text.TrimStart ('_')))
++                    .WithType (ParseTypeName (selector == "object" ? "NSObject" : "NSOrderedCollectionChange[]"))
++                    .WithAttributeLists (SelectAttributes (original, "Export", "NullAllowed")) };
++            }
++            if (nativeName == "NSOrderedCollectionDifference" && candidates.Single () is MethodDeclarationSyntax diff) {
++                if (selector == "differenceByTransformingChangesWithBlock:")
++                    diff = diff.WithIdentifier (Identifier ("GetDifference"))
++                        .WithReturnType (IdentifierName (nativeName))
++                        .WithParameterList (ParseParameterList ("(Func<NSOrderedCollectionChange, NSOrderedCollectionChange> transform)"));
++                if (selector == "inverseDifference")
++                    diff = diff.WithIdentifier (Identifier ("GetInverse")).WithReturnType (IdentifierName (nativeName));
++                candidates = new [] { diff.WithAttributeLists (SelectAttributes (diff, "Export")) };
++            }
++            if ((nativeName is "UICollectionView" or "UITableView") &&
++                selector.StartsWith ("registerClass:", StringComparison.Ordinal)) {
++                var register = (MethodDeclarationSyntax) candidates.Single ();
++                var first = register.ParameterList.Parameters [0];
++                register = register.ReplaceNode (first, Parameter (first.Identifier).WithType (IdentifierName ("Class"))
++                    .AddAttributeLists (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed"))))));
++                candidates = new [] { register.WithAttributeLists (SelectAttributes (register, "Export")) };
++            }
++            if (nativeName == "UITableView" && selector == "dequeueReusableCellWithIdentifier:")
++                candidates = candidates.OfType<MethodDeclarationSyntax> ().Where (m =>
++                    m.ParameterList.Parameters [0].Type?.ToString () == "string").ToArray ();
++            if (nativeName == "UITableView" && selector == "indexPathsForRowsInRect:") {
++                var rows = (MethodDeclarationSyntax) candidates.Single ();
++                candidates = new [] { rows.WithIdentifier (Identifier ("GetIndexPathsForRows"))
++                    .WithReturnType (ParseTypeName ("NSIndexPath[]")).WithAttributeLists (SelectAttributes (rows, "Export"))
++                    .AddAttributeLists (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed"))))
++                        .WithTarget (AttributeTargetSpecifier (Token (SyntaxKind.ReturnKeyword)))) };
 +            }
 +            // Four filter factories also have a convenience-class projection
 +            // upstream. Only the typed protocol factory is in the SDK.
@@ -13970,6 +14070,179 @@ index 0000000000000000000000000000000000000000..e9752844e447869d17f22b05d5d81591
 +        try { entity.AccessibilityCustomActions = items; throw new Exception ("Disposed actions reused"); }
 +        catch (ObjectDisposedException) { }
 +        Console.WriteLine ("macios RealityKit localized custom actions and atomic rejection PASS");
++    }
++}
+diff --git a/visionos/WindowProbe/DiffableLists.cs b/visionos/WindowProbe/DiffableLists.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..63a8480412772c5bd833e1cce3c829cafde94231
+--- /dev/null
++++ b/visionos/WindowProbe/DiffableLists.cs
+@@ -0,0 +1,167 @@
++using CoreGraphics;
++using Foundation;
++using ObjCRuntime;
++using UIKit;
++using Snapshot = UIKit.NSDiffableDataSourceSnapshot;
++using Section = UIKit.NSDiffableDataSourceSectionSnapshot;
++using Change = Foundation.NSOrderedCollectionChange;
++using Delta = Foundation.NSOrderedCollectionDifference;
++using Kind = Foundation.NSCollectionChangeType;
++
++static class DiffableLists {
++    static void CheckDelta (NSString identifier) {
++        using var add = Change.Create (identifier, Kind.NSCollectionChangeInsert, 0);
++        // A difference without object arrays also requires object-free additional changes.
++        using var drop = new Change (null, Kind.NSCollectionChangeRemove, 0);
++        using var move = Change.Create (identifier, Kind.NSCollectionChangeInsert, 1, 0);
++        using var old = new Change (identifier, Kind.NSCollectionChangeRemove, 0, 1);
++        if (move.Index != 1 || move.AssociatedIndex != 0 || old.AssociatedIndex != 1 ||
++            drop.ChangeType != Kind.NSCollectionChangeRemove || add.Object?.ToString () != identifier.ToString ())
++            throw new Exception ("Ordered changes");
++        using var diff = new Delta ([add]);
++        using var inverse = diff.GetInverse ();
++        int calls = 0;
++        using var mapped = diff.GetDifference (change => { calls++; return change; });
++        if (calls != 1 || !mapped.HasChanges || mapped.Insertions.Length != 1 ||
++            inverse.Removals.Length != 1 || inverse.Insertions.Length != 0)
++            throw new Exception ("Collection inverse and change transform");
++        using var empty = new NSIndexSet ();
++        using var one = new NSIndexSet (0);
++        using var insert = new Delta (one, null, empty, null);
++        using var remove = new Delta (empty, null, empty, null, [drop]);
++        if (insert.Insertions.Length != 1 || remove.Removals.Length != 1)
++            throw new Exception ("Ordered collection index sets");
++        Console.WriteLine ("macios Foundation ordered differences and native transform block PASS");
++    }
++
++    static void CheckSnapshots (NSString a, NSString b, NSString c) {
++        using var x = new NSString ("甲");
++        using var y = new NSString ("乙");
++        using var z = new NSString ("丙");
++        using var s = new Snapshot ();
++        s.AppendSections ([y]);
++        s.InsertSectionsBefore ([x], y);
++        s.InsertSectionsAfter ([z], y);
++        s.MoveSectionBefore (z, x);
++        s.MoveSectionAfter (z, y);
++        s.AppendItems ([b], x);
++        s.InsertItemsBefore ([a], b);
++        s.InsertItemsAfter ([c], b);
++        s.MoveItemBefore (c, a);
++        s.MoveItemAfter (c, b);
++        if (s.NumberOfItems != 3 || s.GetItemIndex (b) != 1 || s.GetSectionIndex (x) != 0 ||
++            s.GetNumberOfItems (x) != 3 || s.GetSectionIdentifierForSection (a)?.ToString () != "甲" ||
++            s.GetItemIdentifiersInSection (x).Length != 3 || s.SectionIdentifiers.Length != 3 ||
++            s.GetSectionIdentifierForSection (z) != null)
++            throw new Exception ("Diffable section moves");
++        s.DeleteItems ([c]);
++        s.AppendItems ([c]);
++        s.DeleteSections ([y]);
++        s.ReloadSections ([z]);
++        s.ReloadItems ([a]);
++        s.ReconfigureItems ([b]);
++        if (s.NumberOfSections != 2 || s.ItemIdentifiers.Length != 3 ||
++            s.ReloadedItemIdentifiers.Length != 1 || s.ReconfiguredItemIdentifiers.Length != 1 ||
++            s.ReloadedSectionIdentifiers.Length != 1)
++            throw new Exception ("Reloaded identifiers");
++        s.DeleteAllItems ();
++        if (s.NumberOfItems != 0) throw new Exception ("Snapshot still populated");
++        Console.WriteLine ("macios UIKit diffable item and section identifiers PASS");
++
++        using var tree = new Section ();
++        tree.AppendItems ([a]);
++        tree.AppendItems ([b], a);
++        tree.InsertItemsAfter ([c], b);
++        tree.DeleteItems ([c]);
++        tree.InsertItemsBefore ([c], b);
++        tree.ExpandItems ([a]);
++        if (!tree.IsExpanded (a) || !tree.ContainsItem (b) || tree.GetLevel (b) != 1 ||
++            tree.GetIndex (c) != 1 || tree.GetParent (b)?.ToString () != a.ToString () ||
++            tree.RootItems.Length != 1 || !tree.IsVisible (b) || tree.ExpandedItems.Length != 1 ||
++            tree.VisibleItems.Length != 3 || string.IsNullOrEmpty (tree.VisualDescription))
++            throw new Exception ("Hierarchy expansion");
++        using var children = tree.GetSnapshot (a);
++        using var full = tree.GetSnapshot (a, true);
++        tree.CollapseItems ([a]);
++        if (tree.VisibleItems.Length != 1 || full.Items.Length != 3 || children.Items.Length != 2)
++            throw new Exception ("Section snapshot copy");
++        using var empty = new Section ();
++        tree.ReplaceChildren (a, empty);
++        using var before = new Section ();
++        before.AppendItems ([b]);
++        using var after = new Section ();
++        after.AppendItems ([c]);
++        tree.InsertSnapshotBeforeItem (before, a);
++        tree.InsertSnapshotAfterItem (after, a);
++        if (tree.GetIndex (a) != 1 || tree.RootItems.Length != 3) throw new Exception ("Section insertion");
++        tree.DeleteAllItems ();
++        if (tree.Items.Length != 0) throw new Exception ("Section still populated");
++        Console.WriteLine ("macios UIKit hierarchical snapshots and expansion PASS");
++    }
++
++    public static void Check (UIView parent) {
++        using var a = new NSString ("自然");
++        using var b = new NSString ("火");
++        using var c = new NSString ("水");
++        CheckDelta (a);
++        CheckSnapshots (a, b, c);
++        using var snapshot = new Snapshot ();
++        snapshot.AppendSections ([a]);
++        snapshot.AppendItems ([b, c], a);
++        using var reuse = new NSString ("wind");
++        using var table = new UITableView (new CGRect (0, 0, 240, 184), UITableViewStyle.Plain);
++        using var layout = new UICollectionViewFlowLayout ();
++        using var grid = new UICollectionView (new CGRect (242, 0, 240, 184), layout);
++        table.RegisterClassForCellReuse (new Class (typeof (UITableViewCell)), reuse);
++        grid.RegisterClassForCell (new Class (typeof (UICollectionViewCell)), reuse);
++        int tableCalls = 0, gridCalls = 0;
++        using var rows = new UITableViewDiffableDataSource (table, (owner, path, identifier) => {
++            tableCalls++;
++            return owner.DequeueReusableCell (reuse, path);
++        });
++        using var cells = new UICollectionViewDiffableDataSource (grid, (owner, path, identifier) => {
++            gridCalls++;
++            return (UICollectionViewCell) owner.DequeueReusableCell (reuse, path);
++        });
++        parent.AddSubview (table);
++        parent.AddSubview (grid);
++        try {
++            rows.DefaultRowAnimation = UITableViewRowAnimation.Fade;
++            rows.ApplySnapshotUsingReloadData (snapshot);
++            cells.ApplySnapshotUsingReloadData (snapshot);
++            table.LayoutIfNeeded ();
++            grid.LayoutIfNeeded ();
++            using var tablePath = rows.GetIndexPath (b);
++            using var gridPath = cells.GetIndexPath (c);
++            using var rowCopy = rows.Snapshot;
++            using var cellCopy = cells.Snapshot;
++            if (tablePath == null || gridPath == null || tableCalls < 2 || gridCalls < 2 ||
++                rows.GetItemIdentifier (tablePath)?.ToString () != b.ToString () ||
++                cells.GetItemIdentifier (gridPath)?.ToString () != c.ToString () ||
++                table.NumberOfSections () != 1 || grid.NumberOfSections () != 1 ||
++                table.NumberOfRowsInSection (0) != 2 || grid.NumberOfItemsInSection (0) != 2 ||
++                rows.DefaultRowAnimation != UITableViewRowAnimation.Fade ||
++                rows.GetIndex (a) != 0 || cells.GetIndex (a) != 0 || rows.GetSectionIdentifier (0) == null ||
++                cells.GetSectionIdentifier (0) == null || table.GetIndexPathsForRows (table.Bounds)?.Length != 2 ||
++                rowCopy.NumberOfItems != 2 || cellCopy.NumberOfItems != 2)
++                throw new Exception ($"Diffable data source mismatch table={tableCalls} grid={gridCalls}");
++            snapshot.DeleteItems ([b]);
++            rows.ApplySnapshot (snapshot, false);
++            cells.ApplySnapshot (snapshot, false);
++            if (rows.GetIndexPath (b) != null || cells.GetIndexPath (b) != null ||
++                rowCopy.NumberOfItems != 2 || cellCopy.NumberOfItems != 2)
++                throw new Exception ("Diffable deletion affected copied snapshots");
++            using var section = new Section ();
++            section.AppendItems ([c]);
++            cells.ApplySnapshot (section, a, false);
++            using var sectionCopy = cells.GetSnapshot (a);
++            if (sectionCopy.Items.Length != 1) throw new Exception ("Section source");
++            Console.WriteLine ("macios UIKit diffable table and collection native cell providers PASS");
++        } finally {
++            table.WeakDataSource = null;
++            grid.WeakDataSource = null;
++            table.RemoveFromSuperview ();
++            grid.RemoveFromSuperview ();
++        }
 +    }
 +}
 diff --git a/visionos/WindowProbe/DiscoveredTypes.cs b/visionos/WindowProbe/DiscoveredTypes.cs
@@ -20335,10 +20608,10 @@ index 0000000000000000000000000000000000000000..b445c7629696e9c08fe850d1626a284f
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..0b329c72272d729780fcc85aea0293852fed1e5a
+index 0000000000000000000000000000000000000000..eecc49bab7587137b2161e6b164c39ca05aef8b5
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1716 @@
+@@ -0,0 +1,1717 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -21206,6 +21479,7 @@ index 0000000000000000000000000000000000000000..0b329c72272d729780fcc85aea029385
 +
 +        using var hover = UIHoverStyle.CreateAutomatic ();
 +        using var effect = UIFocusEffect.Create ();
++        DiffableLists.Check (view);
 +        using var image = UIImage.GetSystemImage ("star") ?? throw new Exception ("Missing system image");
 +        var category = UIApplication.SharedApplication.PreferredContentSizeCategory;
 +        view.MinimumContentSizeCategory = category;
@@ -24544,7 +24818,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0733cff70d5bb3bcfdfa5530a3cb9beee025913f
+index 0000000000000000000000000000000000000000..0df5f92461e122457637b94ac1f96bb14cfed2fa
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,752 @@
@@ -24932,7 +25206,7 @@ index 0000000000000000000000000000000000000000..0733cff70d5bb3bcfdfa5530a3cb9bee
 +def run(app, identifier, device, markers=None, log_name='simulator', *, screenshot_delay=1.5, options=(), timeout=45):
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
-+    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Symbols factories, directions and repeat options', 'UIKit bar item, button and image view symbol transitions', 'UIKit symbol completion context and release', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
++    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Foundation ordered differences and native transform block', 'UIKit diffable item and section identifiers', 'UIKit hierarchical snapshots and expansion', 'UIKit diffable table and collection native cell providers', 'Symbols factories, directions and repeat options', 'UIKit bar item, button and image view symbol transitions', 'UIKit symbol completion context and release', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
 +               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
@@ -27828,10 +28102,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8037fe99c
+index 0000000000000000000000000000000000000000..fc9c3972a1c0d1abfcde7069b2ee46ab784d1655
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,208849 @@
+@@ -0,0 +1,209269 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -193340,6 +193614,204 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +  "c:objc(cs)NSDictionary(py)descriptionInStringsFileFormat": [
 +    "Foundation.NSDictionary.get_DescriptionInStringsFileFormat"
 +  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)appendItems:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.AppendItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)appendItems:intoParentItem:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.AppendItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)collapseItems:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.CollapseItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)containsItem:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.ContainsItem"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)deleteAllItems": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.DeleteAllItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)deleteItems:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.DeleteItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)expandItems:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.ExpandItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)expandedItems": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.get_ExpandedItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)indexOfItem:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.GetIndex"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)init": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot..ctor"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)insertItems:afterItem:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.InsertItemsAfter"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)insertItems:beforeItem:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.InsertItemsBefore"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)insertSnapshot:afterItem:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.InsertSnapshotAfterItem"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)insertSnapshot:beforeItem:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.InsertSnapshotBeforeItem"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)isExpanded:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.IsExpanded"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)isVisible:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.IsVisible"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)levelOfItem:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.GetLevel"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)parentOfChildItem:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.GetParent"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)replaceChildrenOfParentItem:withSnapshot:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.ReplaceChildren"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)snapshotOfParentItem:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.GetSnapshot"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)snapshotOfParentItem:includingParentItem:": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.GetSnapshot"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(im)visualDescription": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.get_VisualDescription"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(py)items": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.get_Items"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(py)rootItems": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.get_RootItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionSnapshot(py)visibleItems": [
++    "UIKit.NSDiffableDataSourceSectionSnapshot.get_VisibleItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionTransaction": [
++    "UIKit.NSDiffableDataSourceSectionTransaction"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionTransaction(py)difference": [
++    "UIKit.NSDiffableDataSourceSectionTransaction.get_Difference"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionTransaction(py)finalSnapshot": [
++    "UIKit.NSDiffableDataSourceSectionTransaction.get_FinalSnapshot"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionTransaction(py)initialSnapshot": [
++    "UIKit.NSDiffableDataSourceSectionTransaction.get_InitialSnapshot"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSectionTransaction(py)sectionIdentifier": [
++    "UIKit.NSDiffableDataSourceSectionTransaction.get_SectionIdentifier"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot": [
++    "UIKit.NSDiffableDataSourceSnapshot"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)appendItemsWithIdentifiers:": [
++    "UIKit.NSDiffableDataSourceSnapshot.AppendItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)appendItemsWithIdentifiers:intoSectionWithIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.AppendItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)appendSectionsWithIdentifiers:": [
++    "UIKit.NSDiffableDataSourceSnapshot.AppendSections"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)deleteAllItems": [
++    "UIKit.NSDiffableDataSourceSnapshot.DeleteAllItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)deleteItemsWithIdentifiers:": [
++    "UIKit.NSDiffableDataSourceSnapshot.DeleteItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)deleteSectionsWithIdentifiers:": [
++    "UIKit.NSDiffableDataSourceSnapshot.DeleteSections"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)indexOfItemIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.GetItemIndex"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)indexOfSectionIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.GetSectionIndex"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)insertItemsWithIdentifiers:afterItemWithIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.InsertItemsAfter"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)insertItemsWithIdentifiers:beforeItemWithIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.InsertItemsBefore"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)insertSectionsWithIdentifiers:afterSectionWithIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.InsertSectionsAfter"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)insertSectionsWithIdentifiers:beforeSectionWithIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.InsertSectionsBefore"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)itemIdentifiersInSectionWithIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.GetItemIdentifiersInSection"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)moveItemWithIdentifier:afterItemWithIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.MoveItemAfter"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)moveItemWithIdentifier:beforeItemWithIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.MoveItemBefore"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)moveSectionWithIdentifier:afterSectionWithIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.MoveSectionAfter"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)moveSectionWithIdentifier:beforeSectionWithIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.MoveSectionBefore"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)numberOfItemsInSection:": [
++    "UIKit.NSDiffableDataSourceSnapshot.GetNumberOfItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)reconfigureItemsWithIdentifiers:": [
++    "UIKit.NSDiffableDataSourceSnapshot.ReconfigureItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)reloadItemsWithIdentifiers:": [
++    "UIKit.NSDiffableDataSourceSnapshot.ReloadItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)reloadSectionsWithIdentifiers:": [
++    "UIKit.NSDiffableDataSourceSnapshot.ReloadSections"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(im)sectionIdentifierForSectionContainingItemIdentifier:": [
++    "UIKit.NSDiffableDataSourceSnapshot.GetSectionIdentifierForSection"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(py)itemIdentifiers": [
++    "UIKit.NSDiffableDataSourceSnapshot.get_ItemIdentifiers"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(py)numberOfItems": [
++    "UIKit.NSDiffableDataSourceSnapshot.get_NumberOfItems"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(py)numberOfSections": [
++    "UIKit.NSDiffableDataSourceSnapshot.get_NumberOfSections"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(py)reconfiguredItemIdentifiers": [
++    "UIKit.NSDiffableDataSourceSnapshot.get_ReconfiguredItemIdentifiers"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(py)reloadedItemIdentifiers": [
++    "UIKit.NSDiffableDataSourceSnapshot.get_ReloadedItemIdentifiers"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(py)reloadedSectionIdentifiers": [
++    "UIKit.NSDiffableDataSourceSnapshot.get_ReloadedSectionIdentifiers"
++  ],
++  "c:objc(cs)NSDiffableDataSourceSnapshot(py)sectionIdentifiers": [
++    "UIKit.NSDiffableDataSourceSnapshot.get_SectionIdentifiers"
++  ],
++  "c:objc(cs)NSDiffableDataSourceTransaction": [
++    "UIKit.NSDiffableDataSourceTransaction"
++  ],
++  "c:objc(cs)NSDiffableDataSourceTransaction(py)difference": [
++    "UIKit.NSDiffableDataSourceTransaction.get_Difference"
++  ],
++  "c:objc(cs)NSDiffableDataSourceTransaction(py)finalSnapshot": [
++    "UIKit.NSDiffableDataSourceTransaction.get_FinalSnapshot"
++  ],
++  "c:objc(cs)NSDiffableDataSourceTransaction(py)initialSnapshot": [
++    "UIKit.NSDiffableDataSourceTransaction.get_InitialSnapshot"
++  ],
++  "c:objc(cs)NSDiffableDataSourceTransaction(py)sectionTransactions": [
++    "UIKit.NSDiffableDataSourceTransaction.get_SectionTransactions"
++  ],
 +  "c:objc(cs)NSDimension": [
 +    "Foundation.NSDimension"
 +  ],
@@ -196843,6 +197315,60 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +  "c:objc(cs)NSOperationQueue(py)suspended": [
 +    "Foundation.NSOperationQueue.get_Suspended",
 +    "Foundation.NSOperationQueue.set_Suspended"
++  ],
++  "c:objc(cs)NSOrderedCollectionChange": [
++    "Foundation.NSOrderedCollectionChange"
++  ],
++  "c:objc(cs)NSOrderedCollectionChange(cm)changeWithObject:type:index:": [
++    "Foundation.NSOrderedCollectionChange.Create"
++  ],
++  "c:objc(cs)NSOrderedCollectionChange(cm)changeWithObject:type:index:associatedIndex:": [
++    "Foundation.NSOrderedCollectionChange.Create"
++  ],
++  "c:objc(cs)NSOrderedCollectionChange(im)initWithObject:type:index:": [
++    "Foundation.NSOrderedCollectionChange..ctor"
++  ],
++  "c:objc(cs)NSOrderedCollectionChange(im)initWithObject:type:index:associatedIndex:": [
++    "Foundation.NSOrderedCollectionChange..ctor"
++  ],
++  "c:objc(cs)NSOrderedCollectionChange(py)associatedIndex": [
++    "Foundation.NSOrderedCollectionChange.get_AssociatedIndex"
++  ],
++  "c:objc(cs)NSOrderedCollectionChange(py)changeType": [
++    "Foundation.NSOrderedCollectionChange.get_ChangeType"
++  ],
++  "c:objc(cs)NSOrderedCollectionChange(py)index": [
++    "Foundation.NSOrderedCollectionChange.get_Index"
++  ],
++  "c:objc(cs)NSOrderedCollectionChange(py)object": [
++    "Foundation.NSOrderedCollectionChange.get_Object"
++  ],
++  "c:objc(cs)NSOrderedCollectionDifference": [
++    "Foundation.NSOrderedCollectionDifference"
++  ],
++  "c:objc(cs)NSOrderedCollectionDifference(im)differenceByTransformingChangesWithBlock:": [
++    "Foundation.NSOrderedCollectionDifference.GetDifference"
++  ],
++  "c:objc(cs)NSOrderedCollectionDifference(im)initWithChanges:": [
++    "Foundation.NSOrderedCollectionDifference..ctor"
++  ],
++  "c:objc(cs)NSOrderedCollectionDifference(im)initWithInsertIndexes:insertedObjects:removeIndexes:removedObjects:": [
++    "Foundation.NSOrderedCollectionDifference..ctor"
++  ],
++  "c:objc(cs)NSOrderedCollectionDifference(im)initWithInsertIndexes:insertedObjects:removeIndexes:removedObjects:additionalChanges:": [
++    "Foundation.NSOrderedCollectionDifference..ctor"
++  ],
++  "c:objc(cs)NSOrderedCollectionDifference(im)inverseDifference": [
++    "Foundation.NSOrderedCollectionDifference.GetInverse"
++  ],
++  "c:objc(cs)NSOrderedCollectionDifference(py)hasChanges": [
++    "Foundation.NSOrderedCollectionDifference.get_HasChanges"
++  ],
++  "c:objc(cs)NSOrderedCollectionDifference(py)insertions": [
++    "Foundation.NSOrderedCollectionDifference.get_Insertions"
++  ],
++  "c:objc(cs)NSOrderedCollectionDifference(py)removals": [
++    "Foundation.NSOrderedCollectionDifference.get_Removals"
 +  ],
 +  "c:objc(cs)NSOrderedSet": [
 +    "Foundation.NSOrderedSet"
@@ -212673,6 +213199,9 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +  "c:objc(cs)UICollectionView(im)indexPathsForVisibleSupplementaryElementsOfKind:": [
 +    "UIKit.UICollectionView.GetIndexPathsForVisibleSupplementaryElements"
 +  ],
++  "c:objc(cs)UICollectionView(im)initWithFrame:collectionViewLayout:": [
++    "UIKit.UICollectionView..ctor"
++  ],
 +  "c:objc(cs)UICollectionView(im)insertItemsAtIndexPaths:": [
 +    "UIKit.UICollectionView.InsertItems"
 +  ],
@@ -212694,8 +213223,17 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +  "c:objc(cs)UICollectionView(im)numberOfItemsInSection:": [
 +    "UIKit.UICollectionView.NumberOfItemsInSection"
 +  ],
++  "c:objc(cs)UICollectionView(im)performBatchUpdates:completion:": [
++    "UIKit.UICollectionView.PerformBatchUpdates"
++  ],
 +  "c:objc(cs)UICollectionView(im)reconfigureItemsAtIndexPaths:": [
 +    "UIKit.UICollectionView.ReconfigureItems"
++  ],
++  "c:objc(cs)UICollectionView(im)registerClass:forCellWithReuseIdentifier:": [
++    "UIKit.UICollectionView.RegisterClassForCell"
++  ],
++  "c:objc(cs)UICollectionView(im)registerClass:forSupplementaryViewOfKind:withReuseIdentifier:": [
++    "UIKit.UICollectionView.RegisterClassForSupplementaryView"
 +  ],
 +  "c:objc(cs)UICollectionView(im)reloadData": [
 +    "UIKit.UICollectionView.ReloadData"
@@ -212713,6 +213251,9 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +    "UIKit.UICollectionView.SelectItem"
 +  ],
 +  "c:objc(cs)UICollectionView(im)setCollectionViewLayout:animated:": [
++    "UIKit.UICollectionView.SetCollectionViewLayout"
++  ],
++  "c:objc(cs)UICollectionView(im)setCollectionViewLayout:animated:completion:": [
 +    "UIKit.UICollectionView.SetCollectionViewLayout"
 +  ],
 +  "c:objc(cs)UICollectionView(im)supplementaryViewForElementKind:atIndexPath:": [
@@ -212784,8 +213325,14 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +  "c:objc(cs)UICollectionView(py)hasUncommittedUpdates": [
 +    "UIKit.UICollectionView.get_HasUncommittedUpdates"
 +  ],
++  "c:objc(cs)UICollectionView(py)indexPathsForSelectedItems": [
++    "UIKit.UICollectionView.GetIndexPathsForSelectedItems"
++  ],
 +  "c:objc(cs)UICollectionView(py)indexPathsForVisibleItems": [
 +    "UIKit.UICollectionView.get_IndexPathsForVisibleItems"
++  ],
++  "c:objc(cs)UICollectionView(py)numberOfSections": [
++    "UIKit.UICollectionView.NumberOfSections"
 +  ],
 +  "c:objc(cs)UICollectionView(py)prefetchingEnabled": [
 +    "UIKit.UICollectionView.get_PrefetchingEnabled",
@@ -212925,6 +213472,98 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +  "c:objc(cs)UICollectionViewController(py)useLayoutToLayoutNavigationTransitions": [
 +    "UIKit.UICollectionViewController.get_UseLayoutToLayoutNavigationTransitions",
 +    "UIKit.UICollectionViewController.set_UseLayoutToLayoutNavigationTransitions"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource": [
++    "UIKit.UICollectionViewDiffableDataSource"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)applySnapshot:animatingDifferences:": [
++    "UIKit.UICollectionViewDiffableDataSource.ApplySnapshot"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)applySnapshot:animatingDifferences:completion:": [
++    "UIKit.UICollectionViewDiffableDataSource.ApplySnapshot"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)applySnapshot:toSection:animatingDifferences:": [
++    "UIKit.UICollectionViewDiffableDataSource.ApplySnapshot"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)applySnapshot:toSection:animatingDifferences:completion:": [
++    "UIKit.UICollectionViewDiffableDataSource.ApplySnapshot"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)applySnapshotUsingReloadData:": [
++    "UIKit.UICollectionViewDiffableDataSource.ApplySnapshotUsingReloadData"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)applySnapshotUsingReloadData:completion:": [
++    "UIKit.UICollectionViewDiffableDataSource.ApplySnapshotUsingReloadData"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)indexForSectionIdentifier:": [
++    "UIKit.UICollectionViewDiffableDataSource.GetIndex"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)indexPathForItemIdentifier:": [
++    "UIKit.UICollectionViewDiffableDataSource.GetIndexPath"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)initWithCollectionView:cellProvider:": [
++    "UIKit.UICollectionViewDiffableDataSource..ctor"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)itemIdentifierForIndexPath:": [
++    "UIKit.UICollectionViewDiffableDataSource.GetItemIdentifier"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)sectionIdentifierForIndex:": [
++    "UIKit.UICollectionViewDiffableDataSource.GetSectionIdentifier"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)snapshot": [
++    "UIKit.UICollectionViewDiffableDataSource.get_Snapshot"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(im)snapshotForSection:": [
++    "UIKit.UICollectionViewDiffableDataSource.GetSnapshot"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(py)reorderingHandlers": [
++    "UIKit.UICollectionViewDiffableDataSource.get_ReorderingHandlers",
++    "UIKit.UICollectionViewDiffableDataSource.set_ReorderingHandlers"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(py)sectionSnapshotHandlers": [
++    "UIKit.UICollectionViewDiffableDataSource.get_SectionSnapshotHandlers",
++    "UIKit.UICollectionViewDiffableDataSource.set_SectionSnapshotHandlers"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSource(py)supplementaryViewProvider": [
++    "UIKit.UICollectionViewDiffableDataSource.get_SupplementaryViewProvider",
++    "UIKit.UICollectionViewDiffableDataSource.set_SupplementaryViewProvider"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSourceReorderingHandlers": [
++    "UIKit.UICollectionViewDiffableDataSourceReorderingHandlers"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSourceReorderingHandlers(py)canReorderItemHandler": [
++    "UIKit.UICollectionViewDiffableDataSourceReorderingHandlers.get_CanReorderItemHandler",
++    "UIKit.UICollectionViewDiffableDataSourceReorderingHandlers.set_CanReorderItemHandler"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSourceReorderingHandlers(py)didReorderHandler": [
++    "UIKit.UICollectionViewDiffableDataSourceReorderingHandlers.get_DidReorderHandler",
++    "UIKit.UICollectionViewDiffableDataSourceReorderingHandlers.set_DidReorderHandler"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSourceReorderingHandlers(py)willReorderHandler": [
++    "UIKit.UICollectionViewDiffableDataSourceReorderingHandlers.get_WillReorderHandler",
++    "UIKit.UICollectionViewDiffableDataSourceReorderingHandlers.set_WillReorderHandler"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSourceSectionSnapshotHandlers": [
++    "UIKit.UICollectionViewDiffableDataSourceSectionSnapshotHandlers"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSourceSectionSnapshotHandlers(py)shouldCollapseItemHandler": [
++    "UIKit.UICollectionViewDiffableDataSourceSectionSnapshotHandlers.get_ShouldCollapseItemHandler",
++    "UIKit.UICollectionViewDiffableDataSourceSectionSnapshotHandlers.set_ShouldCollapseItemHandler"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSourceSectionSnapshotHandlers(py)shouldExpandItemHandler": [
++    "UIKit.UICollectionViewDiffableDataSourceSectionSnapshotHandlers.get_ShouldExpandItemHandler",
++    "UIKit.UICollectionViewDiffableDataSourceSectionSnapshotHandlers.set_ShouldExpandItemHandler"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSourceSectionSnapshotHandlers(py)snapshotForExpandingParentItemHandler": [
++    "UIKit.UICollectionViewDiffableDataSourceSectionSnapshotHandlers.get_SnapshotForExpandingParentItemHandler",
++    "UIKit.UICollectionViewDiffableDataSourceSectionSnapshotHandlers.set_SnapshotForExpandingParentItemHandler"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSourceSectionSnapshotHandlers(py)willCollapseItemHandler": [
++    "UIKit.UICollectionViewDiffableDataSourceSectionSnapshotHandlers.get_WillCollapseItemHandler",
++    "UIKit.UICollectionViewDiffableDataSourceSectionSnapshotHandlers.set_WillCollapseItemHandler"
++  ],
++  "c:objc(cs)UICollectionViewDiffableDataSourceSectionSnapshotHandlers(py)willExpandItemHandler": [
++    "UIKit.UICollectionViewDiffableDataSourceSectionSnapshotHandlers.get_WillExpandItemHandler",
++    "UIKit.UICollectionViewDiffableDataSourceSectionSnapshotHandlers.set_WillExpandItemHandler"
 +  ],
 +  "c:objc(cs)UICollectionViewDropPlaceholder": [
 +    "UIKit.UICollectionViewDropPlaceholder"
@@ -220422,6 +221061,9 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +  "c:objc(cs)UITableView(im)deleteSections:withRowAnimation:": [
 +    "UIKit.UITableView.DeleteSections"
 +  ],
++  "c:objc(cs)UITableView(im)dequeueReusableCellWithIdentifier:": [
++    "UIKit.UITableView.DequeueReusableCell"
++  ],
 +  "c:objc(cs)UITableView(im)dequeueReusableCellWithIdentifier:forIndexPath:": [
 +    "UIKit.UITableView.DequeueReusableCell"
 +  ],
@@ -220446,6 +221088,9 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +  "c:objc(cs)UITableView(im)indexPathForRowAtPoint:": [
 +    "UIKit.UITableView.IndexPathForRowAtPoint"
 +  ],
++  "c:objc(cs)UITableView(im)indexPathsForRowsInRect:": [
++    "UIKit.UITableView.GetIndexPathsForRows"
++  ],
 +  "c:objc(cs)UITableView(im)initWithFrame:style:": [
 +    "UIKit.UITableView..ctor"
 +  ],
@@ -220464,6 +221109,9 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +  "c:objc(cs)UITableView(im)numberOfRowsInSection:": [
 +    "UIKit.UITableView.NumberOfRowsInSection"
 +  ],
++  "c:objc(cs)UITableView(im)performBatchUpdates:completion:": [
++    "UIKit.UITableView.PerformBatchUpdates"
++  ],
 +  "c:objc(cs)UITableView(im)reconfigureRowsAtIndexPaths:": [
 +    "UIKit.UITableView.ReconfigureRows"
 +  ],
@@ -220478,6 +221126,12 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +  ],
 +  "c:objc(cs)UITableView(im)rectForSection:": [
 +    "UIKit.UITableView.RectForSection"
++  ],
++  "c:objc(cs)UITableView(im)registerClass:forCellReuseIdentifier:": [
++    "UIKit.UITableView.RegisterClassForCellReuse"
++  ],
++  "c:objc(cs)UITableView(im)registerClass:forHeaderFooterViewReuseIdentifier:": [
++    "UIKit.UITableView.RegisterClassForHeaderFooterViewReuse"
 +  ],
 +  "c:objc(cs)UITableView(im)reloadData": [
 +    "UIKit.UITableView.ReloadData"
@@ -220595,6 +221249,9 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +  "c:objc(cs)UITableView(py)insetsContentViewsToSafeArea": [
 +    "UIKit.UITableView.get_InsetsContentViewsToSafeArea",
 +    "UIKit.UITableView.set_InsetsContentViewsToSafeArea"
++  ],
++  "c:objc(cs)UITableView(py)numberOfSections": [
++    "UIKit.UITableView.NumberOfSections"
 +  ],
 +  "c:objc(cs)UITableView(py)prefetchingEnabled": [
 +    "UIKit.UITableView.get_PrefetchingEnabled",
@@ -220819,6 +221476,43 @@ index 0000000000000000000000000000000000000000..7e65899ac9819e14362060f7bbe242e8
 +  "c:objc(cs)UITableViewController(py)tableView": [
 +    "UIKit.UITableViewController.get_TableView",
 +    "UIKit.UITableViewController.set_TableView"
++  ],
++  "c:objc(cs)UITableViewDiffableDataSource": [
++    "UIKit.UITableViewDiffableDataSource"
++  ],
++  "c:objc(cs)UITableViewDiffableDataSource(im)applySnapshot:animatingDifferences:": [
++    "UIKit.UITableViewDiffableDataSource.ApplySnapshot"
++  ],
++  "c:objc(cs)UITableViewDiffableDataSource(im)applySnapshot:animatingDifferences:completion:": [
++    "UIKit.UITableViewDiffableDataSource.ApplySnapshot"
++  ],
++  "c:objc(cs)UITableViewDiffableDataSource(im)applySnapshotUsingReloadData:": [
++    "UIKit.UITableViewDiffableDataSource.ApplySnapshotUsingReloadData"
++  ],
++  "c:objc(cs)UITableViewDiffableDataSource(im)applySnapshotUsingReloadData:completion:": [
++    "UIKit.UITableViewDiffableDataSource.ApplySnapshotUsingReloadData"
++  ],
++  "c:objc(cs)UITableViewDiffableDataSource(im)indexForSectionIdentifier:": [
++    "UIKit.UITableViewDiffableDataSource.GetIndex"
++  ],
++  "c:objc(cs)UITableViewDiffableDataSource(im)indexPathForItemIdentifier:": [
++    "UIKit.UITableViewDiffableDataSource.GetIndexPath"
++  ],
++  "c:objc(cs)UITableViewDiffableDataSource(im)initWithTableView:cellProvider:": [
++    "UIKit.UITableViewDiffableDataSource..ctor"
++  ],
++  "c:objc(cs)UITableViewDiffableDataSource(im)itemIdentifierForIndexPath:": [
++    "UIKit.UITableViewDiffableDataSource.GetItemIdentifier"
++  ],
++  "c:objc(cs)UITableViewDiffableDataSource(im)sectionIdentifierForIndex:": [
++    "UIKit.UITableViewDiffableDataSource.GetSectionIdentifier"
++  ],
++  "c:objc(cs)UITableViewDiffableDataSource(im)snapshot": [
++    "UIKit.UITableViewDiffableDataSource.get_Snapshot"
++  ],
++  "c:objc(cs)UITableViewDiffableDataSource(py)defaultRowAnimation": [
++    "UIKit.UITableViewDiffableDataSource.get_DefaultRowAnimation",
++    "UIKit.UITableViewDiffableDataSource.set_DefaultRowAnimation"
 +  ],
 +  "c:objc(cs)UITableViewDropPlaceholder": [
 +    "UIKit.UITableViewDropPlaceholder"
@@ -243002,20 +243696,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..53aab791623e0987e116237e416903a4320776e0
+index 0000000000000000000000000000000000000000..3551df0e7f03b550e035ad4d4085c6f9f9c5247d
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 164
++  "packRevision": 165
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..6c32670385f436d397e2e2ecec4eea7b622cd978
+index 0000000000000000000000000000000000000000..b4ef77bf176c9bcfaceb2ef576942e87de70dc29
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,35465 @@
+@@ -0,0 +1,35611 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -245317,7 +246011,27 @@ index 0000000000000000000000000000000000000000..6c32670385f436d397e2e2ecec4eea7b
 +      "sendPingWithPongReceiveHandler:"
 +    ],
 +    "NSURLSessionDataTask": [],
-+    "NSURLSessionUploadTask": []
++    "NSURLSessionUploadTask": [],
++    "NSOrderedCollectionChange": [
++      "changeWithObject:type:index:",
++      "changeWithObject:type:index:associatedIndex:",
++      "initWithObject:type:index:",
++      "initWithObject:type:index:associatedIndex:",
++      "associatedIndex",
++      "changeType",
++      "index",
++      "object"
++    ],
++    "NSOrderedCollectionDifference": [
++      "differenceByTransformingChangesWithBlock:",
++      "initWithChanges:",
++      "initWithInsertIndexes:insertedObjects:removeIndexes:removedObjects:",
++      "initWithInsertIndexes:insertedObjects:removeIndexes:removedObjects:additionalChanges:",
++      "inverseDifference",
++      "hasChanges",
++      "insertions",
++      "removals"
++    ]
 +  },
 +  "UIKit": {
 +    "UIResponder": [
@@ -247767,7 +248481,14 @@ index 0000000000000000000000000000000000000000..6c32670385f436d397e2e2ecec4eea7b
 +      "allowsSelectionDuringEditing",
 +      "allowsMultipleSelectionDuringEditing",
 +      "selfSizingInvalidation",
-+      "indexPathForSupplementaryView:"
++      "indexPathForSupplementaryView:",
++      "initWithFrame:collectionViewLayout:",
++      "registerClass:forCellWithReuseIdentifier:",
++      "registerClass:forSupplementaryViewOfKind:withReuseIdentifier:",
++      "indexPathsForSelectedItems",
++      "setCollectionViewLayout:animated:completion:",
++      "performBatchUpdates:completion:",
++      "numberOfSections"
 +    ],
 +    "UICollectionViewCellRegistration": [
 +      "cellClass"
@@ -249098,7 +249819,13 @@ index 0000000000000000000000000000000000000000..6c32670385f436d397e2e2ecec4eea7b
 +      "fillerRowHeight",
 +      "sectionHeaderTopPadding",
 +      "selfSizingInvalidation",
-+      "contentHuggingElements"
++      "contentHuggingElements",
++      "registerClass:forCellReuseIdentifier:",
++      "registerClass:forHeaderFooterViewReuseIdentifier:",
++      "dequeueReusableCellWithIdentifier:",
++      "indexPathsForRowsInRect:",
++      "performBatchUpdates:completion:",
++      "numberOfSections"
 +    ],
 +    "UITableViewCell": [
 +      "initWithStyle:reuseIdentifier:",
@@ -249973,6 +250700,119 @@ index 0000000000000000000000000000000000000000..6c32670385f436d397e2e2ecec4eea7b
 +      "options",
 +      "transitionWithContentTransition:",
 +      "transitionWithContentTransition:options:"
++    ],
++    "NSDiffableDataSourceSectionSnapshot": [
++      "appendItems:",
++      "appendItems:intoParentItem:",
++      "collapseItems:",
++      "containsItem:",
++      "deleteAllItems",
++      "deleteItems:",
++      "expandItems:",
++      "expandedItems",
++      "indexOfItem:",
++      "init",
++      "insertItems:afterItem:",
++      "insertItems:beforeItem:",
++      "insertSnapshot:afterItem:",
++      "insertSnapshot:beforeItem:",
++      "isExpanded:",
++      "isVisible:",
++      "levelOfItem:",
++      "parentOfChildItem:",
++      "replaceChildrenOfParentItem:withSnapshot:",
++      "snapshotOfParentItem:",
++      "snapshotOfParentItem:includingParentItem:",
++      "visualDescription",
++      "items",
++      "rootItems",
++      "visibleItems"
++    ],
++    "NSDiffableDataSourceSectionTransaction": [
++      "difference",
++      "finalSnapshot",
++      "initialSnapshot",
++      "sectionIdentifier"
++    ],
++    "NSDiffableDataSourceSnapshot": [
++      "appendItemsWithIdentifiers:",
++      "appendItemsWithIdentifiers:intoSectionWithIdentifier:",
++      "appendSectionsWithIdentifiers:",
++      "deleteAllItems",
++      "deleteItemsWithIdentifiers:",
++      "deleteSectionsWithIdentifiers:",
++      "indexOfItemIdentifier:",
++      "indexOfSectionIdentifier:",
++      "insertItemsWithIdentifiers:afterItemWithIdentifier:",
++      "insertItemsWithIdentifiers:beforeItemWithIdentifier:",
++      "insertSectionsWithIdentifiers:afterSectionWithIdentifier:",
++      "insertSectionsWithIdentifiers:beforeSectionWithIdentifier:",
++      "itemIdentifiersInSectionWithIdentifier:",
++      "moveItemWithIdentifier:afterItemWithIdentifier:",
++      "moveItemWithIdentifier:beforeItemWithIdentifier:",
++      "moveSectionWithIdentifier:afterSectionWithIdentifier:",
++      "moveSectionWithIdentifier:beforeSectionWithIdentifier:",
++      "numberOfItemsInSection:",
++      "reconfigureItemsWithIdentifiers:",
++      "reloadItemsWithIdentifiers:",
++      "reloadSectionsWithIdentifiers:",
++      "sectionIdentifierForSectionContainingItemIdentifier:",
++      "itemIdentifiers",
++      "numberOfItems",
++      "numberOfSections",
++      "reconfiguredItemIdentifiers",
++      "reloadedItemIdentifiers",
++      "reloadedSectionIdentifiers",
++      "sectionIdentifiers"
++    ],
++    "NSDiffableDataSourceTransaction": [
++      "difference",
++      "finalSnapshot",
++      "initialSnapshot",
++      "sectionTransactions"
++    ],
++    "UICollectionViewDiffableDataSource": [
++      "applySnapshot:animatingDifferences:",
++      "applySnapshot:animatingDifferences:completion:",
++      "applySnapshot:toSection:animatingDifferences:",
++      "applySnapshot:toSection:animatingDifferences:completion:",
++      "applySnapshotUsingReloadData:",
++      "applySnapshotUsingReloadData:completion:",
++      "indexForSectionIdentifier:",
++      "indexPathForItemIdentifier:",
++      "initWithCollectionView:cellProvider:",
++      "itemIdentifierForIndexPath:",
++      "sectionIdentifierForIndex:",
++      "snapshot",
++      "snapshotForSection:",
++      "reorderingHandlers",
++      "sectionSnapshotHandlers",
++      "supplementaryViewProvider"
++    ],
++    "UICollectionViewDiffableDataSourceReorderingHandlers": [
++      "canReorderItemHandler",
++      "didReorderHandler",
++      "willReorderHandler"
++    ],
++    "UICollectionViewDiffableDataSourceSectionSnapshotHandlers": [
++      "shouldCollapseItemHandler",
++      "shouldExpandItemHandler",
++      "snapshotForExpandingParentItemHandler",
++      "willCollapseItemHandler",
++      "willExpandItemHandler"
++    ],
++    "UITableViewDiffableDataSource": [
++      "applySnapshot:animatingDifferences:",
++      "applySnapshot:animatingDifferences:completion:",
++      "applySnapshotUsingReloadData:",
++      "applySnapshotUsingReloadData:completion:",
++      "indexForSectionIdentifier:",
++      "indexPathForItemIdentifier:",
++      "initWithTableView:cellProvider:",
++      "itemIdentifierForIndexPath:",
++      "sectionIdentifierForIndex:",
++      "snapshot",
++      "defaultRowAnimation"
 +    ]
 +  },
 +  "QuartzCore": {
