@@ -111,7 +111,7 @@ def audit(target, output, spec):
                 # A managed method name alone cannot distinguish Swift overloads.
                 declarations[key] = {field: row[field] for field in
                                      ('name', 'kind', 'declaration', 'introduced', 'generic')}
-                if name == 'SwiftUI' and row['name'].startswith(('Tab.init(', 'TabView.init(', 'List.init(', 'ForEach.init(', 'TableColumn.init(')):
+                if name == 'SwiftUI' and row['name'].startswith(('Tab.init(', 'TabView.init(', 'List.init(', 'ForEach.init(', 'ShareLink.init(', 'SharePreview.init(', 'TableColumn.init(')):
                     declarations[key]['parameters'] = row['parameters']
             elif state in ('available', 'introduced-later'):
                 owner = owners.get(owner_name(row))

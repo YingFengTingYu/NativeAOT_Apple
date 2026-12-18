@@ -344,6 +344,9 @@ def append(emitter, rows, owners):
     /*available:{symbol}*/public static {result} {method}({", ".join(formals)}) {{
         /*guard:{symbol}*/{body}
     }}''')
+    if 'SharePreview' in owners and 'ShareLink' in owners:
+        import share_builders
+        share_builders.append(emitter, rows)
     if 'TableColumn' in owners:
         import table_builders
         table_builders.append(emitter, rows)
@@ -353,3 +356,5 @@ def append(emitter, rows, owners):
     if tabs and 'TabView' in owners:
         tab_builders.append_views(emitter, rows)
     emitter.managed.append('} }')
+    if 'SharePreview' in owners and 'ShareLink' in owners:
+        emitter.managed.append(share_builders.HANDLE)
