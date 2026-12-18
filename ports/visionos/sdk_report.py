@@ -1623,6 +1623,13 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'Foundation secure object and collection decoding': [
+        'c:objc(cs)NSCoder(im)decodeArrayOfObjectsOfClass:forKey:',
+        'c:objc(cs)NSCoder(im)decodeDictionaryWithKeysOfClass:objectsOfClass:forKey:',
+        'c:objc(cs)NSCoder(im)decodeObjectOfClass:forKey:',
+        'c:objc(cs)NSDictionary(im)keyEnumerator',
+        'c:objc(cs)NSDictionary(im)objectEnumerator',
+    ],
     'MPS coded Gaussian blur and temporal antialiasing round trip': [
         'c:objc(cs)MPSImageGaussianBlur(im)initWithCoder:device:',
         'c:objc(cs)MPSImageGaussianBlur(im)initWithDevice:sigma:',
@@ -3257,6 +3264,10 @@ def reason(language, row, candidate, known):
         return known
     kind = row['kind'].split('.', 1)[-1]
     if language == 'clang':
+        # Clang can expose both a property and a backing ivar with the
+        # same spelling. A macios Export proves selector dispatch only.
+        if kind == 'ivar':
+            return 'no-audited-ivar-mapping'
         if candidate:
             return 'macios-definition-needs-review'
         if kind in ('var', 'func', 'function', 'macro', 'enum.case', 'enum', 'struct', 'typedef', 'typealias', 'union'):

@@ -50,6 +50,12 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unexpected eligible state'):
             summary_text({'sim': doc})
 
+    def test_ivar_is_not_an_objective_c_selector(self):
+        row = dict(self.row, kind='objective-c.ivar', name='NSProcessInfo.arguments')
+        for candidate in (False, True):
+            result = classify('clang', row, None, None, None, candidate, None)
+            self.assertEqual(result, dict(state='unmapped', reason='no-audited-ivar-mapping'))
+
     def test_no_export_never_earns_a_test(self):
         result = classify('clang', self.row, None, 'draw', None, True, None)
         self.assertEqual(result, dict(state='unmapped', reason='macios-definition-needs-review'))
