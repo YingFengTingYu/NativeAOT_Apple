@@ -1331,6 +1331,27 @@ HARMONICS = '(GaussianSplatResource.BufferDescriptor, GaussianSplatResource.Sphe
 HARMONIC_TYPES = HARMONICS[1:-1].split(', ')
 
 
+TYPED_FAILURES = {
+    'RealityKit': {'LowLevelRenderContextError', 'LowLevelRendererError'},
+    'CoreVideo': {'CVError'},
+    'System': {'Errno'},
+}
+
+
+def typed_throws(row, module):
+    # Only the outer, synchronous throws clause is widened to Error in
+    # the exported Swift function. The SDK call retains its exact type.
+    if module not in TYPED_FAILURES or row['kind'] not in ('init', 'method', 'type.method') or row['generic']:
+        return row
+    text = row['declaration']
+    failure = re.search(r'\) throws\((\w+)\)(?: -> [^()]+)?$', text)
+    if not failure or failure[1] not in TYPED_FAILURES[module] or text.count('throws') != 1:
+        return row
+    if any('->' in t or 'Pointer' in t for t in row['parameters']):
+        return row
+    return dict(row, typed_failure=failure[1])
+
+
 def reason(row, owner, types):
     if row['status'] != 'available':
         return row['status']
@@ -1376,6 +1397,8 @@ def reason(row, owner, types):
     # Only the isolation modifier is an effect. The SDK also uses the
     # identifier in enum cases and dot-qualified default arguments.
     effects = re.sub(r'\.isolated\b|(?<=\bcase )isolated\b', '', row['declaration'])
+    if failure := row.get('typed_failure'):
+        effects = effects.replace('throws(' + failure + ')', 'throws')
     if re.search(r'\b(rethrows|consuming|borrowing|isolated|inout)\b|init!|throws\s*\(|@\w+Actor\b(?<!@MainActor)', effects):
         return 'unsupported-effects'
     if len(labels(row)) != len(row['parameters']):
@@ -2340,7 +2363,7 @@ class Emitter:
                                 self.swift.append('import ' + framework)
                 if name == 'RealityKit' and row['name'] in mesh_inputs.TARGETS:
                     row = mesh_inputs.lower(row)
-                row = qualify_platform_types(lower_sets(row, types), name)
+                row = typed_throws(qualify_platform_types(lower_sets(row, types), name), name)
                 if any('SwiftAny' in t or HASHABLE_MAP in t for t in (*row['parameters'], row['result'])):
                     import any_values
                     if any_values.SWIFT not in self.swift:
@@ -2668,7 +2691,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if module == 'RealityKit' and owner == 'RealityViewEntityCollection':
             main = True
         asynchronous = row.get('actor_call') or 'async' in row['declaration'].split()
-        throws = ('throws' in row['declaration'].split() or
+        throws = ('throws' in row['declaration'].split() or 'typed_failure' in row or
                   bool(row.get('web_call') and row['web_call'] != 'FindWithCompletion'))
         result = row['result']
         if kind == 'init':

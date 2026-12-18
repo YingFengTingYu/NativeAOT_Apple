@@ -26189,10 +26189,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7202b9b81dee8157ff7bc34697acc7bdd9bccdd1
+index 0000000000000000000000000000000000000000..3776ef1f04ce0e58d1edec70c7e2efe01a363fe7
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1809 @@
+@@ -0,0 +1,1810 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -26480,6 +26480,7 @@ index 0000000000000000000000000000000000000000..7202b9b81dee8157ff7bc34697acc7bd
 +    MetalIOGuards.Check ();
 +    ScalerGuards.Check ();
 +    ResourceHandles.Check ();
++    TypedFailures.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -30838,6 +30839,70 @@ index 0000000000000000000000000000000000000000..7528480e0056a013cf254bdcaccdf7e4
 +    if (@available(visionOS 26.0, *)) return VTMotionEstimationSessionGetTypeID();
 +    __builtin_trap();
 +}
+diff --git a/visionos/WindowProbe/TypedFailures.cs b/visionos/WindowProbe/TypedFailures.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..16f0b09fb17f6f461a36ed2b57e6eee2f4f0c778
+--- /dev/null
++++ b/visionos/WindowProbe/TypedFailures.cs
+@@ -0,0 +1,58 @@
++using System.Runtime.Versioning;
++using SwiftBindings.AppleSystem;
++using SwiftBindings.CoreVideo;
++using SwiftBindings.RealityKit;
++
++static class TypedFailures {
++    [System.Runtime.InteropServices.DllImport ("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")]
++    static extern nint CGColorSpaceCreateWithName (nint name);
++
++    static void Throws (string method, Action run) {
++        try { run (); }
++        catch (InvalidOperationException ex) when (ex.Message == $"Swift threw an error in {method}.") { return; }
++        throw new Exception ("No projected error from " + method);
++    }
++
++    [SupportedOSPlatform ("visionos27.0")]
++    static void CheckFiles () {
++        var file = Path.Combine (Path.GetTempPath (), Guid.NewGuid ().ToString ("N") + "-测试");
++        using var path = FilePath.Create (file);
++        Throws ("Stat", () => { using var missing = path.Stat (true, true); });
++        File.WriteAllBytes (file, [1, 2, 3, 4, 5]);
++        try {
++            using var flags = StatFlags.SymlinkNoFollow;
++            using var a = path.Stat (true, true);
++            using var b = path.Stat (flags, true);
++            using var c = Stat.CreateFollowTargetSymlinkRetryOnInterrupt (path, false, true);
++            using var d = Stat.CreateFlagsRetryOnInterrupt (path, flags, true);
++            if (a.Size != 5 || b.Size != 5 || c.Size != 5 || d.Size != 5)
++                throw new Exception ("Wrong stat size");
++        } finally {
++            File.Delete (file);
++        }
++        using var rgb = CoreGraphics.CGColorSpace.CreateDeviceRGB ();
++        // An uncalibrated device space is unsupported by the native renderer.
++        Throws ("CreateWorkingColorSpaceTargetColorSpace", () => {
++            using var unsupported = LowLevelRendererColorMatch.CreateWorkingColorSpaceTargetColorSpace (rgb, rgb);
++        });
++        var name = CoreGraphics.CoreGraphicsConstants.kCGColorSpaceExtendedLinearSRGB;
++        using var linear = ObjCRuntime.Runtime.GetINativeObject<CoreGraphics.CGColorSpace> (
++            CGColorSpaceCreateWithName (name.Handle), true) ?? throw new Exception ("Linear RGB");
++        using var match = LowLevelRendererColorMatch.CreateWorkingColorSpaceTargetColorSpace (linear, linear);
++        if (match.EnableClampValues) throw new Exception ("Clamped extended linear RGB");
++    }
++
++    [SupportedOSPlatform ("visionos26.0")]
++    static void CheckStatus () {
++        CVError.Check (0);
++        Throws ("Check", () => CVError.Check (-6661));
++        CVError.Check (0);
++    }
++
++    internal static void Check () {
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) CheckStatus ();
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) return;
++        CheckFiles ();
++        Console.WriteLine ("macios Swift typed throws, file metadata, color matching and error recovery PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/TypedInputs.cs b/visionos/WindowProbe/TypedInputs.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..55d8a6b89f4919b08c346ffdd5f2ac3d3b6d05c4
@@ -34094,7 +34159,7 @@ index 0000000000000000000000000000000000000000..564d6bed10a1877d555b4f3b95740861
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d9981b73331080be43cd2e347647d2e3ba2aa8ac
+index 0000000000000000000000000000000000000000..eb239bc13899a0bac733e42cb7f273554d5f5387
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -34491,7 +34556,7 @@ index 0000000000000000000000000000000000000000..d9981b73331080be43cd2e347647d2e3
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'Metal resource IDs and buffer range ABI', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'Metal resource IDs and buffer range ABI', 'Swift typed throws, file metadata, color matching and error recovery', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -273427,13 +273492,13 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..da0b4d0636029395b0259c5a24c89007cee2038c
+index 0000000000000000000000000000000000000000..3b2f1eff6da28974d5ff9a0c68433fcc09d7f65c
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 274
++  "packRevision": 275
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644

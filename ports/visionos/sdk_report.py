@@ -607,6 +607,14 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Swift typed throws, file metadata, color matching and error recovery': [
+        's:19RealityCoreRenderer08LowLevelC0C10ColorMatchV07workingF5Space06targetfI0AESo07CGColorI3Refa_AItAA0deC5ErrorVYKcfc',
+        's:6System4StatV_19followTargetSymlink16retryOnInterruptAcA8FilePathV_S2btAA5ErrnoVYKcfc',
+        's:6System4StatV_5flags16retryOnInterruptAcA8FilePathV_AC5FlagsVSbtAA5ErrnoVYKcfc',
+        's:6System8FilePathV4stat19followTargetSymlink16retryOnInterruptAA4StatVSb_SbtAA5ErrnoVYKF',
+        's:6System8FilePathV4stat5flags16retryOnInterruptAA4StatVAH5FlagsV_SbtAA5ErrnoVYKF',
+        's:9CoreVideo7CVErrorV5checkyys5Int32VACYKFZ',
+    ],
     'Metal resource IDs and buffer range ABI': [
         'c:objc(pl)MTLSamplerState(py)gpuResourceID',
     ],
