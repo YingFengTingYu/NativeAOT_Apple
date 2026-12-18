@@ -588,6 +588,15 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime': [
+        'c:objc(cs)CIColor(im)initWithRed:green:blue:alpha:colorSpace:',
+        'c:objc(cs)CIColor(py)colorSpace',
+        'c:objc(cs)MTLSharedEventListener(im)initWithDispatchQueue:',
+        'c:objc(cs)MTLSharedEventListener(py)dispatchQueue',
+        'c:objc(cs)SKShapeNode(cm)shapeNodeWithPath:',
+        'c:objc(cs)UIBezierPath(cm)bezierPathWithCGPath:',
+        'c:objc(cs)UIBezierPath(py)CGPath',
+    ],
     'Foundation timer block identity and AVFoundation signed track lookup': [
         'c:objc(cs)AVMutableComposition(im)loadTrackWithTrackID:completionHandler:',
         'c:objc(cs)AVMutableComposition(im)trackWithTrackID:',
