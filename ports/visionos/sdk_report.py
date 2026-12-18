@@ -607,6 +607,27 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Foundation strong and weak tables, enumerators and ordered differences': [
+        'c:objc(cs)NSArray(im)arrayByApplyingDifference:',
+        'c:objc(cs)NSArray(im)differenceFromArray:',
+        'c:objc(cs)NSArray(im)reverseObjectEnumerator',
+        'c:objc(cs)NSArray(py)firstObject',
+        'c:objc(cs)NSArray(py)lastObject',
+        'c:objc(cs)NSDictionary(im)objectForKeyedSubscript:',
+        'c:objc(cs)NSHashTable(cm)weakObjectsHashTable',
+        'c:objc(cs)NSHashTable(im)addObject:',
+        'c:objc(cs)NSHashTable(im)containsObject:',
+        'c:objc(cs)NSHashTable(im)removeObject:',
+        'c:objc(cs)NSHashTable(py)anyObject',
+        'c:objc(cs)NSHashTable(py)count',
+        'c:objc(cs)NSMapTable(cm)strongToStrongObjectsMapTable',
+        'c:objc(cs)NSMapTable(im)dictionaryRepresentation',
+        'c:objc(cs)NSMapTable(im)keyEnumerator',
+        'c:objc(cs)NSMapTable(im)objectForKey:',
+        'c:objc(cs)NSMapTable(im)removeObjectForKey:',
+        'c:objc(cs)NSMapTable(im)setObject:forKey:',
+        'c:objc(cs)NSMapTable(py)count',
+    ],
     'shared Swift values across RealityKit, SwiftUI, UIKit and audio': [
         's:10RealityKit19AccessibilityEventsO12CustomActionV3key10Foundation23LocalizedStringResourceVvp',
         's:10RealityKit19AccessibilityEventsO12CustomActionV3key6entityAE10Foundation23LocalizedStringResourceV_0aI06EntityCtcfc',
