@@ -3918,10 +3918,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..46b9a0d1cfb91f1245f1efd0bb88edc791c7550c
+index 0000000000000000000000000000000000000000..3d1be085712006fa2c3bfe026a12c7a838bfe953
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,437 @@
+@@ -0,0 +1,439 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4217,6 +4217,8 @@ index 0000000000000000000000000000000000000000..46b9a0d1cfb91f1245f1efd0bb88edc7
 +SwiftUI 的 `ViewFactory.CreateList`、`CreateListTree`、`CreateForEach` 及显式 `ById` 重载共用 `ListRow`。行具有全树唯一的 64 位整数 ID、文本和可选子节点。传入数组时复制快照，整数范围在构造时固定，适用于数量不变的内容。Swift 编译器会对传入边界值的四处固定范围构造发出非常量范围警告。需要增删、重排时请使用 `ListRowsBinding`。保留回调传入的 `ListRowBinding` 可按 ID 读写文本，行移除或源释放后读取返回空值，写入返回 false。用完请释放。单选和多选分别使用 `ListSelectionBinding` 和 `ListSelectionsBinding`。
 +
 +[列表测试](WindowProbe/Presentations.cs) 逐一挂载 41 个重载，等待 SwiftUI 请求 C# 内容后卸载并检查回调释放。另行验证行重排、写回和删除以及选择集合去重。测试没有模拟用户手势触发所有系统编辑命令。构造器审计保留实际泛型参数和编译器选择的重载，避免把可编辑的绑定集合误解析为只读集合。
++
++[URL 加载测试](RegistrarProbe/UrlLoading.cs) 通过本地文件验证临时会话、请求头、转义与重复查询参数、任务身份及异步数据回调。暂停的上传、下载和 WebSocket 任务只检查创建与取消，没有连接外网。系统具体任务类的继承链可能直接指向 `NSURLSessionTask`，因此注册器按原生 `isKindOfClass:` 的结果解析公开任务类型。上传任务也属于数据任务，须先匹配上传类型。模拟器 27.2 的会话快照不包含尚未首次恢复的任务。
 +
 +[Swift 编解码验证](WindowProbe/Coding.cs) 在 Spatial、RealityKit 和 SwiftUI 上逐类型测试 `EncodeJson()` 和静态 `DecodeJson(string)`，同时检查无效输入和非有限坐标的错误传播。两个方法使用 Foundation 的 JSON 编解码器，以 Swift 定义的格式表示数据。C# 侧收到的是 JSON 文本，不能传入自定义的 Swift Encoder 或 Decoder。每个 `codingCall` 记录本地代理的协议实现、实际调用目标和 SDK 公开符号。解码失败时会释放 Swift 错误并抛出 `InvalidOperationException`。
 +
@@ -6645,10 +6647,10 @@ index 0000000000000000000000000000000000000000..0a6e0e231deaec474e175e7271b2e3cf
 +}
 diff --git a/visionos/RegistrarProbe/Program.cs b/visionos/RegistrarProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e9feffedd677ee70124a44a30de23db17fc5f91c
+index 0000000000000000000000000000000000000000..181944eca9a9222e2eb1dc1b709efde6f5b62046
 --- /dev/null
 +++ b/visionos/RegistrarProbe/Program.cs
-@@ -0,0 +1,472 @@
+@@ -0,0 +1,473 @@
 +// Exercise actual Objective-C class registration and lifetime independently of system scene teardown.
 +using Foundation;
 +using ObjCRuntime;
@@ -6705,6 +6707,7 @@ index 0000000000000000000000000000000000000000..e9feffedd677ee70124a44a30de23db1
 +        _ = CopyLayer.Check (Window!.RootViewController!.View!.Layer);
 +        _ = ErrorProvider.Check ();
 +        _ = ActivityStreams.Check ();
++        _ = UrlLoading.Check ();
 +        _ = FrameSource.Check ();
 +        GeometryReceiver.Check ((UIWindowScene) scene);
 +        NativeCompletions.Check ((UIWindowScene) scene);
@@ -7183,12 +7186,100 @@ index 0000000000000000000000000000000000000000..681b09d43677ae71aaf1bd3b19ad8fef
 +        Console.WriteLine ("macios WebKit server trust ownership PASS");
 +    }
 +}
+diff --git a/visionos/RegistrarProbe/UrlLoading.cs b/visionos/RegistrarProbe/UrlLoading.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4a5c76d81f68d6e4aaed490e8b3b046b64f215c9
+--- /dev/null
++++ b/visionos/RegistrarProbe/UrlLoading.cs
+@@ -0,0 +1,82 @@
++using Foundation;
++
++static class UrlLoading {
++    static void Components () {
++        using var parts = new NSUrlComponents ("https://example.invalid/path");
++        using var first = new NSUrlQueryItem ("q", "a&b");
++        using var second = new NSUrlQueryItem ("q", "汉字");
++        parts.QueryItems = [first, second];
++        parts.Fragment = "part";
++        using var url = parts.Url ?? throw new Exception ("No URL");
++        using var copy = new NSUrlComponents (url, false);
++        var query = copy.QueryItems;
++        if (query is not [{ Name: "q", Value: "a&b" }, { Name: "q", Value: "汉字" }] ||
++            copy.Host != "example.invalid" || copy.Path != "/path" || copy.Fragment != "part" ||
++            copy.PercentEncodedQuery?.Contains ("a%26b") != true)
++            throw new Exception ("URL components lost escaping or duplicates");
++        var policy = NSURLRequestCachePolicy.NSURLRequestReturnCacheDataDontLoad;
++        using var request = new NSMutableUrlRequest (url, policy, 11.5);
++        request.HttpMethod = "HEAD";
++        request.SetHeader ("preview", "X-Mode");
++        if (request.GetHeader ("x-mode") != "preview" || request.CachePolicy != policy ||
++            request.HttpMethod != "HEAD" || request.TimeoutInterval != 11.5)
++            throw new Exception ("HTTP request configuration mismatch");
++        request.SetHeader (null, "X-Mode");
++        if (request.GetHeader ("X-Mode") != null) throw new Exception ("Header was not removed");
++        Console.WriteLine ("macios URL components and mutable request headers PASS");
++    }
++
++    public static async Task Check () {
++        var path = Path.GetTempFileName ();
++        try {
++            Components ();
++            File.WriteAllBytes (path, [0, 42, 255, 7]);
++            using var file = new NSUrl (path, false);
++            using var options = NSUrlSessionConfiguration.EphemeralSessionConfiguration;
++            options.TimeoutIntervalForRequest = 11;
++            using var session = NSUrlSession.FromConfiguration (options);
++            try {
++                options.TimeoutIntervalForRequest = 13;
++                using var config = session.Configuration;
++                if (config.TimeoutIntervalForRequest != 11) throw new Exception ("Aliased session configuration");
++                var done = new TaskCompletionSource<bool> (TaskCreationOptions.RunContinuationsAsynchronously);
++                var pending = new TaskCompletionSource<bool> (TaskCreationOptions.RunContinuationsAsynchronously);
++                using var work = session.CreateDataTask (file, (data, response, error) => {
++                    try {
++                        done.TrySetResult (error == null && response != null && data?.ToArray () is [0, 42, 255, 7]);
++                    } catch (Exception failure) { done.TrySetException (failure); }
++                });
++                work.TaskDescription = "local";
++                var id = work.TaskIdentifier;
++                if (work.State != NSURLSessionTaskState.Suspended || id == 0) throw new Exception ("Task not suspended");
++                if (work.TaskDescription != "local" || work.OriginalRequest == null ||
++                    !ReferenceEquals (work, ObjCRuntime.Runtime.GetNSObject<NSUrlSessionTask> (work.Handle)))
++                    throw new Exception ("Data task identity or request lost");
++                // On visionOS 27.2 Foundation omits tasks which have never
++                // been resumed. Verify the snapshot before any task starts.
++                session.GetAllTasks (tasks => pending.TrySetResult (tasks.Length == 0));
++                if (!await pending.Task.WaitAsync (TimeSpan.FromSeconds (6)))
++                    throw new Exception ("Unexpected task before first resume");
++                // Construct suspended tasks only. No network connection is started.
++                using var address = new NSUrl ("https://example.invalid/");
++                using var socket = new NSUrl ("wss://example.invalid/");
++                using var request = new NSUrlRequest (address);
++                using var body = NSData.FromArray ([42]);
++                using var upload = session.CreateUploadTask (request, body);
++                using var download = session.CreateDownloadTask (address);
++                using var webSocket = session.CreateWebSocketTask (socket);
++                if (upload.State != NSURLSessionTaskState.Suspended || download.State != NSURLSessionTaskState.Suspended ||
++                    webSocket.State != NSURLSessionTaskState.Suspended || upload.TaskIdentifier == download.TaskIdentifier)
++                    throw new Exception ("Task subclass mismatch");
++                upload.Cancel ();
++                download.Cancel ();
++                webSocket.Cancel ();
++                work.Resume ();
++                if (!await done.Task.WaitAsync (TimeSpan.FromSeconds (6)))
++                    throw new Exception ("Local session data mismatch");
++            } finally { session.InvalidateAndCancel (); }
++            Console.WriteLine ("macios ephemeral session task snapshot and local data completion PASS");
++        } catch (Exception error) { Console.Error.WriteLine (error); }
++        finally { File.Delete (path); }
++    }
++}
 diff --git a/visionos/Runtime.cs b/visionos/Runtime.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..a91b2fdd39f656402aaf6074d06aaec4eb19d57b
+index 0000000000000000000000000000000000000000..997c8b13614ca8cf13a6257fe8523e860ed95ae1
 --- /dev/null
 +++ b/visionos/Runtime.cs
-@@ -0,0 +1,476 @@
+@@ -0,0 +1,489 @@
 +// Minimal visionOS integration for macios-generated direct wrappers and UIControl's event proxy.
 +#nullable enable
 +using System.Collections.Generic;
@@ -7303,6 +7394,19 @@ index 0000000000000000000000000000000000000000..a91b2fdd39f656402aaf6074d06aaec4
 +            for (nint cls = Class.object_getClass (value); cls != 0; cls = Class.class_getSuperclass (cls)) {
 +                var candidate = VisionRegistrar.LookupWrapper (Marshal.PtrToStringUTF8 (Class.class_getName (cls)));
 +                if (candidate == null) continue;
++                // Foundation's concrete URL tasks have NSURLSessionTask as
++                // their first public superclass. Ask the object which public
++                // subtype it represents, including when first seen in an array.
++                // Upload also reports membership in the data task class.
++                if (candidate == typeof (NSUrlSessionTask)) {
++                    bool IsTask (string name) => Messaging.bool_objc_msgSend_NativeHandle (
++                        value, Selector.GetHandle ("isKindOfClass:"), Class.GetHandle (name)) != 0;
++                    if (IsTask ("NSURLSessionUploadTask")) candidate = typeof (NSUrlSessionUploadTask);
++                    else if (IsTask ("NSURLSessionDataTask")) candidate = typeof (NSUrlSessionDataTask);
++                    else if (IsTask ("NSURLSessionDownloadTask")) candidate = typeof (NSUrlSessionDownloadTask);
++                    else if (IsTask ("NSURLSessionWebSocketTask")) candidate = typeof (NSUrlSessionWebSocketTask);
++                    else if (IsTask ("NSURLSessionStreamTask")) candidate = typeof (NSUrlSessionStreamTask);
++                }
 +                if (requested.IsAssignableFrom (candidate)) return candidate;
 +                // Native collection class clusters can resolve to a mutable subclass
 +                // even for a read-only, closed generic view of the same object.
@@ -8856,10 +8960,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..cd08fe8749e88636ea580368124347f1bb0e9c60
+index 0000000000000000000000000000000000000000..7aef301b69a87b43ec80a9ac438acf15e6e24f1a
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1939 @@
+@@ -0,0 +1,2007 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -9048,6 +9152,28 @@ index 0000000000000000000000000000000000000000..cd08fe8749e88636ea580368124347f1
 +    // locally, then apply the same availability and bgen path as upstream.
 +    var source = framework == "Matter" ? "obj/Matter.cs.in" : "../src/" + managedNamespace.ToLowerInvariant () + ".cs";
 +    var root = CSharpSyntaxTree.ParseText (File.ReadAllText (source), parse).GetRoot ();
++    if (framework == "Foundation") {
++        // Use the canonical names and target widths from Clang, while keeping
++        // the macios spellings of classes and callbacks in the public surface.
++        var enumNames = new Dictionary<string, string> {
++            ["NSHttpCookieAcceptPolicy"] = "NSHTTPCookieAcceptPolicy",
++            ["NSJsonReadingOptions"] = "NSJSONReadingOptions",
++            ["NSJsonWritingOptions"] = "NSJSONWritingOptions",
++            ["NSMachPortRights"] = "NSMachPortOptions",
++            ["NSTextCheckingTypes"] = "NSTextCheckingType",
++            ["NSUrlCacheStoragePolicy"] = "NSURLCacheStoragePolicy",
++            ["NSUrlRequestCachePolicy"] = "NSURLRequestCachePolicy",
++            ["NSUrlRequestNetworkServiceType"] = "NSURLRequestNetworkServiceType",
++            ["NSUrlSessionMultipathServiceType"] = "NSURLSessionMultipathServiceType",
++            ["NSUrlSessionTaskMetricsDomainResolutionProtocol"] = "NSURLSessionTaskMetricsDomainResolutionProtocol",
++            ["NSUrlSessionTaskMetricsResourceFetchType"] = "NSURLSessionTaskMetricsResourceFetchType",
++            ["NSUrlSessionTaskState"] = "NSURLSessionTaskState",
++            ["NSUrlSessionWebSocketCloseCode"] = "NSURLSessionWebSocketCloseCode",
++            ["NSUrlSessionWebSocketMessageType"] = "NSURLSessionWebSocketMessageType",
++        };
++        root = root.ReplaceTokens (root.DescendantTokens ().Where (t => t.IsKind (SyntaxKind.IdentifierToken) &&
++            enumNames.ContainsKey (t.Text)), (t, _) => Identifier (enumNames [t.Text]).WithTriviaFrom (t));
++    }
 +    if (framework == "AVFAudio") {
 +        // The enum surface keeps the native MIDI acronym. macios uses Midi.
 +        var nativeEnums = new Dictionary<string, string> {
@@ -9153,9 +9279,15 @@ index 0000000000000000000000000000000000000000..cd08fe8749e88636ea580368124347f1
 +    }
 +    api.WriteLine ($"namespace {managedNamespace} {{");
 +    if (framework == "Foundation") {
-+        var callback = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ().Single (d =>
-+            d.Identifier.Text == "NSFilePresenterReacquirer");
-+        api.WriteLine (ActiveSyntax (callback).NormalizeWhitespace ().ToFullString ());
++        var callbacks = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ();
++        foreach (var handler in new [] { "NSFilePresenterReacquirer", "NSUrlSessionPendingTasks",
++            "NSUrlSessionAllPendingTasks", "NSUrlSessionResponse", "NSUrlDownloadSessionResponse", "NSUrlSessionDataRead" })
++            api.WriteLine (ActiveSyntax (callbacks.Single (d => d.Identifier.Text == handler)).NormalizeWhitespace ().ToFullString ());
++    }
++    if (framework == "WebKit") {
++        var cookies = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ().Single (d =>
++            d.Identifier.Text == "WKHttpCookieStoreGetCookiesCallback");
++        api.WriteLine (ActiveSyntax (cookies).NormalizeWhitespace ().ToFullString ());
 +    }
 +    if (framework == "UIKit") {
 +        api.WriteLine ("using UITextDirection = System.IntPtr; using CollectionElementCategory = UIKit.UICollectionElementCategory;");
@@ -9171,7 +9303,7 @@ index 0000000000000000000000000000000000000000..cd08fe8749e88636ea580368124347f1
 +                d.Identifier.Text.StartsWith ("NSTextSelectionDataSourceEnumerate", StringComparison.Ordinal)))
 +            api.WriteLine (ActiveSyntax (callback).NormalizeWhitespace ().ToFullString ());
 +        var delegates = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ();
-+        foreach (var handler in new [] { "UIPrintInteractionCompletionHandler", "UIActivityViewControllerCompletion", "UITextAttributesConversionHandler", "UICompletionHandler", "UIActionHandler", "UIDeferredMenuElementCompletionHandler",
++        foreach (var handler in new [] { "UIOperationHandler", "UIAccessibilityCustomRotorSearch", "UIPrintInteractionCompletionHandler", "UIActivityViewControllerCompletion", "UITextAttributesConversionHandler", "UICompletionHandler", "UIActionHandler", "UIDeferredMenuElementCompletionHandler",
 +                 "UIDeferredMenuElementProviderHandler", "UIMenuElementProviderCreateHandler", "UIMenuElementProviderCompletion" })
 +            api.WriteLine (ActiveSyntax (delegates.Single (d => d.Identifier.Text == handler)).NormalizeWhitespace ().ToFullString ());
 +    }
@@ -9746,6 +9878,34 @@ index 0000000000000000000000000000000000000000..cd08fe8749e88636ea580368124347f1
 +                // selector entry points so the public surface can be audited.
 +                if (nativeName == "NSURL" && selector == "URLWithString:relativeToURL:" && trimmed is MethodDeclarationSyntax relative)
 +                    trimmed = relative.WithIdentifier (Identifier ("FromString"));
++                // Upstream convenience APIs wrap these typed Objective-C declarations.
++                // Emit their public selectors without introducing a dependency on the HTTP handler.
++                if (nativeName == "NSURLSessionConfiguration" && selector is "defaultSessionConfiguration" or
++                        "ephemeralSessionConfiguration" or "backgroundSessionConfigurationWithIdentifier:" ||
++                    nativeName == "NSNull" && selector == "null" ||
++                    nativeName == "NSThread" && selector == "setThreadPriority:" ||
++                    nativeName == "CAKeyframeAnimation" && selector == "calculationMode" ||
++                    nativeName == "NSMutableURLRequest" && selector == "setValue:forHTTPHeaderField:") {
++                    attributes = List (attributes.Where (a => a.Attributes.Single ().Name.ToString () != "Internal"));
++                    if (trimmed is PropertyDeclarationSyntax propertyEntry)
++                        trimmed = propertyEntry.WithIdentifier (Identifier (propertyEntry.Identifier.Text.TrimStart ('_')));
++                    if (trimmed is MethodDeclarationSyntax function) {
++                        if (nativeName == "NSMutableURLRequest") {
++                            var value = function.ParameterList.Parameters.First ();
++                            function = function.ReplaceNode (value, value.AddAttributeLists (
++                                AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed"))))));
++                        }
++                        trimmed = function.WithIdentifier (Identifier (nativeName == "NSMutableURLRequest" ?
++                            "SetHeader" : function.Identifier.Text.TrimStart ('_')));
++                    }
++                }
++                if (nativeName == "NSURLRequest" && selector == "valueForHTTPHeaderField:" &&
++                    trimmed is MethodDeclarationSyntax lookup) {
++                    trimmed = lookup.WithIdentifier (Identifier ("GetHeader"));
++                    attributes = List (attributes.Where (a => a.Attributes.Single ().Name.ToString () != "Internal"));
++                    attributes = attributes.Add (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("NullAllowed"))))
++                        .WithTarget (AttributeTargetSpecifier (Token (SyntaxKind.ReturnKeyword))));
++                }
 +                // The upstream factory wrappers use IntPtr and their own ownership
 +                // helpers. Reuse the selectors with bgen's typed NSObject returns.
 +                if (nativeName == "UIFont" && trimmed is MethodDeclarationSyntax font &&
@@ -9908,6 +10068,18 @@ index 0000000000000000000000000000000000000000..cd08fe8749e88636ea580368124347f1
 +            projection = projection.WithBaseList (decl.BaseList?.WithoutTrivia ());
 +            api.WriteLine ($"interface I{name} {{ }}");
 +        }
++        // NSMutableURLRequest inherits both NSURLRequest initializers. C# constructors
++        // do not inherit. Reuse macios declarations without inventing extra Clang IDs.
++        if (nativeName == "NSMutableURLRequest") {
++            var inherited = interfaces.Single (i => i.Identifier.Text == "NSMutableUrlRequest")
++                .Members.OfType<MethodDeclarationSyntax> ()
++                .Where (m => Export (m) is "initWithURL:" or "initWithURL:cachePolicy:timeoutInterval:")
++                .Select (m => (MemberDeclarationSyntax) ActiveSyntax (m)).ToArray ();
++            if (inherited.Length != 2 || !types ["NSURLRequest"].Contains ("initWithURL:cachePolicy:timeoutInterval:"))
++                throw new InvalidOperationException ("Review inherited URL request constructors");
++            projection = projection.AddMembers (inherited);
++        }
++
 +        api.WriteLine (projection.NormalizeWhitespace ().ToFullString ());
 +    }
 +    if (framework == "CoreImage")
@@ -22847,10 +23019,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0f04777d7124a4f51e8c94a0bfeff747d91f2ef2
+index 0000000000000000000000000000000000000000..9cb8696a2b49932560e5ff46c29886640205286b
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,739 @@
+@@ -0,0 +1,741 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -23419,6 +23591,8 @@ index 0000000000000000000000000000000000000000..0f04777d7124a4f51e8c94a0bfeff747
 +                                      'TextKit selection location and callback stop flags',
 +                                      'document types and nested typed arrays', 'document picker content type configuration',
 +                                      'UUID and local HTTP response metadata',
++                                      'URL components and mutable request headers',
++                                      'ephemeral session task snapshot and local data completion',
 +                                      'audio mixing protocol gain pan and position', 'notification actions calendar and category callback',
 +                                      'text input view detach and display gamut',
 +                                      'audio route sharing policy and prompt style', 'audio input capability queries',
@@ -25811,10 +25985,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35ebe32002
+index 0000000000000000000000000000000000000000..cb793452484bfd88d88ea3a49be0b63d51f229a2
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,172842 @@
+@@ -0,0 +1,174549 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -126345,6 +126519,45 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +    "CoreAnimation.CAGradientLayer.get_WeakLayerType",
 +    "CoreAnimation.CAGradientLayer.set_WeakLayerType"
 +  ],
++  "c:objc(cs)CAKeyframeAnimation": [
++    "CoreAnimation.CAKeyFrameAnimation"
++  ],
++  "c:objc(cs)CAKeyframeAnimation(py)biasValues": [
++    "CoreAnimation.CAKeyFrameAnimation.get_BiasValues",
++    "CoreAnimation.CAKeyFrameAnimation.set_BiasValues"
++  ],
++  "c:objc(cs)CAKeyframeAnimation(py)calculationMode": [
++    "CoreAnimation.CAKeyFrameAnimation.get_CalculationMode",
++    "CoreAnimation.CAKeyFrameAnimation.set_CalculationMode"
++  ],
++  "c:objc(cs)CAKeyframeAnimation(py)continuityValues": [
++    "CoreAnimation.CAKeyFrameAnimation.get_ContinuityValues",
++    "CoreAnimation.CAKeyFrameAnimation.set_ContinuityValues"
++  ],
++  "c:objc(cs)CAKeyframeAnimation(py)keyTimes": [
++    "CoreAnimation.CAKeyFrameAnimation.get_KeyTimes",
++    "CoreAnimation.CAKeyFrameAnimation.set_KeyTimes"
++  ],
++  "c:objc(cs)CAKeyframeAnimation(py)path": [
++    "CoreAnimation.CAKeyFrameAnimation.get_Path",
++    "CoreAnimation.CAKeyFrameAnimation.set_Path"
++  ],
++  "c:objc(cs)CAKeyframeAnimation(py)rotationMode": [
++    "CoreAnimation.CAKeyFrameAnimation.get_RotationMode",
++    "CoreAnimation.CAKeyFrameAnimation.set_RotationMode"
++  ],
++  "c:objc(cs)CAKeyframeAnimation(py)tensionValues": [
++    "CoreAnimation.CAKeyFrameAnimation.get_TensionValues",
++    "CoreAnimation.CAKeyFrameAnimation.set_TensionValues"
++  ],
++  "c:objc(cs)CAKeyframeAnimation(py)timingFunctions": [
++    "CoreAnimation.CAKeyFrameAnimation.get_TimingFunctions",
++    "CoreAnimation.CAKeyFrameAnimation.set_TimingFunctions"
++  ],
++  "c:objc(cs)CAKeyframeAnimation(py)values": [
++    "CoreAnimation.CAKeyFrameAnimation.get_Values",
++    "CoreAnimation.CAKeyFrameAnimation.set_Values"
++  ],
 +  "c:objc(cs)CALayer": [
 +    "CoreAnimation.CALayer"
 +  ],
@@ -155738,6 +155951,18 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +    "CoreData.NSBatchUpdateRequest.get_ResultType",
 +    "CoreData.NSBatchUpdateRequest.set_ResultType"
 +  ],
++  "c:objc(cs)NSBlockOperation": [
++    "Foundation.NSBlockOperation"
++  ],
++  "c:objc(cs)NSBlockOperation(cm)blockOperationWithBlock:": [
++    "Foundation.NSBlockOperation.Create"
++  ],
++  "c:objc(cs)NSBlockOperation(im)addExecutionBlock:": [
++    "Foundation.NSBlockOperation.AddExecutionBlock"
++  ],
++  "c:objc(cs)NSBlockOperation(py)executionBlocks": [
++    "Foundation.NSBlockOperation.get_ExecutionBlocks"
++  ],
 +  "c:objc(cs)NSBundle": [
 +    "Foundation.NSBundle"
 +  ],
@@ -156009,6 +156234,27 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)NSCache(py)totalCostLimit": [
 +    "Foundation.NSCache.get_TotalCostLimit",
 +    "Foundation.NSCache.set_TotalCostLimit"
++  ],
++  "c:objc(cs)NSCachedURLResponse": [
++    "Foundation.NSCachedUrlResponse"
++  ],
++  "c:objc(cs)NSCachedURLResponse(im)initWithResponse:data:": [
++    "Foundation.NSCachedUrlResponse..ctor"
++  ],
++  "c:objc(cs)NSCachedURLResponse(im)initWithResponse:data:userInfo:storagePolicy:": [
++    "Foundation.NSCachedUrlResponse..ctor"
++  ],
++  "c:objc(cs)NSCachedURLResponse(py)data": [
++    "Foundation.NSCachedUrlResponse.get_Data"
++  ],
++  "c:objc(cs)NSCachedURLResponse(py)response": [
++    "Foundation.NSCachedUrlResponse.get_Response"
++  ],
++  "c:objc(cs)NSCachedURLResponse(py)storagePolicy": [
++    "Foundation.NSCachedUrlResponse.get_StoragePolicy"
++  ],
++  "c:objc(cs)NSCachedURLResponse(py)userInfo": [
++    "Foundation.NSCachedUrlResponse.get_UserInfo"
 +  ],
 +  "c:objc(cs)NSCalendar": [
 +    "Foundation.NSCalendar"
@@ -156589,12 +156835,116 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +    "UIKit.NSCollectionLayoutSupplementaryItem.get_ZIndex",
 +    "UIKit.NSCollectionLayoutSupplementaryItem.set_ZIndex"
 +  ],
++  "c:objc(cs)NSComparisonPredicate": [
++    "Foundation.NSComparisonPredicate"
++  ],
++  "c:objc(cs)NSComparisonPredicate(cm)predicateWithLeftExpression:rightExpression:customSelector:": [
++    "Foundation.NSComparisonPredicate.FromSelector"
++  ],
++  "c:objc(cs)NSComparisonPredicate(cm)predicateWithLeftExpression:rightExpression:modifier:type:options:": [
++    "Foundation.NSComparisonPredicate.Create"
++  ],
++  "c:objc(cs)NSComparisonPredicate(im)initWithLeftExpression:rightExpression:customSelector:": [
++    "Foundation.NSComparisonPredicate..ctor"
++  ],
++  "c:objc(cs)NSComparisonPredicate(im)initWithLeftExpression:rightExpression:modifier:type:options:": [
++    "Foundation.NSComparisonPredicate..ctor"
++  ],
++  "c:objc(cs)NSComparisonPredicate(py)comparisonPredicateModifier": [
++    "Foundation.NSComparisonPredicate.get_ComparisonPredicateModifier"
++  ],
++  "c:objc(cs)NSComparisonPredicate(py)customSelector": [
++    "Foundation.NSComparisonPredicate.get_CustomSelector"
++  ],
++  "c:objc(cs)NSComparisonPredicate(py)leftExpression": [
++    "Foundation.NSComparisonPredicate.get_LeftExpression"
++  ],
++  "c:objc(cs)NSComparisonPredicate(py)options": [
++    "Foundation.NSComparisonPredicate.get_Options"
++  ],
++  "c:objc(cs)NSComparisonPredicate(py)predicateOperatorType": [
++    "Foundation.NSComparisonPredicate.get_PredicateOperatorType"
++  ],
++  "c:objc(cs)NSComparisonPredicate(py)rightExpression": [
++    "Foundation.NSComparisonPredicate.get_RightExpression"
++  ],
 +  "c:objc(cs)NSCompositeAttributeDescription": [
 +    "CoreData.NSCompositeAttributeDescription"
 +  ],
 +  "c:objc(cs)NSCompositeAttributeDescription(py)elements": [
 +    "CoreData.NSCompositeAttributeDescription.get_Elements",
 +    "CoreData.NSCompositeAttributeDescription.set_Elements"
++  ],
++  "c:objc(cs)NSCompoundPredicate": [
++    "Foundation.NSCompoundPredicate"
++  ],
++  "c:objc(cs)NSCompoundPredicate(cm)andPredicateWithSubpredicates:": [
++    "Foundation.NSCompoundPredicate.CreateAndPredicate"
++  ],
++  "c:objc(cs)NSCompoundPredicate(cm)notPredicateWithSubpredicate:": [
++    "Foundation.NSCompoundPredicate.CreateNotPredicate"
++  ],
++  "c:objc(cs)NSCompoundPredicate(cm)orPredicateWithSubpredicates:": [
++    "Foundation.NSCompoundPredicate.CreateOrPredicate"
++  ],
++  "c:objc(cs)NSCompoundPredicate(im)initWithType:subpredicates:": [
++    "Foundation.NSCompoundPredicate..ctor"
++  ],
++  "c:objc(cs)NSCompoundPredicate(py)compoundPredicateType": [
++    "Foundation.NSCompoundPredicate.get_Type"
++  ],
++  "c:objc(cs)NSCompoundPredicate(py)subpredicates": [
++    "Foundation.NSCompoundPredicate.get_Subpredicates"
++  ],
++  "c:objc(cs)NSCondition": [
++    "Foundation.NSCondition"
++  ],
++  "c:objc(cs)NSCondition(im)broadcast": [
++    "Foundation.NSCondition.Broadcast"
++  ],
++  "c:objc(cs)NSCondition(im)signal": [
++    "Foundation.NSCondition.Signal"
++  ],
++  "c:objc(cs)NSCondition(im)wait": [
++    "Foundation.NSCondition.Wait"
++  ],
++  "c:objc(cs)NSCondition(im)waitUntilDate:": [
++    "Foundation.NSCondition.WaitUntilDate"
++  ],
++  "c:objc(cs)NSCondition(py)name": [
++    "Foundation.NSCondition.get_Name",
++    "Foundation.NSCondition.set_Name"
++  ],
++  "c:objc(cs)NSConditionLock": [
++    "Foundation.NSConditionLock"
++  ],
++  "c:objc(cs)NSConditionLock(im)initWithCondition:": [
++    "Foundation.NSConditionLock..ctor"
++  ],
++  "c:objc(cs)NSConditionLock(im)lockBeforeDate:": [
++    "Foundation.NSConditionLock.LockBeforeDate"
++  ],
++  "c:objc(cs)NSConditionLock(im)lockWhenCondition:": [
++    "Foundation.NSConditionLock.LockWhenCondition"
++  ],
++  "c:objc(cs)NSConditionLock(im)lockWhenCondition:beforeDate:": [
++    "Foundation.NSConditionLock.LockWhenCondition"
++  ],
++  "c:objc(cs)NSConditionLock(im)tryLock": [
++    "Foundation.NSConditionLock.TryLock"
++  ],
++  "c:objc(cs)NSConditionLock(im)tryLockWhenCondition:": [
++    "Foundation.NSConditionLock.TryLockWhenCondition"
++  ],
++  "c:objc(cs)NSConditionLock(im)unlockWithCondition:": [
++    "Foundation.NSConditionLock.UnlockWithCondition"
++  ],
++  "c:objc(cs)NSConditionLock(py)condition": [
++    "Foundation.NSConditionLock.get_Condition"
++  ],
++  "c:objc(cs)NSConditionLock(py)name": [
++    "Foundation.NSConditionLock.get_Name",
++    "Foundation.NSConditionLock.set_Name"
 +  ],
 +  "c:objc(cs)NSConstraintConflict": [
 +    "CoreData.NSConstraintConflict"
@@ -156727,6 +157077,18 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  ],
 +  "c:objc(cs)NSDataAsset(py)typeIdentifier": [
 +    "UIKit.NSDataAsset.get_TypeIdentifier"
++  ],
++  "c:objc(cs)NSDataDetector": [
++    "Foundation.NSDataDetector"
++  ],
++  "c:objc(cs)NSDataDetector(cm)dataDetectorWithTypes:error:": [
++    "Foundation.NSDataDetector.Create"
++  ],
++  "c:objc(cs)NSDataDetector(im)initWithTypes:error:": [
++    "Foundation.NSDataDetector..ctor"
++  ],
++  "c:objc(cs)NSDataDetector(py)checkingTypes": [
++    "Foundation.NSDataDetector.get_CheckingTypes"
 +  ],
 +  "c:objc(cs)NSDate": [
 +    "Foundation.NSDate"
@@ -157521,6 +157883,63 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)NSError(py)userInfo": [
 +    "Foundation.NSError.get_UserInfo"
 +  ],
++  "c:objc(cs)NSExpression": [
++    "Foundation.NSExpression"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForAggregate:": [
++    "Foundation.NSExpression.FromAggregate"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForAnyKey": [
++    "Foundation.NSExpression.FromAnyKey"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForConditional:trueExpression:falseExpression:": [
++    "Foundation.NSExpression.FromConditional"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForConstantValue:": [
++    "Foundation.NSExpression.FromConstant"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForEvaluatedObject": [
++    "Foundation.NSExpression.get_ExpressionForEvaluatedObject"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForFunction:arguments:": [
++    "Foundation.NSExpression.FromFunction"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForFunction:selectorName:arguments:": [
++    "Foundation.NSExpression.FromFunction"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForIntersectSet:with:": [
++    "Foundation.NSExpression.FromIntersectSet"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForKeyPath:": [
++    "Foundation.NSExpression.FromKeyPath"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForMinusSet:with:": [
++    "Foundation.NSExpression.FromMinusSet"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForSubquery:usingIteratorVariable:predicate:": [
++    "Foundation.NSExpression.FromSubquery"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForUnionSet:with:": [
++    "Foundation.NSExpression.FromUnionSet"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionForVariable:": [
++    "Foundation.NSExpression.FromVariable"
++  ],
++  "c:objc(cs)NSExpression(cm)expressionWithFormat:argumentArray:": [
++    "Foundation.NSExpression.FromFormat"
++  ],
++  "c:objc(cs)NSExpression(im)allowEvaluation": [
++    "Foundation.NSExpression.AllowEvaluation"
++  ],
++  "c:objc(cs)NSExpression(im)expressionValueWithObject:context:": [
++    "Foundation.NSExpression.EvaluateWith"
++  ],
++  "c:objc(cs)NSExpression(im)initWithExpressionType:": [
++    "Foundation.NSExpression..ctor"
++  ],
++  "c:objc(cs)NSExpression(py)expressionType": [
++    "Foundation.NSExpression.get_ExpressionType"
++  ],
 +  "c:objc(cs)NSExpressionDescription": [
 +    "CoreData.NSExpressionDescription"
 +  ],
@@ -158231,6 +158650,94 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)NSFormatter(im)stringForObjectValue:": [
 +    "Foundation.NSFormatter.StringFor"
 +  ],
++  "c:objc(cs)NSHTTPCookie": [
++    "Foundation.NSHttpCookie"
++  ],
++  "c:objc(cs)NSHTTPCookie(cm)cookieWithProperties:": [
++    "Foundation.NSHttpCookie.CookieFromProperties"
++  ],
++  "c:objc(cs)NSHTTPCookie(cm)cookiesWithResponseHeaderFields:forURL:": [
++    "Foundation.NSHttpCookie.CookiesWithResponseHeaderFields"
++  ],
++  "c:objc(cs)NSHTTPCookie(cm)requestHeaderFieldsWithCookies:": [
++    "Foundation.NSHttpCookie.RequestHeaderFieldsWithCookies"
++  ],
++  "c:objc(cs)NSHTTPCookie(im)initWithProperties:": [
++    "Foundation.NSHttpCookie..ctor"
++  ],
++  "c:objc(cs)NSHTTPCookie(py)comment": [
++    "Foundation.NSHttpCookie.get_Comment"
++  ],
++  "c:objc(cs)NSHTTPCookie(py)commentURL": [
++    "Foundation.NSHttpCookie.get_CommentUrl"
++  ],
++  "c:objc(cs)NSHTTPCookie(py)domain": [
++    "Foundation.NSHttpCookie.get_Domain"
++  ],
++  "c:objc(cs)NSHTTPCookie(py)expiresDate": [
++    "Foundation.NSHttpCookie.get_ExpiresDate"
++  ],
++  "c:objc(cs)NSHTTPCookie(py)name": [
++    "Foundation.NSHttpCookie.get_Name"
++  ],
++  "c:objc(cs)NSHTTPCookie(py)path": [
++    "Foundation.NSHttpCookie.get_Path"
++  ],
++  "c:objc(cs)NSHTTPCookie(py)portList": [
++    "Foundation.NSHttpCookie.get_PortList"
++  ],
++  "c:objc(cs)NSHTTPCookie(py)properties": [
++    "Foundation.NSHttpCookie.get_Properties"
++  ],
++  "c:objc(cs)NSHTTPCookie(py)sameSitePolicy": [
++    "Foundation.NSHttpCookie.get_SameSitePolicy"
++  ],
++  "c:objc(cs)NSHTTPCookie(py)value": [
++    "Foundation.NSHttpCookie.get_Value"
++  ],
++  "c:objc(cs)NSHTTPCookie(py)version": [
++    "Foundation.NSHttpCookie.get_Version"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage": [
++    "Foundation.NSHttpCookieStorage"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage(cm)sharedCookieStorageForGroupContainerIdentifier:": [
++    "Foundation.NSHttpCookieStorage.GetSharedCookieStorage"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage(cpy)sharedHTTPCookieStorage": [
++    "Foundation.NSHttpCookieStorage.get_SharedStorage"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage(im)cookiesForURL:": [
++    "Foundation.NSHttpCookieStorage.CookiesForUrl"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage(im)deleteCookie:": [
++    "Foundation.NSHttpCookieStorage.DeleteCookie"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage(im)getCookiesForTask:completionHandler:": [
++    "Foundation.NSHttpCookieStorage.GetCookiesForTask"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage(im)removeCookiesSinceDate:": [
++    "Foundation.NSHttpCookieStorage.RemoveCookiesSinceDate"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage(im)setCookie:": [
++    "Foundation.NSHttpCookieStorage.SetCookie"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage(im)setCookies:forURL:mainDocumentURL:": [
++    "Foundation.NSHttpCookieStorage.SetCookies"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage(im)sortedCookiesUsingDescriptors:": [
++    "Foundation.NSHttpCookieStorage.GetSortedCookies"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage(im)storeCookies:forTask:": [
++    "Foundation.NSHttpCookieStorage.StoreCookies"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage(py)cookieAcceptPolicy": [
++    "Foundation.NSHttpCookieStorage.get_AcceptPolicy",
++    "Foundation.NSHttpCookieStorage.set_AcceptPolicy"
++  ],
++  "c:objc(cs)NSHTTPCookieStorage(py)cookies": [
++    "Foundation.NSHttpCookieStorage.get_Cookies"
++  ],
 +  "c:objc(cs)NSHTTPURLResponse": [
 +    "Foundation.NSHttpUrlResponse"
 +  ],
@@ -158439,6 +158946,24 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)NSItemProvider(py)suggestedName": [
 +    "Foundation.NSItemProvider.get_SuggestedName",
 +    "Foundation.NSItemProvider.set_SuggestedName"
++  ],
++  "c:objc(cs)NSJSONSerialization": [
++    "Foundation.NSJsonSerialization"
++  ],
++  "c:objc(cs)NSJSONSerialization(cm)JSONObjectWithData:options:error:": [
++    "Foundation.NSJsonSerialization.Deserialize"
++  ],
++  "c:objc(cs)NSJSONSerialization(cm)JSONObjectWithStream:options:error:": [
++    "Foundation.NSJsonSerialization.Deserialize"
++  ],
++  "c:objc(cs)NSJSONSerialization(cm)dataWithJSONObject:options:error:": [
++    "Foundation.NSJsonSerialization.Serialize"
++  ],
++  "c:objc(cs)NSJSONSerialization(cm)isValidJSONObject:": [
++    "Foundation.NSJsonSerialization.IsValidJSONObject"
++  ],
++  "c:objc(cs)NSJSONSerialization(cm)writeJSONObject:toStream:options:error:": [
++    "Foundation.NSJsonSerialization.Serialize"
 +  ],
 +  "c:objc(cs)NSKeyValueSharedObservers": [
 +    "Foundation.NSKeyValueSharedObservers"
@@ -158907,6 +159432,49 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  ],
 +  "c:objc(cs)NSLocale(py)regionCode": [
 +    "Foundation.NSLocale.get_RegionCode"
++  ],
++  "c:objc(cs)NSLocalizedNumberFormatRule": [
++    "Foundation.NSLocalizedNumberFormatRule"
++  ],
++  "c:objc(cs)NSLocalizedNumberFormatRule(cm)automatic": [
++    "Foundation.NSLocalizedNumberFormatRule.get_Automatic"
++  ],
++  "c:objc(cs)NSLock": [
++    "Foundation.NSLock"
++  ],
++  "c:objc(cs)NSLock(im)lockBeforeDate:": [
++    "Foundation.NSLock.LockBeforeDate"
++  ],
++  "c:objc(cs)NSLock(im)tryLock": [
++    "Foundation.NSLock.TryLock"
++  ],
++  "c:objc(cs)NSLock(py)name": [
++    "Foundation.NSLock.get_Name",
++    "Foundation.NSLock.set_Name"
++  ],
++  "c:objc(cs)NSMachPort": [
++    "Foundation.NSMachPort"
++  ],
++  "c:objc(cs)NSMachPort(cm)portWithMachPort:": [
++    "Foundation.NSMachPort.FromMachPort"
++  ],
++  "c:objc(cs)NSMachPort(cm)portWithMachPort:options:": [
++    "Foundation.NSMachPort.FromMachPort"
++  ],
++  "c:objc(cs)NSMachPort(im)initWithMachPort:": [
++    "Foundation.NSMachPort..ctor"
++  ],
++  "c:objc(cs)NSMachPort(im)initWithMachPort:options:": [
++    "Foundation.NSMachPort..ctor"
++  ],
++  "c:objc(cs)NSMachPort(im)removeFromRunLoop:forMode:": [
++    "Foundation.NSMachPort.RemoveFromRunLoop"
++  ],
++  "c:objc(cs)NSMachPort(im)scheduleInRunLoop:forMode:": [
++    "Foundation.NSMachPort.ScheduleInRunLoop"
++  ],
++  "c:objc(cs)NSMachPort(py)machPort": [
++    "Foundation.NSMachPort.get_MachPort"
 +  ],
 +  "c:objc(cs)NSManagedObject": [
 +    "CoreData.NSManagedObject"
@@ -159961,6 +160529,84 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)NSMutableString(im)setString:": [
 +    "Foundation.NSMutableString.SetString"
 +  ],
++  "c:objc(cs)NSMutableURLRequest": [
++    "Foundation.NSMutableUrlRequest"
++  ],
++  "c:objc(cs)NSMutableURLRequest(im)setValue:forHTTPHeaderField:": [
++    "Foundation.NSMutableUrlRequest.SetHeader"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)HTTPBody": [
++    "Foundation.NSMutableUrlRequest.get_Body",
++    "Foundation.NSMutableUrlRequest.set_Body"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)HTTPBodyStream": [
++    "Foundation.NSMutableUrlRequest.get_BodyStream",
++    "Foundation.NSMutableUrlRequest.set_BodyStream"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)HTTPMethod": [
++    "Foundation.NSMutableUrlRequest.get_HttpMethod",
++    "Foundation.NSMutableUrlRequest.set_HttpMethod"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)HTTPShouldHandleCookies": [
++    "Foundation.NSMutableUrlRequest.get_ShouldHandleCookies",
++    "Foundation.NSMutableUrlRequest.set_ShouldHandleCookies"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)URL": [
++    "Foundation.NSMutableUrlRequest.get_Url",
++    "Foundation.NSMutableUrlRequest.set_Url"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)allHTTPHeaderFields": [
++    "Foundation.NSMutableUrlRequest.get_Headers",
++    "Foundation.NSMutableUrlRequest.set_Headers"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)allowsCellularAccess": [
++    "Foundation.NSMutableUrlRequest.get_AllowsCellularAccess",
++    "Foundation.NSMutableUrlRequest.set_AllowsCellularAccess"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)allowsConstrainedNetworkAccess": [
++    "Foundation.NSMutableUrlRequest.get_AllowsConstrainedNetworkAccess",
++    "Foundation.NSMutableUrlRequest.set_AllowsConstrainedNetworkAccess"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)allowsExpensiveNetworkAccess": [
++    "Foundation.NSMutableUrlRequest.get_AllowsExpensiveNetworkAccess",
++    "Foundation.NSMutableUrlRequest.set_AllowsExpensiveNetworkAccess"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)allowsPersistentDNS": [
++    "Foundation.NSMutableUrlRequest.get_AllowsPersistentDns",
++    "Foundation.NSMutableUrlRequest.set_AllowsPersistentDns"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)assumesHTTP3Capable": [
++    "Foundation.NSMutableUrlRequest.get_AssumesHttp3Capable",
++    "Foundation.NSMutableUrlRequest.set_AssumesHttp3Capable"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)attribution": [
++    "Foundation.NSMutableUrlRequest.get_Attribution",
++    "Foundation.NSMutableUrlRequest.set_Attribution"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)cachePolicy": [
++    "Foundation.NSMutableUrlRequest.get_CachePolicy",
++    "Foundation.NSMutableUrlRequest.set_CachePolicy"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)cookiePartitionIdentifier": [
++    "Foundation.NSMutableUrlRequest.get_CookiePartitionIdentifier",
++    "Foundation.NSMutableUrlRequest.set_CookiePartitionIdentifier"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)mainDocumentURL": [
++    "Foundation.NSMutableUrlRequest.get_MainDocumentURL",
++    "Foundation.NSMutableUrlRequest.set_MainDocumentURL"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)networkServiceType": [
++    "Foundation.NSMutableUrlRequest.get_NetworkServiceType",
++    "Foundation.NSMutableUrlRequest.set_NetworkServiceType"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)requiresDNSSECValidation": [
++    "Foundation.NSMutableUrlRequest.get_RequiresDnsSecValidation",
++    "Foundation.NSMutableUrlRequest.set_RequiresDnsSecValidation"
++  ],
++  "c:objc(cs)NSMutableURLRequest(py)timeoutInterval": [
++    "Foundation.NSMutableUrlRequest.get_TimeoutInterval",
++    "Foundation.NSMutableUrlRequest.set_TimeoutInterval"
++  ],
 +  "c:objc(cs)NSNotification": [
 +    "Foundation.NSNotification"
 +  ],
@@ -160029,6 +160675,13 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  ],
 +  "c:objc(cs)NSNotificationQueue(im)initWithNotificationCenter:": [
 +    "Foundation.NSNotificationQueue..ctor"
++  ],
++  "c:objc(cs)NSNull": [
++    "Foundation.NSNull"
++  ],
++  "c:objc(cs)NSNull(cm)null": [
++    "Foundation.NSNull.get_Null",
++    "Foundation.NSNull.get_NullHandle"
 +  ],
 +  "c:objc(cs)NSNumber": [
 +    "Foundation.NSNumber"
@@ -161015,6 +161668,30 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)NSPipe(py)fileHandleForWriting": [
 +    "Foundation.NSPipe.get_WriteHandle"
 +  ],
++  "c:objc(cs)NSPort": [
++    "Foundation.NSPort"
++  ],
++  "c:objc(cs)NSPort(cm)port": [
++    "Foundation.NSPort.Create"
++  ],
++  "c:objc(cs)NSPort(im)delegate": [
++    "Foundation.NSPort.get_WeakDelegate"
++  ],
++  "c:objc(cs)NSPort(im)invalidate": [
++    "Foundation.NSPort.Invalidate"
++  ],
++  "c:objc(cs)NSPort(im)removeFromRunLoop:forMode:": [
++    "Foundation.NSPort.RemoveFromRunLoop"
++  ],
++  "c:objc(cs)NSPort(im)scheduleInRunLoop:forMode:": [
++    "Foundation.NSPort.ScheduleInRunLoop"
++  ],
++  "c:objc(cs)NSPort(im)sendBeforeDate:components:from:reserved:": [
++    "Foundation.NSPort.SendBeforeDate"
++  ],
++  "c:objc(cs)NSPort(im)sendBeforeDate:msgid:components:from:reserved:": [
++    "Foundation.NSPort.SendBeforeDate"
++  ],
 +  "c:objc(cs)NSPredicate": [
 +    "Foundation.NSPredicate"
 +  ],
@@ -161342,6 +162019,19 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  ],
 +  "c:objc(cs)NSQueryGenerationToken(cpy)currentQueryGenerationToken": [
 +    "CoreData.NSQueryGenerationToken.get_CurrentToken"
++  ],
++  "c:objc(cs)NSRecursiveLock": [
++    "Foundation.NSRecursiveLock"
++  ],
++  "c:objc(cs)NSRecursiveLock(im)lockBeforeDate:": [
++    "Foundation.NSRecursiveLock.LockBeforeDate"
++  ],
++  "c:objc(cs)NSRecursiveLock(im)tryLock": [
++    "Foundation.NSRecursiveLock.TryLock"
++  ],
++  "c:objc(cs)NSRecursiveLock(py)name": [
++    "Foundation.NSRecursiveLock.get_Name",
++    "Foundation.NSRecursiveLock.set_Name"
 +  ],
 +  "c:objc(cs)NSRegularExpression": [
 +    "Foundation.NSRegularExpression"
@@ -162474,6 +163164,54 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)NSTextViewportLayoutController(py)viewportRange": [
 +    "UIKit.NSTextViewportLayoutController.get_ViewportRange"
 +  ],
++  "c:objc(cs)NSThread": [
++    "Foundation.NSThread"
++  ],
++  "c:objc(cs)NSThread(cm)exit": [
++    "Foundation.NSThread.Exit"
++  ],
++  "c:objc(cs)NSThread(cm)isMultiThreaded": [
++    "Foundation.NSThread.get_IsMultiThreaded"
++  ],
++  "c:objc(cs)NSThread(cm)setThreadPriority:": [
++    "Foundation.NSThread.SetPriority"
++  ],
++  "c:objc(cs)NSThread(cm)sleepForTimeInterval:": [
++    "Foundation.NSThread.SleepFor"
++  ],
++  "c:objc(cs)NSThread(cm)sleepUntilDate:": [
++    "Foundation.NSThread.SleepUntil"
++  ],
++  "c:objc(cs)NSThread(cpy)callStackSymbols": [
++    "Foundation.NSThread.get_NativeCallStack"
++  ],
++  "c:objc(cs)NSThread(cpy)currentThread": [
++    "Foundation.NSThread.get_Current"
++  ],
++  "c:objc(cs)NSThread(cpy)mainThread": [
++    "Foundation.NSThread.get_MainThread"
++  ],
++  "c:objc(cs)NSThread(im)cancel": [
++    "Foundation.NSThread.Cancel"
++  ],
++  "c:objc(cs)NSThread(im)main": [
++    "Foundation.NSThread.Main"
++  ],
++  "c:objc(cs)NSThread(im)start": [
++    "Foundation.NSThread.Start"
++  ],
++  "c:objc(cs)NSThread(py)name": [
++    "Foundation.NSThread.get_Name",
++    "Foundation.NSThread.set_Name"
++  ],
++  "c:objc(cs)NSThread(py)qualityOfService": [
++    "Foundation.NSThread.get_QualityOfService",
++    "Foundation.NSThread.set_QualityOfService"
++  ],
++  "c:objc(cs)NSThread(py)stackSize": [
++    "Foundation.NSThread.get_StackSize",
++    "Foundation.NSThread.set_StackSize"
++  ],
 +  "c:objc(cs)NSTimeZone": [
 +    "Foundation.NSTimeZone"
 +  ],
@@ -162811,6 +163549,196 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)NSURLAuthenticationChallenge(py)proposedCredential": [
 +    "Foundation.NSUrlAuthenticationChallenge.get_ProposedCredential"
 +  ],
++  "c:objc(cs)NSURLCache": [
++    "Foundation.NSUrlCache"
++  ],
++  "c:objc(cs)NSURLCache(cpy)sharedURLCache": [
++    "Foundation.NSUrlCache.get_SharedCache",
++    "Foundation.NSUrlCache.set_SharedCache"
++  ],
++  "c:objc(cs)NSURLCache(im)cachedResponseForRequest:": [
++    "Foundation.NSUrlCache.CachedResponseForRequest"
++  ],
++  "c:objc(cs)NSURLCache(im)getCachedResponseForDataTask:completionHandler:": [
++    "Foundation.NSUrlCache.GetCachedResponse"
++  ],
++  "c:objc(cs)NSURLCache(im)initWithMemoryCapacity:diskCapacity:directoryURL:": [
++    "Foundation.NSUrlCache..ctor"
++  ],
++  "c:objc(cs)NSURLCache(im)removeAllCachedResponses": [
++    "Foundation.NSUrlCache.RemoveAllCachedResponses"
++  ],
++  "c:objc(cs)NSURLCache(im)removeCachedResponseForDataTask:": [
++    "Foundation.NSUrlCache.RemoveCachedResponse"
++  ],
++  "c:objc(cs)NSURLCache(im)removeCachedResponseForRequest:": [
++    "Foundation.NSUrlCache.RemoveCachedResponse"
++  ],
++  "c:objc(cs)NSURLCache(im)removeCachedResponsesSinceDate:": [
++    "Foundation.NSUrlCache.RemoveCachedResponsesSinceDate"
++  ],
++  "c:objc(cs)NSURLCache(im)storeCachedResponse:forDataTask:": [
++    "Foundation.NSUrlCache.StoreCachedResponse"
++  ],
++  "c:objc(cs)NSURLCache(im)storeCachedResponse:forRequest:": [
++    "Foundation.NSUrlCache.StoreCachedResponse"
++  ],
++  "c:objc(cs)NSURLCache(py)currentDiskUsage": [
++    "Foundation.NSUrlCache.get_CurrentDiskUsage"
++  ],
++  "c:objc(cs)NSURLCache(py)currentMemoryUsage": [
++    "Foundation.NSUrlCache.get_CurrentMemoryUsage"
++  ],
++  "c:objc(cs)NSURLCache(py)diskCapacity": [
++    "Foundation.NSUrlCache.get_DiskCapacity",
++    "Foundation.NSUrlCache.set_DiskCapacity"
++  ],
++  "c:objc(cs)NSURLCache(py)memoryCapacity": [
++    "Foundation.NSUrlCache.get_MemoryCapacity",
++    "Foundation.NSUrlCache.set_MemoryCapacity"
++  ],
++  "c:objc(cs)NSURLComponents": [
++    "Foundation.NSUrlComponents"
++  ],
++  "c:objc(cs)NSURLComponents(cm)componentsWithString:": [
++    "Foundation.NSUrlComponents.FromString"
++  ],
++  "c:objc(cs)NSURLComponents(cm)componentsWithString:encodingInvalidCharacters:": [
++    "Foundation.NSUrlComponents.FromString"
++  ],
++  "c:objc(cs)NSURLComponents(cm)componentsWithURL:resolvingAgainstBaseURL:": [
++    "Foundation.NSUrlComponents.FromUrl"
++  ],
++  "c:objc(cs)NSURLComponents(im)URLRelativeToURL:": [
++    "Foundation.NSUrlComponents.GetRelativeUrl"
++  ],
++  "c:objc(cs)NSURLComponents(im)initWithString:": [
++    "Foundation.NSUrlComponents..ctor"
++  ],
++  "c:objc(cs)NSURLComponents(im)initWithURL:resolvingAgainstBaseURL:": [
++    "Foundation.NSUrlComponents..ctor"
++  ],
++  "c:objc(cs)NSURLComponents(py)URL": [
++    "Foundation.NSUrlComponents.get_Url"
++  ],
++  "c:objc(cs)NSURLComponents(py)encodedHost": [
++    "Foundation.NSUrlComponents.get_EncodedHost",
++    "Foundation.NSUrlComponents.set_EncodedHost"
++  ],
++  "c:objc(cs)NSURLComponents(py)fragment": [
++    "Foundation.NSUrlComponents.get_Fragment",
++    "Foundation.NSUrlComponents.set_Fragment"
++  ],
++  "c:objc(cs)NSURLComponents(py)host": [
++    "Foundation.NSUrlComponents.get_Host",
++    "Foundation.NSUrlComponents.set_Host"
++  ],
++  "c:objc(cs)NSURLComponents(py)password": [
++    "Foundation.NSUrlComponents.get_Password",
++    "Foundation.NSUrlComponents.set_Password"
++  ],
++  "c:objc(cs)NSURLComponents(py)path": [
++    "Foundation.NSUrlComponents.get_Path",
++    "Foundation.NSUrlComponents.set_Path"
++  ],
++  "c:objc(cs)NSURLComponents(py)percentEncodedFragment": [
++    "Foundation.NSUrlComponents.get_PercentEncodedFragment",
++    "Foundation.NSUrlComponents.set_PercentEncodedFragment"
++  ],
++  "c:objc(cs)NSURLComponents(py)percentEncodedPassword": [
++    "Foundation.NSUrlComponents.get_PercentEncodedPassword",
++    "Foundation.NSUrlComponents.set_PercentEncodedPassword"
++  ],
++  "c:objc(cs)NSURLComponents(py)percentEncodedPath": [
++    "Foundation.NSUrlComponents.get_PercentEncodedPath",
++    "Foundation.NSUrlComponents.set_PercentEncodedPath"
++  ],
++  "c:objc(cs)NSURLComponents(py)percentEncodedQuery": [
++    "Foundation.NSUrlComponents.get_PercentEncodedQuery",
++    "Foundation.NSUrlComponents.set_PercentEncodedQuery"
++  ],
++  "c:objc(cs)NSURLComponents(py)percentEncodedQueryItems": [
++    "Foundation.NSUrlComponents.get_PercentEncodedQueryItems",
++    "Foundation.NSUrlComponents.set_PercentEncodedQueryItems"
++  ],
++  "c:objc(cs)NSURLComponents(py)percentEncodedUser": [
++    "Foundation.NSUrlComponents.get_PercentEncodedUser",
++    "Foundation.NSUrlComponents.set_PercentEncodedUser"
++  ],
++  "c:objc(cs)NSURLComponents(py)port": [
++    "Foundation.NSUrlComponents.get_Port",
++    "Foundation.NSUrlComponents.set_Port"
++  ],
++  "c:objc(cs)NSURLComponents(py)query": [
++    "Foundation.NSUrlComponents.get_Query",
++    "Foundation.NSUrlComponents.set_Query"
++  ],
++  "c:objc(cs)NSURLComponents(py)queryItems": [
++    "Foundation.NSUrlComponents.get_QueryItems",
++    "Foundation.NSUrlComponents.set_QueryItems"
++  ],
++  "c:objc(cs)NSURLComponents(py)rangeOfFragment": [
++    "Foundation.NSUrlComponents.get_RangeOfFragment"
++  ],
++  "c:objc(cs)NSURLComponents(py)rangeOfHost": [
++    "Foundation.NSUrlComponents.get_RangeOfHost"
++  ],
++  "c:objc(cs)NSURLComponents(py)rangeOfPassword": [
++    "Foundation.NSUrlComponents.get_RangeOfPassword"
++  ],
++  "c:objc(cs)NSURLComponents(py)rangeOfPath": [
++    "Foundation.NSUrlComponents.get_RangeOfPath"
++  ],
++  "c:objc(cs)NSURLComponents(py)rangeOfPort": [
++    "Foundation.NSUrlComponents.get_RangeOfPort"
++  ],
++  "c:objc(cs)NSURLComponents(py)rangeOfQuery": [
++    "Foundation.NSUrlComponents.get_RangeOfQuery"
++  ],
++  "c:objc(cs)NSURLComponents(py)rangeOfScheme": [
++    "Foundation.NSUrlComponents.get_RangeOfScheme"
++  ],
++  "c:objc(cs)NSURLComponents(py)rangeOfUser": [
++    "Foundation.NSUrlComponents.get_RangeOfUser"
++  ],
++  "c:objc(cs)NSURLComponents(py)scheme": [
++    "Foundation.NSUrlComponents.get_Scheme",
++    "Foundation.NSUrlComponents.set_Scheme"
++  ],
++  "c:objc(cs)NSURLComponents(py)string": [
++    "Foundation.NSUrlComponents.AsString"
++  ],
++  "c:objc(cs)NSURLComponents(py)user": [
++    "Foundation.NSUrlComponents.get_User",
++    "Foundation.NSUrlComponents.set_User"
++  ],
++  "c:objc(cs)NSURLConnection": [
++    "Foundation.NSUrlConnection"
++  ],
++  "c:objc(cs)NSURLConnection(cm)canHandleRequest:": [
++    "Foundation.NSUrlConnection.CanHandleRequest"
++  ],
++  "c:objc(cs)NSURLConnection(im)cancel": [
++    "Foundation.NSUrlConnection.Cancel"
++  ],
++  "c:objc(cs)NSURLConnection(im)scheduleInRunLoop:forMode:": [
++    "Foundation.NSUrlConnection.Schedule"
++  ],
++  "c:objc(cs)NSURLConnection(im)setDelegateQueue:": [
++    "Foundation.NSUrlConnection.SetDelegateQueue"
++  ],
++  "c:objc(cs)NSURLConnection(im)start": [
++    "Foundation.NSUrlConnection.Start"
++  ],
++  "c:objc(cs)NSURLConnection(im)unscheduleFromRunLoop:forMode:": [
++    "Foundation.NSUrlConnection.Unschedule"
++  ],
++  "c:objc(cs)NSURLConnection(py)currentRequest": [
++    "Foundation.NSUrlConnection.get_CurrentRequest"
++  ],
++  "c:objc(cs)NSURLConnection(py)originalRequest": [
++    "Foundation.NSUrlConnection.get_OriginalRequest"
++  ],
 +  "c:objc(cs)NSURLCredential": [
 +    "Foundation.NSUrlCredential"
 +  ],
@@ -162832,6 +163760,129 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)NSURLCredential(py)user": [
 +    "Foundation.NSUrlCredential.get_User"
 +  ],
++  "c:objc(cs)NSURLCredentialStorage": [
++    "Foundation.NSUrlCredentialStorage"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(cpy)sharedCredentialStorage": [
++    "Foundation.NSUrlCredentialStorage.get_SharedCredentialStorage"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(im)credentialsForProtectionSpace:": [
++    "Foundation.NSUrlCredentialStorage.GetCredentials"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(im)defaultCredentialForProtectionSpace:": [
++    "Foundation.NSUrlCredentialStorage.GetDefaultCredential"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(im)getCredentialsForProtectionSpace:task:completionHandler:": [
++    "Foundation.NSUrlCredentialStorage.GetCredentials"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(im)getDefaultCredentialForProtectionSpace:task:completionHandler:": [
++    "Foundation.NSUrlCredentialStorage.GetDefaultCredential"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(im)removeCredential:forProtectionSpace:": [
++    "Foundation.NSUrlCredentialStorage.RemoveCredential"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(im)removeCredential:forProtectionSpace:options:": [
++    "Foundation.NSUrlCredentialStorage.RemoveCredential"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(im)removeCredential:forProtectionSpace:options:task:": [
++    "Foundation.NSUrlCredentialStorage.RemoveCredential"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(im)setCredential:forProtectionSpace:": [
++    "Foundation.NSUrlCredentialStorage.SetCredential"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(im)setCredential:forProtectionSpace:task:": [
++    "Foundation.NSUrlCredentialStorage.SetCredential"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(im)setDefaultCredential:forProtectionSpace:": [
++    "Foundation.NSUrlCredentialStorage.SetDefaultCredential"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(im)setDefaultCredential:forProtectionSpace:task:": [
++    "Foundation.NSUrlCredentialStorage.SetDefaultCredential"
++  ],
++  "c:objc(cs)NSURLCredentialStorage(py)allCredentials": [
++    "Foundation.NSUrlCredentialStorage.get_AllCredentials"
++  ],
++  "c:objc(cs)NSURLProtectionSpace": [
++    "Foundation.NSUrlProtectionSpace"
++  ],
++  "c:objc(cs)NSURLProtectionSpace(py)authenticationMethod": [
++    "Foundation.NSUrlProtectionSpace.get_AuthenticationMethod"
++  ],
++  "c:objc(cs)NSURLProtectionSpace(py)distinguishedNames": [
++    "Foundation.NSUrlProtectionSpace.get_DistinguishedNames"
++  ],
++  "c:objc(cs)NSURLProtectionSpace(py)host": [
++    "Foundation.NSUrlProtectionSpace.get_Host"
++  ],
++  "c:objc(cs)NSURLProtectionSpace(py)isProxy": [
++    "Foundation.NSUrlProtectionSpace.get_IsProxy"
++  ],
++  "c:objc(cs)NSURLProtectionSpace(py)port": [
++    "Foundation.NSUrlProtectionSpace.get_Port"
++  ],
++  "c:objc(cs)NSURLProtectionSpace(py)protocol": [
++    "Foundation.NSUrlProtectionSpace.get_Protocol"
++  ],
++  "c:objc(cs)NSURLProtectionSpace(py)proxyType": [
++    "Foundation.NSUrlProtectionSpace.get_ProxyType"
++  ],
++  "c:objc(cs)NSURLProtectionSpace(py)realm": [
++    "Foundation.NSUrlProtectionSpace.get_Realm"
++  ],
++  "c:objc(cs)NSURLProtectionSpace(py)receivesCredentialSecurely": [
++    "Foundation.NSUrlProtectionSpace.get_ReceivesCredentialSecurely"
++  ],
++  "c:objc(cs)NSURLProtocol": [
++    "Foundation.NSUrlProtocol"
++  ],
++  "c:objc(cs)NSURLProtocol(cm)canInitWithRequest:": [
++    "Foundation.NSUrlProtocol.CanInitWithRequest"
++  ],
++  "c:objc(cs)NSURLProtocol(cm)canonicalRequestForRequest:": [
++    "Foundation.NSUrlProtocol.GetCanonicalRequest"
++  ],
++  "c:objc(cs)NSURLProtocol(cm)propertyForKey:inRequest:": [
++    "Foundation.NSUrlProtocol.GetProperty"
++  ],
++  "c:objc(cs)NSURLProtocol(cm)registerClass:": [
++    "Foundation.NSUrlProtocol.RegisterClass"
++  ],
++  "c:objc(cs)NSURLProtocol(cm)removePropertyForKey:inRequest:": [
++    "Foundation.NSUrlProtocol.RemoveProperty"
++  ],
++  "c:objc(cs)NSURLProtocol(cm)requestIsCacheEquivalent:toRequest:": [
++    "Foundation.NSUrlProtocol.IsRequestCacheEquivalent"
++  ],
++  "c:objc(cs)NSURLProtocol(cm)setProperty:forKey:inRequest:": [
++    "Foundation.NSUrlProtocol.SetProperty"
++  ],
++  "c:objc(cs)NSURLProtocol(cm)unregisterClass:": [
++    "Foundation.NSUrlProtocol.UnregisterClass"
++  ],
++  "c:objc(cs)NSURLProtocol(im)startLoading": [
++    "Foundation.NSUrlProtocol.StartLoading"
++  ],
++  "c:objc(cs)NSURLProtocol(im)stopLoading": [
++    "Foundation.NSUrlProtocol.StopLoading"
++  ],
++  "c:objc(cs)NSURLProtocol(py)cachedResponse": [
++    "Foundation.NSUrlProtocol.get_CachedResponse"
++  ],
++  "c:objc(cs)NSURLProtocol(py)request": [
++    "Foundation.NSUrlProtocol.get_Request"
++  ],
++  "c:objc(cs)NSURLQueryItem": [
++    "Foundation.NSUrlQueryItem"
++  ],
++  "c:objc(cs)NSURLQueryItem(im)initWithName:value:": [
++    "Foundation.NSUrlQueryItem..ctor"
++  ],
++  "c:objc(cs)NSURLQueryItem(py)name": [
++    "Foundation.NSUrlQueryItem.get_Name"
++  ],
++  "c:objc(cs)NSURLQueryItem(py)value": [
++    "Foundation.NSUrlQueryItem.get_Value"
++  ],
 +  "c:objc(cs)NSURLRequest": [
 +    "Foundation.NSUrlRequest"
 +  ],
@@ -162840,6 +163891,12 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  ],
 +  "c:objc(cs)NSURLRequest(im)initWithURL:": [
 +    "Foundation.NSUrlRequest..ctor"
++  ],
++  "c:objc(cs)NSURLRequest(im)initWithURL:cachePolicy:timeoutInterval:": [
++    "Foundation.NSUrlRequest..ctor"
++  ],
++  "c:objc(cs)NSURLRequest(im)valueForHTTPHeaderField:": [
++    "Foundation.NSUrlRequest.GetHeader"
 +  ],
 +  "c:objc(cs)NSURLRequest(py)HTTPBody": [
 +    "Foundation.NSUrlRequest.get_Body"
@@ -162877,11 +163934,17 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)NSURLRequest(py)attribution": [
 +    "Foundation.NSUrlRequest.get_Attribution"
 +  ],
++  "c:objc(cs)NSURLRequest(py)cachePolicy": [
++    "Foundation.NSUrlRequest.get_CachePolicy"
++  ],
 +  "c:objc(cs)NSURLRequest(py)cookiePartitionIdentifier": [
 +    "Foundation.NSUrlRequest.get_CookiePartitionIdentifier"
 +  ],
 +  "c:objc(cs)NSURLRequest(py)mainDocumentURL": [
 +    "Foundation.NSUrlRequest.get_MainDocumentURL"
++  ],
++  "c:objc(cs)NSURLRequest(py)networkServiceType": [
++    "Foundation.NSUrlRequest.get_NetworkServiceType"
 +  ],
 +  "c:objc(cs)NSURLRequest(py)requiresDNSSECValidation": [
 +    "Foundation.NSUrlRequest.get_RequiresDnsSecValidation"
@@ -162909,6 +163972,490 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  ],
 +  "c:objc(cs)NSURLResponse(py)textEncodingName": [
 +    "Foundation.NSUrlResponse.get_TextEncodingName"
++  ],
++  "c:objc(cs)NSURLSession": [
++    "Foundation.NSUrlSession"
++  ],
++  "c:objc(cs)NSURLSession(cm)sessionWithConfiguration:": [
++    "Foundation.NSUrlSession.FromConfiguration"
++  ],
++  "c:objc(cs)NSURLSession(cm)sessionWithConfiguration:delegate:delegateQueue:": [
++    "Foundation.NSUrlSession.FromWeakConfiguration"
++  ],
++  "c:objc(cs)NSURLSession(cpy)sharedSession": [
++    "Foundation.NSUrlSession.get_SharedSession"
++  ],
++  "c:objc(cs)NSURLSession(im)dataTaskWithRequest:": [
++    "Foundation.NSUrlSession.CreateDataTask"
++  ],
++  "c:objc(cs)NSURLSession(im)dataTaskWithRequest:completionHandler:": [
++    "Foundation.NSUrlSession.CreateDataTask"
++  ],
++  "c:objc(cs)NSURLSession(im)dataTaskWithURL:": [
++    "Foundation.NSUrlSession.CreateDataTask"
++  ],
++  "c:objc(cs)NSURLSession(im)dataTaskWithURL:completionHandler:": [
++    "Foundation.NSUrlSession.CreateDataTask"
++  ],
++  "c:objc(cs)NSURLSession(im)downloadTaskWithRequest:": [
++    "Foundation.NSUrlSession.CreateDownloadTask"
++  ],
++  "c:objc(cs)NSURLSession(im)downloadTaskWithRequest:completionHandler:": [
++    "Foundation.NSUrlSession.CreateDownloadTask"
++  ],
++  "c:objc(cs)NSURLSession(im)downloadTaskWithResumeData:": [
++    "Foundation.NSUrlSession.CreateDownloadTask"
++  ],
++  "c:objc(cs)NSURLSession(im)downloadTaskWithResumeData:completionHandler:": [
++    "Foundation.NSUrlSession.CreateDownloadTaskFromResumeData"
++  ],
++  "c:objc(cs)NSURLSession(im)downloadTaskWithURL:": [
++    "Foundation.NSUrlSession.CreateDownloadTask"
++  ],
++  "c:objc(cs)NSURLSession(im)downloadTaskWithURL:completionHandler:": [
++    "Foundation.NSUrlSession.CreateDownloadTask"
++  ],
++  "c:objc(cs)NSURLSession(im)finishTasksAndInvalidate": [
++    "Foundation.NSUrlSession.FinishTasksAndInvalidate"
++  ],
++  "c:objc(cs)NSURLSession(im)flushWithCompletionHandler:": [
++    "Foundation.NSUrlSession.Flush"
++  ],
++  "c:objc(cs)NSURLSession(im)getAllTasksWithCompletionHandler:": [
++    "Foundation.NSUrlSession.GetAllTasks"
++  ],
++  "c:objc(cs)NSURLSession(im)getTasksWithCompletionHandler:": [
++    "Foundation.NSUrlSession.GetTasks"
++  ],
++  "c:objc(cs)NSURLSession(im)invalidateAndCancel": [
++    "Foundation.NSUrlSession.InvalidateAndCancel"
++  ],
++  "c:objc(cs)NSURLSession(im)resetWithCompletionHandler:": [
++    "Foundation.NSUrlSession.Reset"
++  ],
++  "c:objc(cs)NSURLSession(im)streamTaskWithHostName:port:": [
++    "Foundation.NSUrlSession.CreateBidirectionalStream"
++  ],
++  "c:objc(cs)NSURLSession(im)uploadTaskWithRequest:fromData:": [
++    "Foundation.NSUrlSession.CreateUploadTask"
++  ],
++  "c:objc(cs)NSURLSession(im)uploadTaskWithRequest:fromData:completionHandler:": [
++    "Foundation.NSUrlSession.CreateUploadTask"
++  ],
++  "c:objc(cs)NSURLSession(im)uploadTaskWithRequest:fromFile:": [
++    "Foundation.NSUrlSession.CreateUploadTask"
++  ],
++  "c:objc(cs)NSURLSession(im)uploadTaskWithRequest:fromFile:completionHandler:": [
++    "Foundation.NSUrlSession.CreateUploadTask"
++  ],
++  "c:objc(cs)NSURLSession(im)uploadTaskWithResumeData:": [
++    "Foundation.NSUrlSession.CreateUploadTask"
++  ],
++  "c:objc(cs)NSURLSession(im)uploadTaskWithResumeData:completionHandler:": [
++    "Foundation.NSUrlSession.CreateUploadTask"
++  ],
++  "c:objc(cs)NSURLSession(im)uploadTaskWithStreamedRequest:": [
++    "Foundation.NSUrlSession.CreateUploadTask"
++  ],
++  "c:objc(cs)NSURLSession(im)webSocketTaskWithRequest:": [
++    "Foundation.NSUrlSession.CreateWebSocketTask"
++  ],
++  "c:objc(cs)NSURLSession(im)webSocketTaskWithURL:": [
++    "Foundation.NSUrlSession.CreateWebSocketTask"
++  ],
++  "c:objc(cs)NSURLSession(im)webSocketTaskWithURL:protocols:": [
++    "Foundation.NSUrlSession.CreateWebSocketTask"
++  ],
++  "c:objc(cs)NSURLSession(py)configuration": [
++    "Foundation.NSUrlSession.get_Configuration"
++  ],
++  "c:objc(cs)NSURLSession(py)delegate": [
++    "Foundation.NSUrlSession.get_WeakDelegate"
++  ],
++  "c:objc(cs)NSURLSession(py)delegateQueue": [
++    "Foundation.NSUrlSession.get_DelegateQueue"
++  ],
++  "c:objc(cs)NSURLSession(py)sessionDescription": [
++    "Foundation.NSUrlSession.get_SessionDescription",
++    "Foundation.NSUrlSession.set_SessionDescription"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration": [
++    "Foundation.NSUrlSessionConfiguration"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(cm)backgroundSessionConfigurationWithIdentifier:": [
++    "Foundation.NSUrlSessionConfiguration.CreateBackgroundSessionConfiguration"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(cpy)defaultSessionConfiguration": [
++    "Foundation.NSUrlSessionConfiguration.get_DefaultSessionConfiguration"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(cpy)ephemeralSessionConfiguration": [
++    "Foundation.NSUrlSessionConfiguration.get_EphemeralSessionConfiguration"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)HTTPAdditionalHeaders": [
++    "Foundation.NSUrlSessionConfiguration.get_HttpAdditionalHeaders",
++    "Foundation.NSUrlSessionConfiguration.set_HttpAdditionalHeaders"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)HTTPCookieAcceptPolicy": [
++    "Foundation.NSUrlSessionConfiguration.get_HttpCookieAcceptPolicy",
++    "Foundation.NSUrlSessionConfiguration.set_HttpCookieAcceptPolicy"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)HTTPCookieStorage": [
++    "Foundation.NSUrlSessionConfiguration.get_HttpCookieStorage",
++    "Foundation.NSUrlSessionConfiguration.set_HttpCookieStorage"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)HTTPMaximumConnectionsPerHost": [
++    "Foundation.NSUrlSessionConfiguration.get_HttpMaximumConnectionsPerHost",
++    "Foundation.NSUrlSessionConfiguration.set_HttpMaximumConnectionsPerHost"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)HTTPShouldSetCookies": [
++    "Foundation.NSUrlSessionConfiguration.get_HttpShouldSetCookies",
++    "Foundation.NSUrlSessionConfiguration.set_HttpShouldSetCookies"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)URLCache": [
++    "Foundation.NSUrlSessionConfiguration.get_URLCache",
++    "Foundation.NSUrlSessionConfiguration.set_URLCache"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)URLCredentialStorage": [
++    "Foundation.NSUrlSessionConfiguration.get_URLCredentialStorage",
++    "Foundation.NSUrlSessionConfiguration.set_URLCredentialStorage"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)allowsCellularAccess": [
++    "Foundation.NSUrlSessionConfiguration.get_AllowsCellularAccess",
++    "Foundation.NSUrlSessionConfiguration.set_AllowsCellularAccess"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)allowsConstrainedNetworkAccess": [
++    "Foundation.NSUrlSessionConfiguration.get_AllowsConstrainedNetworkAccess",
++    "Foundation.NSUrlSessionConfiguration.set_AllowsConstrainedNetworkAccess"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)allowsExpensiveNetworkAccess": [
++    "Foundation.NSUrlSessionConfiguration.get_AllowsExpensiveNetworkAccess",
++    "Foundation.NSUrlSessionConfiguration.set_AllowsExpensiveNetworkAccess"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)allowsUltraConstrainedNetworkAccess": [
++    "Foundation.NSUrlSessionConfiguration.get_AllowsUltraConstrainedNetworkAccess",
++    "Foundation.NSUrlSessionConfiguration.set_AllowsUltraConstrainedNetworkAccess"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)connectionProxyDictionary": [
++    "Foundation.NSUrlSessionConfiguration.get_ConnectionProxyDictionary",
++    "Foundation.NSUrlSessionConfiguration.set_ConnectionProxyDictionary"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)discretionary": [
++    "Foundation.NSUrlSessionConfiguration.get_Discretionary",
++    "Foundation.NSUrlSessionConfiguration.set_Discretionary"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)enablesEarlyData": [
++    "Foundation.NSUrlSessionConfiguration.get_EnablesEarlyData",
++    "Foundation.NSUrlSessionConfiguration.set_EnablesEarlyData"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)identifier": [
++    "Foundation.NSUrlSessionConfiguration.get_Identifier"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)multipathServiceType": [
++    "Foundation.NSUrlSessionConfiguration.get_MultipathServiceType",
++    "Foundation.NSUrlSessionConfiguration.set_MultipathServiceType"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)networkServiceType": [
++    "Foundation.NSUrlSessionConfiguration.get_NetworkServiceType",
++    "Foundation.NSUrlSessionConfiguration.set_NetworkServiceType"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)protocolClasses": [
++    "Foundation.NSUrlSessionConfiguration.get_WeakProtocolClasses",
++    "Foundation.NSUrlSessionConfiguration.set_WeakProtocolClasses"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)requestCachePolicy": [
++    "Foundation.NSUrlSessionConfiguration.get_RequestCachePolicy",
++    "Foundation.NSUrlSessionConfiguration.set_RequestCachePolicy"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)requiresDNSSECValidation": [
++    "Foundation.NSUrlSessionConfiguration.get_RequiresDnsSecValidation",
++    "Foundation.NSUrlSessionConfiguration.set_RequiresDnsSecValidation"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)sessionSendsLaunchEvents": [
++    "Foundation.NSUrlSessionConfiguration.get_SessionSendsLaunchEvents",
++    "Foundation.NSUrlSessionConfiguration.set_SessionSendsLaunchEvents"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)sharedContainerIdentifier": [
++    "Foundation.NSUrlSessionConfiguration.get_SharedContainerIdentifier",
++    "Foundation.NSUrlSessionConfiguration.set_SharedContainerIdentifier"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)timeoutIntervalForRequest": [
++    "Foundation.NSUrlSessionConfiguration.get_TimeoutIntervalForRequest",
++    "Foundation.NSUrlSessionConfiguration.set_TimeoutIntervalForRequest"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)timeoutIntervalForResource": [
++    "Foundation.NSUrlSessionConfiguration.get_TimeoutIntervalForResource",
++    "Foundation.NSUrlSessionConfiguration.set_TimeoutIntervalForResource"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)usesClassicLoadingMode": [
++    "Foundation.NSUrlSessionConfiguration.get_UsesClassicLoadingMode",
++    "Foundation.NSUrlSessionConfiguration.set_UsesClassicLoadingMode"
++  ],
++  "c:objc(cs)NSURLSessionConfiguration(py)waitsForConnectivity": [
++    "Foundation.NSUrlSessionConfiguration.get_WaitsForConnectivity",
++    "Foundation.NSUrlSessionConfiguration.set_WaitsForConnectivity"
++  ],
++  "c:objc(cs)NSURLSessionDataTask": [
++    "Foundation.NSUrlSessionDataTask"
++  ],
++  "c:objc(cs)NSURLSessionDownloadTask": [
++    "Foundation.NSUrlSessionDownloadTask"
++  ],
++  "c:objc(cs)NSURLSessionDownloadTask(im)cancelByProducingResumeData:": [
++    "Foundation.NSUrlSessionDownloadTask.Cancel"
++  ],
++  "c:objc(cs)NSURLSessionStreamTask": [
++    "Foundation.NSUrlSessionStreamTask"
++  ],
++  "c:objc(cs)NSURLSessionStreamTask(im)captureStreams": [
++    "Foundation.NSUrlSessionStreamTask.CaptureStreams"
++  ],
++  "c:objc(cs)NSURLSessionStreamTask(im)closeRead": [
++    "Foundation.NSUrlSessionStreamTask.CloseRead"
++  ],
++  "c:objc(cs)NSURLSessionStreamTask(im)closeWrite": [
++    "Foundation.NSUrlSessionStreamTask.CloseWrite"
++  ],
++  "c:objc(cs)NSURLSessionStreamTask(im)readDataOfMinLength:maxLength:timeout:completionHandler:": [
++    "Foundation.NSUrlSessionStreamTask.ReadData"
++  ],
++  "c:objc(cs)NSURLSessionStreamTask(im)startSecureConnection": [
++    "Foundation.NSUrlSessionStreamTask.StartSecureConnection"
++  ],
++  "c:objc(cs)NSURLSessionStreamTask(im)writeData:timeout:completionHandler:": [
++    "Foundation.NSUrlSessionStreamTask.WriteData"
++  ],
++  "c:objc(cs)NSURLSessionTask": [
++    "Foundation.NSUrlSessionTask"
++  ],
++  "c:objc(cs)NSURLSessionTask(im)cancel": [
++    "Foundation.NSUrlSessionTask.Cancel"
++  ],
++  "c:objc(cs)NSURLSessionTask(im)resume": [
++    "Foundation.NSUrlSessionTask.Resume"
++  ],
++  "c:objc(cs)NSURLSessionTask(im)suspend": [
++    "Foundation.NSUrlSessionTask.Suspend"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)countOfBytesClientExpectsToReceive": [
++    "Foundation.NSUrlSessionTask.get_CountOfBytesClientExpectsToReceive",
++    "Foundation.NSUrlSessionTask.set_CountOfBytesClientExpectsToReceive"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)countOfBytesClientExpectsToSend": [
++    "Foundation.NSUrlSessionTask.get_CountOfBytesClientExpectsToSend",
++    "Foundation.NSUrlSessionTask.set_CountOfBytesClientExpectsToSend"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)countOfBytesExpectedToReceive": [
++    "Foundation.NSUrlSessionTask.get_BytesExpectedToReceive"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)countOfBytesExpectedToSend": [
++    "Foundation.NSUrlSessionTask.get_BytesExpectedToSend"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)countOfBytesReceived": [
++    "Foundation.NSUrlSessionTask.get_BytesReceived"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)countOfBytesSent": [
++    "Foundation.NSUrlSessionTask.get_BytesSent"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)currentRequest": [
++    "Foundation.NSUrlSessionTask.get_CurrentRequest"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)delegate": [
++    "Foundation.NSUrlSessionTask.get_WeakDelegate",
++    "Foundation.NSUrlSessionTask.set_WeakDelegate"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)earliestBeginDate": [
++    "Foundation.NSUrlSessionTask.get_EarliestBeginDate",
++    "Foundation.NSUrlSessionTask.set_EarliestBeginDate"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)error": [
++    "Foundation.NSUrlSessionTask.get_Error"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)originalRequest": [
++    "Foundation.NSUrlSessionTask.get_OriginalRequest"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)prefersIncrementalDelivery": [
++    "Foundation.NSUrlSessionTask.get_PrefersIncrementalDelivery",
++    "Foundation.NSUrlSessionTask.set_PrefersIncrementalDelivery"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)priority": [
++    "Foundation.NSUrlSessionTask.get_Priority",
++    "Foundation.NSUrlSessionTask.set_Priority"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)response": [
++    "Foundation.NSUrlSessionTask.get_Response"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)state": [
++    "Foundation.NSUrlSessionTask.get_State"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)taskDescription": [
++    "Foundation.NSUrlSessionTask.get_TaskDescription",
++    "Foundation.NSUrlSessionTask.set_TaskDescription"
++  ],
++  "c:objc(cs)NSURLSessionTask(py)taskIdentifier": [
++    "Foundation.NSUrlSessionTask.get_TaskIdentifier"
++  ],
++  "c:objc(cs)NSURLSessionTaskMetrics": [
++    "Foundation.NSUrlSessionTaskMetrics"
++  ],
++  "c:objc(cs)NSURLSessionTaskMetrics(py)redirectCount": [
++    "Foundation.NSUrlSessionTaskMetrics.get_RedirectCount"
++  ],
++  "c:objc(cs)NSURLSessionTaskMetrics(py)taskInterval": [
++    "Foundation.NSUrlSessionTaskMetrics.get_TaskInterval"
++  ],
++  "c:objc(cs)NSURLSessionTaskMetrics(py)transactionMetrics": [
++    "Foundation.NSUrlSessionTaskMetrics.get_TransactionMetrics"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)cellular": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_Cellular"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)connectEndDate": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_ConnectEndDate"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)connectStartDate": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_ConnectStartDate"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)constrained": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_Constrained"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)countOfRequestBodyBytesBeforeEncoding": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_CountOfRequestBodyBytesBeforeEncoding"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)countOfRequestBodyBytesSent": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_CountOfRequestBodyBytesSent"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)countOfRequestHeaderBytesSent": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_CountOfRequestHeaderBytesSent"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)countOfResponseBodyBytesAfterDecoding": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_CountOfResponseBodyBytesAfterDecoding"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)countOfResponseBodyBytesReceived": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_CountOfResponseBodyBytesReceived"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)countOfResponseHeaderBytesReceived": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_CountOfResponseHeaderBytesReceived"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)domainLookupEndDate": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_DomainLookupEndDate"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)domainLookupStartDate": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_DomainLookupStartDate"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)domainResolutionProtocol": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_DomainResolutionProtocol"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)expensive": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_Expensive"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)fetchStartDate": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_FetchStartDate"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)localAddress": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_LocalAddress"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)localPort": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_LocalPort"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)multipath": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_Multipath"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)negotiatedTLSCipherSuite": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_NegotiatedTlsCipherSuite"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)negotiatedTLSProtocolVersion": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_NegotiatedTlsProtocolVersion"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)networkProtocolName": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_NetworkProtocolName"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)proxyConnection": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_ProxyConnection"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)remoteAddress": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_RemoteAddress"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)remotePort": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_RemotePort"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)request": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_Request"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)requestEndDate": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_RequestEndDate"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)requestStartDate": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_RequestStartDate"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)resourceFetchType": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_ResourceFetchType"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)response": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_Response"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)responseEndDate": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_ResponseEndDate"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)responseStartDate": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_ResponseStartDate"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)reusedConnection": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_ReusedConnection"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)secureConnectionEndDate": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_SecureConnectionEndDate"
++  ],
++  "c:objc(cs)NSURLSessionTaskTransactionMetrics(py)secureConnectionStartDate": [
++    "Foundation.NSUrlSessionTaskTransactionMetrics.get_SecureConnectionStartDate"
++  ],
++  "c:objc(cs)NSURLSessionUploadTask": [
++    "Foundation.NSUrlSessionUploadTask"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketMessage": [
++    "Foundation.NSUrlSessionWebSocketMessage"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketMessage(im)initWithData:": [
++    "Foundation.NSUrlSessionWebSocketMessage..ctor"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketMessage(im)initWithString:": [
++    "Foundation.NSUrlSessionWebSocketMessage..ctor"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketMessage(py)data": [
++    "Foundation.NSUrlSessionWebSocketMessage.get_Data"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketMessage(py)string": [
++    "Foundation.NSUrlSessionWebSocketMessage.get_String"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketMessage(py)type": [
++    "Foundation.NSUrlSessionWebSocketMessage.get_Type"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketTask": [
++    "Foundation.NSUrlSessionWebSocketTask"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketTask(im)cancelWithCloseCode:reason:": [
++    "Foundation.NSUrlSessionWebSocketTask.Cancel"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketTask(im)receiveMessageWithCompletionHandler:": [
++    "Foundation.NSUrlSessionWebSocketTask.ReceiveMessage"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketTask(im)sendMessage:completionHandler:": [
++    "Foundation.NSUrlSessionWebSocketTask.SendMessage"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketTask(im)sendPingWithPongReceiveHandler:": [
++    "Foundation.NSUrlSessionWebSocketTask.SendPing"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketTask(py)closeCode": [
++    "Foundation.NSUrlSessionWebSocketTask.get_CloseCode"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketTask(py)closeReason": [
++    "Foundation.NSUrlSessionWebSocketTask.get_CloseReason"
++  ],
++  "c:objc(cs)NSURLSessionWebSocketTask(py)maximumMessageSize": [
++    "Foundation.NSUrlSessionWebSocketTask.get_MaximumMessageSize",
++    "Foundation.NSUrlSessionWebSocketTask.set_MaximumMessageSize"
 +  ],
 +  "c:objc(cs)NSUUID": [
 +    "Foundation.NSUuid"
@@ -173411,6 +174958,58 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +    "UIKit.UIAccessibilityCustomAction.get_Target",
 +    "UIKit.UIAccessibilityCustomAction.set_Target"
 +  ],
++  "c:objc(cs)UIAccessibilityCustomRotor": [
++    "UIKit.UIAccessibilityCustomRotor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotor(im)initWithAttributedName:itemSearchBlock:": [
++    "UIKit.UIAccessibilityCustomRotor..ctor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotor(im)initWithName:itemSearchBlock:": [
++    "UIKit.UIAccessibilityCustomRotor..ctor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotor(im)initWithSystemType:itemSearchBlock:": [
++    "UIKit.UIAccessibilityCustomRotor..ctor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotor(py)attributedName": [
++    "UIKit.UIAccessibilityCustomRotor.get_AttributedName",
++    "UIKit.UIAccessibilityCustomRotor.set_AttributedName"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotor(py)itemSearchBlock": [
++    "UIKit.UIAccessibilityCustomRotor.get_ItemSearchHandler",
++    "UIKit.UIAccessibilityCustomRotor.set_ItemSearchHandler"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotor(py)name": [
++    "UIKit.UIAccessibilityCustomRotor.get_Name",
++    "UIKit.UIAccessibilityCustomRotor.set_Name"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotor(py)systemRotorType": [
++    "UIKit.UIAccessibilityCustomRotor.get_SystemRotorType"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotorItemResult": [
++    "UIKit.UIAccessibilityCustomRotorItemResult"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotorItemResult(im)initWithTargetElement:targetRange:": [
++    "UIKit.UIAccessibilityCustomRotorItemResult..ctor"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotorItemResult(py)targetElement": [
++    "UIKit.UIAccessibilityCustomRotorItemResult.get_TargetElement",
++    "UIKit.UIAccessibilityCustomRotorItemResult.set_TargetElement"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotorItemResult(py)targetRange": [
++    "UIKit.UIAccessibilityCustomRotorItemResult.get_TargetRange",
++    "UIKit.UIAccessibilityCustomRotorItemResult.set_TargetRange"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotorSearchPredicate": [
++    "UIKit.UIAccessibilityCustomRotorSearchPredicate"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotorSearchPredicate(py)currentItem": [
++    "UIKit.UIAccessibilityCustomRotorSearchPredicate.get_CurrentItem",
++    "UIKit.UIAccessibilityCustomRotorSearchPredicate.set_CurrentItem"
++  ],
++  "c:objc(cs)UIAccessibilityCustomRotorSearchPredicate(py)searchDirection": [
++    "UIKit.UIAccessibilityCustomRotorSearchPredicate.get_SearchDirection",
++    "UIKit.UIAccessibilityCustomRotorSearchPredicate.set_SearchDirection"
++  ],
 +  "c:objc(cs)UIAccessibilityElement": [
 +    "UIKit.UIAccessibilityElement"
 +  ],
@@ -174810,6 +176409,13 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)UICellAccessoryDelete(py)backgroundColor": [
 +    "UIKit.UICellAccessoryDelete.get_BackgroundColor",
 +    "UIKit.UICellAccessoryDelete.set_BackgroundColor"
++  ],
++  "c:objc(cs)UICellAccessoryDetail": [
++    "UIKit.UICellAccessoryDetail"
++  ],
++  "c:objc(cs)UICellAccessoryDetail(py)actionHandler": [
++    "UIKit.UICellAccessoryDetail.get_ActionHandler",
++    "UIKit.UICellAccessoryDetail.set_ActionHandler"
 +  ],
 +  "c:objc(cs)UICellAccessoryInsert": [
 +    "UIKit.UICellAccessoryInsert"
@@ -176557,6 +178163,108 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)UIDictationPhrase(py)text": [
 +    "UIKit.UIDictationPhrase.get_Text"
 +  ],
++  "c:objc(cs)UIDocument": [
++    "UIKit.UIDocument"
++  ],
++  "c:objc(cs)UIDocument(im)autosaveWithCompletionHandler:": [
++    "UIKit.UIDocument.AutoSave"
++  ],
++  "c:objc(cs)UIDocument(im)changeCountTokenForSaveOperation:": [
++    "UIKit.UIDocument.ChangeCountTokenForSaveOperation"
++  ],
++  "c:objc(cs)UIDocument(im)closeWithCompletionHandler:": [
++    "UIKit.UIDocument.Close"
++  ],
++  "c:objc(cs)UIDocument(im)contentsForType:error:": [
++    "UIKit.UIDocument.ContentsForType"
++  ],
++  "c:objc(cs)UIDocument(im)disableEditing": [
++    "UIKit.UIDocument.DisableEditing"
++  ],
++  "c:objc(cs)UIDocument(im)enableEditing": [
++    "UIKit.UIDocument.EnableEditing"
++  ],
++  "c:objc(cs)UIDocument(im)fileAttributesToWriteToURL:forSaveOperation:error:": [
++    "UIKit.UIDocument.GetFileAttributesToWrite"
++  ],
++  "c:objc(cs)UIDocument(im)fileNameExtensionForType:saveOperation:": [
++    "UIKit.UIDocument.GetFileNameExtension"
++  ],
++  "c:objc(cs)UIDocument(im)finishedHandlingError:recovered:": [
++    "UIKit.UIDocument.FinishedHandlingError"
++  ],
++  "c:objc(cs)UIDocument(im)handleError:userInteractionPermitted:": [
++    "UIKit.UIDocument.HandleError"
++  ],
++  "c:objc(cs)UIDocument(im)initWithFileURL:": [
++    "UIKit.UIDocument..ctor"
++  ],
++  "c:objc(cs)UIDocument(im)loadFromContents:ofType:error:": [
++    "UIKit.UIDocument.LoadFromContents"
++  ],
++  "c:objc(cs)UIDocument(im)openWithCompletionHandler:": [
++    "UIKit.UIDocument.Open"
++  ],
++  "c:objc(cs)UIDocument(im)performAsynchronousFileAccessUsingBlock:": [
++    "UIKit.UIDocument.PerformAsynchronousFileAccess"
++  ],
++  "c:objc(cs)UIDocument(im)readFromURL:error:": [
++    "UIKit.UIDocument.Read"
++  ],
++  "c:objc(cs)UIDocument(im)revertToContentsOfURL:completionHandler:": [
++    "UIKit.UIDocument.RevertToContentsOfUrl"
++  ],
++  "c:objc(cs)UIDocument(im)saveToURL:forSaveOperation:completionHandler:": [
++    "UIKit.UIDocument.Save"
++  ],
++  "c:objc(cs)UIDocument(im)updateChangeCount:": [
++    "UIKit.UIDocument.UpdateChangeCount"
++  ],
++  "c:objc(cs)UIDocument(im)updateChangeCountWithToken:forSaveOperation:": [
++    "UIKit.UIDocument.UpdateChangeCount"
++  ],
++  "c:objc(cs)UIDocument(im)updateUserActivityState:": [
++    "UIKit.UIDocument.UpdateUserActivityState"
++  ],
++  "c:objc(cs)UIDocument(im)userInteractionNoLongerPermittedForError:": [
++    "UIKit.UIDocument.UserInteractionNoLongerPermittedForError"
++  ],
++  "c:objc(cs)UIDocument(im)writeContents:andAttributes:safelyToURL:forSaveOperation:error:": [
++    "UIKit.UIDocument.WriteContents"
++  ],
++  "c:objc(cs)UIDocument(im)writeContents:toURL:forSaveOperation:originalContentsURL:error:": [
++    "UIKit.UIDocument.WriteContents"
++  ],
++  "c:objc(cs)UIDocument(py)documentState": [
++    "UIKit.UIDocument.get_DocumentState"
++  ],
++  "c:objc(cs)UIDocument(py)fileModificationDate": [
++    "UIKit.UIDocument.get_FileModificationDate",
++    "UIKit.UIDocument.set_FileModificationDate"
++  ],
++  "c:objc(cs)UIDocument(py)fileType": [
++    "UIKit.UIDocument.get_FileType"
++  ],
++  "c:objc(cs)UIDocument(py)fileURL": [
++    "UIKit.UIDocument.get_FileUrl"
++  ],
++  "c:objc(cs)UIDocument(py)hasUnsavedChanges": [
++    "UIKit.UIDocument.get_HasUnsavedChanges"
++  ],
++  "c:objc(cs)UIDocument(py)localizedName": [
++    "UIKit.UIDocument.get_LocalizedName"
++  ],
++  "c:objc(cs)UIDocument(py)savingFileType": [
++    "UIKit.UIDocument.get_SavingFileType"
++  ],
++  "c:objc(cs)UIDocument(py)undoManager": [
++    "UIKit.UIDocument.get_UndoManager",
++    "UIKit.UIDocument.set_UndoManager"
++  ],
++  "c:objc(cs)UIDocument(py)userActivity": [
++    "UIKit.UIDocument.get_UserActivity",
++    "UIKit.UIDocument.set_UserActivity"
++  ],
 +  "c:objc(cs)UIDocumentBrowserAction": [
 +    "UIKit.UIDocumentBrowserAction"
 +  ],
@@ -176720,6 +178428,32 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)UIDocumentProperties(py)wantsIconRepresentation": [
 +    "UIKit.UIDocumentProperties.get_WantsIconRepresentation",
 +    "UIKit.UIDocumentProperties.set_WantsIconRepresentation"
++  ],
++  "c:objc(cs)UIDocumentViewController": [
++    "UIKit.UIDocViewController"
++  ],
++  "c:objc(cs)UIDocumentViewController(im)documentDidOpen": [
++    "UIKit.UIDocViewController.DocumentDidOpen"
++  ],
++  "c:objc(cs)UIDocumentViewController(im)initWithDocument:": [
++    "UIKit.UIDocViewController..ctor"
++  ],
++  "c:objc(cs)UIDocumentViewController(im)navigationItemDidUpdate": [
++    "UIKit.UIDocViewController.NavigationItemDidUpdate"
++  ],
++  "c:objc(cs)UIDocumentViewController(im)openDocumentWithCompletionHandler:": [
++    "UIKit.UIDocViewController.OpenDocument"
++  ],
++  "c:objc(cs)UIDocumentViewController(py)document": [
++    "UIKit.UIDocViewController.get_Document",
++    "UIKit.UIDocViewController.set_Document"
++  ],
++  "c:objc(cs)UIDocumentViewController(py)launchOptions": [
++    "UIKit.UIDocViewController.get_LaunchOptions",
++    "UIKit.UIDocViewController.set_LaunchOptions"
++  ],
++  "c:objc(cs)UIDocumentViewController(py)undoRedoItemGroup": [
++    "UIKit.UIDocViewController.get_UndoRedoItemGroup"
 +  ],
 +  "c:objc(cs)UIDocumentViewControllerLaunchOptions": [
 +    "UIKit.UIDocumentViewControllerLaunchOptions"
@@ -176923,6 +178657,15 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)UIDynamicItemBehavior(py)resistance": [
 +    "UIKit.UIDynamicItemBehavior.get_Resistance",
 +    "UIKit.UIDynamicItemBehavior.set_Resistance"
++  ],
++  "c:objc(cs)UIDynamicItemGroup": [
++    "UIKit.UIDynamicItemGroup"
++  ],
++  "c:objc(cs)UIDynamicItemGroup(im)initWithItems:": [
++    "UIKit.UIDynamicItemGroup..ctor"
++  ],
++  "c:objc(cs)UIDynamicItemGroup(py)items": [
++    "UIKit.UIDynamicItemGroup.get_Items"
 +  ],
 +  "c:objc(cs)UIEditMenuConfiguration": [
 +    "UIKit.UIEditMenuConfiguration"
@@ -177581,6 +179324,34 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)UIGraphicsImageRendererFormat(py)supportsHighDynamicRange": [
 +    "UIKit.UIGraphicsImageRendererFormat.get_SupportsHighDynamicRange"
 +  ],
++  "c:objc(cs)UIGraphicsPDFRendererContext": [
++    "UIKit.UIGraphicsPdfRendererContext"
++  ],
++  "c:objc(cs)UIGraphicsPDFRendererContext(im)addDestinationWithName:atPoint:": [
++    "UIKit.UIGraphicsPdfRendererContext.AddDestination"
++  ],
++  "c:objc(cs)UIGraphicsPDFRendererContext(im)beginPage": [
++    "UIKit.UIGraphicsPdfRendererContext.BeginPage"
++  ],
++  "c:objc(cs)UIGraphicsPDFRendererContext(im)beginPageWithBounds:pageInfo:": [
++    "UIKit.UIGraphicsPdfRendererContext.BeginPage"
++  ],
++  "c:objc(cs)UIGraphicsPDFRendererContext(im)setDestinationWithName:forRect:": [
++    "UIKit.UIGraphicsPdfRendererContext.SetDestination"
++  ],
++  "c:objc(cs)UIGraphicsPDFRendererContext(im)setURL:forRect:": [
++    "UIKit.UIGraphicsPdfRendererContext.SetUrl"
++  ],
++  "c:objc(cs)UIGraphicsPDFRendererContext(py)pdfContextBounds": [
++    "UIKit.UIGraphicsPdfRendererContext.get_PdfContextBounds"
++  ],
++  "c:objc(cs)UIGraphicsPDFRendererFormat": [
++    "UIKit.UIGraphicsPdfRendererFormat"
++  ],
++  "c:objc(cs)UIGraphicsPDFRendererFormat(py)documentInfo": [
++    "UIKit.UIGraphicsPdfRendererFormat.get_DocumentInfo",
++    "UIKit.UIGraphicsPdfRendererFormat.set_DocumentInfo"
++  ],
 +  "c:objc(cs)UIGraphicsRendererContext": [
 +    "UIKit.UIGraphicsRendererContext"
 +  ],
@@ -177937,6 +179708,21 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  ],
 +  "c:objc(cs)UIImageConfiguration(py)traitCollection": [
 +    "UIKit.UIImageConfiguration.get_TraitCollection"
++  ],
++  "c:objc(cs)UIImagePickerController": [
++    "UIKit.UIImagePickerController"
++  ],
++  "c:objc(cs)UIImagePickerController(py)allowsEditing": [
++    "UIKit.UIImagePickerController.get_AllowsEditing",
++    "UIKit.UIImagePickerController.set_AllowsEditing"
++  ],
++  "c:objc(cs)UIImagePickerController(py)delegate": [
++    "UIKit.UIImagePickerController.get_Delegate",
++    "UIKit.UIImagePickerController.set_Delegate"
++  ],
++  "c:objc(cs)UIImagePickerController(py)mediaTypes": [
++    "UIKit.UIImagePickerController.get_MediaTypes",
++    "UIKit.UIImagePickerController.set_MediaTypes"
 +  ],
 +  "c:objc(cs)UIImageReader": [
 +    "UIKit.UIImageReader"
@@ -178702,6 +180488,41 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)UIMainMenuSystemConfiguration(py)toolbarPreference": [
 +    "UIKit.UIMainMenuSystemConfiguration.get_ToolbarPreference",
 +    "UIKit.UIMainMenuSystemConfiguration.set_ToolbarPreference"
++  ],
++  "c:objc(cs)UIManagedDocument": [
++    "UIKit.UIManagedDocument"
++  ],
++  "c:objc(cs)UIManagedDocument(cpy)persistentStoreName": [
++    "UIKit.UIManagedDocument.get_PersistentStoreName"
++  ],
++  "c:objc(cs)UIManagedDocument(im)additionalContentForURL:error:": [
++    "UIKit.UIManagedDocument.AdditionalContent"
++  ],
++  "c:objc(cs)UIManagedDocument(im)configurePersistentStoreCoordinatorForURL:ofType:modelConfiguration:storeOptions:error:": [
++    "UIKit.UIManagedDocument.ConfigurePersistentStoreCoordinator"
++  ],
++  "c:objc(cs)UIManagedDocument(im)persistentStoreTypeForFileType:": [
++    "UIKit.UIManagedDocument.GetPersistentStoreType"
++  ],
++  "c:objc(cs)UIManagedDocument(im)readAdditionalContentFromURL:error:": [
++    "UIKit.UIManagedDocument.ReadAdditionalContent"
++  ],
++  "c:objc(cs)UIManagedDocument(im)writeAdditionalContent:toURL:originalContentsURL:error:": [
++    "UIKit.UIManagedDocument.WriteAdditionalContent"
++  ],
++  "c:objc(cs)UIManagedDocument(py)managedObjectContext": [
++    "UIKit.UIManagedDocument.get_ManagedObjectContext"
++  ],
++  "c:objc(cs)UIManagedDocument(py)managedObjectModel": [
++    "UIKit.UIManagedDocument.get_ManagedObjectModel"
++  ],
++  "c:objc(cs)UIManagedDocument(py)modelConfiguration": [
++    "UIKit.UIManagedDocument.get_ModelConfiguration",
++    "UIKit.UIManagedDocument.set_ModelConfiguration"
++  ],
++  "c:objc(cs)UIManagedDocument(py)persistentStoreOptions": [
++    "UIKit.UIManagedDocument.get_PersistentStoreOptions",
++    "UIKit.UIManagedDocument.set_PersistentStoreOptions"
 +  ],
 +  "c:objc(cs)UIMarkupTextPrintFormatter": [
 +    "UIKit.UIMarkupTextPrintFormatter"
@@ -180290,6 +182111,15 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)UIPushBehavior(py)pushDirection": [
 +    "UIKit.UIPushBehavior.get_PushDirection",
 +    "UIKit.UIPushBehavior.set_PushDirection"
++  ],
++  "c:objc(cs)UIReferenceLibraryViewController": [
++    "UIKit.UIReferenceLibraryViewController"
++  ],
++  "c:objc(cs)UIReferenceLibraryViewController(cm)dictionaryHasDefinitionForTerm:": [
++    "UIKit.UIReferenceLibraryViewController.DictionaryHasDefinitionForTerm"
++  ],
++  "c:objc(cs)UIReferenceLibraryViewController(im)initWithTerm:": [
++    "UIKit.UIReferenceLibraryViewController..ctor"
 +  ],
 +  "c:objc(cs)UIRefreshControl": [
 +    "UIKit.UIRefreshControl"
@@ -183535,6 +185365,15 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)UITextSearchOptions(py)wordMatchMethod": [
 +    "UIKit.UITextSearchOptions.get_WordMatchMethod"
 +  ],
++  "c:objc(cs)UITextSearchingFindSession": [
++    "UIKit.UITextSearchingFindSession"
++  ],
++  "c:objc(cs)UITextSearchingFindSession(im)initWithSearchableObject:": [
++    "UIKit.UITextSearchingFindSession..ctor"
++  ],
++  "c:objc(cs)UITextSearchingFindSession(py)searchableObject": [
++    "UIKit.UITextSearchingFindSession.get_SearchableObject"
++  ],
 +  "c:objc(cs)UITextSelectionDisplayInteraction": [
 +    "UIKit.UITextSelectionDisplayInteraction"
 +  ],
@@ -184143,6 +185982,24 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  "c:objc(cs)UIUpdateLink(py)wantsLowLatencyEventDispatch": [
 +    "UIKit.UIUpdateLink.get_WantsLowLatencyEventDispatch",
 +    "UIKit.UIUpdateLink.set_WantsLowLatencyEventDispatch"
++  ],
++  "c:objc(cs)UIVideoEditorController": [
++    "UIKit.UIVideoEditorController"
++  ],
++  "c:objc(cs)UIVideoEditorController(cm)canEditVideoAtPath:": [
++    "UIKit.UIVideoEditorController.CanEditVideoAtPath"
++  ],
++  "c:objc(cs)UIVideoEditorController(py)delegate": [
++    "UIKit.UIVideoEditorController.get_WeakDelegate",
++    "UIKit.UIVideoEditorController.set_WeakDelegate"
++  ],
++  "c:objc(cs)UIVideoEditorController(py)videoMaximumDuration": [
++    "UIKit.UIVideoEditorController.get_VideoMaximumDuration",
++    "UIKit.UIVideoEditorController.set_VideoMaximumDuration"
++  ],
++  "c:objc(cs)UIVideoEditorController(py)videoPath": [
++    "UIKit.UIVideoEditorController.get_VideoPath",
++    "UIKit.UIVideoEditorController.set_VideoPath"
 +  ],
 +  "c:objc(cs)UIView": [
 +    "UIKit.UIView"
@@ -186702,6 +188559,30 @@ index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35
 +  ],
 +  "c:objc(cs)WKFrameInfo(py)webView": [
 +    "WebKit.WKFrameInfo.get_WebView"
++  ],
++  "c:objc(cs)WKHTTPCookieStore": [
++    "WebKit.WKHttpCookieStore"
++  ],
++  "c:objc(cs)WKHTTPCookieStore(im)deleteCookie:completionHandler:": [
++    "WebKit.WKHttpCookieStore.DeleteCookie"
++  ],
++  "c:objc(cs)WKHTTPCookieStore(im)getAllCookies:": [
++    "WebKit.WKHttpCookieStore.GetAllCookies"
++  ],
++  "c:objc(cs)WKHTTPCookieStore(im)getCookiePolicy:": [
++    "WebKit.WKHttpCookieStore.GetCookiePolicy"
++  ],
++  "c:objc(cs)WKHTTPCookieStore(im)getCookiesForURL:completionHandler:": [
++    "WebKit.WKHttpCookieStore.GetCookies"
++  ],
++  "c:objc(cs)WKHTTPCookieStore(im)setCookie:completionHandler:": [
++    "WebKit.WKHttpCookieStore.SetCookie"
++  ],
++  "c:objc(cs)WKHTTPCookieStore(im)setCookiePolicy:completionHandler:": [
++    "WebKit.WKHttpCookieStore.SetCookiePolicy"
++  ],
++  "c:objc(cs)WKHTTPCookieStore(im)setCookies:completionHandler:": [
++    "WebKit.WKHttpCookieStore.SetCookies"
 +  ],
 +  "c:objc(cs)WKImmersiveEnvironment": [
 +    "WebKit.WKImmersiveEnvironment"
@@ -204876,20 +206757,20 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..e2b50238c172b4591102f368c4fc118db7d76757
+index 0000000000000000000000000000000000000000..5da97817f1f711ee7d96b76fb4ebfc9c27f04e39
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 150
++  "packRevision": 151
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..57da44a43632b1d2ddc7513bceea6dbbb0ca065e
+index 0000000000000000000000000000000000000000..2b9dfe2405522a7dc02689209430f4e5c2ae8fe9
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,23453 @@
+@@ -0,0 +1,24036 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -205122,7 +207003,11 @@ index 0000000000000000000000000000000000000000..57da44a43632b1d2ddc7513bceea6dbb
 +      "HTTPBodyStream",
 +      "attribution",
 +      "allowsPersistentDNS",
-+      "cookiePartitionIdentifier"
++      "cookiePartitionIdentifier",
++      "initWithURL:cachePolicy:timeoutInterval:",
++      "cachePolicy",
++      "networkServiceType",
++      "valueForHTTPHeaderField:"
 +    ],
 +    "NSBundle": [
 +      "mainBundle",
@@ -206738,7 +208623,456 @@ index 0000000000000000000000000000000000000000..57da44a43632b1d2ddc7513bceea6dbb
 +      "UUIDString",
 +      "compare:",
 +      "initWithUUIDString:"
-+    ]
++    ],
++    "NSBlockOperation": [
++      "addExecutionBlock:",
++      "blockOperationWithBlock:",
++      "executionBlocks"
++    ],
++    "NSCachedURLResponse": [
++      "data",
++      "initWithResponse:data:",
++      "initWithResponse:data:userInfo:storagePolicy:",
++      "response",
++      "storagePolicy",
++      "userInfo"
++    ],
++    "NSComparisonPredicate": [
++      "comparisonPredicateModifier",
++      "customSelector",
++      "initWithLeftExpression:rightExpression:customSelector:",
++      "initWithLeftExpression:rightExpression:modifier:type:options:",
++      "leftExpression",
++      "options",
++      "predicateOperatorType",
++      "predicateWithLeftExpression:rightExpression:customSelector:",
++      "predicateWithLeftExpression:rightExpression:modifier:type:options:",
++      "rightExpression"
++    ],
++    "NSCompoundPredicate": [
++      "andPredicateWithSubpredicates:",
++      "compoundPredicateType",
++      "initWithType:subpredicates:",
++      "notPredicateWithSubpredicate:",
++      "orPredicateWithSubpredicates:",
++      "subpredicates"
++    ],
++    "NSCondition": [
++      "broadcast",
++      "name",
++      "signal",
++      "wait",
++      "waitUntilDate:"
++    ],
++    "NSConditionLock": [
++      "condition",
++      "initWithCondition:",
++      "lockBeforeDate:",
++      "lockWhenCondition:",
++      "lockWhenCondition:beforeDate:",
++      "name",
++      "tryLock",
++      "tryLockWhenCondition:",
++      "unlockWithCondition:"
++    ],
++    "NSDataDetector": [
++      "checkingTypes",
++      "dataDetectorWithTypes:error:",
++      "initWithTypes:error:"
++    ],
++    "NSExpression": [
++      "allowEvaluation",
++      "expressionForAggregate:",
++      "expressionForAnyKey",
++      "expressionForConditional:trueExpression:falseExpression:",
++      "expressionForConstantValue:",
++      "expressionForEvaluatedObject",
++      "expressionForFunction:arguments:",
++      "expressionForFunction:selectorName:arguments:",
++      "expressionForIntersectSet:with:",
++      "expressionForKeyPath:",
++      "expressionForMinusSet:with:",
++      "expressionForSubquery:usingIteratorVariable:predicate:",
++      "expressionForUnionSet:with:",
++      "expressionForVariable:",
++      "expressionType",
++      "expressionValueWithObject:context:",
++      "expressionWithFormat:argumentArray:",
++      "initWithExpressionType:"
++    ],
++    "NSHTTPCookie": [
++      "comment",
++      "commentURL",
++      "cookieWithProperties:",
++      "cookiesWithResponseHeaderFields:forURL:",
++      "domain",
++      "expiresDate",
++      "initWithProperties:",
++      "name",
++      "path",
++      "portList",
++      "properties",
++      "requestHeaderFieldsWithCookies:",
++      "sameSitePolicy",
++      "value",
++      "version"
++    ],
++    "NSHTTPCookieStorage": [
++      "cookieAcceptPolicy",
++      "cookies",
++      "cookiesForURL:",
++      "deleteCookie:",
++      "getCookiesForTask:completionHandler:",
++      "removeCookiesSinceDate:",
++      "setCookie:",
++      "setCookies:forURL:mainDocumentURL:",
++      "sharedCookieStorageForGroupContainerIdentifier:",
++      "sharedHTTPCookieStorage",
++      "sortedCookiesUsingDescriptors:",
++      "storeCookies:forTask:"
++    ],
++    "NSJSONSerialization": [
++      "JSONObjectWithData:options:error:",
++      "JSONObjectWithStream:options:error:",
++      "dataWithJSONObject:options:error:",
++      "isValidJSONObject:",
++      "writeJSONObject:toStream:options:error:"
++    ],
++    "NSLocalizedNumberFormatRule": [
++      "automatic"
++    ],
++    "NSLock": [
++      "lockBeforeDate:",
++      "name",
++      "tryLock"
++    ],
++    "NSMutableURLRequest": [
++      "HTTPBody",
++      "HTTPBodyStream",
++      "HTTPMethod",
++      "HTTPShouldHandleCookies",
++      "URL",
++      "allHTTPHeaderFields",
++      "allowsCellularAccess",
++      "allowsConstrainedNetworkAccess",
++      "allowsExpensiveNetworkAccess",
++      "allowsPersistentDNS",
++      "assumesHTTP3Capable",
++      "attribution",
++      "cachePolicy",
++      "cookiePartitionIdentifier",
++      "mainDocumentURL",
++      "networkServiceType",
++      "requiresDNSSECValidation",
++      "setValue:forHTTPHeaderField:",
++      "timeoutInterval"
++    ],
++    "NSNull": [
++      "null"
++    ],
++    "NSPort": [
++      "delegate",
++      "invalidate",
++      "port",
++      "removeFromRunLoop:forMode:",
++      "scheduleInRunLoop:forMode:",
++      "sendBeforeDate:components:from:reserved:",
++      "sendBeforeDate:msgid:components:from:reserved:"
++    ],
++    "NSRecursiveLock": [
++      "lockBeforeDate:",
++      "name",
++      "tryLock"
++    ],
++    "NSThread": [
++      "callStackSymbols",
++      "cancel",
++      "currentThread",
++      "exit",
++      "isMultiThreaded",
++      "main",
++      "mainThread",
++      "name",
++      "qualityOfService",
++      "setThreadPriority:",
++      "sleepForTimeInterval:",
++      "sleepUntilDate:",
++      "stackSize",
++      "start"
++    ],
++    "NSURLCache": [
++      "cachedResponseForRequest:",
++      "currentDiskUsage",
++      "currentMemoryUsage",
++      "diskCapacity",
++      "getCachedResponseForDataTask:completionHandler:",
++      "initWithMemoryCapacity:diskCapacity:directoryURL:",
++      "memoryCapacity",
++      "removeAllCachedResponses",
++      "removeCachedResponseForDataTask:",
++      "removeCachedResponseForRequest:",
++      "removeCachedResponsesSinceDate:",
++      "sharedURLCache",
++      "storeCachedResponse:forDataTask:",
++      "storeCachedResponse:forRequest:"
++    ],
++    "NSURLComponents": [
++      "URL",
++      "URLRelativeToURL:",
++      "componentsWithString:",
++      "componentsWithString:encodingInvalidCharacters:",
++      "componentsWithURL:resolvingAgainstBaseURL:",
++      "encodedHost",
++      "fragment",
++      "host",
++      "initWithString:",
++      "initWithURL:resolvingAgainstBaseURL:",
++      "password",
++      "path",
++      "percentEncodedFragment",
++      "percentEncodedPassword",
++      "percentEncodedPath",
++      "percentEncodedQuery",
++      "percentEncodedQueryItems",
++      "percentEncodedUser",
++      "port",
++      "query",
++      "queryItems",
++      "rangeOfFragment",
++      "rangeOfHost",
++      "rangeOfPassword",
++      "rangeOfPath",
++      "rangeOfPort",
++      "rangeOfQuery",
++      "rangeOfScheme",
++      "rangeOfUser",
++      "scheme",
++      "string",
++      "user"
++    ],
++    "NSURLConnection": [
++      "canHandleRequest:",
++      "cancel",
++      "currentRequest",
++      "originalRequest",
++      "scheduleInRunLoop:forMode:",
++      "setDelegateQueue:",
++      "start",
++      "unscheduleFromRunLoop:forMode:"
++    ],
++    "NSURLCredentialStorage": [
++      "allCredentials",
++      "credentialsForProtectionSpace:",
++      "defaultCredentialForProtectionSpace:",
++      "getCredentialsForProtectionSpace:task:completionHandler:",
++      "getDefaultCredentialForProtectionSpace:task:completionHandler:",
++      "removeCredential:forProtectionSpace:",
++      "removeCredential:forProtectionSpace:options:",
++      "removeCredential:forProtectionSpace:options:task:",
++      "setCredential:forProtectionSpace:",
++      "setCredential:forProtectionSpace:task:",
++      "setDefaultCredential:forProtectionSpace:",
++      "setDefaultCredential:forProtectionSpace:task:",
++      "sharedCredentialStorage"
++    ],
++    "NSURLProtectionSpace": [
++      "authenticationMethod",
++      "distinguishedNames",
++      "host",
++      "isProxy",
++      "port",
++      "protocol",
++      "proxyType",
++      "realm",
++      "receivesCredentialSecurely"
++    ],
++    "NSURLProtocol": [
++      "cachedResponse",
++      "canInitWithRequest:",
++      "canonicalRequestForRequest:",
++      "propertyForKey:inRequest:",
++      "registerClass:",
++      "removePropertyForKey:inRequest:",
++      "request",
++      "requestIsCacheEquivalent:toRequest:",
++      "setProperty:forKey:inRequest:",
++      "startLoading",
++      "stopLoading",
++      "unregisterClass:"
++    ],
++    "NSURLQueryItem": [
++      "initWithName:value:",
++      "name",
++      "value"
++    ],
++    "NSURLSession": [
++      "configuration",
++      "dataTaskWithRequest:",
++      "dataTaskWithRequest:completionHandler:",
++      "dataTaskWithURL:",
++      "dataTaskWithURL:completionHandler:",
++      "delegate",
++      "delegateQueue",
++      "downloadTaskWithRequest:",
++      "downloadTaskWithRequest:completionHandler:",
++      "downloadTaskWithResumeData:",
++      "downloadTaskWithResumeData:completionHandler:",
++      "downloadTaskWithURL:",
++      "downloadTaskWithURL:completionHandler:",
++      "finishTasksAndInvalidate",
++      "flushWithCompletionHandler:",
++      "getAllTasksWithCompletionHandler:",
++      "getTasksWithCompletionHandler:",
++      "invalidateAndCancel",
++      "resetWithCompletionHandler:",
++      "sessionDescription",
++      "sessionWithConfiguration:",
++      "sessionWithConfiguration:delegate:delegateQueue:",
++      "sharedSession",
++      "streamTaskWithHostName:port:",
++      "uploadTaskWithRequest:fromData:",
++      "uploadTaskWithRequest:fromData:completionHandler:",
++      "uploadTaskWithRequest:fromFile:",
++      "uploadTaskWithRequest:fromFile:completionHandler:",
++      "uploadTaskWithResumeData:",
++      "uploadTaskWithResumeData:completionHandler:",
++      "uploadTaskWithStreamedRequest:",
++      "webSocketTaskWithRequest:",
++      "webSocketTaskWithURL:",
++      "webSocketTaskWithURL:protocols:"
++    ],
++    "NSURLSessionConfiguration": [
++      "HTTPAdditionalHeaders",
++      "HTTPCookieAcceptPolicy",
++      "HTTPCookieStorage",
++      "HTTPMaximumConnectionsPerHost",
++      "HTTPShouldSetCookies",
++      "URLCache",
++      "URLCredentialStorage",
++      "allowsCellularAccess",
++      "allowsConstrainedNetworkAccess",
++      "allowsExpensiveNetworkAccess",
++      "allowsUltraConstrainedNetworkAccess",
++      "backgroundSessionConfigurationWithIdentifier:",
++      "connectionProxyDictionary",
++      "defaultSessionConfiguration",
++      "discretionary",
++      "enablesEarlyData",
++      "ephemeralSessionConfiguration",
++      "identifier",
++      "multipathServiceType",
++      "networkServiceType",
++      "protocolClasses",
++      "requestCachePolicy",
++      "requiresDNSSECValidation",
++      "sessionSendsLaunchEvents",
++      "sharedContainerIdentifier",
++      "timeoutIntervalForRequest",
++      "timeoutIntervalForResource",
++      "usesClassicLoadingMode",
++      "waitsForConnectivity"
++    ],
++    "NSURLSessionTask": [
++      "cancel",
++      "countOfBytesClientExpectsToReceive",
++      "countOfBytesClientExpectsToSend",
++      "countOfBytesExpectedToReceive",
++      "countOfBytesExpectedToSend",
++      "countOfBytesReceived",
++      "countOfBytesSent",
++      "currentRequest",
++      "delegate",
++      "earliestBeginDate",
++      "error",
++      "originalRequest",
++      "prefersIncrementalDelivery",
++      "priority",
++      "response",
++      "resume",
++      "state",
++      "suspend",
++      "taskDescription",
++      "taskIdentifier"
++    ],
++    "NSURLSessionTaskMetrics": [
++      "redirectCount",
++      "taskInterval",
++      "transactionMetrics"
++    ],
++    "NSURLSessionTaskTransactionMetrics": [
++      "cellular",
++      "connectEndDate",
++      "connectStartDate",
++      "constrained",
++      "countOfRequestBodyBytesBeforeEncoding",
++      "countOfRequestBodyBytesSent",
++      "countOfRequestHeaderBytesSent",
++      "countOfResponseBodyBytesAfterDecoding",
++      "countOfResponseBodyBytesReceived",
++      "countOfResponseHeaderBytesReceived",
++      "domainLookupEndDate",
++      "domainLookupStartDate",
++      "domainResolutionProtocol",
++      "expensive",
++      "fetchStartDate",
++      "localAddress",
++      "localPort",
++      "multipath",
++      "negotiatedTLSCipherSuite",
++      "negotiatedTLSProtocolVersion",
++      "networkProtocolName",
++      "proxyConnection",
++      "remoteAddress",
++      "remotePort",
++      "request",
++      "requestEndDate",
++      "requestStartDate",
++      "resourceFetchType",
++      "response",
++      "responseEndDate",
++      "responseStartDate",
++      "reusedConnection",
++      "secureConnectionEndDate",
++      "secureConnectionStartDate"
++    ],
++    "NSURLSessionWebSocketMessage": [
++      "data",
++      "initWithData:",
++      "initWithString:",
++      "string",
++      "type"
++    ],
++    "NSMachPort": [
++      "initWithMachPort:",
++      "initWithMachPort:options:",
++      "machPort",
++      "portWithMachPort:",
++      "portWithMachPort:options:",
++      "removeFromRunLoop:forMode:",
++      "scheduleInRunLoop:forMode:"
++    ],
++    "NSURLSessionDownloadTask": [
++      "cancelByProducingResumeData:"
++    ],
++    "NSURLSessionStreamTask": [
++      "captureStreams",
++      "closeRead",
++      "closeWrite",
++      "readDataOfMinLength:maxLength:timeout:completionHandler:",
++      "startSecureConnection",
++      "writeData:timeout:completionHandler:"
++    ],
++    "NSURLSessionWebSocketTask": [
++      "cancelWithCloseCode:reason:",
++      "closeCode",
++      "closeReason",
++      "maximumMessageSize",
++      "receiveMessageWithCompletionHandler:",
++      "sendMessage:completionHandler:",
++      "sendPingWithPongReceiveHandler:"
++    ],
++    "NSURLSessionDataTask": [],
++    "NSURLSessionUploadTask": []
 +  },
 +  "UIKit": {
 +    "UIResponder": [
@@ -211250,6 +213584,116 @@ index 0000000000000000000000000000000000000000..57da44a43632b1d2ddc7513bceea6dbb
 +      "showsNumberOfCopies",
 +      "showsPaperOrientation",
 +      "showsPaperSelectionForLoadedPapers"
++    ],
++    "UIAccessibilityCustomRotor": [
++      "attributedName",
++      "initWithAttributedName:itemSearchBlock:",
++      "initWithName:itemSearchBlock:",
++      "initWithSystemType:itemSearchBlock:",
++      "itemSearchBlock",
++      "name",
++      "systemRotorType"
++    ],
++    "UIAccessibilityCustomRotorItemResult": [
++      "initWithTargetElement:targetRange:",
++      "targetElement",
++      "targetRange"
++    ],
++    "UIAccessibilityCustomRotorSearchPredicate": [
++      "currentItem",
++      "searchDirection"
++    ],
++    "UICellAccessoryDetail": [
++      "actionHandler"
++    ],
++    "UIDocument": [
++      "autosaveWithCompletionHandler:",
++      "changeCountTokenForSaveOperation:",
++      "closeWithCompletionHandler:",
++      "contentsForType:error:",
++      "disableEditing",
++      "documentState",
++      "enableEditing",
++      "fileAttributesToWriteToURL:forSaveOperation:error:",
++      "fileModificationDate",
++      "fileNameExtensionForType:saveOperation:",
++      "fileType",
++      "fileURL",
++      "finishedHandlingError:recovered:",
++      "handleError:userInteractionPermitted:",
++      "hasUnsavedChanges",
++      "initWithFileURL:",
++      "loadFromContents:ofType:error:",
++      "localizedName",
++      "openWithCompletionHandler:",
++      "performAsynchronousFileAccessUsingBlock:",
++      "readFromURL:error:",
++      "revertToContentsOfURL:completionHandler:",
++      "saveToURL:forSaveOperation:completionHandler:",
++      "savingFileType",
++      "undoManager",
++      "updateChangeCount:",
++      "updateChangeCountWithToken:forSaveOperation:",
++      "updateUserActivityState:",
++      "userActivity",
++      "userInteractionNoLongerPermittedForError:",
++      "writeContents:andAttributes:safelyToURL:forSaveOperation:error:",
++      "writeContents:toURL:forSaveOperation:originalContentsURL:error:"
++    ],
++    "UIDocumentViewController": [
++      "document",
++      "documentDidOpen",
++      "initWithDocument:",
++      "launchOptions",
++      "navigationItemDidUpdate",
++      "openDocumentWithCompletionHandler:",
++      "undoRedoItemGroup"
++    ],
++    "UIDynamicItemGroup": [
++      "initWithItems:",
++      "items"
++    ],
++    "UIGraphicsPDFRendererContext": [
++      "addDestinationWithName:atPoint:",
++      "beginPage",
++      "beginPageWithBounds:pageInfo:",
++      "pdfContextBounds",
++      "setDestinationWithName:forRect:",
++      "setURL:forRect:"
++    ],
++    "UIGraphicsPDFRendererFormat": [
++      "documentInfo"
++    ],
++    "UIImagePickerController": [
++      "allowsEditing",
++      "delegate",
++      "mediaTypes"
++    ],
++    "UIReferenceLibraryViewController": [
++      "dictionaryHasDefinitionForTerm:",
++      "initWithTerm:"
++    ],
++    "UITextSearchingFindSession": [
++      "initWithSearchableObject:",
++      "searchableObject"
++    ],
++    "UIVideoEditorController": [
++      "canEditVideoAtPath:",
++      "delegate",
++      "videoMaximumDuration",
++      "videoPath"
++    ],
++    "UIManagedDocument": [
++      "additionalContentForURL:error:",
++      "configurePersistentStoreCoordinatorForURL:ofType:modelConfiguration:storeOptions:error:",
++      "managedObjectContext",
++      "managedObjectModel",
++      "modelConfiguration",
++      "persistentStoreName",
++      "persistentStoreOptions",
++      "persistentStoreTypeForFileType:",
++      "readAdditionalContentFromURL:error:",
++      "writeAdditionalContent:toURL:originalContentsURL:error:"
 +    ]
 +  },
 +  "QuartzCore": {
@@ -211581,6 +214025,17 @@ index 0000000000000000000000000000000000000000..57da44a43632b1d2ddc7513bceea6dbb
 +      "initWithPerceptualDuration:bounce:",
 +      "perceptualDuration",
 +      "bounce"
++    ],
++    "CAKeyframeAnimation": [
++      "biasValues",
++      "calculationMode",
++      "continuityValues",
++      "keyTimes",
++      "path",
++      "rotationMode",
++      "tensionValues",
++      "timingFunctions",
++      "values"
 +    ]
 +  },
 +  "WebKit": {
@@ -212010,6 +214465,15 @@ index 0000000000000000000000000000000000000000..57da44a43632b1d2ddc7513bceea6dbb
 +    "WKWebsiteDataRecord": [
 +      "displayName",
 +      "dataTypes"
++    ],
++    "WKHTTPCookieStore": [
++      "deleteCookie:completionHandler:",
++      "getAllCookies:",
++      "getCookiePolicy:",
++      "getCookiesForURL:completionHandler:",
++      "setCookie:completionHandler:",
++      "setCookiePolicy:completionHandler:",
++      "setCookies:completionHandler:"
 +    ]
 +  },
 +  "Intents": {
