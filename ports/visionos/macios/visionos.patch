@@ -9891,10 +9891,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..afccdcd1aa7208706670f689d0ce2256a8a233be
+index 0000000000000000000000000000000000000000..896c4f6a8ce77fffe7d8aef6f030d9ed0b07732b
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2531 @@
+@@ -0,0 +1,2552 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10772,6 +10772,21 @@ index 0000000000000000000000000000000000000000..afccdcd1aa7208706670f689d0ce2256
 +            if (paired.TryGetValue ($"{framework}.{nativeName}.{selector}", out var pairedApi)) {
 +                // Only use the paired header projection for signatures outside the
 +                // direct macios profile. Keep supported upstream definitions first.
++                // macios pairs the public NSObject mutators with internal raw
++                // pointer overloads. Select only the typed definition. Verify
++                // that all parameter positions match the paired declaration,
++                // including the arm64 index width used by upstream.
++                if (nativeName is "NSMutableArray" or "NSMutableSet" or "NSMutableOrderedSet" &&
++                    selector is "addObject:" or "removeObject:" or "insertObject:atIndex:" or "replaceObjectAtIndex:withObject:" &&
++                    candidates.Length > 1 && ParseMemberDeclaration (pairedApi) is MethodDeclarationSyntax setter) {
++                    var signature = setter.ParameterList.Parameters.Select (p => p.Type!.ToString ());
++                    var typed = candidates.OfType<MethodDeclarationSyntax> ().Where (m => Direct (m) &&
++                        m.ReturnType.ToString () == setter.ReturnType.ToString () &&
++                        m.ParameterList.Parameters.Select (p => p.Type!.ToString () == "nint" ? "nuint" : p.Type!.ToString ())
++                            .SequenceEqual (signature)).ToArray ();
++                    if (typed.Length == 1)
++                        candidates = typed;
++                }
 +                var completion = candidates.Length == 1 ? CompletionDefinition (candidates [0], pairedApi) : null;
 +                if (completion != null) candidates = new MemberDeclarationSyntax [] { completion };
 +                var useHeader = candidates.Length != 1 || completion == null && !Direct (candidates[0]) ||
@@ -11365,6 +11380,12 @@ index 0000000000000000000000000000000000000000..afccdcd1aa7208706670f689d0ce2256
 +                    attributes = attributes.Add (UnsupportedSimulator ());
 +                if (versions.TryGetValue ($"{framework}.{nativeName}.{selector}", out var version))
 +                    attributes = attributes.Add (SupportedSince (version));
++                // The mutable subclass already has a void FilterUsingPredicate.
++                // These selectors create a separate collection.
++                if (nativeName is "NSSet" or "NSOrderedSet" &&
++                    selector is "filteredSetUsingPredicate:" or "filteredOrderedSetUsingPredicate:" &&
++                    trimmed is MethodDeclarationSyntax filtered)
++                    trimmed = filtered.WithIdentifier (Identifier ("FilteredUsingPredicate"));
 +                if (nativeName == "NSSet" && selector == "allObjects" && trimmed is MethodDeclarationSyntax items) {
 +                    trimmed = items.WithIdentifier (Identifier ("AllObjects")).WithReturnType (ParseTypeName ("NSObject[]"));
 +                    attributes = SelectAttributes (member, "Export");
@@ -15250,6 +15271,60 @@ index 0000000000000000000000000000000000000000..eb42fae639ba3893a414f17e6652df42
 +            !option.Selected || !option.RequiredOptionsIdentifiers.SequenceEqual (new[] { "a", "b" }))
 +            throw new Exception ("Collaboration option or array ownership");
 +        Console.WriteLine ("macios Call handles, collaboration options and browser text suggestions PASS");
++    }
++}
+diff --git a/visionos/WindowProbe/CollectionElements.cs b/visionos/WindowProbe/CollectionElements.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b57f38f3102cc15b30974b3d5e53c7e6a0f2849f
+--- /dev/null
++++ b/visionos/WindowProbe/CollectionElements.cs
+@@ -0,0 +1,48 @@
++using Foundation;
++
++static class CollectionElements {
++    internal static void Check () {
++        using var a = new NSString ("A");
++        using var b = new NSString ("B");
++        using var c = new NSString ("C");
++        using var array = new NSMutableArray (3);
++        array.Add (b);
++        array.Insert (a, 0);
++        array.ReplaceObject (1, c);
++        if (array.ObjectAtIndexedSubscript (1)?.Handle != c.Handle || array.IndexOfObjectIdenticalTo (a) != 0 ||
++            array.FirstObjectCommonWithArray ([b]) != null)
++            throw new Exception ("Array identity or nil result");
++        array.SetObjectAtIndexedSubscript (b, 1);
++        array.RemoveObjectIdenticalTo (a);
++        if (array.Count != 1 || array.ObjectAtIndexedSubscript (0)?.Handle != b.Handle)
++            throw new Exception ("Array indexed mutation");
++
++        using var set = new NSMutableSet (3);
++        set.Add (a);
++        set.Add (a);
++        using var other = NSSet.CreateSetWithObject (b) ?? throw new Exception ("No set");
++        set.UnionSet (other);
++        using var predicate = NSPredicate.FromValue (true);
++        using var copy = set.FilteredUsingPredicate (predicate);
++        set.MinusSet (other);
++        if (set.Count != 1 || copy.Count != 2 || !copy.Contains (b))
++            throw new Exception ("Independent set filtering");
++        set.IntersectSet (other);
++        if (set.Count != 0) throw new Exception ("Set intersection");
++
++        using var ordered = new NSMutableOrderedSet (3);
++        ordered.Add (a);
++        ordered.Insert (b, 0);
++        ordered.Replace (1, c);
++        using var tail = new NSOrderedSet (a);
++        ordered.UnionOrderedSet (tail);
++        if (ordered.Count != 3 || ordered.IndexOfObject (a) != 2 ||
++            ordered.ObjectAtIndex (1)?.Handle != c.Handle || ordered.ObjectAtIndexedSubscript (0)?.Handle != b.Handle)
++            throw new Exception ("Ordered set order");
++        ordered.MinusOrderedSet (tail);
++        using var members = ordered.Set;
++        if (members.Count != 2 || !members.Contains (c) || ordered.ContainsObject (a))
++            throw new Exception ("Ordered set contents");
++        Console.WriteLine ("macios Foundation object identity, indexed mutation, set algebra and independent filtering PASS");
 +    }
 +}
 diff --git a/visionos/WindowProbe/ComponentData.cs b/visionos/WindowProbe/ComponentData.cs
@@ -25867,10 +25942,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..0e53c79edbd870ccaf0c791a804a118ce650b13d
+index 0000000000000000000000000000000000000000..24c5f1388280198ad86c1e51d48e4c05325db790
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1801 @@
+@@ -0,0 +1,1802 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -26150,6 +26225,7 @@ index 0000000000000000000000000000000000000000..0e53c79edbd870ccaf0c791a804a118c
 +    MediaPixels.Check ();
 +    TypeIdentifiers.Check ();
 +    MixedPeers.Check ();
++    CollectionElements.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -33511,7 +33587,7 @@ index 0000000000000000000000000000000000000000..09dbd86ec8f1149da74a11e1cec53e0a
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b93b78c22315f82ffe968bf1202c489290ca5a66
+index 0000000000000000000000000000000000000000..fc2517224c144dc3d87254858004b95f4a1a953c
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -33908,7 +33984,7 @@ index 0000000000000000000000000000000000000000..b93b78c22315f82ffe968bf1202c4892
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift registered delegate launch and reentry guard', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -37165,10 +37241,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e007e119b
+index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd605026bec5
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,225979 @@
+@@ -0,0 +1,226141 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -210312,6 +210388,12 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSArray(cm)arrayWithContentsOfURL:error:": [
 +    "Foundation.NSArray.FromUrl"
 +  ],
++  "c:objc(cs)NSArray(cm)arrayWithObject:": [
++    "Foundation.NSArray.CreateArrayWithObject"
++  ],
++  "c:objc(cs)NSArray(im)arrayByAddingObject:": [
++    "Foundation.NSArray.ArrayByAddingObject"
++  ],
 +  "c:objc(cs)NSArray(im)arrayByAddingObjectsFromArray:": [
 +    "Foundation.NSArray.ArrayByAddingObjectsFromArray"
 +  ],
@@ -210324,8 +210406,20 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSArray(im)filteredArrayUsingPredicate:": [
 +    "Foundation.NSArray.Filter"
 +  ],
++  "c:objc(cs)NSArray(im)firstObjectCommonWithArray:": [
++    "Foundation.NSArray.FirstObjectCommonWithArray"
++  ],
 +  "c:objc(cs)NSArray(im)indexOfObject:": [
 +    "Foundation.NSArray.IndexOf"
++  ],
++  "c:objc(cs)NSArray(im)indexOfObject:inRange:": [
++    "Foundation.NSArray.IndexOfObjectInRange"
++  ],
++  "c:objc(cs)NSArray(im)indexOfObjectIdenticalTo:": [
++    "Foundation.NSArray.IndexOfObjectIdenticalTo"
++  ],
++  "c:objc(cs)NSArray(im)indexOfObjectIdenticalTo:inRange:": [
++    "Foundation.NSArray.IndexOfObjectIdenticalToInRange"
 +  ],
 +  "c:objc(cs)NSArray(im)initWithArray:": [
 +    "Foundation.NSArray..ctor"
@@ -210347,6 +210441,9 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  ],
 +  "c:objc(cs)NSArray(im)objectAtIndex:": [
 +    "Foundation.NSArray.ValueAt"
++  ],
++  "c:objc(cs)NSArray(im)objectAtIndexedSubscript:": [
++    "Foundation.NSArray.ObjectAtIndexedSubscript"
 +  ],
 +  "c:objc(cs)NSArray(im)objectsAtIndexes:": [
 +    "Foundation.NSArray.ObjectsAtIndexes"
@@ -212555,6 +212652,12 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  ],
 +  "c:objc(cs)NSDictionary(im)objectForKey:": [
 +    "Foundation.NSDictionary.ObjectForKey"
++  ],
++  "c:objc(cs)NSDictionary(im)objectsForKeys:notFoundMarker:": [
++    "Foundation.NSDictionary.ObjectsForKeysNotFoundMarker"
++  ],
++  "c:objc(cs)NSDictionary(im)valueForKey:": [
++    "Foundation.NSDictionary.ValueForKey"
 +  ],
 +  "c:objc(cs)NSDictionary(im)writeToURL:error:": [
 +    "Foundation.NSDictionary.WriteToUrl"
@@ -215796,6 +215899,9 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSMutableArray(cm)arrayWithContentsOfURL:": [
 +    "Foundation.NSMutableArray.FromUrl"
 +  ],
++  "c:objc(cs)NSMutableArray(im)addObject:": [
++    "Foundation.NSMutableArray.Add"
++  ],
 +  "c:objc(cs)NSMutableArray(im)addObjectsFromArray:": [
 +    "Foundation.NSMutableArray.AddObjects"
 +  ],
@@ -215811,6 +215917,9 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSMutableArray(im)initWithCoder:": [
 +    "Foundation.NSMutableArray..ctor"
 +  ],
++  "c:objc(cs)NSMutableArray(im)insertObject:atIndex:": [
++    "Foundation.NSMutableArray.Insert"
++  ],
 +  "c:objc(cs)NSMutableArray(im)insertObjects:atIndexes:": [
 +    "Foundation.NSMutableArray.InsertObjectsAtIndexes"
 +  ],
@@ -215820,8 +215929,20 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSMutableArray(im)removeLastObject": [
 +    "Foundation.NSMutableArray.RemoveLastObject"
 +  ],
++  "c:objc(cs)NSMutableArray(im)removeObject:": [
++    "Foundation.NSMutableArray.RemoveObject"
++  ],
++  "c:objc(cs)NSMutableArray(im)removeObject:inRange:": [
++    "Foundation.NSMutableArray.RemoveObjectInRange"
++  ],
 +  "c:objc(cs)NSMutableArray(im)removeObjectAtIndex:": [
 +    "Foundation.NSMutableArray.RemoveObject"
++  ],
++  "c:objc(cs)NSMutableArray(im)removeObjectIdenticalTo:": [
++    "Foundation.NSMutableArray.RemoveObjectIdenticalTo"
++  ],
++  "c:objc(cs)NSMutableArray(im)removeObjectIdenticalTo:inRange:": [
++    "Foundation.NSMutableArray.RemoveObjectIdenticalToInRange"
 +  ],
 +  "c:objc(cs)NSMutableArray(im)removeObjectsAtIndexes:": [
 +    "Foundation.NSMutableArray.RemoveObjectsAtIndexes"
@@ -215831,6 +215952,9 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  ],
 +  "c:objc(cs)NSMutableArray(im)removeObjectsInRange:": [
 +    "Foundation.NSMutableArray.RemoveObjectsInRange"
++  ],
++  "c:objc(cs)NSMutableArray(im)replaceObjectAtIndex:withObject:": [
++    "Foundation.NSMutableArray.ReplaceObject"
 +  ],
 +  "c:objc(cs)NSMutableArray(im)replaceObjectsAtIndexes:withObjects:": [
 +    "Foundation.NSMutableArray.ReplaceObjectsAtIndexesWithObjects"
@@ -215843,6 +215967,9 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  ],
 +  "c:objc(cs)NSMutableArray(im)setArray:": [
 +    "Foundation.NSMutableArray.SetArray"
++  ],
++  "c:objc(cs)NSMutableArray(im)setObject:atIndexedSubscript:": [
++    "Foundation.NSMutableArray.SetObjectAtIndexedSubscript"
 +  ],
 +  "c:objc(cs)NSMutableArray(im)sortUsingDescriptors:": [
 +    "Foundation.NSMutableArray.SortUsingDescriptors"
@@ -216046,6 +216173,9 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSMutableDictionary(im)removeObjectsForKeys:": [
 +    "Foundation.NSMutableDictionary.RemoveObjectsForKeys"
 +  ],
++  "c:objc(cs)NSMutableDictionary(im)setValue:forKey:": [
++    "Foundation.NSMutableDictionary.SetValueForKey"
++  ],
 +  "c:objc(cs)NSMutableIndexSet": [
 +    "Foundation.NSMutableIndexSet"
 +  ],
@@ -216079,6 +216209,9 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSMutableOrderedSet(cm)orderedSetWithCapacity:": [
 +    "Foundation.NSMutableOrderedSet.CreateOrderedSetWithCapacity"
 +  ],
++  "c:objc(cs)NSMutableOrderedSet(im)addObject:": [
++    "Foundation.NSMutableOrderedSet.Add"
++  ],
 +  "c:objc(cs)NSMutableOrderedSet(im)addObjectsFromArray:": [
 +    "Foundation.NSMutableOrderedSet.AddObjectsFromArray"
 +  ],
@@ -216094,6 +216227,9 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSMutableOrderedSet(im)initWithCoder:": [
 +    "Foundation.NSMutableOrderedSet..ctor"
 +  ],
++  "c:objc(cs)NSMutableOrderedSet(im)insertObject:atIndex:": [
++    "Foundation.NSMutableOrderedSet.Insert"
++  ],
 +  "c:objc(cs)NSMutableOrderedSet(im)insertObjects:atIndexes:": [
 +    "Foundation.NSMutableOrderedSet.InsertObjectsAtIndexes"
 +  ],
@@ -216103,11 +216239,20 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSMutableOrderedSet(im)intersectSet:": [
 +    "Foundation.NSMutableOrderedSet.Intersect"
 +  ],
++  "c:objc(cs)NSMutableOrderedSet(im)minusOrderedSet:": [
++    "Foundation.NSMutableOrderedSet.MinusOrderedSet"
++  ],
++  "c:objc(cs)NSMutableOrderedSet(im)minusSet:": [
++    "Foundation.NSMutableOrderedSet.MinusSet"
++  ],
 +  "c:objc(cs)NSMutableOrderedSet(im)moveObjectsAtIndexes:toIndex:": [
 +    "Foundation.NSMutableOrderedSet.MoveObjects"
 +  ],
 +  "c:objc(cs)NSMutableOrderedSet(im)removeAllObjects": [
 +    "Foundation.NSMutableOrderedSet.RemoveAllObjects"
++  ],
++  "c:objc(cs)NSMutableOrderedSet(im)removeObject:": [
++    "Foundation.NSMutableOrderedSet.RemoveObject"
 +  ],
 +  "c:objc(cs)NSMutableOrderedSet(im)removeObjectAtIndex:": [
 +    "Foundation.NSMutableOrderedSet.Remove"
@@ -216121,11 +216266,26 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSMutableOrderedSet(im)removeObjectsInRange:": [
 +    "Foundation.NSMutableOrderedSet.RemoveObjects"
 +  ],
++  "c:objc(cs)NSMutableOrderedSet(im)replaceObjectAtIndex:withObject:": [
++    "Foundation.NSMutableOrderedSet.Replace"
++  ],
 +  "c:objc(cs)NSMutableOrderedSet(im)replaceObjectsAtIndexes:withObjects:": [
 +    "Foundation.NSMutableOrderedSet.ReplaceObjectsAtIndexesWithObjects"
 +  ],
++  "c:objc(cs)NSMutableOrderedSet(im)setObject:atIndex:": [
++    "Foundation.NSMutableOrderedSet.SetObjectAtIndex"
++  ],
++  "c:objc(cs)NSMutableOrderedSet(im)setObject:atIndexedSubscript:": [
++    "Foundation.NSMutableOrderedSet.SetObjectAtIndexedSubscript"
++  ],
 +  "c:objc(cs)NSMutableOrderedSet(im)sortUsingDescriptors:": [
 +    "Foundation.NSMutableOrderedSet.SortUsingDescriptors"
++  ],
++  "c:objc(cs)NSMutableOrderedSet(im)unionOrderedSet:": [
++    "Foundation.NSMutableOrderedSet.UnionOrderedSet"
++  ],
++  "c:objc(cs)NSMutableOrderedSet(im)unionSet:": [
++    "Foundation.NSMutableOrderedSet.UnionSet"
 +  ],
 +  "c:objc(cs)NSMutableParagraphStyle": [
 +    "UIKit.NSMutableParagraphStyle"
@@ -216225,6 +216385,9 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSMutableSet(cm)setWithCapacity:": [
 +    "Foundation.NSMutableSet.CreateSetWithCapacity"
 +  ],
++  "c:objc(cs)NSMutableSet(im)addObject:": [
++    "Foundation.NSMutableSet.Add"
++  ],
 +  "c:objc(cs)NSMutableSet(im)addObjectsFromArray:": [
 +    "Foundation.NSMutableSet.AddObjectsFromArray"
 +  ],
@@ -216237,8 +216400,23 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSMutableSet(im)initWithCoder:": [
 +    "Foundation.NSMutableSet..ctor"
 +  ],
++  "c:objc(cs)NSMutableSet(im)intersectSet:": [
++    "Foundation.NSMutableSet.IntersectSet"
++  ],
++  "c:objc(cs)NSMutableSet(im)minusSet:": [
++    "Foundation.NSMutableSet.MinusSet"
++  ],
 +  "c:objc(cs)NSMutableSet(im)removeAllObjects": [
 +    "Foundation.NSMutableSet.RemoveAll"
++  ],
++  "c:objc(cs)NSMutableSet(im)removeObject:": [
++    "Foundation.NSMutableSet.Remove"
++  ],
++  "c:objc(cs)NSMutableSet(im)setSet:": [
++    "Foundation.NSMutableSet.SetSet"
++  ],
++  "c:objc(cs)NSMutableSet(im)unionSet:": [
++    "Foundation.NSMutableSet.UnionSet"
 +  ],
 +  "c:objc(cs)NSMutableString": [
 +    "Foundation.NSMutableString"
@@ -216992,6 +217170,30 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSOrderedSet(cm)orderedSetWithArray:range:copyItems:": [
 +    "Foundation.NSOrderedSet.CreateOrderedSetWithArrayRangeCopyItems"
 +  ],
++  "c:objc(cs)NSOrderedSet(cm)orderedSetWithObject:": [
++    "Foundation.NSOrderedSet.CreateOrderedSetWithObject"
++  ],
++  "c:objc(cs)NSOrderedSet(cm)orderedSetWithOrderedSet:": [
++    "Foundation.NSOrderedSet.CreateOrderedSetWithOrderedSet"
++  ],
++  "c:objc(cs)NSOrderedSet(cm)orderedSetWithOrderedSet:range:copyItems:": [
++    "Foundation.NSOrderedSet.CreateOrderedSetWithOrderedSetRangeCopyItems"
++  ],
++  "c:objc(cs)NSOrderedSet(cm)orderedSetWithSet:": [
++    "Foundation.NSOrderedSet.CreateOrderedSetWithSet"
++  ],
++  "c:objc(cs)NSOrderedSet(cm)orderedSetWithSet:copyItems:": [
++    "Foundation.NSOrderedSet.CreateOrderedSetWithSetCopyItems"
++  ],
++  "c:objc(cs)NSOrderedSet(im)containsObject:": [
++    "Foundation.NSOrderedSet.ContainsObject"
++  ],
++  "c:objc(cs)NSOrderedSet(im)filteredOrderedSetUsingPredicate:": [
++    "Foundation.NSOrderedSet.FilteredUsingPredicate"
++  ],
++  "c:objc(cs)NSOrderedSet(im)indexOfObject:": [
++    "Foundation.NSOrderedSet.IndexOfObject"
++  ],
 +  "c:objc(cs)NSOrderedSet(im)initWithArray:": [
 +    "Foundation.NSOrderedSet..ctor"
 +  ],
@@ -217010,7 +217212,16 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSOrderedSet(im)initWithOrderedSet:": [
 +    "Foundation.NSOrderedSet..ctor"
 +  ],
++  "c:objc(cs)NSOrderedSet(im)initWithOrderedSet:copyItems:": [
++    "Foundation.NSOrderedSet..ctor"
++  ],
++  "c:objc(cs)NSOrderedSet(im)initWithOrderedSet:range:copyItems:": [
++    "Foundation.NSOrderedSet..ctor"
++  ],
 +  "c:objc(cs)NSOrderedSet(im)initWithSet:": [
++    "Foundation.NSOrderedSet..ctor"
++  ],
++  "c:objc(cs)NSOrderedSet(im)initWithSet:copyItems:": [
 +    "Foundation.NSOrderedSet..ctor"
 +  ],
 +  "c:objc(cs)NSOrderedSet(im)intersectsOrderedSet:": [
@@ -217027,6 +217238,12 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  ],
 +  "c:objc(cs)NSOrderedSet(im)isSubsetOfSet:": [
 +    "Foundation.NSOrderedSet.IsSubset"
++  ],
++  "c:objc(cs)NSOrderedSet(im)objectAtIndex:": [
++    "Foundation.NSOrderedSet.ObjectAtIndex"
++  ],
++  "c:objc(cs)NSOrderedSet(im)objectAtIndexedSubscript:": [
++    "Foundation.NSOrderedSet.ObjectAtIndexedSubscript"
 +  ],
 +  "c:objc(cs)NSOrderedSet(im)objectsAtIndexes:": [
 +    "Foundation.NSOrderedSet.ObjectsAtIndexes"
@@ -217045,6 +217262,9 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  ],
 +  "c:objc(cs)NSOrderedSet(py)reversedOrderedSet": [
 +    "Foundation.NSOrderedSet.GetReverseOrderedSet"
++  ],
++  "c:objc(cs)NSOrderedSet(py)set": [
++    "Foundation.NSOrderedSet.get_Set"
 +  ],
 +  "c:objc(cs)NSOrthography": [
 +    "Foundation.NSOrthography"
@@ -218192,11 +218412,20 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  "c:objc(cs)NSSet(cm)setWithArray:": [
 +    "Foundation.NSSet.CreateSetWithArray"
 +  ],
++  "c:objc(cs)NSSet(cm)setWithObject:": [
++    "Foundation.NSSet.CreateSetWithObject"
++  ],
++  "c:objc(cs)NSSet(cm)setWithSet:": [
++    "Foundation.NSSet.CreateSetWithSet"
++  ],
 +  "c:objc(cs)NSSet(im)anyObject": [
 +    "Foundation.NSSet.get_AnyObject"
 +  ],
 +  "c:objc(cs)NSSet(im)containsObject:": [
 +    "Foundation.NSSet.Contains"
++  ],
++  "c:objc(cs)NSSet(im)filteredSetUsingPredicate:": [
++    "Foundation.NSSet.FilteredUsingPredicate"
 +  ],
 +  "c:objc(cs)NSSet(im)initWithArray:": [
 +    "Foundation.NSSet..ctor"
@@ -218205,6 +218434,9 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +    "Foundation.NSSet..ctor"
 +  ],
 +  "c:objc(cs)NSSet(im)initWithSet:": [
++    "Foundation.NSSet..ctor"
++  ],
++  "c:objc(cs)NSSet(im)initWithSet:copyItems:": [
 +    "Foundation.NSSet..ctor"
 +  ],
 +  "c:objc(cs)NSSet(im)intersectsSet:": [
@@ -218227,6 +218459,12 @@ index 0000000000000000000000000000000000000000..865ade077f168bb9f08124e79186d69e
 +  ],
 +  "c:objc(cs)NSSet(im)removeObserver:forKeyPath:": [
 +    "Foundation.NSSet.RemoveObserverForKeyPath"
++  ],
++  "c:objc(cs)NSSet(im)setByAddingObjectsFromArray:": [
++    "Foundation.NSSet.SetByAddingObjectsFromArray"
++  ],
++  "c:objc(cs)NSSet(im)setByAddingObjectsFromSet:": [
++    "Foundation.NSSet.SetByAddingObjectsFromSet"
 +  ],
 +  "c:objc(cs)NSSet(im)sortedArrayUsingDescriptors:": [
 +    "Foundation.NSSet.SortedArrayUsingDescriptors"
@@ -270344,20 +270582,20 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..6d42946aaadf5d9228b7e071cb5d060c84f83d12
+index 0000000000000000000000000000000000000000..4d7ae4ec179e6c5a52ce8b45235d385871ef180c
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 264
++  "packRevision": 265
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..63fb84dc55d35b280b2add025ae226438800ea6a
+index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a71184116dbeccbb
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,39068 @@
+@@ -0,0 +1,39122 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -270509,7 +270747,14 @@ index 0000000000000000000000000000000000000000..63fb84dc55d35b280b2add025ae22643
 +      "writeToURL:error:",
 +      "makeObjectsPerformSelector:",
 +      "makeObjectsPerformSelector:withObject:",
-+      "sortedArrayUsingSelector:"
++      "sortedArrayUsingSelector:",
++      "arrayWithObject:",
++      "arrayByAddingObject:",
++      "firstObjectCommonWithArray:",
++      "indexOfObject:inRange:",
++      "indexOfObjectIdenticalTo:",
++      "indexOfObjectIdenticalTo:inRange:",
++      "objectAtIndexedSubscript:"
 +    ],
 +    "NSDictionary": [
 +      "count",
@@ -270549,7 +270794,9 @@ index 0000000000000000000000000000000000000000..63fb84dc55d35b280b2add025ae22643
 +      "descriptionWithLocale:indent:",
 +      "fileHFSCreatorCode",
 +      "fileHFSTypeCode",
-+      "keysSortedByValueUsingSelector:"
++      "keysSortedByValueUsingSelector:",
++      "objectsForKeys:notFoundMarker:",
++      "valueForKey:"
 +    ],
 +    "NSURL": [
 +      "pathComponents",
@@ -270927,7 +271174,13 @@ index 0000000000000000000000000000000000000000..63fb84dc55d35b280b2add025ae22643
 +      "setWithArray:",
 +      "initWithCoder:",
 +      "makeObjectsPerformSelector:",
-+      "makeObjectsPerformSelector:withObject:"
++      "makeObjectsPerformSelector:withObject:",
++      "setWithObject:",
++      "setWithSet:",
++      "filteredSetUsingPredicate:",
++      "initWithSet:copyItems:",
++      "setByAddingObjectsFromArray:",
++      "setByAddingObjectsFromSet:"
 +    ],
 +    "NSData": [
 +      "dataWithContentsOfURL:",
@@ -271950,7 +272203,15 @@ index 0000000000000000000000000000000000000000..63fb84dc55d35b280b2add025ae22643
 +      "sortUsingDescriptors:",
 +      "arrayWithCapacity:",
 +      "initWithCoder:",
-+      "sortUsingSelector:"
++      "sortUsingSelector:",
++      "addObject:",
++      "insertObject:atIndex:",
++      "removeObject:",
++      "removeObject:inRange:",
++      "removeObjectIdenticalTo:",
++      "removeObjectIdenticalTo:inRange:",
++      "replaceObjectAtIndex:withObject:",
++      "setObject:atIndexedSubscript:"
 +    ],
 +    "NSMutableCharacterSet": [
 +      "addCharactersInRange:",
@@ -272004,7 +272265,8 @@ index 0000000000000000000000000000000000000000..63fb84dc55d35b280b2add025ae22643
 +      "removeObjectsForKeys:",
 +      "dictionaryWithCapacity:",
 +      "initWithCapacity:",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "setValue:forKey:"
 +    ],
 +    "NSMutableSet": [
 +      "initWithCapacity:",
@@ -272012,7 +272274,13 @@ index 0000000000000000000000000000000000000000..63fb84dc55d35b280b2add025ae22643
 +      "filterUsingPredicate:",
 +      "addObjectsFromArray:",
 +      "setWithCapacity:",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "addObject:",
++      "intersectSet:",
++      "minusSet:",
++      "removeObject:",
++      "setSet:",
++      "unionSet:"
 +    ],
 +    "NSMutableString": [
 +      "initWithCapacity:",
@@ -272128,7 +272396,21 @@ index 0000000000000000000000000000000000000000..63fb84dc55d35b280b2add025ae22643
 +      "initWithArray:copyItems:",
 +      "initWithArray:range:copyItems:",
 +      "initWithCoder:",
-+      "reversedOrderedSet"
++      "reversedOrderedSet",
++      "orderedSetWithObject:",
++      "orderedSetWithOrderedSet:",
++      "orderedSetWithOrderedSet:range:copyItems:",
++      "orderedSetWithSet:",
++      "orderedSetWithSet:copyItems:",
++      "containsObject:",
++      "filteredOrderedSetUsingPredicate:",
++      "indexOfObject:",
++      "initWithOrderedSet:copyItems:",
++      "initWithOrderedSet:range:copyItems:",
++      "initWithSet:copyItems:",
++      "objectAtIndex:",
++      "objectAtIndexedSubscript:",
++      "set"
 +    ],
 +    "NSOrthography": [
 +      "dominantScript",
@@ -272576,7 +272858,17 @@ index 0000000000000000000000000000000000000000..63fb84dc55d35b280b2add025ae22643
 +      "replaceObjectsAtIndexes:withObjects:",
 +      "sortUsingDescriptors:",
 +      "orderedSetWithCapacity:",
-+      "initWithCoder:"
++      "initWithCoder:",
++      "addObject:",
++      "insertObject:atIndex:",
++      "minusOrderedSet:",
++      "minusSet:",
++      "removeObject:",
++      "replaceObjectAtIndex:withObject:",
++      "setObject:atIndex:",
++      "setObject:atIndexedSubscript:",
++      "unionOrderedSet:",
++      "unionSet:"
 +    ],
 +    "NSUnitConverterLinear": [
 +      "coefficient",
@@ -314254,10 +314546,10 @@ index 0000000000000000000000000000000000000000..d31de18df36333cff54a460f7b14c88c
 +}
 diff --git a/visionos/paired-definitions.json b/visionos/paired-definitions.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..8f5d64f85b4890d7c2d580ec6ba2ee1bf922c8fb
+index 0000000000000000000000000000000000000000..6c8541066e1ffcd03a4b8b2dab464f0d0b89d386
 --- /dev/null
 +++ b/visionos/paired-definitions.json
-@@ -0,0 +1,2717 @@
+@@ -0,0 +1,2773 @@
 +{
 +  "members": [
 +    "AVFoundation.AVAsset.duration",
@@ -314906,16 +315198,23 @@ index 0000000000000000000000000000000000000000..8f5d64f85b4890d7c2d580ec6ba2ee1b
 +    "FileProvider.NSFileProviderManager.waitForChangesOnItemsBelowItemWithIdentifier:completionHandler:",
 +    "FileProvider.NSFileProviderManager.waitForStabilizationWithCompletionHandler:",
 +    "Foundation.NSArray.array",
++    "Foundation.NSArray.arrayByAddingObject:",
 +    "Foundation.NSArray.arrayByAddingObjectsFromArray:",
 +    "Foundation.NSArray.arrayWithArray:",
 +    "Foundation.NSArray.arrayWithContentsOfURL:error:",
++    "Foundation.NSArray.arrayWithObject:",
 +    "Foundation.NSArray.componentsJoinedByString:",
++    "Foundation.NSArray.firstObjectCommonWithArray:",
++    "Foundation.NSArray.indexOfObject:inRange:",
++    "Foundation.NSArray.indexOfObjectIdenticalTo:",
++    "Foundation.NSArray.indexOfObjectIdenticalTo:inRange:",
 +    "Foundation.NSArray.initWithArray:",
 +    "Foundation.NSArray.initWithArray:copyItems:",
 +    "Foundation.NSArray.initWithCoder:",
 +    "Foundation.NSArray.isEqualToArray:",
 +    "Foundation.NSArray.makeObjectsPerformSelector:",
 +    "Foundation.NSArray.makeObjectsPerformSelector:withObject:",
++    "Foundation.NSArray.objectAtIndexedSubscript:",
 +    "Foundation.NSArray.objectsAtIndexes:",
 +    "Foundation.NSArray.pathsMatchingExtensions:",
 +    "Foundation.NSArray.removeObserver:forKeyPath:",
@@ -314981,6 +315280,8 @@ index 0000000000000000000000000000000000000000..8f5d64f85b4890d7c2d580ec6ba2ee1b
 +    "Foundation.NSDictionary.fileType",
 +    "Foundation.NSDictionary.initWithCoder:",
 +    "Foundation.NSDictionary.keysSortedByValueUsingSelector:",
++    "Foundation.NSDictionary.objectsForKeys:notFoundMarker:",
++    "Foundation.NSDictionary.valueForKey:",
 +    "Foundation.NSDictionary.writeToURL:error:",
 +    "Foundation.NSDirectoryEnumerator.skipDescendants",
 +    "Foundation.NSEnumerator.allObjects",
@@ -315072,17 +315373,25 @@ index 0000000000000000000000000000000000000000..8f5d64f85b4890d7c2d580ec6ba2ee1b
 +    "Foundation.NSLocale.usesMetricSystem",
 +    "Foundation.NSLocale.variantCode",
 +    "Foundation.NSLocale.windowsLocaleCodeFromLocaleIdentifier:",
++    "Foundation.NSMutableArray.addObject:",
 +    "Foundation.NSMutableArray.arrayWithCapacity:",
 +    "Foundation.NSMutableArray.exchangeObjectAtIndex:withObjectAtIndex:",
 +    "Foundation.NSMutableArray.filterUsingPredicate:",
 +    "Foundation.NSMutableArray.initWithCoder:",
++    "Foundation.NSMutableArray.insertObject:atIndex:",
 +    "Foundation.NSMutableArray.insertObjects:atIndexes:",
++    "Foundation.NSMutableArray.removeObject:",
++    "Foundation.NSMutableArray.removeObject:inRange:",
++    "Foundation.NSMutableArray.removeObjectIdenticalTo:",
++    "Foundation.NSMutableArray.removeObjectIdenticalTo:inRange:",
 +    "Foundation.NSMutableArray.removeObjectsInArray:",
 +    "Foundation.NSMutableArray.removeObjectsInRange:",
++    "Foundation.NSMutableArray.replaceObjectAtIndex:withObject:",
 +    "Foundation.NSMutableArray.replaceObjectsAtIndexes:withObjects:",
 +    "Foundation.NSMutableArray.replaceObjectsInRange:withObjectsFromArray:",
 +    "Foundation.NSMutableArray.replaceObjectsInRange:withObjectsFromArray:range:",
 +    "Foundation.NSMutableArray.setArray:",
++    "Foundation.NSMutableArray.setObject:atIndexedSubscript:",
 +    "Foundation.NSMutableArray.sortUsingDescriptors:",
 +    "Foundation.NSMutableArray.sortUsingSelector:",
 +    "Foundation.NSMutableAttributedString.setAttributes:range:",
@@ -315093,18 +315402,35 @@ index 0000000000000000000000000000000000000000..8f5d64f85b4890d7c2d580ec6ba2ee1b
 +    "Foundation.NSMutableDictionary.initWithCoder:",
 +    "Foundation.NSMutableDictionary.removeAllObjects",
 +    "Foundation.NSMutableDictionary.removeObjectsForKeys:",
++    "Foundation.NSMutableDictionary.setValue:forKey:",
++    "Foundation.NSMutableOrderedSet.addObject:",
 +    "Foundation.NSMutableOrderedSet.addObjectsFromArray:",
 +    "Foundation.NSMutableOrderedSet.filterUsingPredicate:",
 +    "Foundation.NSMutableOrderedSet.initWithCoder:",
++    "Foundation.NSMutableOrderedSet.insertObject:atIndex:",
 +    "Foundation.NSMutableOrderedSet.insertObjects:atIndexes:",
++    "Foundation.NSMutableOrderedSet.minusOrderedSet:",
++    "Foundation.NSMutableOrderedSet.minusSet:",
 +    "Foundation.NSMutableOrderedSet.orderedSetWithCapacity:",
++    "Foundation.NSMutableOrderedSet.removeObject:",
 +    "Foundation.NSMutableOrderedSet.removeObjectsInArray:",
++    "Foundation.NSMutableOrderedSet.replaceObjectAtIndex:withObject:",
 +    "Foundation.NSMutableOrderedSet.replaceObjectsAtIndexes:withObjects:",
++    "Foundation.NSMutableOrderedSet.setObject:atIndex:",
++    "Foundation.NSMutableOrderedSet.setObject:atIndexedSubscript:",
 +    "Foundation.NSMutableOrderedSet.sortUsingDescriptors:",
++    "Foundation.NSMutableOrderedSet.unionOrderedSet:",
++    "Foundation.NSMutableOrderedSet.unionSet:",
++    "Foundation.NSMutableSet.addObject:",
 +    "Foundation.NSMutableSet.addObjectsFromArray:",
 +    "Foundation.NSMutableSet.filterUsingPredicate:",
 +    "Foundation.NSMutableSet.initWithCoder:",
++    "Foundation.NSMutableSet.intersectSet:",
++    "Foundation.NSMutableSet.minusSet:",
++    "Foundation.NSMutableSet.removeObject:",
++    "Foundation.NSMutableSet.setSet:",
 +    "Foundation.NSMutableSet.setWithCapacity:",
++    "Foundation.NSMutableSet.unionSet:",
 +    "Foundation.NSMutableString.stringWithCapacity:",
 +    "Foundation.NSMutableURLRequest.addValue:forHTTPHeaderField:",
 +    "Foundation.NSMutableURLRequest.allowsUltraConstrainedNetworkAccess",
@@ -315120,15 +315446,29 @@ index 0000000000000000000000000000000000000000..8f5d64f85b4890d7c2d580ec6ba2ee1b
 +    "Foundation.NSOperationQueue.addOperations:waitUntilFinished:",
 +    "Foundation.NSOperationQueue.progress",
 +    "Foundation.NSOrderedSet.array",
++    "Foundation.NSOrderedSet.containsObject:",
++    "Foundation.NSOrderedSet.filteredOrderedSetUsingPredicate:",
++    "Foundation.NSOrderedSet.indexOfObject:",
 +    "Foundation.NSOrderedSet.initWithArray:",
 +    "Foundation.NSOrderedSet.initWithArray:copyItems:",
 +    "Foundation.NSOrderedSet.initWithArray:range:copyItems:",
 +    "Foundation.NSOrderedSet.initWithCoder:",
++    "Foundation.NSOrderedSet.initWithOrderedSet:copyItems:",
++    "Foundation.NSOrderedSet.initWithOrderedSet:range:copyItems:",
++    "Foundation.NSOrderedSet.initWithSet:copyItems:",
++    "Foundation.NSOrderedSet.objectAtIndex:",
++    "Foundation.NSOrderedSet.objectAtIndexedSubscript:",
 +    "Foundation.NSOrderedSet.objectsAtIndexes:",
 +    "Foundation.NSOrderedSet.orderedSet",
 +    "Foundation.NSOrderedSet.orderedSetWithArray:",
 +    "Foundation.NSOrderedSet.orderedSetWithArray:range:copyItems:",
++    "Foundation.NSOrderedSet.orderedSetWithObject:",
++    "Foundation.NSOrderedSet.orderedSetWithOrderedSet:",
++    "Foundation.NSOrderedSet.orderedSetWithOrderedSet:range:copyItems:",
++    "Foundation.NSOrderedSet.orderedSetWithSet:",
++    "Foundation.NSOrderedSet.orderedSetWithSet:copyItems:",
 +    "Foundation.NSOrderedSet.removeObserver:forKeyPath:",
++    "Foundation.NSOrderedSet.set",
 +    "Foundation.NSOrderedSet.sortedArrayUsingDescriptors:",
 +    "Foundation.NSOrthography.defaultOrthographyForLanguage:",
 +    "Foundation.NSOrthography.initWithCoder:",
@@ -315146,11 +315486,17 @@ index 0000000000000000000000000000000000000000..8f5d64f85b4890d7c2d580ec6ba2ee1b
 +    "Foundation.NSRunLoop.performInModes:block:",
 +    "Foundation.NSRunLoop.performSelector:target:argument:order:modes:",
 +    "Foundation.NSRunLoop.removePort:forMode:",
++    "Foundation.NSSet.filteredSetUsingPredicate:",
 +    "Foundation.NSSet.initWithCoder:",
++    "Foundation.NSSet.initWithSet:copyItems:",
 +    "Foundation.NSSet.makeObjectsPerformSelector:",
 +    "Foundation.NSSet.makeObjectsPerformSelector:withObject:",
 +    "Foundation.NSSet.removeObserver:forKeyPath:",
++    "Foundation.NSSet.setByAddingObjectsFromArray:",
++    "Foundation.NSSet.setByAddingObjectsFromSet:",
 +    "Foundation.NSSet.setWithArray:",
++    "Foundation.NSSet.setWithObject:",
++    "Foundation.NSSet.setWithSet:",
 +    "Foundation.NSSet.sortedArrayUsingDescriptors:",
 +    "Foundation.NSSortDescriptor.initWithCoder:",
 +    "Foundation.NSSortDescriptor.initWithKey:ascending:selector:",
@@ -316515,6 +316861,7 @@ index 0000000000000000000000000000000000000000..8f5d64f85b4890d7c2d580ec6ba2ee1b
 +    "NSOperation *": "NSOperation",
 +    "NSOperationQueue *": "Foundation.NSOperationQueue",
 +    "NSOrderedSet *": "NSOrderedSet",
++    "NSOrderedSet<id> *": "NSOrderedSet",
 +    "NSOrthography *": "NSOrthography",
 +    "NSOutputStream *": "NSOutputStream",
 +    "NSPersistentStore *": "CoreData.NSPersistentStore",
@@ -316526,6 +316873,7 @@ index 0000000000000000000000000000000000000000..8f5d64f85b4890d7c2d580ec6ba2ee1b
 +    "NSRegularExpression *": "NSRegularExpression",
 +    "NSRunLoop *": "NSRunLoop",
 +    "NSSet *": "NSSet",
++    "NSSet<id> *": "NSSet",
 +    "NSSortDescriptor *": "NSSortDescriptor",
 +    "NSString *": "string",
 +    "NSStringCompareOptions": "NSStringCompareOptions",
@@ -316977,10 +317325,10 @@ index 0000000000000000000000000000000000000000..8f5d64f85b4890d7c2d580ec6ba2ee1b
 +}
 diff --git a/visionos/paired_definitions.py b/visionos/paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f22ee25228ec7f557cef0b2566d158deaa5e35ea
+index 0000000000000000000000000000000000000000..b97b24a0f9315822cf7c94c225c4214381ec576d
 --- /dev/null
 +++ b/visionos/paired_definitions.py
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,366 @@
 +"""Generate bgen inputs for concrete owners with matching declarations in both SDKs."""
 +from collections import Counter
 +import json
@@ -317083,9 +317431,23 @@ index 0000000000000000000000000000000000000000..f22ee25228ec7f557cef0b2566d158de
 +    return None
 +
 +
++def collection_declaration(row):
++    # These Foundation owners declare an unbounded ObjectType. Only project
++    # that exact standalone method type at the unparameterized Objective-C
++    # boundary. Nested generic arguments and pointer outputs still need their
++    # own audited spelling. Keep id nullable on returns, like other peers.
++    raw = row['declaration']
++    owner = row['name'].split('.', 1)[0]
++    if row.get('framework') == 'Foundation' and owner in {
++            'NSArray', 'NSMutableArray', 'NSSet', 'NSMutableSet',
++            'NSOrderedSet', 'NSMutableOrderedSet', 'NSDictionary', 'NSMutableDictionary'}:
++        return raw.replace('(ObjectType)', '(id)')
++    return raw
++
++
 +def binding(row, types):
 +    owner, name = row['name'].split('.', 1)
-+    raw, kind = row['declaration'], row['kind']
++    raw, kind = collection_declaration(row), row['kind']
 +    prefix = '[Static] ' if kind.startswith('type.') else ''
 +    initializer = (kind == 'method' and raw.startswith('- (instancetype) initWith')
 +                   and name.startswith('initWith') and name.endswith(':'))
@@ -317173,7 +317535,7 @@ index 0000000000000000000000000000000000000000..f22ee25228ec7f557cef0b2566d158de
 +
 +def call_site(row, floor, index):
 +    owner, name = row['name'].split('.', 1)
-+    raw, kind = row['declaration'], row['kind']
++    raw, kind = collection_declaration(row), row['kind']
 +    receiver = owner if kind.startswith('type.') else 'instance'
 +    args = [] if receiver == owner else [owner + ' *instance']
 +    if kind.endswith('property'):
@@ -322201,10 +322563,10 @@ index 0000000000000000000000000000000000000000..077c2f62220fe1602ba45aa3deb3378d
 +                             ['Metal.IMTLDevice.Convert'])
 diff --git a/visionos/test_paired_definitions.py b/visionos/test_paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..506a722fe128c73ef831ba204b54be0ac75dc51e
+index 0000000000000000000000000000000000000000..6cd14c65c8d77054bf45041f75451dfd59b42bff
 --- /dev/null
 +++ b/visionos/test_paired_definitions.py
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,223 @@
 +import unittest
 +
 +from paired_definitions import binding, call_site, common, VALUES
@@ -322218,6 +322580,17 @@ index 0000000000000000000000000000000000000000..506a722fe128c73ef831ba204b54be0a
 +
 +
 +class PairedTests(unittest.TestCase):
++    def test_element_type_is_limited_to_foundation_collections(self):
++        types = dict(VALUES, id='NSObject')
++        row = dict(name='NSArray.objectAtIndexedSubscript:', framework='Foundation', kind='method',
++                   declaration='- (ObjectType) objectAtIndexedSubscript:(NSUInteger) idx;')
++        self.assertIn('[return: NullAllowed] NSObject', binding(row, types))
++        self.assertIn('), id)', call_site(row, (1, 0), 0))
++        self.assertIsNone(binding(dict(row, framework='Other'), types))
++        self.assertIsNone(binding(dict(row, name='NSProxy.objectAtIndexedSubscript:'), types))
++        for other in ['ObjectType *', 'NSSet<ObjectType> *', 'id<NSCopying>']:
++            self.assertIsNone(binding(dict(row, declaration=row['declaration'].replace('ObjectType', other)), types))
++
 +    def test_borrowed_media_peers_keep_nullability_and_nominal_identity(self):
 +        from paired_definitions import NATIVE_PEERS
 +        for native, managed in [('CVPixelBufferRef', 'CoreVideo.CVPixelBuffer'),

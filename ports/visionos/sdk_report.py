@@ -591,6 +591,32 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Foundation object identity, indexed mutation, set algebra and independent filtering': [
+        'c:objc(cs)NSArray(im)firstObjectCommonWithArray:',
+        'c:objc(cs)NSArray(im)indexOfObjectIdenticalTo:',
+        'c:objc(cs)NSArray(im)objectAtIndexedSubscript:',
+        'c:objc(cs)NSMutableArray(im)addObject:',
+        'c:objc(cs)NSMutableArray(im)insertObject:atIndex:',
+        'c:objc(cs)NSMutableArray(im)removeObjectIdenticalTo:',
+        'c:objc(cs)NSMutableArray(im)replaceObjectAtIndex:withObject:',
+        'c:objc(cs)NSMutableArray(im)setObject:atIndexedSubscript:',
+        'c:objc(cs)NSMutableOrderedSet(im)addObject:',
+        'c:objc(cs)NSMutableOrderedSet(im)insertObject:atIndex:',
+        'c:objc(cs)NSMutableOrderedSet(im)minusOrderedSet:',
+        'c:objc(cs)NSMutableOrderedSet(im)replaceObjectAtIndex:withObject:',
+        'c:objc(cs)NSMutableOrderedSet(im)unionOrderedSet:',
+        'c:objc(cs)NSMutableSet(im)addObject:',
+        'c:objc(cs)NSMutableSet(im)intersectSet:',
+        'c:objc(cs)NSMutableSet(im)minusSet:',
+        'c:objc(cs)NSMutableSet(im)unionSet:',
+        'c:objc(cs)NSOrderedSet(im)containsObject:',
+        'c:objc(cs)NSOrderedSet(im)indexOfObject:',
+        'c:objc(cs)NSOrderedSet(im)objectAtIndex:',
+        'c:objc(cs)NSOrderedSet(im)objectAtIndexedSubscript:',
+        'c:objc(cs)NSOrderedSet(py)set',
+        'c:objc(cs)NSSet(cm)setWithObject:',
+        'c:objc(cs)NSSet(im)filteredSetUsingPredicate:',
+    ],
     'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location': [
         's:7SwiftUI4PathV02cgC0So9CGPathRefavp',
         's:7SwiftUI4PathVyACSo9CGPathRefacfc',
