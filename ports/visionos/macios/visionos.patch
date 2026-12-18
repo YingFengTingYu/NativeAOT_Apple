@@ -9945,10 +9945,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e945e3c10f1e2734d4b2836ba8096b695d567610
+index 0000000000000000000000000000000000000000..01a1a90f04ff345c67dca22c7360c021a440aa81
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2729 @@
+@@ -0,0 +1,2742 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10321,6 +10321,13 @@ index 0000000000000000000000000000000000000000..e945e3c10f1e2734d4b2836ba8096b69
 +            n => n.Parent is not NameEqualsSyntax && aliases.ContainsKey (n.Identifier.Text));
 +        root = root.ReplaceNodes (named, (n, _) => aliases [n.Identifier.Text].WithTriviaFrom (n));
 +    }
++    if (framework == "CoreMotion") {
++        // The shared Foundation binding exposes NSMeasurement with its NSUnit
++        // object. Only erase the three lightweight generics in these readings.
++        var readings = root.DescendantNodes ().OfType<GenericNameSyntax> ().Where (n => n.ToString () is
++            "NSMeasurement<NSUnitLength>" or "NSMeasurement<NSUnitPressure>" or "NSMeasurement<NSUnitTemperature>");
++        root = root.ReplaceNodes (readings, (n, _) => IdentifierName ("NSMeasurement").WithTriviaFrom (n));
++    }
 +    var interfaces = root.DescendantNodes ().OfType<InterfaceDeclarationSyntax> ().ToList ();
 +    if (framework == "Foundation") {
 +        foreach (var owner in new [] { "NSScanner", "NSXMLParser", "NSHashTable", "NSMapTable" }) {
@@ -10458,6 +10465,12 @@ index 0000000000000000000000000000000000000000..e945e3c10f1e2734d4b2836ba8096b69
 +        }
 +    }
 +    api.WriteLine ($"namespace {managedNamespace} {{");
++    if (framework == "CoreMotion") {
++        var callbacks = root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ();
++        foreach (var handler in new [] { "CMAccelerometerHandler", "CMDeviceMotionHandler", "CMGyroHandler" })
++            api.WriteLine (ActiveSyntax (callbacks.Single (d => d.Identifier.Text == handler)
++                .WithAttributeLists (default)).NormalizeWhitespace ().ToFullString ());
++    }
 +    if (framework == "AudioToolbox") {
 +        api.WriteLine ("using AUEventSampleTime = System.Int64;");
 +        foreach (var callback in root.DescendantNodes ().OfType<DelegateDeclarationSyntax> ().Where (d =>
@@ -23301,6 +23314,40 @@ index 0000000000000000000000000000000000000000..f205d180930c081db9ffbd2a1cf6a359
 +        Console.WriteLine ("macios SwiftUI motion triggers and interpolation PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/MotionHandlers.cs b/visionos/WindowProbe/MotionHandlers.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..44c83eaf1dff985d22ca278b886389e2be54410a
+--- /dev/null
++++ b/visionos/WindowProbe/MotionHandlers.cs
+@@ -0,0 +1,28 @@
++using CoreMotion;
++using Foundation;
++
++static class MotionHandlers {
++    internal static void Check () {
++        if (!VisionOS.Platform.IsSimulator || !OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) return;
++        using var manager = new CMMotionManager ();
++        if (manager.GyroActive || manager.GyroData != null) throw new Exception ("Unexpected initial gyro state");
++        manager.DeviceMotionBody = null;
++        if (manager.DeviceMotionBody != null) throw new Exception ("Expected nil motion body");
++        // Exercise block creation and stop only on a simulator without sensors.
++        // A real device may prompt for motion access and deliver asynchronous data.
++        if (manager.GyroAvailable || manager.AccelerometerAvailable || manager.DeviceMotionAvailable)
++            throw new Exception ("Motion probe requires an idle simulator without physical sensors");
++        var queue = NSOperationQueue.MainQueue;
++        manager.StartGyroUpdates (queue, (_, _) => { });
++        manager.StopGyroUpdates ();
++        manager.StartAccelerometerUpdates (queue, (_, _) => { });
++        manager.StopAccelerometerUpdates ();
++        manager.StartDeviceMotionUpdates (queue, (_, _) => { });
++        manager.StopDeviceMotionUpdates ();
++        manager.StartDeviceMotionUpdates (CMAttitudeReferenceFrame.XArbitraryZVertical, queue, (_, _) => { });
++        manager.StopDeviceMotionUpdates ();
++        if (manager.GyroActive || manager.AccelerometerActive || manager.DeviceMotionActive)
++            throw new Exception ("Unexpected active sensor");
++        Console.WriteLine ("macios CoreMotion idle sensor callbacks and nullable device motion body PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/NativeInitializers.cs b/visionos/WindowProbe/NativeInitializers.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..4360f15371f3430d6473bb14f3c337157de23026
@@ -26636,10 +26683,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..68e8e5495e31f8c45a7db8f9f974856244a05039
+index 0000000000000000000000000000000000000000..d7b6927a3e9d8227f32ec825e75a0358bf9319fc
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1819 @@
+@@ -0,0 +1,1820 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -26937,6 +26984,7 @@ index 0000000000000000000000000000000000000000..68e8e5495e31f8c45a7db8f9f9748562
 +    StopCallbacks.Check ();
 +    OptionalOrientation.Check ();
 +    GraphicsRenderers.Check ();
++    MotionHandlers.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -34713,7 +34761,7 @@ index 0000000000000000000000000000000000000000..564d6bed10a1877d555b4f3b95740861
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..af9cd321571c8f2114d3b3a35fd67593dfb173b6
+index 0000000000000000000000000000000000000000..38393db84aed66eac372aa4dbbeb77b4ace6e7ef
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -35110,7 +35158,7 @@ index 0000000000000000000000000000000000000000..af9cd321571c8f2114d3b3a35fd67593
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'Metal resource IDs and buffer range ABI', 'Swift typed throws, file metadata, color matching and error recovery', 'UIKit colors, UTF-16 line bounds and Foundation scalar outputs', 'ScreenCaptureKit simulator guards and Core Media native ownership', 'Core Media clocks, sample state and calibrated color spaces', 'scanner widths, XML errors, drawing bounds and converted measurements', 'shared Swift values across RealityKit, SwiftUI, UIKit and audio', 'Foundation strong and weak tables, enumerators and ordered differences', 'Foundation enumeration stop, predicate, range and nullable completion', 'Vision and FoundationModels optional orientation and invalid enum rejection', 'UIKit renderer callbacks, dimensions, PNG, JPEG and PDF', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'Metal resource IDs and buffer range ABI', 'Swift typed throws, file metadata, color matching and error recovery', 'UIKit colors, UTF-16 line bounds and Foundation scalar outputs', 'ScreenCaptureKit simulator guards and Core Media native ownership', 'Core Media clocks, sample state and calibrated color spaces', 'scanner widths, XML errors, drawing bounds and converted measurements', 'shared Swift values across RealityKit, SwiftUI, UIKit and audio', 'Foundation strong and weak tables, enumerators and ordered differences', 'Foundation enumeration stop, predicate, range and nullable completion', 'Vision and FoundationModels optional orientation and invalid enum rejection', 'UIKit renderer callbacks, dimensions, PNG, JPEG and PDF', 'CoreMotion idle sensor callbacks and nullable device motion body', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -38918,10 +38966,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..9754d1a7b7f725d2c058175ba4c6f5d7cfaf0ffb
+index 0000000000000000000000000000000000000000..b4f990180758aff53b8fdbd9c151b5859ae860d0
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,228868 @@
+@@ -0,0 +1,228923 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -152076,6 +152124,15 @@ index 0000000000000000000000000000000000000000..9754d1a7b7f725d2c058175ba4c6f5d7
 +  "c:objc(cs)CMAccelerometerData(py)acceleration": [
 +    "CoreMotion.CMAccelerometerData.get_Acceleration"
 +  ],
++  "c:objc(cs)CMAmbientPressureData": [
++    "CoreMotion.CMAmbientPressureData"
++  ],
++  "c:objc(cs)CMAmbientPressureData(py)pressure": [
++    "CoreMotion.CMAmbientPressureData.get_Pressure"
++  ],
++  "c:objc(cs)CMAmbientPressureData(py)temperature": [
++    "CoreMotion.CMAmbientPressureData.get_Temperature"
++  ],
 +  "c:objc(cs)CMAttitude": [
 +    "CoreMotion.CMAttitude"
 +  ],
@@ -152169,6 +152226,12 @@ index 0000000000000000000000000000000000000000..9754d1a7b7f725d2c058175ba4c6f5d7
 +  "c:objc(cs)CMDeviceMotion(py)userAcceleration": [
 +    "CoreMotion.CMDeviceMotion.get_UserAcceleration"
 +  ],
++  "c:objc(cs)CMGyroData": [
++    "CoreMotion.CMGyroData"
++  ],
++  "c:objc(cs)CMGyroData(py)rotationRate": [
++    "CoreMotion.CMGyroData.get_RotationRate"
++  ],
 +  "c:objc(cs)CMLogItem": [
 +    "CoreMotion.CMLogItem"
 +  ],
@@ -152187,13 +152250,25 @@ index 0000000000000000000000000000000000000000..9754d1a7b7f725d2c058175ba4c6f5d7
 +  "c:objc(cs)CMMotionManager(im)startAccelerometerUpdates": [
 +    "CoreMotion.CMMotionManager.StartAccelerometerUpdates"
 +  ],
++  "c:objc(cs)CMMotionManager(im)startAccelerometerUpdatesToQueue:withHandler:": [
++    "CoreMotion.CMMotionManager.StartAccelerometerUpdates"
++  ],
 +  "c:objc(cs)CMMotionManager(im)startDeviceMotionUpdates": [
++    "CoreMotion.CMMotionManager.StartDeviceMotionUpdates"
++  ],
++  "c:objc(cs)CMMotionManager(im)startDeviceMotionUpdatesToQueue:withHandler:": [
 +    "CoreMotion.CMMotionManager.StartDeviceMotionUpdates"
 +  ],
 +  "c:objc(cs)CMMotionManager(im)startDeviceMotionUpdatesUsingReferenceFrame:": [
 +    "CoreMotion.CMMotionManager.StartDeviceMotionUpdates"
 +  ],
++  "c:objc(cs)CMMotionManager(im)startDeviceMotionUpdatesUsingReferenceFrame:toQueue:withHandler:": [
++    "CoreMotion.CMMotionManager.StartDeviceMotionUpdates"
++  ],
 +  "c:objc(cs)CMMotionManager(im)startGyroUpdates": [
++    "CoreMotion.CMMotionManager.StartGyroUpdates"
++  ],
++  "c:objc(cs)CMMotionManager(im)startGyroUpdatesToQueue:withHandler:": [
 +    "CoreMotion.CMMotionManager.StartGyroUpdates"
 +  ],
 +  "c:objc(cs)CMMotionManager(im)stopAccelerometerUpdates": [
@@ -152230,6 +152305,10 @@ index 0000000000000000000000000000000000000000..9754d1a7b7f725d2c058175ba4c6f5d7
 +  "c:objc(cs)CMMotionManager(py)deviceMotionAvailable": [
 +    "CoreMotion.CMMotionManager.get_DeviceMotionAvailable"
 +  ],
++  "c:objc(cs)CMMotionManager(py)deviceMotionBody": [
++    "CoreMotion.CMMotionManager.get_DeviceMotionBody",
++    "CoreMotion.CMMotionManager.set_DeviceMotionBody"
++  ],
 +  "c:objc(cs)CMMotionManager(py)deviceMotionUpdateInterval": [
 +    "CoreMotion.CMMotionManager.get_DeviceMotionUpdateInterval",
 +    "CoreMotion.CMMotionManager.set_DeviceMotionUpdateInterval"
@@ -152239,6 +152318,9 @@ index 0000000000000000000000000000000000000000..9754d1a7b7f725d2c058175ba4c6f5d7
 +  ],
 +  "c:objc(cs)CMMotionManager(py)gyroAvailable": [
 +    "CoreMotion.CMMotionManager.get_GyroAvailable"
++  ],
++  "c:objc(cs)CMMotionManager(py)gyroData": [
++    "CoreMotion.CMMotionManager.get_GyroData"
 +  ],
 +  "c:objc(cs)CMMotionManager(py)gyroUpdateInterval": [
 +    "CoreMotion.CMMotionManager.get_GyroUpdateInterval",
@@ -152375,20 +152457,38 @@ index 0000000000000000000000000000000000000000..9754d1a7b7f725d2c058175ba4c6f5d7
 +    "CoreMotion.CMWaterSubmersionManager.get_WeakDelegate",
 +    "CoreMotion.CMWaterSubmersionManager.set_WeakDelegate"
 +  ],
++  "c:objc(cs)CMWaterSubmersionManager(py)maximumDepth": [
++    "CoreMotion.CMWaterSubmersionManager.get_MaximumDepth"
++  ],
 +  "c:objc(cs)CMWaterSubmersionMeasurement": [
 +    "CoreMotion.CMWaterSubmersionMeasurement"
 +  ],
 +  "c:objc(cs)CMWaterSubmersionMeasurement(py)date": [
 +    "CoreMotion.CMWaterSubmersionMeasurement.get_Date"
 +  ],
++  "c:objc(cs)CMWaterSubmersionMeasurement(py)depth": [
++    "CoreMotion.CMWaterSubmersionMeasurement.get_Depth"
++  ],
++  "c:objc(cs)CMWaterSubmersionMeasurement(py)pressure": [
++    "CoreMotion.CMWaterSubmersionMeasurement.get_Pressure"
++  ],
 +  "c:objc(cs)CMWaterSubmersionMeasurement(py)submersionState": [
 +    "CoreMotion.CMWaterSubmersionMeasurement.get_SubmersionState"
++  ],
++  "c:objc(cs)CMWaterSubmersionMeasurement(py)surfacePressure": [
++    "CoreMotion.CMWaterSubmersionMeasurement.get_SurfacePressure"
 +  ],
 +  "c:objc(cs)CMWaterTemperature": [
 +    "CoreMotion.CMWaterTemperature"
 +  ],
 +  "c:objc(cs)CMWaterTemperature(py)date": [
 +    "CoreMotion.CMWaterTemperature.get_Date"
++  ],
++  "c:objc(cs)CMWaterTemperature(py)temperature": [
++    "CoreMotion.CMWaterTemperature.get_Temperature"
++  ],
++  "c:objc(cs)CMWaterTemperature(py)temperatureUncertainty": [
++    "CoreMotion.CMWaterTemperature.get_TemperatureUncertainty"
 +  ],
 +  "c:objc(cs)CNChangeHistoryAddContactEvent": [
 +    "Contacts.CNChangeHistoryAddContactEvent"
@@ -257733,6 +257833,9 @@ index 0000000000000000000000000000000000000000..9754d1a7b7f725d2c058175ba4c6f5d7
 +  "c:objc(pl)CLSDataStoreDelegate(im)createContextForIdentifier:parentContext:parentIdentifierPath:": [
 +    "ClassKit.ICLSDataStoreDelegate.CreateContext"
 +  ],
++  "c:objc(pl)CMBodyIdentifiable": [
++    "CoreMotion.ICMBodyIdentifiable"
++  ],
 +  "c:objc(pl)CMWaterSubmersionManagerDelegate": [
 +    "CoreMotion.ICMWaterSubmersionManagerDelegate"
 +  ],
@@ -275028,20 +275131,20 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..b426244c4ce913944874da161b1bd74bf0e5887b
+index 0000000000000000000000000000000000000000..22a41c0dff847e0082419852b0f3dee5b050440f
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 286
++  "packRevision": 287
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ac6606281e340b50547c694ca653c96e47033ed
+index 0000000000000000000000000000000000000000..17fd3502d2e9998352b860a95ece03b781500370
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,39404 @@
+@@ -0,0 +1,39423 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -289393,7 +289496,13 @@ index 0000000000000000000000000000000000000000..3ac6606281e340b50547c694ca653c96
 +      "attitudeReferenceFrame",
 +      "startDeviceMotionUpdatesUsingReferenceFrame:",
 +      "showsDeviceMovementDisplay",
-+      "accelerometerData"
++      "accelerometerData",
++      "startAccelerometerUpdatesToQueue:withHandler:",
++      "startDeviceMotionUpdatesToQueue:withHandler:",
++      "startDeviceMotionUpdatesUsingReferenceFrame:toQueue:withHandler:",
++      "startGyroUpdatesToQueue:withHandler:",
++      "deviceMotionBody",
++      "gyroData"
 +    ],
 +    "CMOdometerData": [
 +      "startDate",
@@ -289430,14 +289539,20 @@ index 0000000000000000000000000000000000000000..3ac6606281e340b50547c694ca653c96
 +    "CMWaterSubmersionManager": [
 +      "delegate",
 +      "waterSubmersionAvailable",
-+      "authorizationStatus"
++      "authorizationStatus",
++      "maximumDepth"
 +    ],
 +    "CMWaterSubmersionMeasurement": [
 +      "date",
-+      "submersionState"
++      "submersionState",
++      "depth",
++      "pressure",
++      "surfacePressure"
 +    ],
 +    "CMWaterTemperature": [
-+      "date"
++      "date",
++      "temperature",
++      "temperatureUncertainty"
 +    ],
 +    "CMAbsoluteAltitudeData": [
 +      "altitude",
@@ -289469,6 +289584,13 @@ index 0000000000000000000000000000000000000000..3ac6606281e340b50547c694ca653c96
 +    ],
 +    "CMRecordedRotationRateData": [
 +      "startDate"
++    ],
++    "CMAmbientPressureData": [
++      "pressure",
++      "temperature"
++    ],
++    "CMGyroData": [
++      "rotationRate"
 +    ]
 +  },
 +  "CoreHaptics": {
@@ -314688,10 +314810,10 @@ index 0000000000000000000000000000000000000000..d948058b893ff1dd84c04c02e4fef910
 +}
 diff --git a/visionos/native-protocols.json b/visionos/native-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..58af5beb61691a1b97962054180f96668ae0a5ef
+index 0000000000000000000000000000000000000000..4cd23b467f7a8d80d52db4d3b361da64a994b8db
 --- /dev/null
 +++ b/visionos/native-protocols.json
-@@ -0,0 +1,4709 @@
+@@ -0,0 +1,4710 @@
 +{
 +  "UIKit": {
 +    "UILayoutGuideAspectFitting": [
@@ -318917,7 +319039,8 @@ index 0000000000000000000000000000000000000000..58af5beb61691a1b97962054180f9666
 +      "manager:didUpdateMeasurement:",
 +      "manager:didUpdateTemperature:",
 +      "manager:errorOccurred:"
-+    ]
++    ],
++    "CMBodyIdentifiable": []
 +  },
 +  "CoreSpotlight": {
 +    "CSSearchableIndexDelegate": [
@@ -319403,10 +319526,10 @@ index 0000000000000000000000000000000000000000..58af5beb61691a1b97962054180f9666
 +}
 diff --git a/visionos/paired-definitions.json b/visionos/paired-definitions.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..bfc8234ffa39e66439666d6fa088131caea77f1e
+index 0000000000000000000000000000000000000000..f5098df0794fcfe833979f6ae90277de568a6f40
 --- /dev/null
 +++ b/visionos/paired-definitions.json
-@@ -0,0 +1,3160 @@
+@@ -0,0 +1,3161 @@
 +{
 +  "members": [
 +    "AVFoundation.AVAsset.duration",
@@ -320008,6 +320131,7 @@ index 0000000000000000000000000000000000000000..bfc8234ffa39e66439666d6fa088131c
 +    "CoreMotion.CMDeviceMotion.magneticField",
 +    "CoreMotion.CMDeviceMotion.rotationRate",
 +    "CoreMotion.CMDeviceMotion.userAcceleration",
++    "CoreMotion.CMGyroData.rotationRate",
 +    "CoreMotion.CMMotionManager.accelerometerData",
 +    "CoreMotion.CMRotationRateData.rotationRate",
 +    "CoreSpotlight.CSSearchableIndex.beginIndexBatch",
@@ -328220,6 +328344,45 @@ index 0000000000000000000000000000000000000000..e46817e5f869b90e8931f9bbec050030
 +        for abi, text in [(dict(expected, encoding='v@?'), body), (expected, body.replace('false', 'true'))]:
 +            with self.assertRaises(ValueError):
 +                verify_callback({name: (sd, abi)}, text)
+diff --git a/visionos/test_motion_handlers.py b/visionos/test_motion_handlers.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ac430b99aa42e122853237591d221d2247fb62b
+--- /dev/null
++++ b/visionos/test_motion_handlers.py
+@@ -0,0 +1,33 @@
++"""Core Motion update blocks use two nullable Objective-C object arguments."""
++import re
++import subprocess
++import unittest
++from build import OBJ, TARGETS
++
++
++class MotionHandlerTests(unittest.TestCase):
++    def test_update_blocks(self):
++        types = {'CMGyroHandler': 'CMGyroData', 'CMDeviceMotionHandler': 'CMDeviceMotion',
++                 'CMAccelerometerHandler': 'CMAccelerometerData'}
++        source = ['#import <CoreMotion/CoreMotion.h>']
++        for name, sample in types.items():
++            source.append(f'_Static_assert(__builtin_types_compatible_p({name}, void (^)({sample} *, NSError *)), "{name}");')
++        for rid, (sdk, target) in TARGETS.items():
++            root = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++            with self.subTest(rid=rid):
++                subprocess.run(['xcrun', 'clang', '-target', target, '-isysroot', root, '-fblocks',
++                                '-fobjc-arc', '-fsyntax-only', '-x', 'objective-c', '-'],
++                               input='\n'.join(source), text=True, check=True)
++        path = OBJ / 'generated/ObjCRuntime/Trampolines.g.cs'
++        if not path.exists():
++            self.skipTest('Generate CoreMotion bindings first')
++        trampolines = path.read_text()
++        definitions = (OBJ / 'Definitions.cs').read_text()
++        for name, sample in types.items():
++            with self.subTest(name=name):
++                declaration, = re.findall(r'delegate void ' + name + r'\(([^;]+)\);', definitions)
++                self.assertEqual(declaration.count('[NullAllowed]'), 2)
++                body = trampolines.split(f'static internal class SD{name} {{', 1)[1].split('} /* class SD', 1)[0]
++                self.assertIn(f'Runtime.GetNSObject<{sample}>', body)
++                self.assertIn('Runtime.GetNSObject<NSError>', body)
++                self.assertIn('new BlockLiteral (trampoline, callback, "v@?@@")', body)
 diff --git a/visionos/test_paired_definitions.py b/visionos/test_paired_definitions.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..4166e525374f5573df88c604297fd8e711902f78

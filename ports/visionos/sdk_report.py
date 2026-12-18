@@ -607,6 +607,14 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'CoreMotion idle sensor callbacks and nullable device motion body': [
+        'c:objc(cs)CMMotionManager(im)startAccelerometerUpdatesToQueue:withHandler:',
+        'c:objc(cs)CMMotionManager(im)startDeviceMotionUpdatesToQueue:withHandler:',
+        'c:objc(cs)CMMotionManager(im)startDeviceMotionUpdatesUsingReferenceFrame:toQueue:withHandler:',
+        'c:objc(cs)CMMotionManager(im)startGyroUpdatesToQueue:withHandler:',
+        'c:objc(cs)CMMotionManager(py)deviceMotionBody',
+        'c:objc(cs)CMMotionManager(py)gyroData',
+    ],
     'UIKit renderer callbacks, dimensions, PNG, JPEG and PDF': [
         'c:objc(cs)UIGraphicsImageRenderer(im)JPEGDataWithCompressionQuality:actions:',
         'c:objc(cs)UIGraphicsImageRenderer(im)PNGDataWithActions:',
