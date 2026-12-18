@@ -607,6 +607,19 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Column-major matrices, native quaternion rotation and timed transforms': [
+        'c:objc(cs)MDLTransform(im)initWithMatrix:resetsTransform:',
+        'c:objc(cs)MDLTransform(im)setMatrix:forTime:',
+        'c:objc(cs)SCNNode(py)simdOrientation',
+        'c:objc(cs)SCNNode(py)simdTransform',
+        'c:objc(cs)SCNNode(py)simdWorldTransform',
+        'c:objc(cs)SKUniform(im)initWithName:matrixFloat2x2:',
+        'c:objc(cs)SKUniform(im)initWithName:matrixFloat3x3:',
+        'c:objc(cs)SKUniform(im)initWithName:matrixFloat4x4:',
+        'c:objc(cs)SKUniform(py)matrixFloat2x2Value',
+        'c:objc(cs)SKUniform(py)matrixFloat3x3Value',
+        'c:objc(cs)SKUniform(py)matrixFloat4x4Value',
+    ],
     'SIMD float2, padded float3, float4 and timed transforms': [
         'c:objc(cs)MDLTransform(im)setTranslation:forTime:',
         'c:objc(cs)MDLTransform(im)translationAtTime:',
