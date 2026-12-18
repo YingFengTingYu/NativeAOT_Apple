@@ -1291,7 +1291,8 @@ def reason(row, owner, types):
         if ('mutating' in row['declaration'].split() or
                 (result not in (*SCALARS, 'Bool', 'String', 'String?', 'Void', '()') and not value_array(result)
                  and not (row.get('string_list') and result in ('[String]', '[String]?'))
-                 and not boxed(result, types) and result.removesuffix('?') not in OBJC_OBJECTS) or
+                 and not boxed(result, types) and result.removesuffix('?') not in OBJC_OBJECTS
+                 and result.removesuffix('?') not in MEDIA_VALUES) or
                 any(p not in (*SCALARS, 'String', 'String?', 'Bool', 'UUID') and not external_value(p)
                     and p not in numerics.TYPES and p not in numerics.OPTIONAL and p not in OPTIONAL_SCALARS
                     and not (row.get('string_list') and p in ('[String]', '[String]?'))
@@ -1597,7 +1598,14 @@ MESH_VALUES = {
 }
 DURATION = 'Swift.Duration'
 LINE_HEIGHT = 'Foundation.AttributedString.LineHeight'
-EXTERNAL_BOXES = frozenset(MESH_VALUES.values()) | {LINE_HEIGHT} | frozenset(foundation_keys.VALUES.values())
+# CMTime carries flags, an epoch and a rational value. Always keep the
+# original Swift storage across framework boundaries, including optional
+# results and arguments captured for suspended calls.
+MEDIA_VALUES = frozenset('CoreMedia.' + t for t in (
+    'CMTime', 'CMTimeFlags', 'CMTimeRange', 'CMTimeMapping', 'CMTimeRoundingMethod', 'CMTimebase',
+))
+MEDIA_ALIASES = {'CMTimeScale': 'Int32', 'CMTimeEpoch': 'Int64', 'CMTimeValue': 'Int64'}
+EXTERNAL_BOXES = MEDIA_VALUES | frozenset(MESH_VALUES.values()) | {LINE_HEIGHT} | frozenset(foundation_keys.VALUES.values())
 
 
 # Input-only Core Foundation and Objective-C values. Keep these separate
@@ -1646,6 +1654,10 @@ def qualify_platform_types(row, module):
                    result=optional.get(row['result'], row['result']))
     def qualify(t):
         name = t.removesuffix('?')
+        if module != 'CoreMedia' and 'CoreMedia.' + name in MEDIA_VALUES:
+            return 'CoreMedia.' + t
+        if t in MEDIA_ALIASES:
+            return MEDIA_ALIASES[t]
         if module == 'RealityKit' and name == 'CGColorSpace':
             return 'CoreGraphics.' + t
         if module == 'RealityKit' and t == 'MTLTextureSwizzleChannels':
@@ -3676,6 +3688,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                       else f'SwiftHandle.ReadValues<{cs_type(element)}>(data)')
         elif ret == 'String?':
             result = 'data == 0 ? null : SwiftHandle.Read(data)'
+        elif ret.removesuffix('?') in MEDIA_VALUES:
+            result = f'new {cs_type(ret.rstrip("?"))}(data)'
+            if ret.endswith('?'):
+                result = 'data == 0 ? null : ' + result
         elif pointer and ret != 'String':
             element = array_element(ret)
             result = (f'SwiftHandle.Unpack(data, static item => new {managed_name(element)}(item))' if element

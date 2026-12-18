@@ -18,6 +18,32 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class MediaTimeTests(unittest.TestCase):
+    def test_shared_time_boxes_optional_result_and_capture_before_suspension(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('AVFoundation', [
+            item(['Track'], 'class', 'class Track'),
+            item(['Track', 'span'], 'property', 'var span: CMTimeRange? { get set }', 'CMTimeRange?'),
+            item(['Track', 'sample(at:)'], 'method', 'func sample(at time: CMTime) async throws -> CMTime?',
+                 'CMTime?', ['CMTime']),
+        ], ['Track'])
+        swift = '\n'.join(emitter.swift)
+        managed = '\n'.join(emitter.managed)
+        self.assertIn('vsbBorrow($0, CoreMedia.CMTimeRange.self).value', swift)
+        self.assertIn('let input0 = vsbBorrow(a0, CoreMedia.CMTime.self).value', swift)
+        self.assertIn('Task<global::SwiftBindings.CoreMedia.CMTime?>', managed)
+        self.assertIn('data == 0 ? null : new global::SwiftBindings.CoreMedia.CMTime(data)', managed)
+        self.assertNotIn('new CoreMediaCMTime', managed)
+
+    def test_fixed_width_aliases_and_module_identity(self):
+        from emit import qualify_platform_types
+        row = item(['Time', 'init()'], 'init', 'init()', 'CMTime', ['CMTimeValue', 'CMTimeScale', 'CMTimeEpoch'])
+        local = qualify_platform_types(row, 'CoreMedia')
+        self.assertEqual(local['parameters'], ['Int64', 'Int32', 'Int64'])
+        self.assertEqual(local['result'], 'CMTime')
+        self.assertEqual(qualify_platform_types(row, 'Speech')['result'], 'CoreMedia.CMTime')
+
+
 class AppGeneratorTests(unittest.TestCase):
     def test_staged_app_generation_does_not_import_platform_audits(self):
         from generate import generate
