@@ -72,6 +72,8 @@ def inventory(graph, minimum):
                    if s['pathComponents'] == ['View'] and graph['module']['name'] in ('SwiftUI', 'SwiftUICore')}
     views = {r['source'] for r in graph.get('relationships', []) if r['kind'] == 'conformsTo'
              and (r['target'] in local_views or r.get('targetFallback') in ('SwiftUI.View', 'SwiftUICore.View'))}
+    actions = {edge['source'] for edge in graph.get('relationships', []) if edge['kind'] == 'conformsTo'
+               and edge['target'] == reality_animation.ACTION_ID and not edge.get('swiftConstraints')}
     provider_ids = {s['identifier']['precise'] for s in graph['symbols']
                     if s['pathComponents'] == ['DataProvider'] and graph['module']['name'] == 'ARKit'}
     providers = {r['source'] for r in graph.get('relationships', []) if r['kind'] == 'conformsTo'
@@ -150,6 +152,10 @@ def inventory(graph, minimum):
         if path[0] == 'ModifiedContent' and len(path) == 2 and path[1].startswith('accessibility'):
             import attachment_view
             rows[-1]['attachment'] = attachment_view.specialization(symbol)
+        if symbol['identifier']['precise'] in actions:
+            rows[-1]['entityAction'] = True
+        if path[0] in reality_animation.ACTION_OWNERS:
+            rows[-1]['actionConstraint'] = reality_animation.action_constraint(symbol)
         if path[0] in reality_animation.OWNERS:
             rows[-1]['animationValues'] = [v for v in reality_animation.VALUES if reality_animation.constraints(symbol, v)]
         if framework == 'ARKit' and symbol['identifier']['precise'] in anchors:

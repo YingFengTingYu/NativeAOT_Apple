@@ -258,6 +258,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 if name != 'RealityKit':
                     raise ValueError('Unsupported animation specialization')
                 rows, types = reality_animation.project(rows, types, spec['animationValues'], helpers)
+                if spec.get('animationAction'):
+                    rows, types = reality_animation.actions(rows, types, spec['animationAction'])
                 if spec.get('blendTrees'):
                     rows, types = reality_animation.blends(emitter, rows, types)
             if spec.get('ikCollections'):

@@ -84,6 +84,83 @@ def project(rows, types, values=('Float',), helpers=None):
     return result, sorted(set(types) | selected)
 
 
+# Both Swift declarations quantify over the same EntityAction type. Keep
+# the original precise IDs and specialize each member once, including arrays
+# whose element is a nested associated type.
+ACTION_OWNERS = {'ActionAnimation', 'ActionEventDefinition'}
+ACTION_ID = 's:17RealityFoundation12EntityActionP'
+ENABLE = 'SetEntityEnabledAction'
+ENABLE_ID = 's:17RealityFoundation22SetEntityEnabledActionV'
+
+
+def action_constraint(symbol):
+    if symbol.get('swiftExtension', {}).get('constraints'):
+        return False
+    signature = symbol.get('swiftGenerics')
+    if not signature:
+        return symbol['kind']['identifier'] == 'swift.property'
+    return (signature.get('parameters') == [dict(name='ActionType', index=0, depth=0)]
+            and signature.get('constraints') == [dict(kind='conformance', lhs='ActionType',
+                                                      rhs='EntityAction', rhsPrecise=ACTION_ID)])
+
+
+def action_alias(owner):
+    return 'SetEntityEnabled' + owner
+
+
+def actions(rows, types, value):
+    if value != ENABLE or value not in types:
+        raise ValueError('Unsupported or unselected action type')
+    declarations = {row['name']: row for row in rows if row['status'] in ('available', 'introduced-later')}
+    concrete = declarations[value]
+    if (concrete['id'] != ENABLE_ID or not concrete.get('entityAction') or
+            declarations[value + '.EventParameterType']['declaration'] != 'typealias EventParameterType = Never' or
+            declarations['ActionAnimation.EventDefinitionType']['declaration'] !=
+            'typealias EventDefinitionType = ActionEventDefinition<ActionType>'):
+        raise ValueError('RealityKit EntityAction or event parameter type changed')
+    element = action_alias('ActionEventDefinition')
+    native_event = f'ActionEventDefinition<{value}>'
+    substitutions = {'ActionType': value, 'ActionType?': value + '?',
+                     '[ActionAnimation<ActionType>.EventDefinitionType]': f'[{element}]',
+                     '[ActionEventDefinition<ActionType>]': f'[{element}]'}
+    selected, result = set(), []
+    for r in rows:
+        owner = r['path'][0]
+        if (owner not in ACTION_OWNERS or not r.get('actionConstraint') or len(r['path']) > 2
+                or r['status'] not in ('available', 'introduced-later')
+                or r['kind'] not in ('struct', 'property', 'init')):
+            result.append(r)
+            continue
+        alias = action_alias(owner)
+        native = f'{owner}<{value}>'
+        if len(r['path']) == 1:
+            if r['declaration'] != f'struct {owner}<ActionType> where ActionType : EntityAction':
+                raise ValueError('Unexpected action owner ' + owner)
+            result.append(dict(r, generic=False, path=[alias], name=alias, specializedType=native))
+            selected.add(alias)
+            continue
+        # Optional<Never> only has nil. Expose the defaulted initializer,
+        # leave the property out of the bound inventory.
+        if r['result'] == 'ActionEventDefinition<ActionType>.EventParameterType?':
+            result.append(r)
+            continue
+        args = [substitutions.get(t, t) for t in r['parameters']]
+        row = dict(r, generic=False, path=[alias, r['path'][1]], animationValue=value,
+                   result=substitutions.get(r['result'], r['result']), arrayTypes={element: native_event})
+        if r['kind'] == 'init':
+            row['swift_result'] = native
+            if owner == 'ActionEventDefinition':
+                if (args != ['TimeInterval', 'TimeInterval', 'ActionEventDefinition<ActionType>.EventParameterType?']
+                        or not r['declaration'].endswith('.EventParameterType? = nil)')):
+                    raise ValueError('Missing default for action event parameter')
+                args.pop()
+                row['path'] = [alias, 'init(startTime:duration:)']
+        result.append(dict(row, parameters=args))
+    if selected != {action_alias(owner) for owner in ACTION_OWNERS}:
+        raise ValueError('Missing generic RealityKit action declarations')
+    return result, sorted(set(types) | selected)
+
+
 def targets(name, symbol):
     if not symbol.startswith('s:17RealityFoundation') or not symbol.endswith('fc'):
         raise ValueError('Unexpected RealityKit animation initializer: ' + symbol)
@@ -143,17 +220,20 @@ def blends(emitter, rows, types):
         native = decl.get('specializedType', name)
         if name in NODES:
             proto = 'BlendTreeNode'
-        elif native.startswith(('FromToByAnimation<', 'SampledAnimation<', 'BlendTreeAnimation<')):
+        elif native.startswith(('FromToByAnimation<', 'SampledAnimation<', 'BlendTreeAnimation<', 'ActionAnimation<')):
             proto = 'AnimationDefinition'
         else:
             continue
-        if decl['status'] != 'available':
+        floor = None
+        if native.startswith('ActionAnimation<') and decl['status'] == 'introduced-later':
+            floor = decl['introduced']
+        elif decl['status'] != 'available':
             raise ValueError('Unexpected availability for blend conversion ' + name)
         token = 'vsbconvert' + name
         # Let swiftc determine the floor of the *closed* type too. For
         # example, BlendShapeWeights shipped later than SampledAnimation.
         entry = dict(id=token, module='RealityKit', name=name + '.As' + proto)
-        emitter.wrappers[len(emitter.swift)] = (token, entry, None)
+        emitter.wrappers[len(emitter.swift)] = (token, entry, floor)
         emitter.swift.append(f"""public func {token}(_ input: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {{
     let value: any RealityKit.{proto} = vsbBorrow(input, RealityKit.{native}.self).value
     return Unmanaged.passRetained(VSBStorage<any RealityKit.{proto}>(value)).toOpaque()

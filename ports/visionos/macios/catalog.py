@@ -142,7 +142,9 @@ def swift_inventory(inventories):
                 if 'meshElement' in value:
                     specialization = {'Element': value['meshElement']}
                 if 'animationValue' in value:
-                    specialization = {'Value': value['animationValue']}
+                    owner = name.partition('.')[0]
+                    action = module == 'RealityKit' and owner in ('ActionAnimation', 'ActionEventDefinition')
+                    specialization = {('ActionType' if action else 'Value'): value['animationValue']}
                 # Previous archives recorded the concrete type only on the
                 # original declaration. Check that exact managed family too.
                 if not specialization and row.get('specialization'):

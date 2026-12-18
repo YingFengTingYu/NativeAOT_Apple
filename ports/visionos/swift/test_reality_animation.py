@@ -4,6 +4,44 @@ import reality_animation as animation
 
 
 class Animations(unittest.TestCase):
+    def test_entity_action_requires_real_conformance_and_exact_associated_type(self):
+        params = dict(parameters=[dict(name='ActionType', index=0, depth=0)],
+                      constraints=[dict(kind='conformance', lhs='ActionType',
+                                        rhs='EntityAction', rhsPrecise=animation.ACTION_ID)])
+        self.assertTrue(animation.action_constraint(dict(swiftGenerics=params)))
+        params['constraints'][0]['rhsPrecise'] = 's:SomeOtherModule12EntityActionP'
+        self.assertFalse(animation.action_constraint(dict(swiftGenerics=params)))
+        self.assertFalse(animation.action_constraint(dict(kind={'identifier': 'swift.init'})))
+        self.assertFalse(animation.action_constraint(dict(swiftExtension={'constraints': [{}]})))
+
+    def test_only_optional_never_can_default_the_event_parameter(self):
+        def item(name, decl, **kwargs):
+            return dict(name=name, path=name.split('.'), declaration=decl, status='introduced-later', **kwargs)
+        value = animation.ENABLE
+        rows = [item(value, 'struct ' + value, id=animation.ENABLE_ID, entityAction=True),
+                item(value + '.EventParameterType', 'typealias EventParameterType = Never'),
+                item('ActionAnimation.EventDefinitionType',
+                     'typealias EventDefinitionType = ActionEventDefinition<ActionType>')]
+        for owner in animation.ACTION_OWNERS:
+            rows.append(item(owner, 'struct ' + owner + '<ActionType> where ActionType : EntityAction',
+                             kind='struct', actionConstraint=True))
+        param = 'ActionEventDefinition<ActionType>.EventParameterType?'
+        rows += [item('ActionEventDefinition.init(startTime:duration:parameter:)',
+                      'init(startTime: TimeInterval, duration: TimeInterval, parameter: ' + param + ' = nil)',
+                      kind='init', id='ctor', result='Void', actionConstraint=True,
+                      parameters=['TimeInterval', 'TimeInterval', param]),
+                 item('ActionEventDefinition.parameter', 'var parameter: ' + param,
+                      kind='property', result=param, actionConstraint=True, parameters=[])]
+        result, types = animation.actions(rows, [value], value)
+        self.assertEqual(result[-2]['id'], 'ctor')
+        self.assertEqual(result[-2]['parameters'], ['TimeInterval', 'TimeInterval'])
+        self.assertEqual(result[-2]['path'][-1], 'init(startTime:duration:)')
+        self.assertIs(result[-1], rows[-1])
+        self.assertEqual(len(types), 3)
+        rows[1]['declaration'] = 'typealias EventParameterType = String'
+        with self.assertRaises(ValueError):
+            animation.actions(rows, [value], value)
+
     def test_constraints_are_not_inferred_from_overload_names(self):
         def accepts(name, precise):
             c = dict(lhs='Value', kind='sameType', rhs=name, rhsPrecise=precise)

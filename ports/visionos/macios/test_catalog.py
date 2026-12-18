@@ -115,6 +115,20 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual((union['pending'], union['total']), (1, 2))
         self.assertEqual(list(union['members'][key]['targets']), ['device'])
 
+    def test_action_type_is_distinct_from_an_animation_value(self):
+        key = 'RealityKit:s:duration'
+        row = dict(declaration='var duration: TimeInterval', name='ActionAnimation.duration', introduced='2.0.0',
+                   specialization={'ActionType': 'SetEntityEnabledAction'})
+        doc = dict(sdk='one', minimum='1.0', frameworks={'RealityKit': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=row['name'], status='swift-wrapper', managed='Animation.Duration',
+                                    animationValue='SetEntityEnabledAction',
+                                    imports={'get': dict(method='wrapper', entryPoint='$sBridge')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        catalog.swift_inventory({'device': doc})
+        row['specialization'] = {'Value': 'SetEntityEnabledAction'}
+        with self.assertRaisesRegex(ValueError, 'generic specialization'):
+            catalog.swift_inventory({'device': doc})
+
     def test_modifier_evidence_must_belong_to_the_bound_wrapper(self):
         key = 'SwiftUI:s:modifier'
         proof = dict(entryPoint='$sBridge', body='$sBridgeClosure', swiftModifier='$smodifier')

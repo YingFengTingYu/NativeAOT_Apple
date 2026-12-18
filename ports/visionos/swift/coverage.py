@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Audit public Swift members against actual per-RID imports, including unselected APIs."""
 import argparse
+import reality_animation
 from collections import Counter
 import json
 from pathlib import Path
@@ -68,7 +69,12 @@ def audit(target, output, spec):
                     # Re-evaluate the original graph's same-type constraints. A
                     # wrapper's own specialization metadata is not independent evidence.
                     concrete = animations[key]
-                    if (concrete not in row.get('animationValues', ()) or
+                    if row['path'][0] in reality_animation.ACTION_OWNERS:
+                        if (concrete != config.get('animationAction') or not row.get('actionConstraint') or
+                                not owners.get(concrete, {}).get('entityAction') or
+                                not owners.get(row['path'][0], {}).get('actionConstraint')):
+                            raise ValueError('Incorrect EntityAction specialization for ' + key)
+                    elif (concrete not in row.get('animationValues', ()) or
                             concrete not in config.get('animationValues', ())):
                         raise ValueError(f'Animation type {concrete} does not satisfy {key}')
                 if name == 'SwiftUI' and row['name'].startswith('ModifiedContent.accessibility'):
@@ -103,7 +109,9 @@ def audit(target, output, spec):
         if row.get('meshElement') and row['status'] in BOUND:
             declarations[row['module'] + ':' + row['id']]['specialization'] = {'Element': row['meshElement']}
         if row.get('animationValue') and row['status'] in BOUND:
-            declarations[row['module'] + ':' + row['id']]['specialization'] = {'Value': row['animationValue']}
+            action = row['name'].partition('.')[0] in reality_animation.ACTION_OWNERS
+            param = 'ActionType' if action else 'Value'
+            declarations[row['module'] + ':' + row['id']]['specialization'] = {param: row['animationValue']}
     for key, call in overloads.items():
         if 'enumPayload' in call:
             declarations[key]['enumPayload'] = call['enumPayload']

@@ -2837,7 +2837,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     swift_params.append(f'_ {sw}: {abi_type(typ)[0]}')
                     pinvoke_params.append(f'SwiftHandle {sw}')
                     call.append(f'list{i}' + (' ?? SwiftHandle.Nil' if nullable else ''))
-                    base_type = f'{module}.{element}.self'
+                    native_element = row.get('arrayTypes', {}).get(element, element)
+                    base_type = f'{module}.{native_element}.self'
                     sw = (f'{sw}.map {{ vsbUnpackArray($0, {base_type}) }}' if nullable else
                           f'vsbUnpackArray({sw}, {base_type})')
                     if i in row.get('view_sets', ()):

@@ -572,6 +572,26 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'RealityKit typed action animation and event snapshots': [
+        's:17RealityFoundation15ActionAnimationV10bindTargetAA04BindF0Ovp',
+        's:17RealityFoundation15ActionAnimationV10blendLayers5Int32Vvp',
+        's:17RealityFoundation15ActionAnimationV10repeatModeAA0d6RepeatF0Ovp',
+        's:17RealityFoundation15ActionAnimationV12trimDurationSdSgvp',
+        's:17RealityFoundation15ActionAnimationV16eventDefinitionsSayAA0C15EventDefinitionVyxGGvp',
+        's:17RealityFoundation15ActionAnimationV3for6events4name10bindTarget10blendLayer10repeatMode04fillM09trimStart0O3End0O8Duration6offset5delay5speedACyxGx_SayAA0C15EventDefinitionVyxGGSSAA04BindI0OSgs5Int32VAA0d6RepeatM0OAA0d4FillM0VSdSgA3_A3_S2dSftcfc',
+        's:17RealityFoundation15ActionAnimationV4nameSSvp',
+        's:17RealityFoundation15ActionAnimationV5delaySdvp',
+        's:17RealityFoundation15ActionAnimationV5speedSfvp',
+        's:17RealityFoundation15ActionAnimationV6actionxSgvp',
+        's:17RealityFoundation15ActionAnimationV6offsetSdvp',
+        's:17RealityFoundation15ActionAnimationV7trimEndSdSgvp',
+        's:17RealityFoundation15ActionAnimationV8durationSdvp',
+        's:17RealityFoundation15ActionAnimationV8fillModeAA0d4FillF0Vvp',
+        's:17RealityFoundation15ActionAnimationV9trimStartSdSgvp',
+        's:17RealityFoundation21ActionEventDefinitionV8durationSdvp',
+        's:17RealityFoundation21ActionEventDefinitionV9startTime8duration9parameterACyxGSd_Sd0D13ParameterTypeQzSgtcfc',
+        's:17RealityFoundation21ActionEventDefinitionV9startTimeSdvp',
+    ],
     'audio unit buses, layout factories and presets': [
         'c:objc(cs)AUAudioUnit(py)component',
         'c:objc(cs)AUAudioUnit(py)componentDescription',
