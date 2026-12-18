@@ -5,6 +5,29 @@ from move_only import check, references
 
 
 class NoncopyableTests(unittest.TestCase):
+    def test_reexported_storage_types_are_verified_in_their_defining_graphs(self):
+        from unittest.mock import patch
+        from move_only import verify_storage, verify_reexports
+        spec = dict(module='Base', index=['Kit', 'Draw', 'Model'],
+                    storageModules={'Frame': 'Draw', 'Mesh': 'Model'},
+                    noncopyableTypes=['Frame.State', 'Mesh.Input'])
+        headers = {'Kit': '@_exported public import Draw\n@_exported import Model\n@_exported public import Base',
+                   'Draw': 'extension Draw.Frame {\n  public struct State : ~Swift.Copyable {\n  }\n}',
+                   'Model': 'final public class Mesh {\n  public struct Input : ~Swift.Copyable {\n  }\n}'}
+        with patch('move_only.interfaces', side_effect=lambda _, name: [headers[name]]):
+            verify_reexports(None, 'Kit', spec)
+            verify_storage(None, 'Kit', spec, 'noncopyableTypes', 'Copyable')
+            with self.assertRaisesRegex(ValueError, 'Frame.State'):
+                verify_storage(None, 'Kit', spec, 'noncopyableTypes', 'Escapable')
+            headers['Kit'] = headers['Kit'].replace('@_exported import Model', 'import Model')
+            with self.assertRaisesRegex(ValueError, 'Model'):
+                verify_reexports(None, 'Kit', spec)
+
+    def test_renderer_does_not_rename_legacy_mesh_part(self):
+        from emit import managed_name
+        self.assertEqual(managed_name('LowLevelMesh.Part'), 'LowLevelMeshPart')
+        self.assertEqual(managed_name('LowLevelMeshPart?'), 'RendererLowLevelMeshPart?')
+
     def test_copyable_change_invalidates_exclusion(self):
         check('public struct TableState : ~Swift::Copyable {', ['TableState'])
         check('public struct TableState : ~Swift.Copyable {', ['TableState'])

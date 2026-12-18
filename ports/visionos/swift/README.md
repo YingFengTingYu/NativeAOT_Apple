@@ -22,6 +22,18 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### RealityKit 的公开子模块
+
+从 `SwiftBindings.RealityKit` 访问低级渲染、网格变形、纹理采样、布料和着色器图 API。构建时核对两端 `RealityKit.swiftinterface` 的公开导出，再读取各子模块声明。报告用 `sourceModule` 保留来源，重复出现的 USR 在同一目标的 RealityKit 成员清单里只计一次。
+
+```csharp
+using var sort = SwiftBindings.RealityKit.LowLevelRendererSortConfiguration
+    .CreateCameraPosition(new System.Numerics.Vector3(1, -2, 3));
+sort.CameraPosition = System.Numerics.Vector3.Zero;
+```
+
+示例需要 visionOS 27。为保留原有 C# 名称，`LowLevelMesh.Part` 仍映射为 `LowLevelMeshPart`，渲染器的独立同名类映射为 `RendererLowLevelMeshPart`。当前句柄依赖值可复制且可逃逸，因此 `LowLevelRenderer.RenderState` 和 `LowLevelDeformation` 中的四个不可复制值类型仍需按作用域设计调用方式。描述符的构建与读写测试没有执行实际 GPU 渲染或布料模拟。
+
 ### 在 macios 和 Swift 之间传递 Foundation 对象
 
 平台框架的 Swift 签名可以直接接收 macios 提供的 `NSCoder`、`NSUserActivity`、`NSPredicate` 和 `NSNumber`。Swift 的 `IndexPath`、`DateComponents` 和 `URLRequest` 按值转换为 `NSIndexPath`、`NSDateComponents` 和 `NSUrlRequest`。Foundation 自身已有的 Swift 值类型签名保持不变。

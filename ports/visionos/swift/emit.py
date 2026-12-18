@@ -1296,6 +1296,10 @@ def managed_name(typ):
     # expose unambiguous top-level C# names and reject flattening collisions.
     # LayerRendererState is the stable enum exposed by the SwiftUI host.
     # The generated wrapper owns an internal SwiftHandle property named Handle.
+    # LowLevelMesh.Part already owns the flattened name. The renderer's
+    # distinct top-level class must keep its original spelling on the Swift side.
+    if typ.removesuffix('?') == 'LowLevelMeshPart':
+        return 'RendererLowLevelMeshPart' + ('?' if typ.endswith('?') else '')
     if typ.removesuffix('?') == 'Handle':
         return 'HandleValue' + ('?' if typ.endswith('?') else '')
     if typ.removesuffix('?') == 'LayerRenderer.State':

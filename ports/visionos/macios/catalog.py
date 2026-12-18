@@ -313,6 +313,8 @@ def swift_inventory(inventories):
                 target.update(status='pending', detail=row['reason'])
                 if row.get('diagnostic'):
                     target['detail'] += ' · ' + row['diagnostic']
+            if row.get('sourceModule'):
+                target['sourceModule'] = row['sourceModule']
             totals[module]['public'] += 1
             totals[module]['bound' if key in bound else 'missing'] += 1
             member = members.setdefault(key, dict(module=module, name=name, kind=row.get('kind'), targets={}))
@@ -422,6 +424,19 @@ def with_version(doc, folder):
     return doc
 
 
+def swift_graphs(members):
+    return {row['module'] for row in members.values()} | {
+        target['sourceModule'] for row in members.values() for target in row['targets'].values()
+        if 'sourceModule' in target}
+
+
+def new_reexport(item, known, allowed):
+    # Some SDK graphs can be imported only through an existing umbrella.
+    # Every target must identify a newly opted-in graph.
+    sources = {t.get('sourceModule') for t in item['targets'].values()}
+    return bool(sources) and sources.isdisjoint(known) and sources <= set(allowed)
+
+
 def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_new_header_fields=(), allow_new_header_members=(), allow_new_swift_frameworks=(),
                  allow_new_host_frameworks=(), verified_host_imports=()):
     before, after = previous['members'], current['members']
@@ -430,6 +445,7 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
     # Swift modules are opt-in by exact name. A new SDK, a disappearing
     # selector or a change within an existing framework still fails below.
     scope = current.get('scope')
+    known_graphs = swift_graphs(before) if scope == 'swift' else set()
     kinds = {}
     for key, item in before.items():
         kind = item.get('kind')
@@ -450,6 +466,8 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
             return False
         if scope in (None, 'host') and key in verified_host_imports:
             return True
+        if scope == 'swift' and module in original:
+            return new_reexport(item, known_graphs, allow_new_swift_frameworks)
         if module in original:
             # Permit the first full scan of a named framework, including
             # unbound declarations. Never allow removal or changes to existing

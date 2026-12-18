@@ -65,7 +65,10 @@ def audit(target, output, spec):
         rows = {}
         for module in [config.get('module', name), *config.get('index', [])]:
             for row in target.inspect(module, extensions=True):
-                select_declaration(rows, row, name, projected)
+                # Retain the exact public graph, including new modules that
+                # project into an existing umbrella namespace. The original
+                # graph wins when a re-export repeats an existing USR.
+                select_declaration(rows, dict(row, sourceModule=module), name, projected)
         owners = {r['name']: r for r in rows.values() if r['kind'] in ('class', 'struct', 'enum', 'protocol')
                   and r['status'] in ('available', 'introduced-later')}
         types = {key for key, value in owners.items() if value['kind'] != 'protocol'}
@@ -181,6 +184,9 @@ def audit(target, output, spec):
                     missing[key]['diagnostic'] = diagnostics[key]
                 if row.get('overrides'):
                     missing[key]['overrides'] = row['overrides']
+            if key in declarations or key in missing:
+                record = declarations[key] if key in declarations else missing[key]
+                record['sourceModule'] = row['sourceModule']
             available[state] += 1
         total = sum(available[k] for k in ('available', 'bound', 'introduced-later', 'bound-later'))
         bound = available['bound'] + available['bound-later']

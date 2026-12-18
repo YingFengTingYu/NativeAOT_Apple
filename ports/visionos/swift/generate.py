@@ -108,13 +108,16 @@ def generate(target, output, module, sources, frameworks, bridge):
                 rows = target.inspect(spec.get('module', name))
             for extra in spec.get('index', []):
                 rows.extend(target.inspect(extra, extensions=True))
+            if spec.get('storageModules'):
+                from move_only import verify_reexports
+                verify_reexports(target, name, spec)
             if spec.get('checkOverlayProperties'):
                 import overlay_getters
                 omitted = overlay_getters.verify(target, name, rows)
                 rows = [r for r in rows if r['id'] not in omitted]
             if spec.get('nonescapableTypes'):
-                from move_only import verify
-                verify(target, name, spec['nonescapableTypes'], 'Escapable')
+                from move_only import verify_storage
+                verify_storage(target, name, spec, 'nonescapableTypes', 'Escapable')
             if spec.get('actorCalls'):
                 from emit import actor_calls
                 rows = actor_calls(rows)
@@ -150,8 +153,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 rows, common = physical.select(target, spec, rows, common)
             common_rows = rows if common is None else [r for r in rows if r['id'] in common]
             if spec.get('noncopyableTypes'):
-                from move_only import verify
-                verify(target, name, spec['noncopyableTypes'])
+                from move_only import verify_storage
+                verify_storage(target, name, spec, 'noncopyableTypes', 'Copyable')
             types = discover_types(common_rows, spec)
             reserved = set(spec.get('adapters', {}))
             if name in spatial_modules:

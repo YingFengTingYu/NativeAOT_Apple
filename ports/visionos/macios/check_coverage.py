@@ -48,12 +48,18 @@ def corrected_ray_constructor(before, after, key, rid):
 def new_host_imports(previous, current, old_swift, new_swift, modules):
     """Require exact Swift evidence for additions to existing Clang host frameworks."""
     eligible = set()
-    existing = {v['module'] for v in old_swift['members'].values()}
+    existing = catalog.swift_graphs(old_swift['members'])
     for key in current['members'].keys() - previous['members'].keys():
         host = current['members'][key]
         row = new_swift['members'].get(key)
-        if (not row or host['module'] in existing or host['module'] not in modules or
-                any(host[k] != row[k] for k in ('module', 'name')) or
+        if not row or key in old_swift['members']:
+            continue
+        if host['module'] in existing:
+            if not catalog.new_reexport(row, existing, modules):
+                continue
+        elif host['module'] not in modules:
+            continue
+        if (any(host[k] != row[k] for k in ('module', 'name')) or
                 host['targets'].keys() != row['targets'].keys()):
             continue
         if all(item['status'] == row['targets'][rid]['status'] and

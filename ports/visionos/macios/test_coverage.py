@@ -19,7 +19,13 @@ class ImportedHostTests(unittest.TestCase):
         compare(old, new, verified_host_imports=allowed)
         self.assertFalse(new_host_imports(old, new, old, source, ['Kit']))
         self.assertFalse(new_host_imports(old, new, absent, source, []))
+        for target in source['members']['Kit:s:extra']['targets'].values():
+            target['sourceModule'] = 'KitCloth'
+        self.assertEqual(new_host_imports(old, new, old, source, ['KitCloth']), {'Kit:s:extra'})
+        self.assertFalse(new_host_imports(old, new, old, source, ['Kit']))
+        self.assertFalse(new_host_imports(old, new, source, source, ['KitCloth']))
         row['targets']['device']['detail'] = 'unrelated'
+        self.assertFalse(new_host_imports(old, new, old, source, ['KitCloth']))
         self.assertFalse(new_host_imports(old, new, absent, source, ['Kit']))
         with self.assertRaises(ValueError):
             compare(old, new)
@@ -137,6 +143,26 @@ class CoverageTests(unittest.TestCase):
             broken['members'][raw]['targets']['device']['spatialCall'].update(change)
             with self.assertRaisesRegex(ValueError, 'initializer pair'):
                 compare(old, broken)
+
+    def test_swift_reexport_opt_in_is_scoped_to_new_graphs_on_all_targets(self):
+        old = dict(report(), scope='swift')
+        new = deepcopy(old)
+        extra = dict(status='swift-wrapper', detail='Kit.Glow', sourceModule='Effects')
+        new['members']['Kit:s:glow'] = dict(module='Kit', name='Glow', targets={'device': extra})
+        new['total'] += 1
+        allow = dict(allow_new_swift_frameworks=['Effects'])
+        self.assertEqual(compare(old, new, **allow), {'Kit': 1})
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(old, new, allow_new_swift_frameworks=['Kit'])
+        expanded = deepcopy(new)
+        expanded['members']['Kit:s:next'] = deepcopy(new['members']['Kit:s:glow'])
+        expanded['total'] += 1
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(new, expanded, **allow)
+        for source in ('Kit', 'Different', None):
+            new['members']['Kit:s:glow']['targets']['sim'] = dict(extra, sourceModule=source)
+            with self.assertRaisesRegex(ValueError, 'same SDK'):
+                compare(old, new, **allow)
 
     def test_swift_framework_expansion_does_not_allow_other_ids_or_later_availability(self):
         from catalog import render
