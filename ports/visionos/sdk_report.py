@@ -2505,6 +2505,19 @@ WINDOW_EXERCISES = {
         's:17RealityFoundation17FromToByAnimationVA2A17BlendShapeWeightsVRszrlE11weightNames4name4from2to2by8duration6timing10isAdditive10bindTarget10blendLayer10repeatMode04fillY09trimStart7trimEnd12trimDuration6offset5delay5speedACyAEGSaySSG_SSAESgA2ZSdAA0F14TimingFunctionVSbAA04BindU0OSgs5Int32VAA0f6RepeatY0OAA0f4FillY0VSdSgA10_A10_S2dSftcfc',
         's:17RealityFoundation17FromToByAnimationVA2A17BlendShapeWeightsVRszrlE11weightNamesSaySSGvp',
     ],
+    'Swift WebKit identifiers after disposing the store': [
+        'swift:c:objc(cs)WKContentRuleListStore(im)getAvailableContentRuleListIdentifiers:'],
+    'Swift string arrays, optional fields and independent UTF8 storage': [
+        's:10Foundation3URLV14pathComponentsSaySSGvp',
+        's:10Foundation6LocaleV18preferredLanguagesSaySSGvpZ',
+        's:10Foundation6LocaleV20availableIdentifiersSaySSGvpZ',
+        's:10Foundation8TimeZoneV05knownbC11IdentifiersSaySSGvpZ',
+        'swift:c:objc(cs)CSSearchableItemAttributeSet(py)keywords',
+        'swift:c:objc(cs)NSString(cm)pathWithComponents:',
+        'swift:c:objc(cs)NSString(im)componentsSeparatedByString:',
+        'swift:c:objc(cs)NSString(py)pathComponents',
+        'swift:c:objc(cs)PDFActionResetForm(py)fields',
+    ],
     'Swift file paths, dispatch clocks, synchronization and XPC containers': [
         's:10ObjectiveC8ObjCBoolV14booleanLiteralACSb_tcfc',
         's:10ObjectiveC8ObjCBoolV9boolValueSbvp',
@@ -3028,6 +3041,14 @@ def payload_exercised(members, contents, suite='Matter payloads'):
     return {key: marker for key in members}
 
 
+def window_identity(key):
+    # Swift imports of Objective-C members keep their Clang USR. A call
+    # through the Swift bridge is not proof that the bgen path ran.
+    if key.startswith('swift:c:'):
+        return 'swift', key.removeprefix('swift:')
+    return ('clang' if key.startswith('c:') else 'swift'), key
+
+
 def window_exercised(obj):
     receipt = obj / 'hosting.sha256'
     if not receipt.is_file():
@@ -3205,7 +3226,8 @@ def report(index, obj, output, *, record=False):
     tested = {'clang': {**exercised(obj), **scene_exercised(obj)},
               'swift': probe_exercised(obj, 'storage', 'StorageProbe', STORAGE_EXERCISES)}
     for key, marker in window_exercised(obj).items():
-        tested['clang' if key.startswith('c:') else 'swift'][key] = marker
+        language, symbol = window_identity(key)
+        tested[language][symbol] = marker
     output.mkdir(exist_ok=True, parents=True)
     totals, snapshot = {}, {}
     for rid in TARGETS:

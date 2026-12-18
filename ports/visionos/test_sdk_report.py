@@ -9,6 +9,13 @@ class ReportTests(unittest.TestCase):
         self.row = dict(kind='objective-c.method', declaration='- (void)draw;',
                         status='available', introduced='1.0.0')
 
+    def test_window_projection_proof_does_not_cross_languages(self):
+        from sdk_report import window_identity
+        key = 'c:objc(cs)NSString(py)pathComponents'
+        self.assertEqual(window_identity(key), ('clang', key))
+        self.assertEqual(window_identity('swift:' + key), ('swift', key))
+        self.assertEqual(window_identity('s:example'), ('swift', 's:example'))
+
     def test_payload_evidence_requires_exact_declarations_and_success(self):
         from sdk_report import payload_exercised
         import json

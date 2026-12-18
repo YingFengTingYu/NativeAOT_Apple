@@ -2193,3 +2193,11 @@ XPC 空容器、ObjCBool、WordPair、原子加载顺序及压缩算法标识往
 
 Swift 的 System 模块投影为 SwiftBindings.AppleSystem，以免遮蔽 .NET 的 System 命名空间。
 符号图仍以原名读取，桥接编译和 SIL 检查使用同一个模块别名，区分 RealityKit.System 协议。
+
+### 字符串数组
+
+平台 API 的 [String] 和 [String]? 分别投影为 string[] 和 string[]?，逐元素按显式长度传递 UTF-8。
+可选数组在过桥时保留 nil 和空集合的区别，各框架仍有自己的归一化行为。
+在 27.2 模拟器上 PDFActionResetForm.fields 读回空数组，CSSearchableItemAttributeSet.keywords
+在写入空数组后读回 nil。异步调用在启动任务之前捕获 Swift 值，返回的数组由托管端读取后释放。
+运行记录区分 Swift 导入与同一 Objective-C 符号的直接 bgen 调用。

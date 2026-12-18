@@ -33,6 +33,39 @@ class StringListTests(unittest.TestCase):
         self.assertNotIn('StringLabels', '\n'.join(app.managed))
 
 
+    def test_nullable_string_list_preserves_empty_and_absent_values(self):
+        rows = [item(['Tags'], 'struct', 'struct Tags'),
+                item(['Tags', 'names'], 'property', 'var names: [String]? { get set }', '[String]?')]
+        e = Emitter('Bridge', set())
+        e.module('Foundation', rows, ['Tags'])
+        swift, cs = '\n'.join(e.swift), '\n'.join(e.managed)
+        self.assertIn('string[]? Names', cs)
+        self.assertIn('value is null ? null : global::SwiftBindings.SwiftUI.StringLabels.Pack(value)', cs)
+        self.assertIn('list0 ?? SwiftHandle.Nil', cs)
+        self.assertIn('data == 0 ? null : global::SwiftBindings.SwiftUI.StringLabels.Read(data)', cs)
+        self.assertIn('a0.map { vsbBorrow($0, [String].self).value }', swift)
+        self.assertIn('.map { vsbRetain($0) }', swift)
+        self.assertNotIn('vsbPackArray', swift.rsplit('import Foundation', 1)[1])
+
+    def test_async_string_arrays_leave_no_borrow_in_the_task(self):
+        for typ in ('[String]', '[String]?'):
+            with self.subTest(typ=typ):
+                rows = [item(['Tags'], 'class', 'class Tags'),
+                        item(['Tags', 'load(_:)'], 'method',
+                             f'func load(_ keys: {typ}) async throws -> {typ}', typ, [typ])]
+                e = Emitter('Bridge', set())
+                e.module('CloudKit', rows, ['Tags'])
+                swift, cs = '\n'.join(e.swift), '\n'.join(e.managed)
+                before, task = swift.split('Task {')
+                self.assertIn('let input0 = ', before)
+                self.assertIn('[String].self', before)
+                self.assertNotIn('vsbBorrow', task)
+                self.assertIn('vsbRetain(', task)
+                self.assertIn('StringLabels.Read(data)', cs)
+                self.assertNotIn('vsbPackArray', task)
+                self.assertIn('LoadAsync', cs)
+
+
 class FocusTests(unittest.TestCase):
     def test_focus_state_and_accessibility_state_do_not_mix(self):
         import focus

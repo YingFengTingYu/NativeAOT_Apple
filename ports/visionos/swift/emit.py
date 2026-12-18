@@ -1163,9 +1163,11 @@ def reason(row, owner, types):
         result = row['result']
         if ('mutating' in row['declaration'].split() or
                 (result not in (*SCALARS, 'Bool', 'String', 'Void', '()') and not value_array(result)
+                 and not (row.get('string_list') and result in ('[String]', '[String]?'))
                  and not boxed(result, types) and result.removesuffix('?') not in OBJC_OBJECTS) or
                 any(p not in (*SCALARS, 'String', 'String?', 'Bool', 'UUID') and not external_value(p)
                     and p not in numerics.TYPES and p not in numerics.OPTIONAL and p not in OPTIONAL_SCALARS
+                    and not (row.get('string_list') and p in ('[String]', '[String]?'))
                     and not value_array(p) and not boxed(p, types) for p in row['parameters'])):
             return 'unsupported-async-signature'
     if row.get('hash_into') and hash_method(row):
@@ -1204,7 +1206,7 @@ def reason(row, owner, types):
            and not (row.get('material_list') and p == '[any Material]')
            and p not in row.get('ui_params', ())
            and p not in row.get('spatial_types', ())
-           and not (row.get('string_list') and p == '[String]')
+           and not (row.get('string_list') and p in ('[String]', '[String]?'))
            and not (row.get('mesh_skeleton') and p in ('[String]', '[Int?]?'))
            and not (row.get('mesh_text') and p in mesh_inputs.TEXT_ENUMS)
            and not (row.get('keyboard_type') and p == 'UIKit.UIKeyboardType')
@@ -1222,7 +1224,7 @@ def reason(row, owner, types):
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
         return 'unsupported-parameter'
     result = row['result']
-    if row.get('string_list') and result == '[String]':
+    if row.get('string_list') and result in ('[String]', '[String]?'):
         return None
     if row.get('optional_labels') or result == row.get('live_binding'):
         return None
@@ -1518,6 +1520,10 @@ def qualify_platform_types(row, module):
             and not row['parameters'] and row['result'] in METAL_RESULTS
             and row['declaration'].endswith(': ' + row['result'] + ' { get }')):
         row = dict(row, metal_result=row['result'], result=METAL_RESULTS[row['result']])
+    # Platform projections share the retained UTF-8 list adapter. Standalone
+    # user modules cannot depend on the SDK's internal marshaling helpers.
+    if any(t in ('[String]', '[String]?') for t in (*row['parameters'], row['result'])):
+        row = dict(row, string_list=True)
     # Only rewrite input positions. A returned CF or protocol object has
     # different ownership and must go through the result adapters.
     inputs = {}
@@ -1530,10 +1536,6 @@ def qualify_platform_types(row, module):
                        'any MTLTexture': 'any Metal.MTLTexture',
                        '(any MTLTexture)?': '(any Metal.MTLTexture)?',
                        '(any MTLBuffer)?': '(any Metal.MTLBuffer)?'})
-        # Only platform bindings have the Swift string-list adapter. Share the
-        # same retained UTF-8 transport for named joints and resource parameters.
-        if row.get('result') == '[String]' or '[String]' in row['parameters']:
-            row = dict(row, string_list=True)
         # Unsafe mip/slice constructors require separate range and lifetime checks.
         if row.get('name', '').startswith('ComputeGraphResource.BufferInfo.init('):
             inputs['any MTLBuffer'] = 'any Metal.MTLBuffer'
@@ -1605,8 +1607,8 @@ def cs_type(typ, *, mesh_text=False, custom_content=False):
         return 'global::CoreText.' + typ
     if typ == '[Int?]?':
         return 'nint?[]?'
-    if typ == '[String]':
-        return 'string[]'
+    if typ in ('[String]', '[String]?'):
+        return 'string[]?' if typ.endswith('?') else 'string[]'
     if typ in value_bindings.LIVE_TYPES:
         return value_bindings.LIVE_TYPES[typ][0]
     if typ in OBSERVED:
@@ -2767,12 +2769,20 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     pinvoke_params.append(f'byte {sw}')
                     call.append(f'(byte){variable}')
                     sw = f'{sw} == 0 ? .default : .high'
-                elif (row.get('string_list') or row.get('mesh_skeleton') or row.get('swiftui_text')) and typ == '[String]':
-                    steps.append(f'using var list{i} = global::SwiftBindings.SwiftUI.StringLabels.Pack({variable});')
-                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer')
+                elif (row.get('string_list') and typ in ('[String]', '[String]?') or
+                      (row.get('mesh_skeleton') or row.get('swiftui_text')) and typ == '[String]'):
+                    pack = f'global::SwiftBindings.SwiftUI.StringLabels.Pack({variable})'
+                    if nullable:
+                        pack = f'{variable} is null ? null : ' + pack
+                    steps.append(f'using var list{i} = {pack};')
+                    swift_params.append(f'_ {sw}: UnsafeMutableRawPointer' + ('?' if nullable else ''))
                     pinvoke_params.append(f'SwiftHandle {sw}')
-                    call.append(f'list{i}')
-                    sw = f'vsbBorrow({sw}, [String].self).value'
+                    call.append(f'list{i}' + (' ?? SwiftHandle.Nil' if nullable else ''))
+                    sw = (f'{sw}.map {{ vsbBorrow($0, [String].self).value }}' if nullable
+                          else f'vsbBorrow({sw}, [String].self).value')
+                    if asynchronous:
+                        copies.append(f'let input{i} = {sw}')
+                        sw = f'input{i}'
                 elif row.get('mesh_skeleton') and typ == '[Int?]?':
                     sw = mesh_inputs.parents(i, sw, variable, swift_params, pinvoke_params, call, steps)
                 elif row.get('mesh_text') and typ in mesh_inputs.TEXT_ENUMS:
@@ -3185,7 +3195,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     code = f'vsbPackArray(Array({code}))'
                 elif ret == '[String]' and row.get('string_list'):
                     code = f'vsbRetain({code})'
-                elif row.get('optional_labels'):
+                elif row.get('optional_labels') or (ret == '[String]?' and row.get('string_list')):
                     code = f'({code}).map {{ vsbRetain($0) }}'
                 elif element := value_array(ret):
                     if row.get('pixel_formats'):
@@ -3348,8 +3358,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     value = f'new {managed_type}(data, static item => new {managed_name(element)}(item))'
                 elif anchor := row.get('anchor_type'):
                     value = f'new AnchorUpdateSequence<{anchor}>(data, static item => new {anchor}(item))'
-                elif ret == '[String]' and row.get('string_list'):
-                    value = 'global::SwiftBindings.SwiftUI.StringLabels.Read(data)'
+                elif ret in ('[String]', '[String]?') and row.get('string_list'):
+                    value = ('data == 0 ? null : ' if ret.endswith('?') else '') + 'global::SwiftBindings.SwiftUI.StringLabels.Read(data)'
                 elif row.get('optional_labels'):
                     value = 'data == 0 ? null : StringLabels.Read(data)'
                 elif row.get('pixel_formats'):
@@ -3431,7 +3441,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         elif element := value_array(ret):
             value = write_array(element, 'result')
         elif pointer:
-            pack = ('vsbCopy' if ret == 'String' else 'vsbPackMap' if map_value(ret)
+            pack = ('vsbCopy' if ret == 'String' else 'vsbRetain' if ret in ('[String]', '[String]?')
+                    else 'vsbPackMap' if map_value(ret)
                     else 'vsbPackArray' if array_element(ret) else 'vsbRetain')
             value = f'result.map {{ {pack}($0) }}' if ret.endswith('?') else f'{pack}(result)'
         else:
@@ -3453,6 +3464,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         result = 'true' if void else {'String': 'SwiftHandle.Read(data)', 'Bool': 'data != 0'}.get(ret, 'data')
         if ret.removesuffix('?') in OBJC_OBJECTS:
             result = adopt_object(ret)
+        elif ret in ('[String]', '[String]?'):
+            result = ('data == 0 ? null : ' if ret.endswith('?') else '') + 'global::SwiftBindings.SwiftUI.StringLabels.Read(data)'
         elif map_value(ret):
             result = ('data == 0 ? null : ' if ret.endswith('?') else '') + read_map(ret)
         elif element := value_array(ret):
