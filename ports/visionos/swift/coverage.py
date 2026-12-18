@@ -73,6 +73,10 @@ def audit(target, output, spec):
         if config.get('checkOverlayProperties'):
             import overlay_getters
             omitted = overlay_getters.verify(target, name, rows.values())
+        obsolete = set()
+        if name == 'Foundation' and config.get('canonicalSelectors'):
+            from selector_forms import obsolete_factories
+            obsolete = obsolete_factories(rows.values())
         aliases = {}
         if config.get('writeOnly'):
             from write_only import verify
@@ -154,7 +158,10 @@ def audit(target, output, spec):
                 if row['id'] in aliases:
                     why = 'alternate-selector-spelling'
                 if common is not None and row['id'] not in common:
-                    why = 'different-target-declaration'
+                    from paired_swift import missing_reason
+                    why = missing_reason(row['id'], target_comparison[name]['declarations'])
+                if row['id'] in obsolete:
+                    why = 'renamed-swift-import'
                 if row['id'] in omitted:
                     why = omitted[row['id']]
                 if config.get('nonescapableTypes'):

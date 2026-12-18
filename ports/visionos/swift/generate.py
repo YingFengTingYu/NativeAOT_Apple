@@ -122,6 +122,9 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('canonicalSelectors'):
                 from selector_forms import renamed
                 aliases = renamed(rows)
+                if name == 'Foundation':
+                    from selector_forms import obsolete_factories
+                    aliases = aliases.keys() | obsolete_factories(rows)
                 rows = [r for r in rows if r['id'] not in aliases]
             if name == 'ARKit' and any(r.get('result', '').removesuffix('?') == 'CVReadOnlyPixelBuffer'
                                        and r['status'] in ('available', 'introduced-later') for r in rows):

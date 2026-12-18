@@ -33,3 +33,18 @@ def renamed(rows):
                 row['name'] != peer['name']):
             found[row['id']] = selector
     return found
+
+
+def obsolete_factories(rows):
+    # Foundation imports these factories only as legacy Swift spellings.
+    # Keep those original USRs pending, even if contentsOf: resolves to
+    # another initializer. Do not infer an equivalence from labels alone.
+    selectors = set()
+    for owner, factory in (("NSMutableArray", "array"), ("NSMutableDictionary", "dictionary")):
+        key = f'c:objc(cs){owner}(cm){factory}WithContentsOfURL:::SYNTHESIZED::c:objc(cs){owner}'
+        matches = [r for r in rows if r['id'] == key]
+        if (len(matches) != 1 or matches[0]['name'] != owner + '.init(contentsOfURL:)' or
+                matches[0]['parameters'] != ['URL'] or matches[0]['kind'] != 'init'):
+            raise ValueError('Recheck legacy URL constructor for ' + owner)
+        selectors.add(key)
+    return selectors

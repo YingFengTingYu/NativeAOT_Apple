@@ -30,3 +30,12 @@ class MatchTests(unittest.TestCase):
                 self.assertFalse(matching([row], [{**row, field: value}]))
         self.assertFalse(matching([], [row]))
         self.assertFalse(matching([dict(row, status="deprecated")], [dict(row, status="deprecated")]))
+
+    def test_uncompared_extension_is_not_a_target_conflict(self):
+        from paired_swift import missing_reason
+        notes = {'local': {'reason': 'current-only'}, 'other': {'reason': 'other-only'},
+                 'changed': {'reason': 'signature'}}
+        for key in ('local', 'changed'):
+            self.assertEqual(missing_reason(key, notes), 'different-target-declaration')
+        for key in ('other', 'extension'):
+            self.assertEqual(missing_reason(key, notes), 'outside-primary-module')

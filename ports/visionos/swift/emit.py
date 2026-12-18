@@ -1255,6 +1255,14 @@ def gap_reason(row, owner, types, attempted):
 DISTINCT_NESTED = frozenset(['UIWindowScene.ResizingRestrictions', 'AXDataPoint.Value', 'NSManagedObjectContext.ConcurrencyType', 'PHPickerConfiguration.AssetRepresentationMode', 'PHPickerConfiguration.Selection', 'CKSyncEngine.SyncReason'])
 
 
+def foundation_method(owner, member, properties):
+    if member == 'Finalize':
+        return 'FinalizeNative'
+    if (owner, member) in properties:
+        return 'With' + member
+    return member
+
+
 def managed_name(typ):
     if typ.removesuffix('?') in DISTINCT_NESTED:
         return typ.replace('.', '_')
@@ -1486,7 +1494,9 @@ def qualify_platform_types(row, module):
             return MESH_VALUES[name] + t[len(name):]
         if name == 'UIColor' and module == 'RealityKit':
             return 'UIKit.' + t
-        if 'Foundation.' + name in OBJC_OBJECTS:
+        # Foundation owns its Swift value types. For inout operands,
+        # borrowing a temporary NSDate conversion would discard the update.
+        if module != 'Foundation' and 'Foundation.' + name in OBJC_OBJECTS:
             return 'Foundation.' + t
         if name == 'UTType' and module != 'UniformTypeIdentifiers':
             return 'UniformTypeIdentifiers.' + t
@@ -2084,6 +2094,11 @@ class Emitter:
                 key = (owner, member, key[-1])
             if (owner, member) in properties and (owner, member) not in methods and not row['kind'].endswith('property'):
                 member += ''.join(pascal(k) for k in labels(row) if k != '_') or 'Value'
+                key = (owner, member, key[-1])
+            # Appending Swift labels can produce another property name:
+            # timeZone(separator:) and timeZoneSeparator can coexist in Swift.
+            if name == 'Foundation' and row['kind'].endswith('method'):
+                member = foundation_method(owner, member, properties)
                 key = (owner, member, key[-1])
             if key in seen and row['kind'] != 'init':
                 member += ''.join(pascal(k) for k in labels(row) if k != '_')

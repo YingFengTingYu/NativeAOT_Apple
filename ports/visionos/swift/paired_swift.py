@@ -44,3 +44,11 @@ def paired(target, name, rows, reports=None):
     if reports is not None:
         reports[name] = dict(current=target.rid, other=rid, declarations=differences(rows, peer))
     return matching(rows, peer)
+
+
+def missing_reason(key, differences):
+    # Coverage also indexes cross-module extensions. A member that never
+    # entered the primary-module comparison is not a target conflict.
+    if differences.get(key, {}).get('reason') in ('current-only', 'signature'):
+        return 'different-target-declaration'
+    return 'outside-primary-module'

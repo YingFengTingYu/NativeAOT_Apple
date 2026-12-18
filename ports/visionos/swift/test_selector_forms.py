@@ -19,3 +19,28 @@ class ImportedAliases(unittest.TestCase):
         self.assertFalse(renamed([current, dict(factory, parameters=["String"])]))
         another = dict(current, id=owner + "(im)initWithLocation:", name="Example.init(location:)")
         self.assertFalse(renamed([current, factory, another]))
+
+    def test_legacy_url_constructors_are_checked_individually(self):
+        from selector_forms import obsolete_factories
+        rows = []
+        for owner, factory in [('NSMutableArray', 'array'), ('NSMutableDictionary', 'dictionary')]:
+            rows.append(dict(id=f'c:objc(cs){owner}(cm){factory}WithContentsOfURL:::SYNTHESIZED::c:objc(cs){owner}',
+                             name=owner+'.init(contentsOfURL:)', kind='init', parameters=['URL']))
+        self.assertEqual(obsolete_factories(rows), {r['id'] for r in rows})
+        for replacement in ([], [rows[1], rows[1]], [dict(rows[1], parameters=['String'])],
+                            [dict(rows[1], name='NSMutableDictionary.init(contentsOf:)')]):
+            with self.assertRaisesRegex(ValueError, 'NSMutableDictionary'):
+                obsolete_factories([rows[0]] + replacement)
+
+    def test_inout_date_uses_swift_value_storage(self):
+        from emit import qualify_platform_types
+        row = dict(parameters=['Date', 'Double'], name='Date.+=(_:_:)', result='Void')
+        self.assertEqual(qualify_platform_types(row, 'Foundation')['parameters'], ['Date', 'Double'])
+        self.assertEqual(qualify_platform_types(row, 'UIKit')['parameters'], ['Foundation.Date', 'Double'])
+
+    def test_foundation_method_after_argument_label_expansion(self):
+        from emit import foundation_method
+        props = {('Date', 'TimeZoneSeparator')}
+        self.assertEqual(foundation_method('Date', 'TimeZoneSeparator', props), 'WithTimeZoneSeparator')
+        self.assertEqual(foundation_method('Other', 'TimeZoneSeparator', props), 'TimeZoneSeparator')
+        self.assertEqual(foundation_method('NSProxy', 'Finalize', props), 'FinalizeNative')

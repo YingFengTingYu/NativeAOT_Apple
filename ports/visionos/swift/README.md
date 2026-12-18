@@ -2173,3 +2173,14 @@ AXCustomContent.Importance 的 Swift 包装器与 SwiftUI 修饰符使用的枚�
 AVSampleBufferVideoRenderer.presentationTimeExpectation。检查公开头文件或 Swift 接口、原生赋值、
 公开属性元数据、托管方法体和 Swift 入口点。额外的模拟器原生验证不算作 C# 调用实测。
 WindowProbe 另行检查 UITextView 的内边距、按钮和列表配置、窗口尺寸限制及重名类型。
+
+### Foundation 的值类型与目标差异
+
+在 SwiftBindings.Foundation 中，Date、Data、URL 等值由 Swift 持有。为保证原地操作写回原值，
+Foundation 自身的参数保留 Swift 类型，跨框架的现有 Objective-C 参数约定保持不变。
+WindowProbe 对 Date 和 IndexPath 的赋值运算、DateInterval 交集、非整小时时区、
+Data 的插入和编码以及带转义的 URL 路径做行为检查。
+
+两端 SDK 的 NSPort.h 将 NSSocketPort 放在条件编译区中。共享程序集只投影两端声明一致的成员，
+差异随 targetComparison.Foundation 输出。NSMutableArray 和 NSMutableDictionary 的旧
+init(contentsOfURL:) 仍列在缺口中，升级 SDK 时重新核对。
