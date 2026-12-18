@@ -124,7 +124,7 @@ def check_calls(sil, linked, rows):
         mesh = row['module'] == 'RealityKit' and row.get('meshElement') and row['name'].startswith('MeshBuffer.init(')
         animation = (row.get('animationValue') or row.get('sequenceElement')) and '.init(' in row['name']
         model = row['module'] == 'RealityKit' and row.get('contentBuilder') and row['name'].startswith('Model3D.init(')
-        if row['module'] != 'SwiftUI' and not (spatial or material or entity or mesh or animation or model):
+        if row['module'] != 'SwiftUI' and not (spatial or material or entity or mesh or animation or model or row.get('frameworkModifier')):
             continue
         if row['status'] not in ('swift-wrapper', 'adapter'):
             continue

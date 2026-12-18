@@ -2268,6 +2268,19 @@ AppendRange、InsertRange 和 ReplaceAll 在进入 Swift 前枚举一次 IEnumer
 RemoveWhere 的参数只在回调内有效，回调中禁止修改同一层级。异常在返回托管端后重新抛出，
 实时子实体集合遵循原生操作的修改语义。ToArray 返回的每个实体包装都由调用方释放。
 
+### 其他框架提供的 SwiftUI 修饰符
+
+在主线程调用 `SwiftBindings.SwiftUI.AnyView` 的实例方法。每次调用都会返回一个独立持有的视图。
+例如 `using var input = content.HandlesGameControllerEvents(gamepad);` 接受
+`SwiftBindings.GameController.GCUIEventTypes.Gamepad`。创建并用完该参数后也要释放它。
+`ChartLegend(position, alignment, spacing)` 的后两个参数允许传入 `null`。
+`PhotosPickerSearchTextString(null)` 清除搜索条件，空字符串仍按实际字符串传递。
+
+`platform.json` 中的 `frameworkModifiers` 决定扫描哪些扩展模块。
+只投射双目标声明一致且已有参数封送方式的重载。逐符号清单保留扩展定义所在的框架，
+用编译器 SIL 复核目标重载。示例的调用记录只验证修饰器构造和托管，不代表实际连接手柄、
+启动相机、访问照片库或完成商店交易。
+
 ### SwiftUI 标签页修饰符
 
 [TabContent 生成器](tab_modifiers.py) 为 Tab、StringTab、OptionalStringTab 保留各自的选择类型。

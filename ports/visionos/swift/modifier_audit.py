@@ -25,6 +25,14 @@ def targets(symbol, name):
             raise ValueError('Not a SymbolEffectTransition constructor: ' + symbol)
         return {expected[:-1] + 'C'}
     aliases = {expected, expected.replace('14CoreFoundation7CGFloatV', '12CoreGraphics7CGFloatV')}
+    # Foundation already occurs in these labels, so its name is
+    # compressed in the graph's CoreFoundation.CGFloat reference.
+    if name in ('View.chartXAxisLabel(_:position:alignment:spacing:)',
+                'View.chartYAxisLabel(_:position:alignment:spacing:)',
+                'View.chartZAxisLabel(_:position:alignment:spacing:)'):
+        aliases.add(expected.replace('04CoreK07CGFloatV', '12CoreGraphics7CGFloatV'))
+    if name == 'View.tabletopGame(_:parent:automaticUpdate:)':
+        aliases.add(expected.replace('17RealityFoundation6EntityC', '07RealityE06EntityC'))
     if name == 'View.multilineTextAlignment(strategy:)':
         aliases.add(expected.replace('AA0E0V0F8StrategyV', 'AA0E0VAAE0F8StrategyV'))
     if name == 'View.writingDirection(strategy:)':

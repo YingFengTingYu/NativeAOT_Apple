@@ -470,6 +470,11 @@ def generate(target, output, module, sources, frameworks, bridge):
         if 'SwiftUI' in frameworks:
             import environment
             emitter.swift.append(environment.SUPPORT)
+            if modules := frameworks['SwiftUI'].get('frameworkModifiers'):
+                import framework_modifiers
+                if not set(modules).issubset(frameworks):
+                    raise ValueError('View modifiers must reference indexed frameworks')
+                framework_modifiers.append(emitter, target, modules)
         # App projects ship only the Swift source generator. Paired SDK
         # imports are needed solely when building the platform assembly.
         if frameworks:
