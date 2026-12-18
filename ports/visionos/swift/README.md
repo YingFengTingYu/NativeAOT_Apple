@@ -2156,3 +2156,8 @@ CVMutablePixelBuffer、CMMutableDataBlockBuffer 与 ObservationTracking.Event �
 当前 Swift 导入已废弃这两种签名。AVSampleBufferVideoRenderer.presentationTimeExpectation
 只允许写入，现有生成器要求可读属性，暂列 unavailable-getter。若 SDK 的这些约束有变化，构建会要求复核。
 本地检查语音文本、空间音频参数、媒体时间和图像区域，不播放音频、不采集麦克风或相机数据。
+
+宿主清单以框架和符号 ID 合并 Swift 与 Clang 的同一选择器。原有原生证据不变，
+swiftImport 保留 Swift 拼写、绑定或缺口。两份语言索引继续分开统计。
+比较首次新增的 Swift 框架时，只有目标、声明、状态及实际导出均与独立 Swift 报告相同的新增宿主成员
+才能随同框架加入。既有成员、目标和可用性仍受回退检查。

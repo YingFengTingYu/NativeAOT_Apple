@@ -45,13 +45,33 @@ def corrected_ray_constructor(before, after, key, rid):
     return updated
 
 
-def compare(previous, current, *, allow_new_header_frameworks=False, allow_new_header_fields=(), allow_new_header_members=(), allow_new_swift_frameworks=(),
+def new_host_imports(previous, current, old_swift, new_swift, modules):
+    """Require exact Swift evidence for additions to existing Clang host frameworks."""
+    eligible = set()
+    existing = {v['module'] for v in old_swift['members'].values()}
+    for key in current['members'].keys() - previous['members'].keys():
+        host = current['members'][key]
+        row = new_swift['members'].get(key)
+        if (not row or host['module'] in existing or host['module'] not in modules or
+                any(host[k] != row[k] for k in ('module', 'name')) or
+                host['targets'].keys() != row['targets'].keys()):
+            continue
+        if all(item['status'] == row['targets'][rid]['status'] and
+               item.get('declaration') == row['targets'][rid].get('declaration') and
+               item['detail'] == row['targets'][rid]['detail']
+               for rid, item in host['targets'].items()):
+            eligible.add(key)
+    return eligible
+
+
+def compare(previous, current, *, verified_host_imports=(), allow_new_header_frameworks=False, allow_new_header_fields=(), allow_new_header_members=(), allow_new_swift_frameworks=(),
             allow_new_host_frameworks=()):
     catalog.validate(previous)
     catalog.validate(current)
     catalog.same_surface(previous, current, allow_new_header_frameworks=allow_new_header_frameworks, allow_new_header_fields=allow_new_header_fields, allow_new_header_members=allow_new_header_members,
                          allow_new_swift_frameworks=allow_new_swift_frameworks,
-                         allow_new_host_frameworks=allow_new_host_frameworks)
+                         allow_new_host_frameworks=allow_new_host_frameworks,
+                         verified_host_imports=verified_host_imports)
     before, after = previous['members'], current['members']
     gained = Counter(after[key]['module'] for key in after.keys() - before.keys() if not catalog.pending(after[key]))
     losses = []
@@ -136,7 +156,11 @@ def check(previous, current, *, allow_new_header_frameworks=False, allow_new_hea
         settings.add((new['sdk'], new['minimum']))
         if len(settings) != 1:
             raise ValueError('Inconsistent SDK or deployment target across audit reports')
-        counts = compare(old, new, allow_new_header_frameworks=allow_new_header_frameworks, allow_new_header_fields=allow_new_header_fields, allow_new_header_members=allow_new_header_members,
+        verified = ()
+        if scope == 'host' and allow_new_swift_frameworks:
+            verified = new_host_imports(old, new, catalog.load_swift(previous),
+                                        catalog.load_swift(current), allow_new_swift_frameworks)
+        counts = compare(old, new, verified_host_imports=verified, allow_new_header_frameworks=allow_new_header_frameworks, allow_new_header_fields=allow_new_header_fields, allow_new_header_members=allow_new_header_members,
                          allow_new_swift_frameworks=allow_new_swift_frameworks,
                          allow_new_host_frameworks=allow_new_host_frameworks)
         if new['total'] > old['total']:

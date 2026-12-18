@@ -2,7 +2,27 @@
 from copy import deepcopy
 import unittest
 
-from check_coverage import compare
+from check_coverage import compare, new_host_imports
+
+
+class ImportedHostTests(unittest.TestCase):
+    def test_host_addition_requires_new_framework_and_matching_swift_evidence(self):
+        old, new = report(), report()
+        row = deepcopy(new['members']['Kit:s:frame'])
+        row['name'] = 'Frame.extra'
+        new['members']['Kit:s:extra'] = row
+        new.update(total=2, pending=2)
+        absent = dict(members={})
+        source = deepcopy(new)
+        allowed = new_host_imports(old, new, absent, source, ['Kit'])
+        self.assertEqual(allowed, {'Kit:s:extra'})
+        compare(old, new, verified_host_imports=allowed)
+        self.assertFalse(new_host_imports(old, new, old, source, ['Kit']))
+        self.assertFalse(new_host_imports(old, new, absent, source, []))
+        row['targets']['device']['detail'] = 'unrelated'
+        self.assertFalse(new_host_imports(old, new, absent, source, ['Kit']))
+        with self.assertRaises(ValueError):
+            compare(old, new)
 
 
 def report():

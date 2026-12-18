@@ -412,7 +412,7 @@ def with_version(doc, folder):
 
 
 def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_new_header_fields=(), allow_new_header_members=(), allow_new_swift_frameworks=(),
-                 allow_new_host_frameworks=()):
+                 allow_new_host_frameworks=(), verified_host_imports=()):
     before, after = previous['members'], current['members']
     original = {row['module'] for row in before.values()}
     added = after.keys() - before.keys()
@@ -433,6 +433,8 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
         module = item['module']
         if not key.startswith(module + ':'):
             return False
+        if scope in (None, 'host') and key in verified_host_imports:
+            return True
         if module in original:
             # Permit the first full scan of a named framework, including
             # unbound declarations. Never allow removal or changes to existing
