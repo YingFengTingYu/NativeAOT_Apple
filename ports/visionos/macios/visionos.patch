@@ -29875,6 +29875,61 @@ index 0000000000000000000000000000000000000000..f791421f2fa42256c24c6b603b54ee10
 +def audit(rows):
 +    return match(rows, *(json.loads((OBJ / name).read_text()) for name in
 +                         ('constants.json', 'constant-exports.json')))
+diff --git a/visionos/arkit_availability.py b/visionos/arkit_availability.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d73c2463b763d3bd2743ca7304ccdfa02ebb9bd
+--- /dev/null
++++ b/visionos/arkit_availability.py
+@@ -0,0 +1,49 @@
++"""Recover XROS typedef availability omitted on anonymous ARKit C enum graphs."""
++import re
++import subprocess
++
++from build import MINIMUM
++
++
++def numbers(value):
++    parts = tuple(map(int, value.split('.')))
++    return parts + (0,) * (3 - len(parts))
++
++
++def apply(rows, ast):
++    types = {r['name'] for r in rows if r['kind'] == 'enum' and r['name'].startswith('ar_')}
++    versions = {}
++    for name, block in re.findall(r'^Dumping (ar_\w+_t):\n(TypedefDecl.*?)(?=\n\n|\Z)', ast, re.S | re.M):
++        if name not in types:
++            continue
++        attributes = re.findall(r'^..AvailabilityAttr .+ (?:xros|visionos) ([\d.]+) ([\d.]+) ([\d.]+) (.*)$',
++                                block, re.M)
++        if len(attributes) != 1 or name in versions:
++            raise ValueError('Review ARKit typedef availability ' + name)
++        start, deprecated, obsolete, tail = attributes[0]
++        reason = ('unavailable-arkit-typedef' if 'Unavailable' in tail or any(numbers(obsolete)) else
++                  'deprecated-arkit-typedef' if any(numbers(deprecated)) else '')
++        versions[name] = numbers(start), reason
++    if types != versions.keys():
++        raise ValueError('Missing ARKit public typedefs ' + str(sorted(types - versions.keys())))
++    for row in rows:
++        name = row['name'].partition('.')[0]
++        if name not in versions or row['kind'] not in ('enum', 'enum.case'):
++            continue
++        floor, reason = versions[name]
++        if reason:
++            # Keep graph entries visible as gaps even when the enclosing
++            # typedef is deprecated and its cases have no annotations.
++            row['unboundReason'] = reason
++        if row['status'] in ('available', 'introduced-later'):
++            row['minimum'] = max(tuple(row['minimum']), floor)
++            if row['minimum'] > numbers(MINIMUM):
++                row['status'] = 'introduced-later'
++
++
++def verify(rows, triple, sysroot):
++    ast = subprocess.run(['xcrun', 'clang', '-target', triple, '-isysroot', sysroot, '-x', 'objective-c',
++                          '-fobjc-arc', '-fblocks', '-fsyntax-only', '-Xclang', '-ast-dump',
++                          '-Xclang', '-ast-dump-filter', '-Xclang', 'ar_', '-'],
++                         input='#import <ARKit/ARKit.h>\n', stdout=subprocess.PIPE, text=True, check=True)
++    apply(rows, ast.stdout)
 diff --git a/visionos/audio_blocks.py b/visionos/audio_blocks.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..0f5824e62c6f2acc7e336f79c4c4d11c0244a9b4
@@ -34135,11 +34190,12 @@ index 0000000000000000000000000000000000000000..be6c1aa69d7c3c77ca396e962d6faa81
 +            raise ValueError('Missing physical-device guard for ' + row['name'])
 diff --git a/visionos/enum-frameworks.json b/visionos/enum-frameworks.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..af10eafe53958b2ce04bf0850736a2fc366662af
+index 0000000000000000000000000000000000000000..fd04f235bd34f1acc5612649ef731e024d90bd6f
 --- /dev/null
 +++ b/visionos/enum-frameworks.json
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,45 @@
 +{
++  "ARKit": [],
 +  "ARKitCore": [
 +    "ARKit/ARKit.h"
 +  ],
@@ -34185,10 +34241,10 @@ index 0000000000000000000000000000000000000000..af10eafe53958b2ce04bf0850736a2fc
 +}
 diff --git a/visionos/enum_surface.py b/visionos/enum_surface.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..04e8f81e89493d6b6e5b4e0913eeeca023b923fa
+index 0000000000000000000000000000000000000000..a0c7643b4cf0fa95b021d7a88539140ebfc4fd57
 --- /dev/null
 +++ b/visionos/enum_surface.py
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,210 @@
 +"""Derive public enum coverage from equivalent declarations and values on both targets."""
 +import json
 +import re
@@ -34207,9 +34263,34 @@ index 0000000000000000000000000000000000000000..04e8f81e89493d6b6e5b4e0913eeeca0
 +              ('UIUtilities', 'UIRectEdge')}
 +
 +
++def enum_key(row):
++    # The public ARKit umbrella reexports ARKitCore on the device. The
++    # simulator declares the same C enums in ARKit directly. Keep the
++    # original source owner in the inventory, pairing only these C names.
++    owner = row['name'].partition('.')[0]
++    module = row['framework']
++    if module == 'ARKitCore' and owner.startswith('ar_') and owner.endswith('_t'):
++        module = 'ARKit'
++    return module, row['name']
++
++
++def arkit_name(native, symbol=None):
++    if not re.fullmatch(r'ar_[a-z0-9_]+_t', native):
++        raise ValueError('Review ARKit enum ' + native)
++    if symbol is None:
++        parts = native[3:-2]
++    else:
++        prefix = 'ar_camera_region_' if native == 'ar_camera_region_camera_enhancement_t' else native[:-1]
++        if not symbol.startswith(prefix):
++            raise ValueError('Review ARKit constant ' + symbol)
++        parts = symbol[len(prefix):]
++    return ('AR' if symbol is None else '') + ''.join(x.capitalize() for x in parts.split('_'))
++
++
 +def available(table):
-+    return {(r['framework'], r['name']): r for r in table['symbols']
++    return {enum_key(r): r for r in table['symbols']
 +            if r['kind'] in ('enum', 'enum.case') and r['status'] in ('available', 'introduced-later')
++            and r.get('unboundReason') not in ('deprecated-arkit-typedef', 'unavailable-arkit-typedef')
 +            and (r['framework'], r['name'].partition('.')[0]) not in BLOCKED
 +            and (r['framework'], r['name'].partition('.')[0]) not in REEXPORTED}
 +
@@ -34288,7 +34369,7 @@ index 0000000000000000000000000000000000000000..04e8f81e89493d6b6e5b4e0913eeeca0
 +        for owner, fields in owners.items():
 +            row = types[module, owner]
 +            base = storage_type(row)
-+            managed = names.get(owner, owner)
++            managed = arkit_name(owner) if module == "ARKit" else names.get(owner, owner)
 +            prefix = spec.get('prefixes', {}).get(managed, managed)
 +            if owner == 'CGImageAlphaInfo':
 +                prefix = 'kCGImageAlpha'
@@ -34301,6 +34382,8 @@ index 0000000000000000000000000000000000000000..04e8f81e89493d6b6e5b4e0913eeeca0
 +            cases = []
 +            for key, since in fields.items():
 +                alias = spec.get('aliases', {}).get(key, key.removeprefix(prefix))
++                if module == 'ARKit':
++                    alias = arkit_name(owner, key)
 +                if not re.fullmatch('[A-Za-z][A-Za-z0-9_]*', alias) or alias == managed:
 +                    alias = key
 +                cases.append(dict(symbol=key, member=alias, version=since, value=values[module][key]))
@@ -34322,7 +34405,13 @@ index 0000000000000000000000000000000000000000..04e8f81e89493d6b6e5b4e0913eeeca0
 +        if key in BLOCKED:
 +            row['unboundReason'] = BLOCKED[key]
 +    names = members['used']
-+    source = {(r['framework'], r['name']): r for r in rows if r['kind'] in ('enum', 'enum.case')}
++    source = {}
++    for row in rows:
++        if row['kind'] in ('enum', 'enum.case'):
++            key = enum_key(row)
++            if key in source and row['framework'] != source[key]['framework']:
++                raise ValueError('Ambiguous enum owner for ' + row['name'])
++            source[key] = row
 +    found = {}
 +    for group in catalog:
 +        module, owner = group['module'], group['owner']
@@ -34671,10 +34760,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..d4bfdf744434e396804e1d5db377357e30f18ee1
+index 0000000000000000000000000000000000000000..f640eb53d8a3cb07eaa513e8d933a77646fd1072
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,222731 @@
+@@ -0,0 +1,223223 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -90943,6 +91032,498 @@ index 0000000000000000000000000000000000000000..d4bfdf744434e396804e1d5db377357e
 +  ],
 +  "c:@EA@MPSImageType@MPSImageType_typeMask": [
 +    "MetalPerformanceShaders.MPSImageType.MPSImageType_typeMask"
++  ],
++  "c:@EA@ar_accessory_anchor_tracking_state_t": [
++    "ARKit.ARAccessoryAnchorTrackingState"
++  ],
++  "c:@EA@ar_accessory_anchor_tracking_state_t@ar_accessory_anchor_tracking_state_orientation_tracked": [
++    "ARKit.ARAccessoryAnchorTrackingState.OrientationTracked"
++  ],
++  "c:@EA@ar_accessory_anchor_tracking_state_t@ar_accessory_anchor_tracking_state_position_orientation_tracked": [
++    "ARKit.ARAccessoryAnchorTrackingState.PositionOrientationTracked"
++  ],
++  "c:@EA@ar_accessory_anchor_tracking_state_t@ar_accessory_anchor_tracking_state_position_orientation_tracked_low_accuracy": [
++    "ARKit.ARAccessoryAnchorTrackingState.PositionOrientationTrackedLowAccuracy"
++  ],
++  "c:@EA@ar_accessory_anchor_tracking_state_t@ar_accessory_anchor_tracking_state_untracked": [
++    "ARKit.ARAccessoryAnchorTrackingState.Untracked"
++  ],
++  "c:@EA@ar_accessory_chirality_t": [
++    "ARKit.ARAccessoryChirality"
++  ],
++  "c:@EA@ar_accessory_chirality_t@ar_accessory_chirality_left": [
++    "ARKit.ARAccessoryChirality.Left"
++  ],
++  "c:@EA@ar_accessory_chirality_t@ar_accessory_chirality_right": [
++    "ARKit.ARAccessoryChirality.Right"
++  ],
++  "c:@EA@ar_accessory_chirality_t@ar_accessory_chirality_unspecified": [
++    "ARKit.ARAccessoryChirality.Unspecified"
++  ],
++  "c:@EA@ar_accessory_source_type_t": [
++    "ARKit.ARAccessorySourceType"
++  ],
++  "c:@EA@ar_accessory_source_type_t@ar_accessory_source_type_device": [
++    "ARKit.ARAccessorySourceType.Device"
++  ],
++  "c:@EA@ar_accessory_tracking_error_code_t": [
++    "ARKit.ARAccessoryTrackingErrorCode"
++  ],
++  "c:@EA@ar_accessory_tracking_error_code_t@ar_accessory_tracking_error_code_accessory_loading_failed": [
++    "ARKit.ARAccessoryTrackingErrorCode.AccessoryLoadingFailed"
++  ],
++  "c:@EA@ar_accessory_tracking_error_code_t@ar_accessory_tracking_error_code_update_accessories_failed": [
++    "ARKit.ARAccessoryTrackingErrorCode.UpdateAccessoriesFailed"
++  ],
++  "c:@EA@ar_authorization_status_t": [
++    "ARKit.ARAuthorizationStatus"
++  ],
++  "c:@EA@ar_authorization_status_t@ar_authorization_status_allowed": [
++    "ARKit.ARAuthorizationStatus.Allowed"
++  ],
++  "c:@EA@ar_authorization_status_t@ar_authorization_status_denied": [
++    "ARKit.ARAuthorizationStatus.Denied"
++  ],
++  "c:@EA@ar_authorization_status_t@ar_authorization_status_not_determined": [
++    "ARKit.ARAuthorizationStatus.NotDetermined"
++  ],
++  "c:@EA@ar_authorization_type_t": [
++    "ARKit.ARAuthorizationType"
++  ],
++  "c:@EA@ar_authorization_type_t@ar_authorization_type_accessory_tracking": [
++    "ARKit.ARAuthorizationType.AccessoryTracking"
++  ],
++  "c:@EA@ar_authorization_type_t@ar_authorization_type_camera_access": [
++    "ARKit.ARAuthorizationType.CameraAccess"
++  ],
++  "c:@EA@ar_authorization_type_t@ar_authorization_type_hand_tracking": [
++    "ARKit.ARAuthorizationType.HandTracking"
++  ],
++  "c:@EA@ar_authorization_type_t@ar_authorization_type_none": [
++    "ARKit.ARAuthorizationType.None"
++  ],
++  "c:@EA@ar_authorization_type_t@ar_authorization_type_world_sensing": [
++    "ARKit.ARAuthorizationType.WorldSensing"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t": [
++    "ARKit.ARBarcodeDetectionSymbology"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_aztec": [
++    "ARKit.ARBarcodeDetectionSymbology.Aztec"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_codabar": [
++    "ARKit.ARBarcodeDetectionSymbology.Codabar"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_code_128": [
++    "ARKit.ARBarcodeDetectionSymbology.Code128"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_code_39": [
++    "ARKit.ARBarcodeDetectionSymbology.Code39"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_code_39_checksum": [
++    "ARKit.ARBarcodeDetectionSymbology.Code39Checksum"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_code_39_full_ascii": [
++    "ARKit.ARBarcodeDetectionSymbology.Code39FullAscii"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_code_39_full_ascii_checksum": [
++    "ARKit.ARBarcodeDetectionSymbology.Code39FullAsciiChecksum"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_code_93": [
++    "ARKit.ARBarcodeDetectionSymbology.Code93"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_code_93i": [
++    "ARKit.ARBarcodeDetectionSymbology.Code93i"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_data_matrix": [
++    "ARKit.ARBarcodeDetectionSymbology.DataMatrix"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_ean_13": [
++    "ARKit.ARBarcodeDetectionSymbology.Ean13"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_ean_8": [
++    "ARKit.ARBarcodeDetectionSymbology.Ean8"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_gs1_databar": [
++    "ARKit.ARBarcodeDetectionSymbology.Gs1Databar"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_gs1_databar_expanded": [
++    "ARKit.ARBarcodeDetectionSymbology.Gs1DatabarExpanded"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_gs1_databar_limited": [
++    "ARKit.ARBarcodeDetectionSymbology.Gs1DatabarLimited"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_itf": [
++    "ARKit.ARBarcodeDetectionSymbology.Itf"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_itf_14": [
++    "ARKit.ARBarcodeDetectionSymbology.Itf14"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_itf_checksum": [
++    "ARKit.ARBarcodeDetectionSymbology.ItfChecksum"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_micropdf417": [
++    "ARKit.ARBarcodeDetectionSymbology.Micropdf417"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_microqr": [
++    "ARKit.ARBarcodeDetectionSymbology.Microqr"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_msi_plessey": [
++    "ARKit.ARBarcodeDetectionSymbology.MsiPlessey"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_none": [
++    "ARKit.ARBarcodeDetectionSymbology.None"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_pdf417": [
++    "ARKit.ARBarcodeDetectionSymbology.Pdf417"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_qr": [
++    "ARKit.ARBarcodeDetectionSymbology.Qr"
++  ],
++  "c:@EA@ar_barcode_detection_symbology_t@ar_barcode_detection_symbology_upce": [
++    "ARKit.ARBarcodeDetectionSymbology.Upce"
++  ],
++  "c:@EA@ar_camera_position_t": [
++    "ARKit.ARCameraPosition"
++  ],
++  "c:@EA@ar_camera_position_t@ar_camera_position_left": [
++    "ARKit.ARCameraPosition.Left"
++  ],
++  "c:@EA@ar_camera_position_t@ar_camera_position_right": [
++    "ARKit.ARCameraPosition.Right"
++  ],
++  "c:@EA@ar_camera_rectification_type_t": [
++    "ARKit.ARCameraRectificationType"
++  ],
++  "c:@EA@ar_camera_rectification_type_t@ar_camera_rectification_type_mono": [
++    "ARKit.ARCameraRectificationType.Mono"
++  ],
++  "c:@EA@ar_camera_rectification_type_t@ar_camera_rectification_type_stereo_corrected": [
++    "ARKit.ARCameraRectificationType.StereoCorrected"
++  ],
++  "c:@EA@ar_camera_region_camera_enhancement_t": [
++    "ARKit.ARCameraRegionCameraEnhancement"
++  ],
++  "c:@EA@ar_camera_region_camera_enhancement_t@ar_camera_region_contrast_and_vibrancy": [
++    "ARKit.ARCameraRegionCameraEnhancement.ContrastAndVibrancy"
++  ],
++  "c:@EA@ar_camera_region_camera_enhancement_t@ar_camera_region_stabilization": [
++    "ARKit.ARCameraRegionCameraEnhancement.Stabilization"
++  ],
++  "c:@EA@ar_camera_region_error_code_t": [
++    "ARKit.ARCameraRegionErrorCode"
++  ],
++  "c:@EA@ar_camera_region_error_code_t@ar_camera_region_error_code_add_anchor_failed": [
++    "ARKit.ARCameraRegionErrorCode.AddAnchorFailed"
++  ],
++  "c:@EA@ar_camera_region_error_code_t@ar_camera_region_error_code_anchor_max_limit_reached": [
++    "ARKit.ARCameraRegionErrorCode.AnchorMaxLimitReached"
++  ],
++  "c:@EA@ar_camera_region_error_code_t@ar_camera_region_error_code_remove_anchor_failed": [
++    "ARKit.ARCameraRegionErrorCode.RemoveAnchorFailed"
++  ],
++  "c:@EA@ar_camera_type_t": [
++    "ARKit.ARCameraType"
++  ],
++  "c:@EA@ar_camera_type_t@ar_camera_type_main": [
++    "ARKit.ARCameraType.Main"
++  ],
++  "c:@EA@ar_data_provider_state_t": [
++    "ARKit.ARDataProviderState"
++  ],
++  "c:@EA@ar_data_provider_state_t@ar_data_provider_state_initialized": [
++    "ARKit.ARDataProviderState.Initialized"
++  ],
++  "c:@EA@ar_data_provider_state_t@ar_data_provider_state_paused": [
++    "ARKit.ARDataProviderState.Paused"
++  ],
++  "c:@EA@ar_data_provider_state_t@ar_data_provider_state_running": [
++    "ARKit.ARDataProviderState.Running"
++  ],
++  "c:@EA@ar_data_provider_state_t@ar_data_provider_state_stopped": [
++    "ARKit.ARDataProviderState.Stopped"
++  ],
++  "c:@EA@ar_device_anchor_query_status_t": [
++    "ARKit.ARDeviceAnchorQueryStatus"
++  ],
++  "c:@EA@ar_device_anchor_query_status_t@ar_device_anchor_query_status_failure": [
++    "ARKit.ARDeviceAnchorQueryStatus.Failure"
++  ],
++  "c:@EA@ar_device_anchor_query_status_t@ar_device_anchor_query_status_success": [
++    "ARKit.ARDeviceAnchorQueryStatus.Success"
++  ],
++  "c:@EA@ar_device_anchor_tracking_state_t": [
++    "ARKit.ARDeviceAnchorTrackingState"
++  ],
++  "c:@EA@ar_device_anchor_tracking_state_t@ar_device_anchor_tracking_state_orientation_tracked": [
++    "ARKit.ARDeviceAnchorTrackingState.OrientationTracked"
++  ],
++  "c:@EA@ar_device_anchor_tracking_state_t@ar_device_anchor_tracking_state_tracked": [
++    "ARKit.ARDeviceAnchorTrackingState.Tracked"
++  ],
++  "c:@EA@ar_device_anchor_tracking_state_t@ar_device_anchor_tracking_state_untracked": [
++    "ARKit.ARDeviceAnchorTrackingState.Untracked"
++  ],
++  "c:@EA@ar_device_fit_status_t": [
++    "ARKit.ARDeviceFitStatus"
++  ],
++  "c:@EA@ar_device_fit_status_t@ar_device_fit_status_eyes_above": [
++    "ARKit.ARDeviceFitStatus.EyesAbove"
++  ],
++  "c:@EA@ar_device_fit_status_t@ar_device_fit_status_eyes_backward": [
++    "ARKit.ARDeviceFitStatus.EyesBackward"
++  ],
++  "c:@EA@ar_device_fit_status_t@ar_device_fit_status_eyes_below": [
++    "ARKit.ARDeviceFitStatus.EyesBelow"
++  ],
++  "c:@EA@ar_device_fit_status_t@ar_device_fit_status_eyes_forward": [
++    "ARKit.ARDeviceFitStatus.EyesForward"
++  ],
++  "c:@EA@ar_device_fit_status_t@ar_device_fit_status_eyes_left": [
++    "ARKit.ARDeviceFitStatus.EyesLeft"
++  ],
++  "c:@EA@ar_device_fit_status_t@ar_device_fit_status_eyes_right": [
++    "ARKit.ARDeviceFitStatus.EyesRight"
++  ],
++  "c:@EA@ar_device_fit_status_t@ar_device_fit_status_unknown": [
++    "ARKit.ARDeviceFitStatus.Unknown"
++  ],
++  "c:@EA@ar_device_fit_status_t@ar_device_fit_status_valid": [
++    "ARKit.ARDeviceFitStatus.Valid"
++  ],
++  "c:@EA@ar_geometry_primitive_type_t": [
++    "ARKit.ARGeometryPrimitiveType"
++  ],
++  "c:@EA@ar_geometry_primitive_type_t@ar_geometry_primitive_type_line": [
++    "ARKit.ARGeometryPrimitiveType.Line"
++  ],
++  "c:@EA@ar_geometry_primitive_type_t@ar_geometry_primitive_type_triangle": [
++    "ARKit.ARGeometryPrimitiveType.Triangle"
++  ],
++  "c:@EA@ar_hand_anchor_query_status_t": [
++    "ARKit.ARHandAnchorQueryStatus"
++  ],
++  "c:@EA@ar_hand_anchor_query_status_t@ar_hand_anchor_query_status_failure": [
++    "ARKit.ARHandAnchorQueryStatus.Failure"
++  ],
++  "c:@EA@ar_hand_anchor_query_status_t@ar_hand_anchor_query_status_success": [
++    "ARKit.ARHandAnchorQueryStatus.Success"
++  ],
++  "c:@EA@ar_hand_chirality_t": [
++    "ARKit.ARHandChirality"
++  ],
++  "c:@EA@ar_hand_chirality_t@ar_hand_chirality_left": [
++    "ARKit.ARHandChirality.Left"
++  ],
++  "c:@EA@ar_hand_chirality_t@ar_hand_chirality_right": [
++    "ARKit.ARHandChirality.Right"
++  ],
++  "c:@EA@ar_hand_fidelity_t": [
++    "ARKit.ARHandFidelity"
++  ],
++  "c:@EA@ar_hand_fidelity_t@ar_hand_fidelity_high": [
++    "ARKit.ARHandFidelity.High"
++  ],
++  "c:@EA@ar_hand_fidelity_t@ar_hand_fidelity_nominal": [
++    "ARKit.ARHandFidelity.Nominal"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t": [
++    "ARKit.ARHandSkeletonJointName"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_forearm_arm": [
++    "ARKit.ARHandSkeletonJointName.ForearmArm"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_forearm_wrist": [
++    "ARKit.ARHandSkeletonJointName.ForearmWrist"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_index_finger_intermediate_base": [
++    "ARKit.ARHandSkeletonJointName.IndexFingerIntermediateBase"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_index_finger_intermediate_tip": [
++    "ARKit.ARHandSkeletonJointName.IndexFingerIntermediateTip"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_index_finger_knuckle": [
++    "ARKit.ARHandSkeletonJointName.IndexFingerKnuckle"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_index_finger_metacarpal": [
++    "ARKit.ARHandSkeletonJointName.IndexFingerMetacarpal"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_index_finger_tip": [
++    "ARKit.ARHandSkeletonJointName.IndexFingerTip"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_little_finger_intermediate_base": [
++    "ARKit.ARHandSkeletonJointName.LittleFingerIntermediateBase"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_little_finger_intermediate_tip": [
++    "ARKit.ARHandSkeletonJointName.LittleFingerIntermediateTip"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_little_finger_knuckle": [
++    "ARKit.ARHandSkeletonJointName.LittleFingerKnuckle"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_little_finger_metacarpal": [
++    "ARKit.ARHandSkeletonJointName.LittleFingerMetacarpal"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_little_finger_tip": [
++    "ARKit.ARHandSkeletonJointName.LittleFingerTip"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_middle_finger_intermediate_base": [
++    "ARKit.ARHandSkeletonJointName.MiddleFingerIntermediateBase"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_middle_finger_intermediate_tip": [
++    "ARKit.ARHandSkeletonJointName.MiddleFingerIntermediateTip"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_middle_finger_knuckle": [
++    "ARKit.ARHandSkeletonJointName.MiddleFingerKnuckle"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_middle_finger_metacarpal": [
++    "ARKit.ARHandSkeletonJointName.MiddleFingerMetacarpal"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_middle_finger_tip": [
++    "ARKit.ARHandSkeletonJointName.MiddleFingerTip"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_ring_finger_intermediate_base": [
++    "ARKit.ARHandSkeletonJointName.RingFingerIntermediateBase"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_ring_finger_intermediate_tip": [
++    "ARKit.ARHandSkeletonJointName.RingFingerIntermediateTip"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_ring_finger_knuckle": [
++    "ARKit.ARHandSkeletonJointName.RingFingerKnuckle"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_ring_finger_metacarpal": [
++    "ARKit.ARHandSkeletonJointName.RingFingerMetacarpal"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_ring_finger_tip": [
++    "ARKit.ARHandSkeletonJointName.RingFingerTip"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_thumb_intermediate_base": [
++    "ARKit.ARHandSkeletonJointName.ThumbIntermediateBase"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_thumb_intermediate_tip": [
++    "ARKit.ARHandSkeletonJointName.ThumbIntermediateTip"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_thumb_knuckle": [
++    "ARKit.ARHandSkeletonJointName.ThumbKnuckle"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_thumb_tip": [
++    "ARKit.ARHandSkeletonJointName.ThumbTip"
++  ],
++  "c:@EA@ar_hand_skeleton_joint_name_t@ar_hand_skeleton_joint_name_wrist": [
++    "ARKit.ARHandSkeletonJointName.Wrist"
++  ],
++  "c:@EA@ar_object_tracking_error_code_t": [
++    "ARKit.ARObjectTrackingErrorCode"
++  ],
++  "c:@EA@ar_object_tracking_error_code_t@ar_object_tracking_error_code_reference_object_loading_failed": [
++    "ARKit.ARObjectTrackingErrorCode.ReferenceObjectLoadingFailed"
++  ],
++  "c:@EA@ar_plane_alignment_t": [
++    "ARKit.ARPlaneAlignment"
++  ],
++  "c:@EA@ar_plane_alignment_t@ar_plane_alignment_horizontal": [
++    "ARKit.ARPlaneAlignment.Horizontal"
++  ],
++  "c:@EA@ar_plane_alignment_t@ar_plane_alignment_none": [
++    "ARKit.ARPlaneAlignment.None"
++  ],
++  "c:@EA@ar_plane_alignment_t@ar_plane_alignment_slanted": [
++    "ARKit.ARPlaneAlignment.Slanted"
++  ],
++  "c:@EA@ar_plane_alignment_t@ar_plane_alignment_vertical": [
++    "ARKit.ARPlaneAlignment.Vertical"
++  ],
++  "c:@EA@ar_scene_reconstruction_mode_t": [
++    "ARKit.ARSceneReconstructionMode"
++  ],
++  "c:@EA@ar_scene_reconstruction_mode_t@ar_scene_reconstruction_mode_classification": [
++    "ARKit.ARSceneReconstructionMode.Classification"
++  ],
++  "c:@EA@ar_scene_reconstruction_mode_t@ar_scene_reconstruction_mode_default": [
++    "ARKit.ARSceneReconstructionMode.Default"
++  ],
++  "c:@EA@ar_session_error_code_t": [
++    "ARKit.ARSessionErrorCode"
++  ],
++  "c:@EA@ar_session_error_code_t@ar_session_error_code_data_provider_failed_to_run": [
++    "ARKit.ARSessionErrorCode.DataProviderFailedToRun"
++  ],
++  "c:@EA@ar_session_error_code_t@ar_session_error_code_data_provider_not_authorized": [
++    "ARKit.ARSessionErrorCode.DataProviderNotAuthorized"
++  ],
++  "c:@EA@ar_surface_classification_t": [
++    "ARKit.ARSurfaceClassification"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_bed": [
++    "ARKit.ARSurfaceClassification.Bed"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_cabinet": [
++    "ARKit.ARSurfaceClassification.Cabinet"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_ceiling": [
++    "ARKit.ARSurfaceClassification.Ceiling"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_door": [
++    "ARKit.ARSurfaceClassification.Door"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_floor": [
++    "ARKit.ARSurfaceClassification.Floor"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_home_appliance": [
++    "ARKit.ARSurfaceClassification.HomeAppliance"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_none": [
++    "ARKit.ARSurfaceClassification.None"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_plant": [
++    "ARKit.ARSurfaceClassification.Plant"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_seat": [
++    "ARKit.ARSurfaceClassification.Seat"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_stairs": [
++    "ARKit.ARSurfaceClassification.Stairs"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_table": [
++    "ARKit.ARSurfaceClassification.Table"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_tv": [
++    "ARKit.ARSurfaceClassification.Tv"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_wall": [
++    "ARKit.ARSurfaceClassification.Wall"
++  ],
++  "c:@EA@ar_surface_classification_t@ar_surface_classification_window": [
++    "ARKit.ARSurfaceClassification.Window"
++  ],
++  "c:@EA@ar_transform_correction_t": [
++    "ARKit.ARTransformCorrection"
++  ],
++  "c:@EA@ar_transform_correction_t@ar_transform_correction_none": [
++    "ARKit.ARTransformCorrection.None"
++  ],
++  "c:@EA@ar_transform_correction_t@ar_transform_correction_rendered": [
++    "ARKit.ARTransformCorrection.Rendered"
++  ],
++  "c:@EA@ar_world_anchor_sharing_availability_t": [
++    "ARKit.ARWorldAnchorSharingAvailability"
++  ],
++  "c:@EA@ar_world_anchor_sharing_availability_t@ar_world_anchor_sharing_availability_available": [
++    "ARKit.ARWorldAnchorSharingAvailability.Available"
++  ],
++  "c:@EA@ar_world_anchor_sharing_availability_t@ar_world_anchor_sharing_availability_unavailable": [
++    "ARKit.ARWorldAnchorSharingAvailability.Unavailable"
++  ],
++  "c:@EA@ar_world_tracking_error_code_t": [
++    "ARKit.ARWorldTrackingErrorCode"
++  ],
++  "c:@EA@ar_world_tracking_error_code_t@ar_world_tracking_error_code_add_anchor_failed": [
++    "ARKit.ARWorldTrackingErrorCode.AddAnchorFailed"
++  ],
++  "c:@EA@ar_world_tracking_error_code_t@ar_world_tracking_error_code_anchor_max_limit_reached": [
++    "ARKit.ARWorldTrackingErrorCode.AnchorMaxLimitReached"
++  ],
++  "c:@EA@ar_world_tracking_error_code_t@ar_world_tracking_error_code_remove_anchor_failed": [
++    "ARKit.ARWorldTrackingErrorCode.RemoveAnchorFailed"
 +  ],
 +  "c:@EA@nw_browser_state_t": [
 +    "Network.nw_browser_state_t"
@@ -258312,10 +258893,10 @@ index 0000000000000000000000000000000000000000..b21dfbba2a1273991af5d7b77b8e1e1e
 +    print(f'bgen emitted {len(sources)} sources, selected types verified')
 diff --git a/visionos/headers.py b/visionos/headers.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d29423ed4885cc473a02f0492b2258c2851739cc
+index 0000000000000000000000000000000000000000..196f5bf202fe9da1fcde1cb033535338b4adb1cc
 --- /dev/null
 +++ b/visionos/headers.py
-@@ -0,0 +1,420 @@
+@@ -0,0 +1,424 @@
 +"""Check the projection against both Apple SDKs, preserving distinct symbol IDs."""
 +import json
 +import re
@@ -258568,8 +259149,12 @@ index 0000000000000000000000000000000000000000..d29423ed4885cc473a02f0492b2258c2
 +            verify_midi_client(symbols)
 +        # Retain field USRs even for layouts the generator cannot yet express.
 +        kinds.add('objective-c.struct')
-+        return list(records([s for s in symbols if s['kind']['identifier'] in kinds
++        rows = list(records([s for s in symbols if s['kind']['identifier'] in kinds
 +                             or '@FI@' in s['identifier']['precise']], module))
++        if module in ('ARKit', 'ARKitCore') and rows:
++            import arkit_availability
++            arkit_availability.verify(rows, triple, sysroot)
++        return rows
 +
 +    with ThreadPoolExecutor(max_workers=4) as workers:
 +        return [row for group in workers.map(read, spec) for row in group]
@@ -264513,13 +265098,13 @@ index 0000000000000000000000000000000000000000..889971cfcbbb464f5860652b344147ec
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..77821b4eff55e478190626e443ffcd361aaccb10
+index 0000000000000000000000000000000000000000..226f822531411067a53b4dca98eda1c50de32214
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 233
++  "packRevision": 234
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -312917,6 +313502,54 @@ index 0000000000000000000000000000000000000000..b9c94cded852c0de7c2e8cfd43bbb150
 +        for changes in [dict(version=None), dict(value=0), dict(storage='Int64')]:
 +            with self.assertRaises(ValueError):
 +                match(**changes)
+diff --git a/visionos/test_arkit_availability.py b/visionos/test_arkit_availability.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f60c019e56f996027bd1003153cb92bbc43055e
+--- /dev/null
++++ b/visionos/test_arkit_availability.py
+@@ -0,0 +1,42 @@
++import unittest
++
++from arkit_availability import apply
++from enum_surface import available, arkit_name, enum_key
++
++
++class ARKitEnumTests(unittest.TestCase):
++    native = 'ar_hand_fidelity_t'
++
++    def rows(self, source='ARKit'):
++        return [dict(id='id-' + kind, framework=source, name=self.native + suffix, kind=kind,
++                     minimum=(0, 0, 0), status='available')
++                for kind, suffix in [('enum', ''), ('enum.case', '.ar_hand_fidelity_high')]]
++
++    def ast(self, version):
++        return (f'Dumping {self.native}:\nTypedefDecl 0x1 <src> {self.native}\n'
++                f'|-AvailabilityAttr 0x2 <src> xros {version} "" "" 0\n\n')
++
++    def test_identical_imports_keep_native_owners_and_case_versions(self):
++        device = self.rows('ARKitCore')
++        simulator = self.rows()
++        for rows in [device, simulator]:
++            rows[1]['minimum'] = (27, 0, 0)
++            apply(rows, self.ast('26.0 0 0'))
++            self.assertEqual([r['minimum'] for r in rows], [(26, 0, 0), (27, 0, 0)])
++            self.assertTrue(all(r['status'] == 'introduced-later' for r in rows))
++        self.assertEqual(enum_key(device[1]), enum_key(simulator[1]))
++        self.assertEqual(device[1]['framework'], 'ARKitCore')
++        self.assertEqual(enum_key(dict(device[0], name='ARHitTestResultType'))[0], 'ARKitCore')
++        self.assertEqual(arkit_name(self.native), 'ARHandFidelity')
++        self.assertEqual(arkit_name(self.native, 'ar_hand_fidelity_high'), 'High')
++
++    def test_deprecated_typedef_is_still_a_gap(self):
++        rows = self.rows()
++        apply(rows, self.ast('1.0 26.0 0'))
++        self.assertFalse(available(dict(symbols=rows)))
++        self.assertTrue(all(r['unboundReason'] == 'deprecated-arkit-typedef' for r in rows))
++
++    def test_require_one_typedef_and_one_platform_attribute(self):
++        for bad in ['', self.ast('1.0 0 0') * 2, self.ast('1.0 0 0').replace('xros', 'ios')]:
++            with self.assertRaises(ValueError):
++                apply(self.rows(), bad)
 diff --git a/visionos/test_audio_blocks.py b/visionos/test_audio_blocks.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..f27fff2e7061797d2478adb03d6e061ac32f61d5
