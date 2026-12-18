@@ -607,6 +607,9 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Metal resource IDs and buffer range ABI': [
+        'c:objc(pl)MTLSamplerState(py)gpuResourceID',
+    ],
     'Column-major matrices, native quaternion rotation and timed transforms': [
         'c:objc(cs)MDLTransform(im)initWithMatrix:resetsTransform:',
         'c:objc(cs)MDLTransform(im)setMatrix:forTime:',

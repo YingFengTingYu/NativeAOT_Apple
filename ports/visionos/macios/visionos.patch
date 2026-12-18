@@ -9931,10 +9931,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f951b3c27dad9c220546bf3de5f3840b960724b6
+index 0000000000000000000000000000000000000000..bb833c08c1e9674c9232eada570e17b90549b75b
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2607 @@
+@@ -0,0 +1,2609 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -10069,6 +10069,8 @@ index 0000000000000000000000000000000000000000..f951b3c27dad9c220546bf3de5f3840b
 +var metalStructs = new [] { "MTLClearColor", "MTLOrigin", "MTLSize", "MTLRegion", "MTLViewport", "MTLScissorRect",
 +    "MTLSizeAndAlign", "MTLResourceId", "MTLAccelerationStructureSizes", "MTLSamplePosition" };
 +supported.UnionWith (metalStructs);
++// Supplied by the paired and layout-checked record scan.
++supported.Add ("MTL4BufferRange");
 +
 +bool Supported (TypeSyntax type) => supported.Contains (type.ToString ()) ||
 +    type is GenericNameSyntax { Identifier.Text: "NSSet" } set &&
@@ -26187,10 +26189,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..46887ebeee5bba1122be00e9dcc6e3ac4df27b64
+index 0000000000000000000000000000000000000000..7202b9b81dee8157ff7bc34697acc7bdd9bccdd1
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1808 @@
+@@ -0,0 +1,1809 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -26477,6 +26479,7 @@ index 0000000000000000000000000000000000000000..46887ebeee5bba1122be00e9dcc6e3ac
 +    TensorGuards.Check ();
 +    MetalIOGuards.Check ();
 +    ScalerGuards.Check ();
++    ResourceHandles.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -28311,6 +28314,81 @@ index 0000000000000000000000000000000000000000..a2e14e27c63f6ab336cc6e888b6ddd1b
 +            throw new Exception ("Shader graph edge");
 +        Console.WriteLine ("macios RealityKit render camera, texture sampling, cloth, deformation and shader edges PASS");
 +    }
++}
+diff --git a/visionos/WindowProbe/ResourceHandles.cs b/visionos/WindowProbe/ResourceHandles.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a2fcc6ec33ef17a7713f8c65326bc7dcc3f0e2ed
+--- /dev/null
++++ b/visionos/WindowProbe/ResourceHandles.cs
+@@ -0,0 +1,42 @@
++using Metal;
++using System.Runtime.CompilerServices;
++using System.Runtime.InteropServices;
++using System.Runtime.Versioning;
++
++static class ResourceHandles {
++    [DllImport ("__Internal")]
++    static extern ulong ProbeTextureId (nint texture);
++
++    [DllImport ("__Internal")]
++    static extern ulong ProbeSamplerId (nint sampler);
++
++    [SupportedOSPlatform ("visionos26.0")]
++    static void CheckRange () {
++        var range = new MTL4BufferRange { BufferAddress = 0x1234567887654321UL, Length = ulong.MaxValue };
++        var words = MemoryMarshal.Cast<MTL4BufferRange, ulong> (MemoryMarshal.CreateReadOnlySpan (ref range, 1));
++        if (Unsafe.SizeOf<MTL4BufferRange> () != 16 || words[0] != range.BufferAddress || words[1] != range.Length)
++            throw new Exception ("Incorrect native buffer range layout");
++    }
++
++    internal static void Check () {
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26))
++            CheckRange ();
++        using var device = MTLDevice.SystemDefault ?? throw new Exception ("Missing Metal device");
++        using var descriptor = MTLTextureDescriptor.CreateTexture2DDescriptor (MTLPixelFormat.RGBA8Unorm, 8, 8, false);
++        using var a = device.CreateTexture (descriptor) ?? throw new Exception ("Missing texture");
++        using var b = device.CreateTexture (descriptor) ?? throw new Exception ("Missing second texture");
++        using var options = new MTLSamplerDescriptor { SupportArgumentBuffers = true };
++        using var sampler = device.CreateSamplerState (options) ?? throw new Exception ("Missing sampler");
++        ulong first = a.GpuResourceId.Impl, second = b.GpuResourceId.Impl, sample = sampler.GpuResourceId.Impl;
++        // The visionOS simulator may return the null ID for both textures.
++        // Compare the actual bytes with independent Objective-C calls.
++        ulong left = ProbeTextureId (a.Handle), right = ProbeTextureId (b.Handle);
++        ulong native = ProbeSamplerId (sampler.Handle);
++        Console.WriteLine ($"Resource IDs managed {first:X}/{second:X}/{sample:X} native {left:X}/{right:X}/{native:X}");
++        if (left != first || right != second || native != sample || sample == 0 ||
++            (first == second && (first != 0 || !VisionOS.Platform.IsSimulator)) ||
++            a.GpuResourceId.Impl != first || b.GpuResourceId.Impl != second || sampler.GpuResourceId.Impl != sample)
++            throw new Exception ($"Unexpected Metal resource IDs {first:X} {second:X} {sample:X}");
++        Console.WriteLine ("macios Metal resource IDs and buffer range ABI PASS");
++    }
++}
+diff --git a/visionos/WindowProbe/ResourceHandles.m b/visionos/WindowProbe/ResourceHandles.m
+new file mode 100644
+index 0000000000000000000000000000000000000000..dbc2d17821ad4a9d4d59aa4ebeee172fa42d080b
+--- /dev/null
++++ b/visionos/WindowProbe/ResourceHandles.m
+@@ -0,0 +1,21 @@
++#import <Metal/Metal.h>
++#include <stdint.h>
++#include <string.h>
++
++static uint64_t resource_bits(MTLResourceID value)
++{
++    uint64_t bits;
++    _Static_assert(sizeof(value) == sizeof(bits), "Unexpected Metal resource ID layout");
++    memcpy(&bits, &value, sizeof(bits));
++    return bits;
++}
++
++uint64_t ProbeTextureId(id<MTLTexture> texture)
++{
++    return resource_bits(texture.gpuResourceID);
++}
++
++uint64_t ProbeSamplerId(id<MTLSamplerState> sampler)
++{
++    return resource_bits(sampler.gpuResourceID);
 +}
 diff --git a/visionos/WindowProbe/ScalarValues.cs b/visionos/WindowProbe/ScalarValues.cs
 new file mode 100644
@@ -31933,10 +32011,10 @@ index 0000000000000000000000000000000000000000..263a2e165d80634b2a9a56a5112eee89
 +}
 diff --git a/visionos/WindowProbe/WindowProbe.csproj b/visionos/WindowProbe/WindowProbe.csproj
 new file mode 100644
-index 0000000000000000000000000000000000000000..b320f46381c75b3dba50ccb11e9e390157f28b97
+index 0000000000000000000000000000000000000000..3e09f0c98aaa4d878f952e515eb964dc4b89b147
 --- /dev/null
 +++ b/visionos/WindowProbe/WindowProbe.csproj
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,23 @@
 +<Project Sdk="Microsoft.NET.Sdk">
 +  <PropertyGroup>
 +    <TargetFramework>$(NativeAOTVisionOSTargetFramework)</TargetFramework>
@@ -31949,6 +32027,7 @@ index 0000000000000000000000000000000000000000..b320f46381c75b3dba50ccb11e9e3901
 +  <ItemGroup>
 +    <VisionOSNativeSource Include="AudioBlocks.m" />
 +    <VisionOSNativeSource Include="TypeIdentifiers.m" />
++    <VisionOSNativeSource Include="ResourceHandles.m" />
 +    <VisionOSNativeSource Include="BlockClients.m" />
 +    <Compile Include="../obj/FieldProbe.g.cs" />
 +    <Compile Include="../obj/TypeIdentifiers.g.cs" />
@@ -34015,7 +34094,7 @@ index 0000000000000000000000000000000000000000..564d6bed10a1877d555b4f3b95740861
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..3cc0a0cff6722da2ff708d66a9f12cfb4e4e4b0e
+index 0000000000000000000000000000000000000000..d9981b73331080be43cd2e347647d2e3ba2aa8ac
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -34412,7 +34491,7 @@ index 0000000000000000000000000000000000000000..3cc0a0cff6722da2ff708d66a9f12cfb
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'Metal resource IDs and buffer range ABI', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -36518,24 +36597,28 @@ index 0000000000000000000000000000000000000000..642169ee5641b17e62f1a681787c108c
 +}
 diff --git a/visionos/device-only.json b/visionos/device-only.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1bc0c1d102
+index 0000000000000000000000000000000000000000..6b6e32d21ac06ca2d18e8549e88f3f12f6dd1505
 --- /dev/null
 +++ b/visionos/device-only.json
-@@ -0,0 +1,738 @@
+@@ -0,0 +1,793 @@
 +{
 +  "Metal": {
 +    "MTL4AccelerationStructureBoundingBoxGeometryDescriptor": [
++      "boundingBoxBuffer",
 +      "boundingBoxCount",
 +      "boundingBoxStride"
 +    ],
 +    "MTL4AccelerationStructureCurveGeometryDescriptor": [
++      "controlPointBuffer",
 +      "controlPointCount",
 +      "controlPointFormat",
 +      "controlPointStride",
 +      "curveBasis",
 +      "curveEndCaps",
 +      "curveType",
++      "indexBuffer",
 +      "indexType",
++      "radiusBuffer",
 +      "radiusFormat",
 +      "radiusStride",
 +      "segmentControlPointCount",
@@ -36547,37 +36630,48 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +      "intersectionFunctionTableOffset",
 +      "label",
 +      "opaque",
++      "primitiveDataBuffer",
 +      "primitiveDataElementSize",
 +      "primitiveDataStride"
 +    ],
 +    "MTL4AccelerationStructureMotionBoundingBoxGeometryDescriptor": [
++      "boundingBoxBuffers",
 +      "boundingBoxCount",
 +      "boundingBoxStride"
 +    ],
 +    "MTL4AccelerationStructureMotionCurveGeometryDescriptor": [
++      "controlPointBuffers",
 +      "controlPointCount",
 +      "controlPointFormat",
 +      "controlPointStride",
 +      "curveBasis",
 +      "curveEndCaps",
 +      "curveType",
++      "indexBuffer",
 +      "indexType",
++      "radiusBuffers",
 +      "radiusFormat",
 +      "radiusStride",
 +      "segmentControlPointCount",
 +      "segmentCount"
 +    ],
 +    "MTL4AccelerationStructureMotionTriangleGeometryDescriptor": [
++      "indexBuffer",
 +      "indexType",
++      "transformationMatrixBuffer",
 +      "transformationMatrixLayout",
 +      "triangleCount",
++      "vertexBuffers",
 +      "vertexFormat",
 +      "vertexStride"
 +    ],
 +    "MTL4AccelerationStructureTriangleGeometryDescriptor": [
++      "indexBuffer",
 +      "indexType",
++      "transformationMatrixBuffer",
 +      "transformationMatrixLayout",
 +      "triangleCount",
++      "vertexBuffer",
 +      "vertexFormat",
 +      "vertexStride"
 +    ],
@@ -36591,7 +36685,12 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +    ],
 +    "MTL4ArgumentTable": [
 +      "device",
-+      "label"
++      "label",
++      "setAddress:atIndex:",
++      "setAddress:attributeStride:atIndex:",
++      "setResource:atBufferIndex:",
++      "setSamplerState:atIndex:",
++      "setTexture:atIndex:"
 +    ],
 +    "MTL4ArgumentTableDescriptor": [
 +      "initializeBindings",
@@ -36631,6 +36730,7 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +      "pushDebugGroup:",
 +      "renderCommandEncoderWithDescriptor:",
 +      "renderCommandEncoderWithDescriptor:options:",
++      "resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:",
 +      "useResidencySet:",
 +      "useResidencySets:count:",
 +      "writeTimestampIntoHeap:atIndex:"
@@ -36698,6 +36798,7 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +      "lookupArchives"
 +    ],
 +    "MTL4ComputeCommandEncoder": [
++      "buildAccelerationStructure:descriptor:scratchBuffer:",
 +      "copyAccelerationStructure:toAccelerationStructure:",
 +      "copyAndCompactAccelerationStructure:toAccelerationStructure:",
 +      "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",
@@ -36712,7 +36813,10 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +      "copyFromTexture:toTexture:",
 +      "copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:",
 +      "dispatchThreadgroups:threadsPerThreadgroup:",
++      "dispatchThreadgroupsWithIndirectBuffer:threadsPerThreadgroup:",
 +      "dispatchThreads:threadsPerThreadgroup:",
++      "dispatchThreadsWithIndirectBuffer:",
++      "executeCommandsInBuffer:indirectBuffer:",
 +      "executeCommandsInBuffer:withRange:",
 +      "fillBuffer:range:value:",
 +      "generateMipmapsForTexture:",
@@ -36721,10 +36825,13 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +      "optimizeContentsForGPUAccess:",
 +      "optimizeContentsForGPUAccess:slice:level:",
 +      "optimizeIndirectCommandBuffer:withRange:",
++      "refitAccelerationStructure:descriptor:destination:scratchBuffer:",
++      "refitAccelerationStructure:descriptor:destination:scratchBuffer:options:",
 +      "resetCommandsInBuffer:withRange:",
 +      "setComputePipelineState:",
 +      "setImageblockWidth:height:",
 +      "setThreadgroupMemoryLength:atIndex:",
++      "writeCompactedAccelerationStructureSize:toBuffer:",
 +      "writeTimestampWithGranularity:intoHeap:atIndex:"
 +    ],
 +    "MTL4ComputePipelineDescriptor": [
@@ -36735,6 +36842,7 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +      "optimizeForPersistentKernel",
 +      "requiredThreadsPerThreadgroup",
 +      "reset",
++      "staticLinkingDescriptor",
 +      "supportBinaryLinking",
 +      "supportIndirectCommandBuffers",
 +      "threadGroupSizeIsMultipleOfThreadExecutionWidth"
@@ -36752,19 +36860,25 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +    ],
 +    "MTL4FunctionDescriptor": [],
 +    "MTL4IndirectInstanceAccelerationStructureDescriptor": [
++      "instanceCountBuffer",
++      "instanceDescriptorBuffer",
 +      "instanceDescriptorStride",
 +      "instanceDescriptorType",
 +      "instanceTransformationMatrixLayout",
 +      "maxInstanceCount",
 +      "maxMotionTransformCount",
++      "motionTransformBuffer",
++      "motionTransformCountBuffer",
 +      "motionTransformStride",
 +      "motionTransformType"
 +    ],
 +    "MTL4InstanceAccelerationStructureDescriptor": [
 +      "instanceCount",
++      "instanceDescriptorBuffer",
 +      "instanceDescriptorStride",
 +      "instanceDescriptorType",
 +      "instanceTransformationMatrixLayout",
++      "motionTransformBuffer",
 +      "motionTransformCount",
 +      "motionTransformStride",
 +      "motionTransformType"
@@ -36799,13 +36913,16 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +      "alphaToOneState",
 +      "colorAttachmentMappingState",
 +      "fragmentFunctionDescriptor",
++      "fragmentStaticLinkingDescriptor",
 +      "maxTotalThreadgroupsPerMeshGrid",
 +      "maxTotalThreadsPerMeshThreadgroup",
 +      "maxTotalThreadsPerObjectThreadgroup",
 +      "maxVertexAmplificationCount",
 +      "meshFunctionDescriptor",
++      "meshStaticLinkingDescriptor",
 +      "meshThreadgroupSizeIsMultipleOfThreadExecutionWidth",
 +      "objectFunctionDescriptor",
++      "objectStaticLinkingDescriptor",
 +      "objectThreadgroupSizeIsMultipleOfThreadExecutionWidth",
 +      "payloadMemoryLength",
 +      "rasterSampleCount",
@@ -36847,11 +36964,18 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +    ],
 +    "MTL4RenderCommandEncoder": [
 +      "dispatchThreadsPerTile:",
++      "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:",
++      "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:instanceCount:",
++      "drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:instanceCount:baseVertex:baseInstance:",
++      "drawIndexedPrimitives:indexType:indexBuffer:indexBufferLength:indirectBuffer:",
 +      "drawMeshThreadgroups:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
++      "drawMeshThreadgroupsWithIndirectBuffer:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
 +      "drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:",
++      "drawPrimitives:indirectBuffer:",
 +      "drawPrimitives:vertexStart:vertexCount:",
 +      "drawPrimitives:vertexStart:vertexCount:instanceCount:",
 +      "drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:",
++      "executeCommandsInBuffer:indirectBuffer:",
 +      "executeCommandsInBuffer:withRange:",
 +      "setBlendColorRed:green:blue:alpha:",
 +      "setColorStoreAction:atIndex:",
@@ -36911,6 +37035,7 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +      "alphaToOneState",
 +      "colorAttachmentMappingState",
 +      "fragmentFunctionDescriptor",
++      "fragmentStaticLinkingDescriptor",
 +      "inputPrimitiveTopology",
 +      "maxVertexAmplificationCount",
 +      "rasterSampleCount",
@@ -36920,7 +37045,8 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +      "supportIndirectCommandBuffers",
 +      "supportVertexBinaryLinking",
 +      "vertexDescriptor",
-+      "vertexFunctionDescriptor"
++      "vertexFunctionDescriptor",
++      "vertexStaticLinkingDescriptor"
 +    ],
 +    "MTL4RenderPipelineDynamicLinkingDescriptor": [
 +      "fragmentLinkingDescriptor",
@@ -36934,6 +37060,10 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +      "functionDescriptor",
 +      "specializedName"
 +    ],
++    "MTL4StaticLinkingDescriptor": [
++      "functionDescriptors",
++      "privateFunctionDescriptors"
++    ],
 +    "MTL4StitchedFunctionDescriptor": [
 +      "functionGraph",
 +      "functionDescriptors"
@@ -36943,10 +37073,11 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +      "maxTotalThreadsPerThreadgroup",
 +      "rasterSampleCount",
 +      "requiredThreadsPerThreadgroup",
++      "reset",
++      "staticLinkingDescriptor",
 +      "supportBinaryLinking",
 +      "threadgroupSizeMatchesTileSize",
-+      "tileFunctionDescriptor",
-+      "reset"
++      "tileFunctionDescriptor"
 +    ],
 +    "MTLArgumentEncoder": [
 +      "setDepthStencilState:atIndex:",
@@ -36971,6 +37102,9 @@ index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1b
 +    ],
 +    "MTLComputePipelineState": [
 +      "requiredThreadsPerThreadgroup"
++    ],
++    "MTLDepthStencilState": [
++      "gpuResourceID"
 +    ],
 +    "MTLDevice": [
 +      "functionHandleWithBinaryFunction:",
@@ -38060,10 +38194,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860b670223e
+index 0000000000000000000000000000000000000000..948a5ee69cdd7feb36c9df5e5b730bc5b9b83f53
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,227813 @@
+@@ -0,0 +1,228026 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -173947,6 +174081,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(cs)MTL4AccelerationStructureBoundingBoxGeometryDescriptor": [
 +    "Metal.MTL4AccelerationStructureBoundingBoxGeometryDescriptor"
 +  ],
++  "c:objc(cs)MTL4AccelerationStructureBoundingBoxGeometryDescriptor(py)boundingBoxBuffer": [
++    "Metal.MTL4AccelerationStructureBoundingBoxGeometryDescriptor.get_BoundingBoxBuffer",
++    "Metal.MTL4AccelerationStructureBoundingBoxGeometryDescriptor.set_BoundingBoxBuffer"
++  ],
 +  "c:objc(cs)MTL4AccelerationStructureBoundingBoxGeometryDescriptor(py)boundingBoxCount": [
 +    "Metal.MTL4AccelerationStructureBoundingBoxGeometryDescriptor.get_BoundingBoxCount",
 +    "Metal.MTL4AccelerationStructureBoundingBoxGeometryDescriptor.set_BoundingBoxCount"
@@ -173957,6 +174095,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  ],
 +  "c:objc(cs)MTL4AccelerationStructureCurveGeometryDescriptor": [
 +    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor"
++  ],
++  "c:objc(cs)MTL4AccelerationStructureCurveGeometryDescriptor(py)controlPointBuffer": [
++    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor.get_ControlPointBuffer",
++    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor.set_ControlPointBuffer"
 +  ],
 +  "c:objc(cs)MTL4AccelerationStructureCurveGeometryDescriptor(py)controlPointCount": [
 +    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor.get_ControlPointCount",
@@ -173982,9 +174124,17 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor.get_CurveType",
 +    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor.set_CurveType"
 +  ],
++  "c:objc(cs)MTL4AccelerationStructureCurveGeometryDescriptor(py)indexBuffer": [
++    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor.get_IndexBuffer",
++    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor.set_IndexBuffer"
++  ],
 +  "c:objc(cs)MTL4AccelerationStructureCurveGeometryDescriptor(py)indexType": [
 +    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor.get_IndexType",
 +    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor.set_IndexType"
++  ],
++  "c:objc(cs)MTL4AccelerationStructureCurveGeometryDescriptor(py)radiusBuffer": [
++    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor.get_RadiusBuffer",
++    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor.set_RadiusBuffer"
 +  ],
 +  "c:objc(cs)MTL4AccelerationStructureCurveGeometryDescriptor(py)radiusFormat": [
 +    "Metal.MTL4AccelerationStructureCurveGeometryDescriptor.get_RadiusFormat",
@@ -174024,6 +174174,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +    "Metal.MTL4AccelerationStructureGeometryDescriptor.get_Opaque",
 +    "Metal.MTL4AccelerationStructureGeometryDescriptor.set_Opaque"
 +  ],
++  "c:objc(cs)MTL4AccelerationStructureGeometryDescriptor(py)primitiveDataBuffer": [
++    "Metal.MTL4AccelerationStructureGeometryDescriptor.get_PrimitiveDataBuffer",
++    "Metal.MTL4AccelerationStructureGeometryDescriptor.set_PrimitiveDataBuffer"
++  ],
 +  "c:objc(cs)MTL4AccelerationStructureGeometryDescriptor(py)primitiveDataElementSize": [
 +    "Metal.MTL4AccelerationStructureGeometryDescriptor.get_PrimitiveDataElementSize",
 +    "Metal.MTL4AccelerationStructureGeometryDescriptor.set_PrimitiveDataElementSize"
@@ -174035,6 +174189,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(cs)MTL4AccelerationStructureMotionBoundingBoxGeometryDescriptor": [
 +    "Metal.MTL4AccelerationStructureMotionBoundingBoxGeometryDescriptor"
 +  ],
++  "c:objc(cs)MTL4AccelerationStructureMotionBoundingBoxGeometryDescriptor(py)boundingBoxBuffers": [
++    "Metal.MTL4AccelerationStructureMotionBoundingBoxGeometryDescriptor.get_BoundingBoxBuffers",
++    "Metal.MTL4AccelerationStructureMotionBoundingBoxGeometryDescriptor.set_BoundingBoxBuffers"
++  ],
 +  "c:objc(cs)MTL4AccelerationStructureMotionBoundingBoxGeometryDescriptor(py)boundingBoxCount": [
 +    "Metal.MTL4AccelerationStructureMotionBoundingBoxGeometryDescriptor.get_BoundingBoxCount",
 +    "Metal.MTL4AccelerationStructureMotionBoundingBoxGeometryDescriptor.set_BoundingBoxCount"
@@ -174045,6 +174203,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  ],
 +  "c:objc(cs)MTL4AccelerationStructureMotionCurveGeometryDescriptor": [
 +    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor"
++  ],
++  "c:objc(cs)MTL4AccelerationStructureMotionCurveGeometryDescriptor(py)controlPointBuffers": [
++    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor.get_ControlPointBuffers",
++    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor.set_ControlPointBuffers"
 +  ],
 +  "c:objc(cs)MTL4AccelerationStructureMotionCurveGeometryDescriptor(py)controlPointCount": [
 +    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor.get_ControlPointCount",
@@ -174070,9 +174232,17 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor.get_CurveType",
 +    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor.set_CurveType"
 +  ],
++  "c:objc(cs)MTL4AccelerationStructureMotionCurveGeometryDescriptor(py)indexBuffer": [
++    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor.get_IndexBuffer",
++    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor.set_IndexBuffer"
++  ],
 +  "c:objc(cs)MTL4AccelerationStructureMotionCurveGeometryDescriptor(py)indexType": [
 +    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor.get_IndexType",
 +    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor.set_IndexType"
++  ],
++  "c:objc(cs)MTL4AccelerationStructureMotionCurveGeometryDescriptor(py)radiusBuffers": [
++    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor.get_RadiusBuffers",
++    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor.set_RadiusBuffers"
 +  ],
 +  "c:objc(cs)MTL4AccelerationStructureMotionCurveGeometryDescriptor(py)radiusFormat": [
 +    "Metal.MTL4AccelerationStructureMotionCurveGeometryDescriptor.get_RadiusFormat",
@@ -174093,9 +174263,17 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(cs)MTL4AccelerationStructureMotionTriangleGeometryDescriptor": [
 +    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor"
 +  ],
++  "c:objc(cs)MTL4AccelerationStructureMotionTriangleGeometryDescriptor(py)indexBuffer": [
++    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor.get_IndexBuffer",
++    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor.set_IndexBuffer"
++  ],
 +  "c:objc(cs)MTL4AccelerationStructureMotionTriangleGeometryDescriptor(py)indexType": [
 +    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor.get_IndexType",
 +    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor.set_IndexType"
++  ],
++  "c:objc(cs)MTL4AccelerationStructureMotionTriangleGeometryDescriptor(py)transformationMatrixBuffer": [
++    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor.get_TransformationMatrixBuffer",
++    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor.set_TransformationMatrixBuffer"
 +  ],
 +  "c:objc(cs)MTL4AccelerationStructureMotionTriangleGeometryDescriptor(py)transformationMatrixLayout": [
 +    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor.get_TransformationMatrixLayout",
@@ -174104,6 +174282,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(cs)MTL4AccelerationStructureMotionTriangleGeometryDescriptor(py)triangleCount": [
 +    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor.get_TriangleCount",
 +    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor.set_TriangleCount"
++  ],
++  "c:objc(cs)MTL4AccelerationStructureMotionTriangleGeometryDescriptor(py)vertexBuffers": [
++    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor.get_VertexBuffers",
++    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor.set_VertexBuffers"
 +  ],
 +  "c:objc(cs)MTL4AccelerationStructureMotionTriangleGeometryDescriptor(py)vertexFormat": [
 +    "Metal.MTL4AccelerationStructureMotionTriangleGeometryDescriptor.get_VertexFormat",
@@ -174116,9 +174298,17 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(cs)MTL4AccelerationStructureTriangleGeometryDescriptor": [
 +    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor"
 +  ],
++  "c:objc(cs)MTL4AccelerationStructureTriangleGeometryDescriptor(py)indexBuffer": [
++    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor.get_IndexBuffer",
++    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor.set_IndexBuffer"
++  ],
 +  "c:objc(cs)MTL4AccelerationStructureTriangleGeometryDescriptor(py)indexType": [
 +    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor.get_IndexType",
 +    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor.set_IndexType"
++  ],
++  "c:objc(cs)MTL4AccelerationStructureTriangleGeometryDescriptor(py)transformationMatrixBuffer": [
++    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor.get_TransformationMatrixBuffer",
++    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor.set_TransformationMatrixBuffer"
 +  ],
 +  "c:objc(cs)MTL4AccelerationStructureTriangleGeometryDescriptor(py)transformationMatrixLayout": [
 +    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor.get_TransformationMatrixLayout",
@@ -174127,6 +174317,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(cs)MTL4AccelerationStructureTriangleGeometryDescriptor(py)triangleCount": [
 +    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor.get_TriangleCount",
 +    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor.set_TriangleCount"
++  ],
++  "c:objc(cs)MTL4AccelerationStructureTriangleGeometryDescriptor(py)vertexBuffer": [
++    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor.get_VertexBuffer",
++    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor.set_VertexBuffer"
 +  ],
 +  "c:objc(cs)MTL4AccelerationStructureTriangleGeometryDescriptor(py)vertexFormat": [
 +    "Metal.MTL4AccelerationStructureTriangleGeometryDescriptor.get_VertexFormat",
@@ -174247,6 +174441,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +    "Metal.MTL4ComputePipelineDescriptor.get_RequiredThreadsPerThreadgroup",
 +    "Metal.MTL4ComputePipelineDescriptor.set_RequiredThreadsPerThreadgroup"
 +  ],
++  "c:objc(cs)MTL4ComputePipelineDescriptor(py)staticLinkingDescriptor": [
++    "Metal.MTL4ComputePipelineDescriptor.get_StaticLinkingDescriptor",
++    "Metal.MTL4ComputePipelineDescriptor.set_StaticLinkingDescriptor"
++  ],
 +  "c:objc(cs)MTL4ComputePipelineDescriptor(py)supportBinaryLinking": [
 +    "Metal.MTL4ComputePipelineDescriptor.get_SupportBinaryLinking",
 +    "Metal.MTL4ComputePipelineDescriptor.set_SupportBinaryLinking"
@@ -174276,6 +174474,14 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(cs)MTL4IndirectInstanceAccelerationStructureDescriptor": [
 +    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor"
 +  ],
++  "c:objc(cs)MTL4IndirectInstanceAccelerationStructureDescriptor(py)instanceCountBuffer": [
++    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.get_InstanceCountBuffer",
++    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.set_InstanceCountBuffer"
++  ],
++  "c:objc(cs)MTL4IndirectInstanceAccelerationStructureDescriptor(py)instanceDescriptorBuffer": [
++    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.get_InstanceDescriptorBuffer",
++    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.set_InstanceDescriptorBuffer"
++  ],
 +  "c:objc(cs)MTL4IndirectInstanceAccelerationStructureDescriptor(py)instanceDescriptorStride": [
 +    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.get_InstanceDescriptorStride",
 +    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.set_InstanceDescriptorStride"
@@ -174296,6 +174502,14 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.get_MaxMotionTransformCount",
 +    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.set_MaxMotionTransformCount"
 +  ],
++  "c:objc(cs)MTL4IndirectInstanceAccelerationStructureDescriptor(py)motionTransformBuffer": [
++    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.get_MotionTransformBuffer",
++    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.set_MotionTransformBuffer"
++  ],
++  "c:objc(cs)MTL4IndirectInstanceAccelerationStructureDescriptor(py)motionTransformCountBuffer": [
++    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.get_MotionTransformCountBuffer",
++    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.set_MotionTransformCountBuffer"
++  ],
 +  "c:objc(cs)MTL4IndirectInstanceAccelerationStructureDescriptor(py)motionTransformStride": [
 +    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.get_MotionTransformStride",
 +    "Metal.MTL4IndirectInstanceAccelerationStructureDescriptor.set_MotionTransformStride"
@@ -174311,6 +174525,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +    "Metal.MTL4InstanceAccelerationStructureDescriptor.get_InstanceCount",
 +    "Metal.MTL4InstanceAccelerationStructureDescriptor.set_InstanceCount"
 +  ],
++  "c:objc(cs)MTL4InstanceAccelerationStructureDescriptor(py)instanceDescriptorBuffer": [
++    "Metal.MTL4InstanceAccelerationStructureDescriptor.get_InstanceDescriptorBuffer",
++    "Metal.MTL4InstanceAccelerationStructureDescriptor.set_InstanceDescriptorBuffer"
++  ],
 +  "c:objc(cs)MTL4InstanceAccelerationStructureDescriptor(py)instanceDescriptorStride": [
 +    "Metal.MTL4InstanceAccelerationStructureDescriptor.get_InstanceDescriptorStride",
 +    "Metal.MTL4InstanceAccelerationStructureDescriptor.set_InstanceDescriptorStride"
@@ -174322,6 +174540,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(cs)MTL4InstanceAccelerationStructureDescriptor(py)instanceTransformationMatrixLayout": [
 +    "Metal.MTL4InstanceAccelerationStructureDescriptor.get_InstanceTransformationMatrixLayout",
 +    "Metal.MTL4InstanceAccelerationStructureDescriptor.set_InstanceTransformationMatrixLayout"
++  ],
++  "c:objc(cs)MTL4InstanceAccelerationStructureDescriptor(py)motionTransformBuffer": [
++    "Metal.MTL4InstanceAccelerationStructureDescriptor.get_MotionTransformBuffer",
++    "Metal.MTL4InstanceAccelerationStructureDescriptor.set_MotionTransformBuffer"
 +  ],
 +  "c:objc(cs)MTL4InstanceAccelerationStructureDescriptor(py)motionTransformCount": [
 +    "Metal.MTL4InstanceAccelerationStructureDescriptor.get_MotionTransformCount",
@@ -174406,6 +174628,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +    "Metal.MTL4MeshRenderPipelineDescriptor.get_FragmentFunctionDescriptor",
 +    "Metal.MTL4MeshRenderPipelineDescriptor.set_FragmentFunctionDescriptor"
 +  ],
++  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)fragmentStaticLinkingDescriptor": [
++    "Metal.MTL4MeshRenderPipelineDescriptor.get_FragmentStaticLinkingDescriptor",
++    "Metal.MTL4MeshRenderPipelineDescriptor.set_FragmentStaticLinkingDescriptor"
++  ],
 +  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)maxTotalThreadgroupsPerMeshGrid": [
 +    "Metal.MTL4MeshRenderPipelineDescriptor.get_MaxTotalThreadgroupsPerMeshGrid",
 +    "Metal.MTL4MeshRenderPipelineDescriptor.set_MaxTotalThreadgroupsPerMeshGrid"
@@ -174426,6 +174652,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +    "Metal.MTL4MeshRenderPipelineDescriptor.get_MeshFunctionDescriptor",
 +    "Metal.MTL4MeshRenderPipelineDescriptor.set_MeshFunctionDescriptor"
 +  ],
++  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)meshStaticLinkingDescriptor": [
++    "Metal.MTL4MeshRenderPipelineDescriptor.get_MeshStaticLinkingDescriptor",
++    "Metal.MTL4MeshRenderPipelineDescriptor.set_MeshStaticLinkingDescriptor"
++  ],
 +  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)meshThreadgroupSizeIsMultipleOfThreadExecutionWidth": [
 +    "Metal.MTL4MeshRenderPipelineDescriptor.get_MeshThreadgroupSizeIsMultipleOfThreadExecutionWidth",
 +    "Metal.MTL4MeshRenderPipelineDescriptor.set_MeshThreadgroupSizeIsMultipleOfThreadExecutionWidth"
@@ -174433,6 +174663,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)objectFunctionDescriptor": [
 +    "Metal.MTL4MeshRenderPipelineDescriptor.get_ObjectFunctionDescriptor",
 +    "Metal.MTL4MeshRenderPipelineDescriptor.set_ObjectFunctionDescriptor"
++  ],
++  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)objectStaticLinkingDescriptor": [
++    "Metal.MTL4MeshRenderPipelineDescriptor.get_ObjectStaticLinkingDescriptor",
++    "Metal.MTL4MeshRenderPipelineDescriptor.set_ObjectStaticLinkingDescriptor"
 +  ],
 +  "c:objc(cs)MTL4MeshRenderPipelineDescriptor(py)objectThreadgroupSizeIsMultipleOfThreadExecutionWidth": [
 +    "Metal.MTL4MeshRenderPipelineDescriptor.get_ObjectThreadgroupSizeIsMultipleOfThreadExecutionWidth",
@@ -174673,6 +174907,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +    "Metal.MTL4RenderPipelineDescriptor.get_FragmentFunctionDescriptor",
 +    "Metal.MTL4RenderPipelineDescriptor.set_FragmentFunctionDescriptor"
 +  ],
++  "c:objc(cs)MTL4RenderPipelineDescriptor(py)fragmentStaticLinkingDescriptor": [
++    "Metal.MTL4RenderPipelineDescriptor.get_FragmentStaticLinkingDescriptor",
++    "Metal.MTL4RenderPipelineDescriptor.set_FragmentStaticLinkingDescriptor"
++  ],
 +  "c:objc(cs)MTL4RenderPipelineDescriptor(py)inputPrimitiveTopology": [
 +    "Metal.MTL4RenderPipelineDescriptor.get_InputPrimitiveTopology",
 +    "Metal.MTL4RenderPipelineDescriptor.set_InputPrimitiveTopology"
@@ -174709,6 +174947,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +    "Metal.MTL4RenderPipelineDescriptor.get_VertexFunctionDescriptor",
 +    "Metal.MTL4RenderPipelineDescriptor.set_VertexFunctionDescriptor"
 +  ],
++  "c:objc(cs)MTL4RenderPipelineDescriptor(py)vertexStaticLinkingDescriptor": [
++    "Metal.MTL4RenderPipelineDescriptor.get_VertexStaticLinkingDescriptor",
++    "Metal.MTL4RenderPipelineDescriptor.set_VertexStaticLinkingDescriptor"
++  ],
 +  "c:objc(cs)MTL4RenderPipelineDynamicLinkingDescriptor": [
 +    "Metal.MTL4RenderPipelineDynamicLinkingDescriptor"
 +  ],
@@ -174742,6 +174984,17 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +    "Metal.MTL4SpecializedFunctionDescriptor.get_SpecializedName",
 +    "Metal.MTL4SpecializedFunctionDescriptor.set_SpecializedName"
 +  ],
++  "c:objc(cs)MTL4StaticLinkingDescriptor": [
++    "Metal.MTL4StaticLinkingDescriptor"
++  ],
++  "c:objc(cs)MTL4StaticLinkingDescriptor(py)functionDescriptors": [
++    "Metal.MTL4StaticLinkingDescriptor.get_FunctionDescriptors",
++    "Metal.MTL4StaticLinkingDescriptor.set_FunctionDescriptors"
++  ],
++  "c:objc(cs)MTL4StaticLinkingDescriptor(py)privateFunctionDescriptors": [
++    "Metal.MTL4StaticLinkingDescriptor.get_PrivateFunctionDescriptors",
++    "Metal.MTL4StaticLinkingDescriptor.set_PrivateFunctionDescriptors"
++  ],
 +  "c:objc(cs)MTL4StitchedFunctionDescriptor": [
 +    "Metal.MTL4StitchedFunctionDescriptor"
 +  ],
@@ -174773,6 +175026,10 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(cs)MTL4TileRenderPipelineDescriptor(py)requiredThreadsPerThreadgroup": [
 +    "Metal.MTL4TileRenderPipelineDescriptor.get_RequiredThreadsPerThreadgroup",
 +    "Metal.MTL4TileRenderPipelineDescriptor.set_RequiredThreadsPerThreadgroup"
++  ],
++  "c:objc(cs)MTL4TileRenderPipelineDescriptor(py)staticLinkingDescriptor": [
++    "Metal.MTL4TileRenderPipelineDescriptor.get_StaticLinkingDescriptor",
++    "Metal.MTL4TileRenderPipelineDescriptor.set_StaticLinkingDescriptor"
 +  ],
 +  "c:objc(cs)MTL4TileRenderPipelineDescriptor(py)supportBinaryLinking": [
 +    "Metal.MTL4TileRenderPipelineDescriptor.get_SupportBinaryLinking",
@@ -257323,6 +257580,21 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(pl)MTL4ArgumentTable": [
 +    "Metal.IMTL4ArgumentTable"
 +  ],
++  "c:objc(pl)MTL4ArgumentTable(im)setAddress:atIndex:": [
++    "Metal.IMTL4ArgumentTable.SetAddress"
++  ],
++  "c:objc(pl)MTL4ArgumentTable(im)setAddress:attributeStride:atIndex:": [
++    "Metal.IMTL4ArgumentTable.SetAddress"
++  ],
++  "c:objc(pl)MTL4ArgumentTable(im)setResource:atBufferIndex:": [
++    "Metal.IMTL4ArgumentTable.SetResource"
++  ],
++  "c:objc(pl)MTL4ArgumentTable(im)setSamplerState:atIndex:": [
++    "Metal.IMTL4ArgumentTable.SetSamplerState"
++  ],
++  "c:objc(pl)MTL4ArgumentTable(im)setTexture:atIndex:": [
++    "Metal.IMTL4ArgumentTable.SetTexture"
++  ],
 +  "c:objc(pl)MTL4ArgumentTable(py)device": [
 +    "Metal.IMTL4ArgumentTable.get_Device"
 +  ],
@@ -257382,6 +257654,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  ],
 +  "c:objc(pl)MTL4CommandBuffer(im)renderCommandEncoderWithDescriptor:options:": [
 +    "Metal.IMTL4CommandBuffer.CreateRenderCommandEncoder"
++  ],
++  "c:objc(pl)MTL4CommandBuffer(im)resolveCounterHeap:withRange:intoBuffer:waitFence:updateFence:": [
++    "Metal.IMTL4CommandBuffer.ResolveCounterHeap"
 +  ],
 +  "c:objc(pl)MTL4CommandBuffer(im)useResidencySet:": [
 +    "Metal.IMTL4CommandBuffer.UseResidencySet"
@@ -257535,6 +257810,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(pl)MTL4ComputeCommandEncoder": [
 +    "Metal.IMTL4ComputeCommandEncoder"
 +  ],
++  "c:objc(pl)MTL4ComputeCommandEncoder(im)buildAccelerationStructure:descriptor:scratchBuffer:": [
++    "Metal.IMTL4ComputeCommandEncoder.BuildAccelerationStructure"
++  ],
 +  "c:objc(pl)MTL4ComputeCommandEncoder(im)copyAccelerationStructure:toAccelerationStructure:": [
 +    "Metal.IMTL4ComputeCommandEncoder.CopyAccelerationStructure"
 +  ],
@@ -257577,8 +257855,17 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(pl)MTL4ComputeCommandEncoder(im)dispatchThreadgroups:threadsPerThreadgroup:": [
 +    "Metal.IMTL4ComputeCommandEncoder.DispatchThreadgroups"
 +  ],
++  "c:objc(pl)MTL4ComputeCommandEncoder(im)dispatchThreadgroupsWithIndirectBuffer:threadsPerThreadgroup:": [
++    "Metal.IMTL4ComputeCommandEncoder.DispatchThreadgroups"
++  ],
 +  "c:objc(pl)MTL4ComputeCommandEncoder(im)dispatchThreads:threadsPerThreadgroup:": [
 +    "Metal.IMTL4ComputeCommandEncoder.DispatchThreads"
++  ],
++  "c:objc(pl)MTL4ComputeCommandEncoder(im)dispatchThreadsWithIndirectBuffer:": [
++    "Metal.IMTL4ComputeCommandEncoder.DispatchThreads"
++  ],
++  "c:objc(pl)MTL4ComputeCommandEncoder(im)executeCommandsInBuffer:indirectBuffer:": [
++    "Metal.IMTL4ComputeCommandEncoder.ExecuteCommandsInBuffer"
 +  ],
 +  "c:objc(pl)MTL4ComputeCommandEncoder(im)executeCommandsInBuffer:withRange:": [
 +    "Metal.IMTL4ComputeCommandEncoder.ExecuteCommandsInBuffer"
@@ -257604,6 +257891,12 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(pl)MTL4ComputeCommandEncoder(im)optimizeIndirectCommandBuffer:withRange:": [
 +    "Metal.IMTL4ComputeCommandEncoder.OptimizeIndirectCommandBuffer"
 +  ],
++  "c:objc(pl)MTL4ComputeCommandEncoder(im)refitAccelerationStructure:descriptor:destination:scratchBuffer:": [
++    "Metal.IMTL4ComputeCommandEncoder.RefitAccelerationStructure"
++  ],
++  "c:objc(pl)MTL4ComputeCommandEncoder(im)refitAccelerationStructure:descriptor:destination:scratchBuffer:options:": [
++    "Metal.IMTL4ComputeCommandEncoder.RefitAccelerationStructure"
++  ],
 +  "c:objc(pl)MTL4ComputeCommandEncoder(im)resetCommandsInBuffer:withRange:": [
 +    "Metal.IMTL4ComputeCommandEncoder.ResetCommandsInBuffer"
 +  ],
@@ -257615,6 +257908,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  ],
 +  "c:objc(pl)MTL4ComputeCommandEncoder(im)setThreadgroupMemoryLength:atIndex:": [
 +    "Metal.IMTL4ComputeCommandEncoder.SetThreadgroupMemoryLength"
++  ],
++  "c:objc(pl)MTL4ComputeCommandEncoder(im)writeCompactedAccelerationStructureSize:toBuffer:": [
++    "Metal.IMTL4ComputeCommandEncoder.WriteCompactedAccelerationStructureSize"
 +  ],
 +  "c:objc(pl)MTL4ComputeCommandEncoder(im)writeTimestampWithGranularity:intoHeap:atIndex:": [
 +    "Metal.IMTL4ComputeCommandEncoder.WriteTimestamp"
@@ -257677,11 +257973,29 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(pl)MTL4RenderCommandEncoder(im)dispatchThreadsPerTile:": [
 +    "Metal.IMTL4RenderCommandEncoder.DispatchThreadsPerTile"
 +  ],
++  "c:objc(pl)MTL4RenderCommandEncoder(im)drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:": [
++    "Metal.IMTL4RenderCommandEncoder.DrawIndexedPrimitives"
++  ],
++  "c:objc(pl)MTL4RenderCommandEncoder(im)drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:instanceCount:": [
++    "Metal.IMTL4RenderCommandEncoder.DrawIndexedPrimitives"
++  ],
++  "c:objc(pl)MTL4RenderCommandEncoder(im)drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferLength:instanceCount:baseVertex:baseInstance:": [
++    "Metal.IMTL4RenderCommandEncoder.DrawIndexedPrimitives"
++  ],
++  "c:objc(pl)MTL4RenderCommandEncoder(im)drawIndexedPrimitives:indexType:indexBuffer:indexBufferLength:indirectBuffer:": [
++    "Metal.IMTL4RenderCommandEncoder.DrawIndexedPrimitives"
++  ],
 +  "c:objc(pl)MTL4RenderCommandEncoder(im)drawMeshThreadgroups:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:": [
++    "Metal.IMTL4RenderCommandEncoder.DrawMeshThreadgroups"
++  ],
++  "c:objc(pl)MTL4RenderCommandEncoder(im)drawMeshThreadgroupsWithIndirectBuffer:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:": [
 +    "Metal.IMTL4RenderCommandEncoder.DrawMeshThreadgroups"
 +  ],
 +  "c:objc(pl)MTL4RenderCommandEncoder(im)drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:": [
 +    "Metal.IMTL4RenderCommandEncoder.DrawMeshThreads"
++  ],
++  "c:objc(pl)MTL4RenderCommandEncoder(im)drawPrimitives:indirectBuffer:": [
++    "Metal.IMTL4RenderCommandEncoder.DrawPrimitives"
 +  ],
 +  "c:objc(pl)MTL4RenderCommandEncoder(im)drawPrimitives:vertexStart:vertexCount:": [
 +    "Metal.IMTL4RenderCommandEncoder.DrawPrimitives"
@@ -257691,6 +258005,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  ],
 +  "c:objc(pl)MTL4RenderCommandEncoder(im)drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:": [
 +    "Metal.IMTL4RenderCommandEncoder.DrawPrimitives"
++  ],
++  "c:objc(pl)MTL4RenderCommandEncoder(im)executeCommandsInBuffer:indirectBuffer:": [
++    "Metal.IMTL4RenderCommandEncoder.ExecuteCommandsInBuffer"
 +  ],
 +  "c:objc(pl)MTL4RenderCommandEncoder(im)executeCommandsInBuffer:withRange:": [
 +    "Metal.IMTL4RenderCommandEncoder.ExecuteCommandsInBuffer"
@@ -257760,6 +258077,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  ],
 +  "c:objc(pl)MTLAccelerationStructure": [
 +    "Metal.IMTLAccelerationStructure"
++  ],
++  "c:objc(pl)MTLAccelerationStructure(py)gpuResourceID": [
++    "Metal.IMTLAccelerationStructure.get_GpuResourceId"
 +  ],
 +  "c:objc(pl)MTLAccelerationStructure(py)size": [
 +    "Metal.IMTLAccelerationStructure.get_Size"
@@ -258385,6 +258705,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(pl)MTLComputePipelineState(py)forwardProgressUsage": [
 +    "Metal.IMTLComputePipelineState.get_ForwardProgressUsage"
 +  ],
++  "c:objc(pl)MTLComputePipelineState(py)gpuResourceID": [
++    "Metal.IMTLComputePipelineState.get_GpuResourceId"
++  ],
 +  "c:objc(pl)MTLComputePipelineState(py)label": [
 +    "Metal.IMTLComputePipelineState.get_Label"
 +  ],
@@ -258444,6 +258767,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  ],
 +  "c:objc(pl)MTLDepthStencilState(py)device": [
 +    "Metal.IMTLDepthStencilState.get_Device"
++  ],
++  "c:objc(pl)MTLDepthStencilState(py)gpuResourceID": [
++    "Metal.IMTLDepthStencilState.get_GpuResourceId"
 +  ],
 +  "c:objc(pl)MTLDepthStencilState(py)label": [
 +    "Metal.IMTLDepthStencilState.get_Label"
@@ -259085,6 +259411,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(pl)MTLFunctionHandle(py)functionType": [
 +    "Metal.IMTLFunctionHandle.get_FunctionType"
 +  ],
++  "c:objc(pl)MTLFunctionHandle(py)gpuResourceID": [
++    "Metal.IMTLFunctionHandle.get_GpuResourceId"
++  ],
 +  "c:objc(pl)MTLFunctionHandle(py)name": [
 +    "Metal.IMTLFunctionHandle.get_Name"
 +  ],
@@ -259281,6 +259610,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(pl)MTLIndirectCommandBuffer(im)resetWithRange:": [
 +    "Metal.IMTLIndirectCommandBuffer.Reset"
 +  ],
++  "c:objc(pl)MTLIndirectCommandBuffer(py)gpuResourceID": [
++    "Metal.IMTLIndirectCommandBuffer.get_GpuResourceID"
++  ],
 +  "c:objc(pl)MTLIndirectCommandBuffer(py)size": [
 +    "Metal.IMTLIndirectCommandBuffer.get_Size"
 +  ],
@@ -259418,6 +259750,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  ],
 +  "c:objc(pl)MTLIntersectionFunctionTable(im)setVisibleFunctionTables:withBufferRange:": [
 +    "Metal.IMTLIntersectionFunctionTable.SetVisibleFunctionTables"
++  ],
++  "c:objc(pl)MTLIntersectionFunctionTable(py)gpuResourceID": [
++    "Metal.IMTLIntersectionFunctionTable.get_GpuResourceId"
 +  ],
 +  "c:objc(pl)MTLLibrary": [
 +    "Metal.IMTLLibrary"
@@ -259828,6 +260163,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(pl)MTLRenderPipelineState(py)device": [
 +    "Metal.IMTLRenderPipelineState.get_Device"
 +  ],
++  "c:objc(pl)MTLRenderPipelineState(py)gpuResourceID": [
++    "Metal.IMTLRenderPipelineState.get_GpuResourceId"
++  ],
 +  "c:objc(pl)MTLRenderPipelineState(py)imageblockSampleLength": [
 +    "Metal.IMTLRenderPipelineState.get_ImageblockSampleLength"
 +  ],
@@ -259994,6 +260332,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(pl)MTLSamplerState(py)device": [
 +    "Metal.IMTLSamplerState.get_Device"
 +  ],
++  "c:objc(pl)MTLSamplerState(py)gpuResourceID": [
++    "Metal.IMTLSamplerState.get_GpuResourceId"
++  ],
 +  "c:objc(pl)MTLSamplerState(py)label": [
 +    "Metal.IMTLSamplerState.get_Label"
 +  ],
@@ -260112,6 +260453,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  "c:objc(pl)MTLTexture(py)framebufferOnly": [
 +    "Metal.IMTLTexture.get_FramebufferOnly"
 +  ],
++  "c:objc(pl)MTLTexture(py)gpuResourceID": [
++    "Metal.IMTLTexture.get_GpuResourceId"
++  ],
 +  "c:objc(pl)MTLTexture(py)height": [
 +    "Metal.IMTLTexture.get_Height"
 +  ],
@@ -260204,6 +260548,9 @@ index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860
 +  ],
 +  "c:objc(pl)MTLVisibleFunctionTable(im)setFunctions:withRange:": [
 +    "Metal.IMTLVisibleFunctionTable.SetFunctions"
++  ],
++  "c:objc(pl)MTLVisibleFunctionTable(py)gpuResourceID": [
++    "Metal.IMTLVisibleFunctionTable.get_GpuResourceId"
 +  ],
 +  "c:objc(pl)NEAppPushDelegate": [
 +    "NetworkExtension.INEAppPushDelegate"
@@ -273080,13 +273427,13 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..be8c778a375a5159258209b37a646cee9d33e5ef
+index 0000000000000000000000000000000000000000..da0b4d0636029395b0259c5a24c89007cee2038c
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 273
++  "packRevision": 274
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -312558,10 +312905,10 @@ index 0000000000000000000000000000000000000000..d948058b893ff1dd84c04c02e4fef910
 +}
 diff --git a/visionos/native-protocols.json b/visionos/native-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3d658dd8b7891911b32b44d4cb720afec4c1b7e4
+index 0000000000000000000000000000000000000000..008591da7212b4a8fa43493bdbaba123fd587c98
 --- /dev/null
 +++ b/visionos/native-protocols.json
-@@ -0,0 +1,4699 @@
+@@ -0,0 +1,4708 @@
 +{
 +  "UIKit": {
 +    "UILayoutGuideAspectFitting": [
@@ -314284,30 +314631,31 @@ index 0000000000000000000000000000000000000000..3d658dd8b7891911b32b44d4cb720afe
 +      "useResidencySet:"
 +    ],
 +    "MTLTexture": [
-+      "width",
-+      "height",
-+      "depth",
-+      "pixelFormat",
-+      "sampleCount",
-+      "mipmapLevelCount",
++      "allowGPUOptimizedContents",
 +      "arrayLength",
-+      "parentTexture",
++      "buffer",
++      "bufferBytesPerRow",
++      "bufferOffset",
++      "compressionType",
++      "depth",
++      "firstMipmapInTail",
++      "framebufferOnly",
++      "gpuResourceID",
++      "height",
++      "iosurfacePlane",
++      "isSparse",
++      "mipmapLevelCount",
++      "newTextureViewWithPixelFormat:",
++      "newTextureViewWithPixelFormat:textureType:levels:slices:",
 +      "parentRelativeLevel",
 +      "parentRelativeSlice",
-+      "buffer",
-+      "bufferOffset",
-+      "bufferBytesPerRow",
-+      "textureType",
-+      "framebufferOnly",
-+      "allowGPUOptimizedContents",
-+      "compressionType",
-+      "newTextureViewWithPixelFormat:",
-+      "usage",
-+      "newTextureViewWithPixelFormat:textureType:levels:slices:",
-+      "iosurfacePlane",
-+      "firstMipmapInTail",
++      "parentTexture",
++      "pixelFormat",
++      "sampleCount",
 +      "tailSizeInBytes",
-+      "isSparse"
++      "textureType",
++      "usage",
++      "width"
 +    ],
 +    "MTLDrawable": [
 +      "present",
@@ -314432,9 +314780,10 @@ index 0000000000000000000000000000000000000000..3d658dd8b7891911b32b44d4cb720afe
 +      "options"
 +    ],
 +    "MTLFunctionHandle": [
++      "device",
 +      "functionType",
-+      "name",
-+      "device"
++      "gpuResourceID",
++      "name"
 +    ],
 +    "MTLFunctionLog": [
 +      "type",
@@ -314500,8 +314849,9 @@ index 0000000000000000000000000000000000000000..3d658dd8b7891911b32b44d4cb720afe
 +      "physicalSizeForLayer:"
 +    ],
 +    "MTLSamplerState": [
-+      "label",
-+      "device"
++      "device",
++      "gpuResourceID",
++      "label"
 +    ],
 +    "MTLAccelerationStructureCommandEncoder": [
 +      "buildAccelerationStructure:descriptor:scratchBuffer:scratchBufferOffset:",
@@ -314587,21 +314937,22 @@ index 0000000000000000000000000000000000000000..3d658dd8b7891911b32b44d4cb720afe
 +    ],
 +    "MTLComputePipelineState": [
 +      "device",
-+      "maxTotalThreadsPerThreadgroup",
-+      "threadExecutionWidth",
++      "forwardProgressUsage",
++      "functionHandleWithFunction:",
++      "functionHandleWithName:",
++      "gpuResourceID",
++      "imageblockMemoryLengthForDimensions:",
 +      "label",
++      "maxTotalThreadsPerThreadgroup",
++      "newComputePipelineStateWithAdditionalBinaryFunctions:error:",
++      "newIntersectionFunctionTableWithDescriptor:",
++      "newVisibleFunctionTableWithDescriptor:",
++      "recommendedPersistentThreadgroupsPerGridForThreadsPerThreadgroup:",
++      "reflection",
++      "shaderValidation",
 +      "staticThreadgroupMemoryLength",
 +      "supportIndirectCommandBuffers",
-+      "functionHandleWithFunction:",
-+      "newComputePipelineStateWithAdditionalBinaryFunctions:error:",
-+      "newVisibleFunctionTableWithDescriptor:",
-+      "newIntersectionFunctionTableWithDescriptor:",
-+      "shaderValidation",
-+      "reflection",
-+      "functionHandleWithName:",
-+      "forwardProgressUsage",
-+      "imageblockMemoryLengthForDimensions:",
-+      "recommendedPersistentThreadgroupsPerGridForThreadsPerThreadgroup:"
++      "threadExecutionWidth"
 +    ],
 +    "MTLHeap": [
 +      "label",
@@ -314771,49 +315122,54 @@ index 0000000000000000000000000000000000000000..3d658dd8b7891911b32b44d4cb720afe
 +      "threadgroupMemoryDataSize"
 +    ],
 +    "MTLAccelerationStructure": [
++      "gpuResourceID",
 +      "size"
 +    ],
 +    "MTLIndirectCommandBuffer": [
-+      "size",
-+      "resetWithRange:",
++      "gpuResourceID",
++      "indirectComputeCommandAtIndex:",
 +      "indirectRenderCommandAtIndex:",
-+      "indirectComputeCommandAtIndex:"
++      "resetWithRange:",
++      "size"
 +    ],
 +    "MTLIntersectionFunctionTable": [
++      "gpuResourceID",
 +      "setBuffer:offset:atIndex:",
 +      "setFunction:atIndex:",
 +      "setFunctions:withRange:",
++      "setOpaqueCurveIntersectionFunctionWithSignature:atIndex:",
++      "setOpaqueCurveIntersectionFunctionWithSignature:withRange:",
 +      "setOpaqueTriangleIntersectionFunctionWithSignature:atIndex:",
 +      "setOpaqueTriangleIntersectionFunctionWithSignature:withRange:",
 +      "setVisibleFunctionTable:atBufferIndex:",
-+      "setVisibleFunctionTables:withBufferRange:",
-+      "setOpaqueCurveIntersectionFunctionWithSignature:atIndex:",
-+      "setOpaqueCurveIntersectionFunctionWithSignature:withRange:"
++      "setVisibleFunctionTables:withBufferRange:"
 +    ],
 +    "MTLVisibleFunctionTable": [
++      "gpuResourceID",
 +      "setFunction:atIndex:",
 +      "setFunctions:withRange:"
 +    ],
 +    "MTLRenderPipelineState": [
-+      "label",
 +      "device",
-+      "maxTotalThreadsPerThreadgroup",
-+      "threadgroupSizeMatchesTileSize",
-+      "imageblockSampleLength",
-+      "supportIndirectCommandBuffers",
 +      "functionHandleWithFunction:stage:",
-+      "newVisibleFunctionTableWithDescriptor:stage:",
-+      "newIntersectionFunctionTableWithDescriptor:stage:",
-+      "newRenderPipelineStateWithAdditionalBinaryFunctions:error:",
-+      "meshThreadExecutionWidth",
++      "functionHandleWithName:stage:",
++      "gpuResourceID",
++      "imageblockMemoryLengthForDimensions:",
++      "imageblockSampleLength",
++      "label",
 +      "maxTotalThreadgroupsPerMeshGrid",
 +      "maxTotalThreadsPerMeshThreadgroup",
 +      "maxTotalThreadsPerObjectThreadgroup",
++      "maxTotalThreadsPerThreadgroup",
++      "meshThreadExecutionWidth",
++      "newIntersectionFunctionTableWithDescriptor:stage:",
++      "newRenderPipelineStateWithAdditionalBinaryFunctions:error:",
++      "newVisibleFunctionTableWithDescriptor:stage:",
 +      "objectThreadExecutionWidth",
-+      "shaderValidation",
 +      "reflection",
-+      "functionHandleWithName:stage:",
-+      "imageblockMemoryLengthForDimensions:"
++      "shaderValidation",
++      "supportIndirectCommandBuffers",
++      "threadgroupSizeMatchesTileSize"
 +    ],
 +    "MTLCaptureScope": [
 +      "beginScope",
