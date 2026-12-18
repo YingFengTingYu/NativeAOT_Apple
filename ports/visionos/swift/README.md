@@ -2093,3 +2093,11 @@ System.Numerics 或 SwiftBindings.Simd 值。跨 ABI 只传标量分量，三分
 矩阵的 C0 到 C3 表示 Swift 的列，System.Numerics.Matrix4x4 按 .NET 的行向量约定写入。
 FromPackedVector 调用原生四分量初始化方法。RotationAxis3DFloat 的可变轴分量公开为
 ComponentX、ComponentY、ComponentZ，静态 X、Y、Z 保留原意。
+
+### StoreKit
+
+SwiftBindings.StoreKit 从两端 SDK 的公开类型发现可映射的成员，保留各版本的可用性检查。
+同步属性、枚举、原始值和可表示的异步函数使用同一套 Swift 生成器。模拟器只读取支付能力、
+取当前 Storefront 和更新序列，检查产品、订阅、所有权、平台和环境的原始值与周期排序。
+未登录时允许 Storefront 为空。测试不发起交易、请求登录、修改订阅或打开支付链接。
+需要验证交易签名或处理异步序列的成员按各自实际的映射状态列在完整报告中。
