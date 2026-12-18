@@ -267,6 +267,38 @@ class WebReplyTests(unittest.TestCase):
             self.assertNotIn('fromOpaque', task)
 
 
+class SDKScalarTests(unittest.TestCase):
+    def test_sdk_aliases_check_argument_and_return_identity(self):
+        from emit import sdk_scalars, check_sdk_scalars
+        rows = [
+            item(['Meter', 'measure(_:)'], 'method', 'func measure(_ t: AVAudioNodeBus) -> Float32',
+                 'Float32', ['AVAudioNodeBus']),
+            item(['Meter', 'token'], 'property', 'var token: CFTypeID? { get }', 'CFTypeID?'),
+            item(['Meter', 'sample'], 'property', 'var sample: AudioUnitSampleType', 'AudioUnitSampleType'),
+        ]
+        aliases = sdk_scalars(rows, set())
+        self.assertEqual(aliases['AudioUnitSampleType'], 'Int32')
+        self.assertEqual(aliases['AVAudioNodeBus'], 'Int')
+        self.assertEqual(aliases['CFTypeID?'], 'UInt?')
+        self.assertNotIn('Float32', sdk_scalars(rows, {'Float32'}))
+        checks = check_sdk_scalars(aliases)
+        self.assertEqual(len(checks), 4)
+        self.assertTrue(all(' { (x, y) }' in line for line in checks))
+        self.assertIn('private func _checkSDKAVAudioNodeBus(_ x: AVAudioNodeBus, _ y: Int) -> (Int, AVAudioNodeBus) { (x, y) }', checks)
+        emitter = Emitter('Bridge', set())
+        emitter.module('Audio', [item(['Meter'], 'struct', 'struct Meter'), *rows], ['Meter'])
+        self.assertIn('float Measure(nint ', '\n'.join(emitter.managed))
+
+    def test_sdk_scalar_names_are_not_inferred_from_app_types(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['Float32'], 'struct', 'struct Float32'),
+            item(['Float32', 'copy()'], 'method', 'func copy() -> Float32', 'Float32'),
+        ])
+        self.assertEqual(emitter.verified_scalars, {})
+        self.assertIn('Float32 Copy(', '\n'.join(emitter.managed))
+
+
 class ConstantTests(unittest.TestCase):
     def test_scalar_aliases_use_direct_returns(self):
         emitter = Emitter('Bridge', set())

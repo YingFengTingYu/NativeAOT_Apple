@@ -473,6 +473,8 @@ def generate(target, output, module, sources, frameworks, bridge):
         # App projects ship only the Swift source generator. Paired SDK
         # imports are needed solely when building the platform assembly.
         if frameworks:
+            from emit import check_sdk_scalars
+            emitter.swift.extend(check_sdk_scalars(emitter.verified_scalars))
             from paired_swift import bridge_target
             target = bridge_target(target, work, emitter.report)
         if frameworks.get('RealityKit', {}).get('deviceOnlyTypes'):

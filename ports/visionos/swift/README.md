@@ -22,6 +22,10 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### 音频与 Core Foundation 标量
+
+生成器在两个目标上用 Swift 编译器验证参数与返回值的类型等价性。AVAudioFrameCount 使用 uint，AVAudioNodeBus 使用 nint，AVAudioFramePosition 使用 long，CFTypeID 使用 nuint。向 AVAudioPCMBuffer.FrameLength 或 AVAudioCompressedBuffer.PacketCount 写入超过容量的值会抛出 ArgumentOutOfRangeException。AVAudioTime 原生时间戳按 Float64 保存采样位置，绝对值超过 2⁵³ 时可能舍入。AUParameterEvent 的采样位置保留完整有符号整数。应用自定义 Swift 类型不套用平台别名表。
+
 ### UIKit 视图失效与延迟加载
 
 在主线程使用 SwiftBindings.UIKit.InvalidatingView.Create，传入一至十个 Action<UIView>。将 View 加入视图层级，给 Value 赋 NSObject 或 null。UIKit 使用原生相等性比较，值变化时按顺序回调。InvalidatePair 可以单独触发两个操作。回调仅在本次调用期间进入托管代码，异常在返回后重新抛出。

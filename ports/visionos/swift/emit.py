@@ -48,7 +48,7 @@ PRINT_CODES = {
 }
 
 
-# Only apply these aliases to immutable SDK globals. Swift must accept
+# SDK globals and signature aliases share the following widths. Swift must accept
 # each expression directly as the concrete result, without a numeric cast.
 CONSTANT_ALIASES = {
     name: scalar for scalar, names in {
@@ -72,6 +72,41 @@ CONSTANT_ALIASES = {
         'UInt8': 'MIDICIDeviceID MIDIChannelNumber MIDIUInteger2 MIDIUInteger4 MIDIUInteger7',
     }.items() for name in names.split()
 }
+
+
+# These are type identities. The generated bridge checks both argument
+# and result types with the target Swift compiler, without numeric casts.
+SIGNATURE_ALIASES = {
+    **CONSTANT_ALIASES,
+    **{name: scalar for scalar, names in {
+        'Float': 'Float32 AudioUnitParameterValue AudioQueueParameterValue',
+        'Double': ('Float64 AVMusicTimeStamp CLLocationSpeed CLLocationDirection CLLocationAccuracy '
+                   'CLLocationDirectionAccuracy CLLocationSpeedAccuracy CFAbsoluteTime'),
+        'Int': 'CFIndex CMItemCount CMItemIndex AVAudioNodeBus',
+        'UInt': 'CFTypeID CFOptionFlags CFHashCode',
+        'Int32': 'AudioUnitSampleType',
+        'Int64': 'AVAudioFramePosition',
+        'UInt32': ('FourCharCode AudioUnitElement AVAudioFrameCount AVAudioChannelCount AVAudioPacketCount '
+                   'AudioFormatID AudioFormatFlags AudioChannelLabel AudioChannelLayoutTag MIDIObjectRef '
+                   'MIDIEndpointRef MIDIEntityRef MIDIDeviceRef MIDIPortRef MIDIClientRef MIDIThruConnectionRef'),
+        'UInt64': 'MIDITimeStamp',
+    }.items() for name in names.split()},
+}
+
+
+def sdk_scalars(rows, types):
+    # A same-named nested nominal type or app type cannot acquire a platform ABI.
+    names = {t.rstrip('?') for row in rows for t in (*row.get('parameters', ()), row.get('result', ''))}
+    aliases = {}
+    for name in sorted((names & SIGNATURE_ALIASES.keys()) - set(types)):
+        aliases[name] = SIGNATURE_ALIASES[name]
+        aliases[name + '?'] = SIGNATURE_ALIASES[name] + '?'
+    return aliases
+
+
+def check_sdk_scalars(aliases):
+    return [f'private func _checkSDK{name}(_ x: {name}, _ y: {scalar}) -> ({scalar}, {name}) {{ (x, y) }}'
+            for name, scalar in sorted(aliases.items()) if not name.endswith('?')]
 
 
 def sdk_constant(row):
@@ -1926,6 +1961,7 @@ class Emitter:
         self.managed = [(HERE / 'runtime.cs.in').read_text().replace('@BRIDGE@', bridge)]
         self.hasher_emitted = False
         self.pixel_minimum = None
+        self.verified_scalars = {}
         self.durations_emitted = False
         self.pixels_emitted = False
         self.mirror_emitted = False
@@ -2050,6 +2086,13 @@ class Emitter:
         toolbar_arity = sum(1 for r in rows if r['id'] in automatic and r['kind'] == 'type.property' and
                             owner_name(r) == 'ToolbarPlacement' and r['result'] == 'ToolbarPlacement') if name == 'SwiftUI' else 0
         primitives = scalar_aliases(rows, types) if selection is not None else {}
+        if discover:
+            aliases = sdk_scalars(rows, types)
+            for alias, scalar in aliases.items():
+                if primitives.get(alias, scalar) != scalar:
+                    raise ValueError(f'Conflicting SDK scalar alias {name}.{alias}')
+            self.verified_scalars.update(aliases)
+            primitives.update(aliases)
         raw = raw_operands(rows, types) if name == 'UIKit' and selection is not None else {}
         if name == 'RealityKit' and selection is not None:
             primitives.update(concrete_aliases(rows, types))
@@ -2719,6 +2762,22 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             copies = []
             if not can_import:
                 steps.append('/*guard:' + symbol + '*/')
+            if module == 'AVFAudio':
+                # Swift audio counts become UInt32. Validate the bound as well
+                # as the scalar width before entering an asserting native API.
+                if setter and row['name'] == 'AVAudioPCMBuffer.frameLength':
+                    steps.append('if (value > FrameCapacity) throw new ArgumentOutOfRangeException(nameof(value));')
+                if setter and row['name'] == 'AVAudioCompressedBuffer.packetCount':
+                    steps.append('if (value > PacketCapacity) throw new ArgumentOutOfRangeException(nameof(value));')
+                if row['name'] == 'AVAudioFile.read(into:frameCount:)':
+                    steps.extend(['ArgumentNullException.ThrowIfNull(arg0);',
+                                  'if (arg1 > arg0.FrameCapacity) throw new ArgumentOutOfRangeException(nameof(arg1));'])
+                if row['name'] == 'AVAudioEngine.renderOffline(_:to:)':
+                    steps.extend(['ArgumentNullException.ThrowIfNull(arg1);',
+                                  'if (arg0 > arg1.FrameCapacity) throw new ArgumentOutOfRangeException(nameof(arg0));'])
+                if row['name'] == 'AVAudioCompressedBuffer.init(format:packetCapacity:maximumPacketSize:)':
+                    steps.append('if (arg2 <= 0 || (arg1 > 0 && (nuint)arg2 > uint.MaxValue / arg1)) '
+                                 'throw new ArgumentOutOfRangeException(nameof(arg2));')
             if row.get('meshCreation') == 'CreateIndexed':
                 steps.extend(['ArgumentNullException.ThrowIfNull(arg0);', 'ArgumentNullException.ThrowIfNull(arg1);',
                               'foreach (uint index in arg1) if (index >= (uint)arg0.Length) throw new ArgumentOutOfRangeException(nameof(arg1));'])
