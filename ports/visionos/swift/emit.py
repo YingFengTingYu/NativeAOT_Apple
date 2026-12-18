@@ -38,6 +38,56 @@ RANGES = {f'{kind}<{scalar}>': (kind, scalar)
           for kind in ('ClosedRange', 'PartialRangeFrom', 'PartialRangeThrough') for scalar in ('Int', 'Double')}
 
 
+# The Swift importer redirects the four Clang printing constants to
+# UIPrintError.Code. Keep the original USR and expose its integer value.
+PRINT_CODES = {
+    'UIPrintJobFailedError': 'jobFailed',
+    'UIPrintNoContentError': 'noContent',
+    'UIPrintingNotAvailableError': 'notAvailable',
+    'UIPrintUnknownImageFormatError': 'unknownImageFormat',
+}
+
+
+def sdk_constant(row):
+    if (row['kind'] != 'var' or row['generic'] or len(row['path']) != 1
+            or row['parameters'] or not re.fullmatch(r'[A-Za-z]\w*', row['name'], re.ASCII)):
+        return False
+    name, typ = row['name'], row['result']
+    return (typ in (*SCALARS, 'String', 'CFString', 'Bool')
+            and row['declaration'] in (f'let {name}: {typ}', f'var {name}: {typ} {{ get }}'))
+
+
+def native_not_found(module, row):
+    # Foundation also exports a Swift-native NSNotFound. A qualified Swift
+    # expression resolves to the overlay's getter, never the C declaration.
+    return (module == 'Foundation' and row.get('constant_type') == 'Int'
+            and row['name'] == 'NSNotFound' and row['id'] == 'c:@NSNotFound')
+
+
+def metal_stride(module, row):
+    return (module == 'Metal' and row.get('constant_type') == 'Int'
+            and row['name'] in ('MTLAttributeStrideStatic', 'MTLBufferLayoutStrideDynamic')
+            and row['id'] == 'c:@' + row['name'])
+
+
+def dispatch_macro(module, row):
+    return (module == 'Dispatch' and row.get('constant_type') in ('Int32', 'UInt32', 'UInt64')
+            and row['id'] == 'c:@macro@' + row['name'] and row['name'].startswith('DISPATCH_'))
+
+
+def constant_value(module, row, callee):
+    typ, name = row['constant_type'], row['name']
+    if typ == 'CFString':
+        return f'({callee} as String)'
+    if module == 'UIKit' and name in PRINT_CODES and typ == 'Int':
+        return f'UIKit.UIPrintError.Code.{PRINT_CODES[name]}.rawValue'
+    # Swift's replacement for DISPATCH_TIME_NOW evaluates a clock.
+    # Read the SDK's integer macros directly, including both sentinels.
+    if dispatch_macro(module, row) or metal_stride(module, row) or native_not_found(module, row):
+        return f'VSBSDKConstants.vsb_{name}()'
+    return callee
+
+
 def pascal(value):
     return value[:1].upper() + value[1:]
 
@@ -1832,7 +1882,9 @@ class Emitter:
                 if row['name'] in (adapters or {}):
                     continue
                 parent = owner_name(row)
-                if (name == 'Spatial' and row['kind'] == 'func' and parent == 'Functions' and
+                if sdk_constant(row):
+                    automatic.add(row['id'])
+                elif (name == 'Spatial' and row['kind'] == 'func' and parent == 'Functions' and
                         row['parameters'] in (['Angle2D'], ['Angle2DFloat']) and
                         row['result'] == ('Double' if row['parameters'] == ['Angle2D'] else 'Float')):
                     automatic.add(row['id'])
@@ -1882,6 +1934,13 @@ class Emitter:
             if (name == 'CompositorServices' and row['kind'] == 'var' and row['id'] == 'c:@macro@CP_ARKIT_AVAILABLE'
                     and row['result'] == 'Bool' and owner == 'Functions'):
                 row = dict(row, kind='func', constant=True)
+            elif discover and sdk_constant(row):
+                row = dict(row, kind='func', constant=True, constant_type=row['result'],
+                           result='String' if row['result'] == 'CFString' else row['result'])
+                # Swift reports an overflowing Int literal for NSUIntegerMax.
+                # Return the unsigned, pointer-sized value from Metal.h.
+                if metal_stride(name, row):
+                    row = dict(row, result='UInt')
             if row['id'] in equatable:
                 owner = 'Text'
                 row = dict(row, generic=False, result='AnyView', erase_view=True)
@@ -2104,7 +2163,9 @@ class Emitter:
             member = 'HashInto' if row.get('hash_into') else pascal(api)
             if row.get('attachmentFactory'):
                 member = 'WithAccessibilityLabel'
-            if row.get('constant'):
+            if native_not_found(name, row):
+                member = 'NSNotFoundNative'
+            if row.get('constant') and 'constant_type' not in row:
                 member = 'IsARKitAvailable'
             if name == 'Spatial' and selection is not None and row['kind'] == 'init':
                 import spatial_storage
@@ -2339,6 +2400,10 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
     protected override nint CreateRetainedController() {{ {guard}return {symbol}(Handle); }}''')
 
     def member(self, module, owner, info, row, member, entry):
+        if dispatch_macro(module, row) or metal_stride(module, row) or native_not_found(module, row):
+            entry['nativeConstant'] = row['result']
+            if 'import VSBSDKConstants' not in self.swift:
+                self.swift.append('import VSBSDKConstants')
         kind, args = row['kind'], row['parameters']
         prop = kind.endswith('property') or row.get('constant', False)
         instance = kind in ('property', 'method')
@@ -3226,7 +3291,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                 expr.append(sw if label == '_' else identifier(label) + ': ' + sw)
             if not can_import:
                 self.wrappers[len(self.swift)] = (symbol, entry, row.get('requires'))
-                code = callee
+                code = constant_value(module, row, callee) if 'constant_type' in row else callee
                 if row.get('operator'):
                     op = row['operator']
                     if row['mutating_operand']:

@@ -22,6 +22,20 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### 框架全局常量
+
+读取 `SwiftBindings.ImageIO.Functions.KCGImagePropertyPixelWidth` 等静态属性会调用对应的 SDK 入口。只读字符串和 `CFString` 都返回 C# 字符串。可写的全局变量保留在待审清单里。
+
+Swift 的 Dispatch 覆盖层会把 `DISPATCH_TIME_NOW` 替换成获取当前时刻的方法。为保留原有哨兵值，生成器通过 SDK 的 `dispatch.h` 读取整数宏。Metal 的 `MTLAttributeStrideStatic` 和 `MTLBufferLayoutStrideDynamic` 在符号图中显示为 `Int`，但两个目标的头文件都将其定义为 `NSUIntegerMax`。C# 属性返回 `nuint`，并由生成的头文件检查宽度和值。仅出现在模拟器侧的 ARKit 全局声明不会进入共享程序集。
+
+```csharp
+using D = SwiftBindings.Dispatch.Functions;
+Console.WriteLine (D.DISPATCH_TIME_NOW);     // 0
+Console.WriteLine (D.DISPATCH_TIME_FOREVER); // ulong.MaxValue
+```
+
+Foundation 同时导出两个同名声明。`Functions.NSNotFound` 读取 Swift getter，`Functions.NSNotFoundNative` 从 Foundation 头文件读取 C 常量。两者单独生成并检查。
+
 ### Swift 集合参数与返回值
 
 对于已支持元素类型的 `Set<T>`，C# 接口使用数组。传入时由 Swift 按元素的 `Hashable` 约定去重，返回顺序不固定。`Set<T>?` 的 `null` 和空数组分别表示未设置和空集合。返回值中持有原生对象的元素仍要逐一释放。

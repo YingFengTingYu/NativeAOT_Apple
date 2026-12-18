@@ -141,6 +141,13 @@ def generate(target, output, module, sources, frameworks, bridge):
             if spec.get('pairedDeclarations'):
                 from paired_swift import paired
                 common = paired(target, name, rows)
+            if name == 'ARKit':
+                # Macro imports can be simulator-only (AR_OBJECT_USE_OBJC).
+                # Compare only globals so device-only class members keep
+                # their separately guarded projection.
+                from paired_swift import paired
+                globals_ = paired(target, name, [r for r in rows if r['kind'] == 'var'])
+                rows = [r for r in rows if r['kind'] != 'var' or r['id'] in globals_]
             if spec.get('componentSets'):
                 from reality_components import common_surface
                 components, common = common_surface(target, rows, spec)
@@ -449,9 +456,8 @@ def generate(target, output, module, sources, frameworks, bridge):
         if 'SwiftUI' in frameworks:
             import environment
             emitter.swift.append(environment.SUPPORT)
-        if 'import VSBSpatialStorage' in emitter.swift:
-            from spatial_storage import bridge_target
-            target = bridge_target(target, work, emitter.report)
+        from paired_swift import bridge_target
+        target = bridge_target(target, work, emitter.report)
         if frameworks.get('RealityKit', {}).get('deviceOnlyTypes'):
             import physical
             physical.guard(emitter, target, frameworks['RealityKit'])

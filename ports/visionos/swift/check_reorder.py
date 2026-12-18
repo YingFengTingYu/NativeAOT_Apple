@@ -7,7 +7,7 @@ import tempfile
 
 from build_platform import BRIDGE, OUTPUT
 from generate import compile_swift
-from spatial_storage import bridge_target
+from paired_swift import bridge_target
 from symbols import MINIMUM, Target
 
 

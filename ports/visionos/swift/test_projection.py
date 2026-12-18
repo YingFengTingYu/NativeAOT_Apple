@@ -18,6 +18,75 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class ConstantTests(unittest.TestCase):
+    def test_get_only_platform_globals_use_the_native_reference(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('Example', [
+            item(['kTitle'], 'var', 'let kTitle: CFString', 'CFString'),
+            item(['capacity'], 'var', 'var capacity: UInt32 { get }', 'UInt32', minimum='2.0'),
+            item(['mutable'], 'var', 'var mutable: Int { get set }', 'Int'),
+            item(['stored'], 'var', 'var stored: String', 'String'),
+            item(['buffer'], 'var', 'let buffer: UnsafeRawPointer', 'UnsafeRawPointer'),
+        ], [])
+        swift = '\n'.join(emitter.swift)
+        cs = '\n'.join(emitter.managed)
+        self.assertIn('Example.`kTitle` as String', swift)
+        self.assertIn('static string KTitle', cs)
+        self.assertIn('static uint Capacity', cs)
+        self.assertEqual({r['name'] for r in emitter.report if 'managed' in r}, {'kTitle', 'capacity'})
+
+    def test_dispatch_time_now_is_the_native_sentinel(self):
+        from paired_swift import bridge_target
+        key = 'DISPATCH_TIME_NOW'
+        row = item([key], 'var', 'var DISPATCH_TIME_NOW: UInt64 { get }', 'UInt64')
+        emitter = Emitter('Bridge', set())
+        emitter.module('Dispatch', [dict(row, id='c:@macro@' + key)], [])
+        self.assertIn('VSBSDKConstants.vsb_DISPATCH_TIME_NOW()', '\n'.join(emitter.swift))
+        with tempfile.TemporaryDirectory() as folder:
+            target = SimpleNamespace(flags=[])
+            result = bridge_target(target, Path(folder), emitter.report)
+            self.assertEqual(target.flags, [])
+            header = (result.flags[-1] / 'Macros.h').read_text()
+            self.assertIn('return (uint64_t)(DISPATCH_TIME_NOW);', header)
+            self.assertIn('_Static_assert', header)
+            with self.assertRaisesRegex(ValueError, 'Unexpected Dispatch macro'):
+                bridge_target(target, Path(folder), [dict(emitter.report[0], name='DISPATCH_X();')])
+
+    def test_same_named_foundation_sentinels_have_distinct_getters(self):
+        from paired_swift import bridge_target
+        key = 'NSNotFound'
+        native = item([key], 'var', 'var NSNotFound: Int { get }', 'Int')
+        overlay = item([key], 'var', 'let NSNotFound: Int', 'Int')
+        emitter = Emitter('Bridge', set())
+        emitter.module('Foundation', [dict(native, id='c:@NSNotFound'), overlay], [])
+        swift = '\n'.join(emitter.swift)
+        self.assertIn('VSBSDKConstants.vsb_NSNotFound()', swift)
+        self.assertIn('Foundation.`NSNotFound`', swift)
+        self.assertEqual([r['managed'].split('.')[-1] for r in emitter.report],
+                         ['NSNotFoundNative', 'NSNotFound'])
+        with tempfile.TemporaryDirectory() as folder:
+            result = bridge_target(SimpleNamespace(flags=[]), Path(folder), emitter.report)
+            self.assertIn('return NSNotFound;', (result.flags[-1] / 'Macros.h').read_text())
+
+    def test_metal_sentinel_keeps_the_header_unsigned_width(self):
+        from paired_swift import bridge_target
+        key = 'MTLAttributeStrideStatic'
+        row = item([key], 'var', 'var MTLAttributeStrideStatic: Int { get }', 'Int')
+        emitter = Emitter('Bridge', set())
+        emitter.module('Metal', [dict(row, id='c:@' + key)], [])
+        self.assertIn('static nuint MTLAttributeStrideStatic', '\n'.join(emitter.managed))
+        with tempfile.TemporaryDirectory() as folder:
+            result = bridge_target(SimpleNamespace(flags=[]), Path(folder), emitter.report)
+            header = (result.flags[-1] / 'Macros.h').read_text()
+            self.assertIn('MTLAttributeStrideStatic == UINTPTR_MAX', header)
+
+    def test_print_error_uses_the_swift_replacement(self):
+        emitter = Emitter('Bridge', set())
+        emitter.module('UIKit', [item(['UIPrintJobFailedError'], 'var',
+                                     'var UIPrintJobFailedError: Int { get }', 'Int')], [])
+        self.assertIn('UIKit.UIPrintError.Code.jobFailed.rawValue', '\n'.join(emitter.swift))
+
+
 class SetTests(unittest.TestCase):
     def test_optional_sets_keep_nil_separate_from_empty(self):
         emitter = Emitter('Bridge', set())

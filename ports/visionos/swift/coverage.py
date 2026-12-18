@@ -91,6 +91,10 @@ def audit(target, output, spec):
         if config.get('pairedDeclarations'):
             from paired_swift import paired
             common = paired(target, name, target.inspect(name), target_comparison)
+        globals_ = None
+        if name == 'ARKit':
+            from paired_swift import paired
+            globals_ = paired(target, name, target.inspect(name), target_comparison)
         available = Counter()
         for row in rows.values():
             if row['kind'] not in MEMBERS:
@@ -160,7 +164,8 @@ def audit(target, output, spec):
                 why = gap_reason(row, owner, types, statuses.get(key))
                 if row['id'] in aliases:
                     why = 'alternate-selector-spelling'
-                if common is not None and row['id'] not in common:
+                shared = globals_ if globals_ is not None and row['kind'] == 'var' else common
+                if shared is not None and row['id'] not in shared:
                     from paired_swift import missing_reason
                     why = missing_reason(row['id'], target_comparison[name]['declarations'])
                 if row['id'] in obsolete:

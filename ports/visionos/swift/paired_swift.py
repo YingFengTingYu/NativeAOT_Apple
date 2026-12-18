@@ -52,3 +52,45 @@ def missing_reason(key, differences):
     if differences.get(key, {}).get('reason') in ('current-only', 'signature'):
         return 'different-target-declaration'
     return 'outside-primary-module'
+
+
+def bridge_target(target, work, rows):
+    """Recreate the same SDK header imports for compilation and SIL checks."""
+    import re
+    from copy import copy
+    if any('spatialInit' in r for r in rows):
+        import spatial_storage
+        target = spatial_storage.bridge_target(target, work, rows)
+    macros = [r for r in rows if 'nativeConstant' in r]
+    if not macros:
+        return target
+    folder = work / 'sdk-constants'
+    folder.mkdir(exist_ok=True)
+    (folder / 'module.modulemap').write_text('module VSBSDKConstants { header "Macros.h" export * }\n')
+    header = ['#include <dispatch/dispatch.h>', '#include <stdint.h>']
+    if any(r['module'] == 'Foundation' for r in macros):
+        header.append('#include <Foundation/Foundation.h>')
+    if any(r['module'] == 'Metal' for r in macros):
+        header.append('#include <Metal/Metal.h>')
+    for row in macros:
+        name = row['name']
+        if (row['module'] == 'Foundation' and name == 'NSNotFound'
+                and row['id'] == 'c:@NSNotFound' and row['nativeConstant'] == 'Int'):
+            header.append('_Static_assert(NSNotFound == INTPTR_MAX, "NSNotFound changed");')
+            header.append('static inline intptr_t vsb_NSNotFound(void) { return NSNotFound; }')
+            continue
+        if (row['module'] == 'Metal' and name in ('MTLAttributeStrideStatic', 'MTLBufferLayoutStrideDynamic')
+                and row['id'] == 'c:@' + name and row['nativeConstant'] == 'UInt'):
+            header.append(f'_Static_assert({name} == UINTPTR_MAX, "{name} changed");')
+            header.append(f'static inline uintptr_t vsb_{name}(void) {{ return {name}; }}')
+            continue
+        if (row['module'] != 'Dispatch' or not re.fullmatch(r'DISPATCH_[A-Z0-9_]+', name)
+                or row['id'] != 'c:@macro@' + name):
+            raise ValueError('Unexpected Dispatch macro ' + name)
+        typ = {'Int32': 'int32_t', 'UInt32': 'uint32_t', 'UInt64': 'uint64_t'}[row['nativeConstant']]
+        header.append(f'_Static_assert(({typ})({name}) == ({name}), "{name} loses bits");')
+        header.append(f'static inline {typ} vsb_{name}(void) {{ return ({typ})({name}); }}')
+    (folder / 'Macros.h').write_text('\n'.join(header) + '\n')
+    result = copy(target)
+    result.flags = [*target.flags, '-I', folder]
+    return result

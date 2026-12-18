@@ -160,9 +160,8 @@ def audit(target, folder):
     with tempfile.TemporaryDirectory() as temp:
         sil = Path(temp) / 'Bindings.sil'
         compile_target = target
-        if any('spatialInit' in row for row in data['symbols']):
-            from spatial_storage import bridge_target
-            compile_target = bridge_target(target, Path(temp), data['symbols'])
+        from paired_swift import bridge_target
+        compile_target = bridge_target(target, Path(temp), data['symbols'])
         subprocess.run(['xcrun', 'swiftc', '-module-name', BRIDGE, *compile_target.flags, '-parse-as-library',
                         '-emit-silgen', '-o', sil, folder / 'Bindings.swift'], check=True)
         source = sil.read_text()
