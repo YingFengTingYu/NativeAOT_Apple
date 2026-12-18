@@ -1627,6 +1627,11 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'Metal byte copy, sample pattern and span guards': [
+        'c:objc(pl)MTLDevice(im)getDefaultSamplePositions:count:',
+        'c:objc(pl)MTLDevice(im)newBufferWithBytes:length:options:',
+        'c:objc(pl)MTLDevice(im)supportsFamily:',
+    ],
     'paired Unicode data, layout subitems and local DTMF action': [
         'c:objc(cs)CXPlayDTMFCallAction(im)initWithCallUUID:digits:type:',
         'c:objc(cs)CXPlayDTMFCallAction(py)type',
