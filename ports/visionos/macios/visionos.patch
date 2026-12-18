@@ -4179,10 +4179,10 @@ index 0000000000000000000000000000000000000000..d6b2f4cfd8999a58afc4262aa65d2d6c
 +}
 diff --git a/visionos/Metadata.cs b/visionos/Metadata.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f0d27f9510b1793f8e3fe5d076bb0c70610bff90
+index 0000000000000000000000000000000000000000..e257deba77092bc06453233871b7972082c532c1
 --- /dev/null
 +++ b/visionos/Metadata.cs
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,33 @@
 +// Reference-only input to bgen. This file is never linked into the platform assembly.
 +namespace Foundation {
 +    public class NSObject : INativeObject { }
@@ -4191,6 +4191,10 @@ index 0000000000000000000000000000000000000000..f0d27f9510b1793f8e3fe5d076bb0c70
 +namespace ObjCRuntime {
 +    public class Class : INativeObject { }
 +    public class Selector : INativeObject { }
++}
++namespace CoreVideo {
++    public class CVImageBuffer : INativeObject { }
++    public class CVPixelBuffer : CVImageBuffer { }
 +}
 +namespace CoreMedia {
 +    public class CMFormatDescription : INativeObject { }
@@ -9868,10 +9872,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..11718f5ed0e866603244eb5ca33cb33abaf62147
+index 0000000000000000000000000000000000000000..afccdcd1aa7208706670f689d0ce2256a8a233be
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2523 @@
+@@ -0,0 +1,2531 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -9981,6 +9985,7 @@ index 0000000000000000000000000000000000000000..11718f5ed0e866603244eb5ca33cb33a
 +var protocolTypes = nativeProtocols.Values.SelectMany (group => group.Keys).Select (name => "I" + name).ToHashSet ();
 +supported.UnionWith (protocolTypes);
 +supported.Add ("CGImage");
++supported.UnionWith (new [] { "CVPixelBuffer", "CMFormatDescription" });
 +supported.UnionWith (new [] { "CLLocationCoordinate2D", "MKCoordinateRegion" });
 +var enumGroups = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, Dictionary<string, long>>>> (File.ReadAllText ("obj/enum-cases.json"))!;
 +supported.UnionWith (enumGroups.Values.SelectMany (group => group.Keys));
@@ -12104,8 +12109,15 @@ index 0000000000000000000000000000000000000000..11718f5ed0e866603244eb5ca33cb33a
 +    .Where (type => type.Identifier.Text is "CMFormatDescription" or "CMAudioFormatDescription")) {
 +    var ctor = type.Members.OfType<ConstructorDeclarationSyntax> ()
 +        .Single (c => c.ParameterList.Parameters.FirstOrDefault ()?.Type?.ToString () == "NativeHandle");
++    var members = SingletonList<MemberDeclarationSyntax> (ctor.WithAttributeLists (default));
++    // bgen uses the format factory for borrowed capture formats. Route it
++    // through the same CF type check and audio subtype selection as the registrar.
++    if (type.Identifier.Text == "CMFormatDescription")
++        members = members.Add (ParseMemberDeclaration (
++            "internal static CMFormatDescription? Create (nint handle, bool owns) => " +
++            "global::ObjCRuntime.Runtime.GetINativeObject<CMFormatDescription> (handle, owns);")!);
 +    support.WriteLine (ActiveSyntax (type.WithAttributeLists (default)
-+        .WithMembers (SingletonList<MemberDeclarationSyntax> (ctor.WithAttributeLists (default)))).NormalizeWhitespace ().ToFullString ());
++        .WithMembers (members)).NormalizeWhitespace ().ToFullString ());
 +}
 +support.WriteLine ("}");
 +
@@ -21316,6 +21328,66 @@ index 0000000000000000000000000000000000000000..aad270d7b83bb30d2998c2647c274ee6
 +        Console.WriteLine ("macios Swift audio and media aliases retain native widths and four-character codes PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/MediaPixels.cs b/visionos/WindowProbe/MediaPixels.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..521a56332c8af4e5ecfce229cb39c66563fba3a4
+--- /dev/null
++++ b/visionos/WindowProbe/MediaPixels.cs
+@@ -0,0 +1,54 @@
++using CoreImage;
++using CoreML;
++using CoreVideo;
++using ObjCRuntime;
++using System.Runtime.InteropServices;
++
++static class MediaPixels {
++    static void White (CVPixelBuffer pixels, bool fill) {
++        if (pixels.Lock (CVPixelBufferLock.None) != CVReturn.Success)
++            throw new Exception ("Could not map the pixel buffer");
++        try {
++            for (int y = 0; y < pixels.Height; ++y) {
++                nint row = pixels.BaseAddress + y * pixels.BytesPerRow;
++                for (int x = 0; x < pixels.Width; ++x) {
++                    if (fill) Marshal.WriteInt32 (row, 4 * x, -1);
++                    else if (Marshal.ReadInt32 (row, 4 * x) != -1)
++                        throw new Exception ("Unexpected BGRA pixel");
++                }
++            }
++        } finally {
++            if (pixels.Unlock (CVPixelBufferLock.None) != CVReturn.Success)
++                throw new Exception ("Could not unmap the pixel buffer");
++        }
++    }
++
++    internal static void Check () {
++        using var source = new CVPixelBuffer (16, 8, CVPixelFormatType.CV32BGRA);
++        White (source, true);
++        try {
++            using var invalid = Runtime.GetINativeObject<CoreMedia.CMFormatDescription> (source.Handle, false);
++            throw new Exception ("Expected a format type check");
++        } catch (InvalidCastException) { }
++
++        using var feature = MLFeatureValue.Create (source);
++        if (feature.Type != MLFeatureType.Image) throw new Exception ("Not an image");
++        using var image = new CIImage (source);
++        using var original = image.PixelBuffer ?? throw new Exception ("Image lost its backing buffer");
++        if (original.Handle != source.Handle || image.Extent.Width != 16 || image.Extent.Height != 8)
++            throw new Exception ("Core Image buffer identity");
++        using var retained = feature.ImageBufferValue ?? throw new Exception ("No feature pixels");
++        source.Dispose ();
++        feature.Dispose ();
++        White (retained, false);
++
++        using var output = new CVPixelBuffer (16, 8, CVPixelFormatType.CV32BGRA);
++        using var destination = new CIRenderDestination (output);
++        if (destination.Width != 16 || destination.Height != 8) throw new Exception ("Render destination size");
++        using var context = CIContext.Create ();
++        _ = context.WorkingFormat;
++        context.Render (image, output);
++        White (output, false);
++        Console.WriteLine ("macios Core Image BGRA render, Core ML retained pixels and format description type checks PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/MediaSources.cs b/visionos/WindowProbe/MediaSources.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..ff8974cb837ac7f3ed4298d93759dcf3033d2f5a
@@ -25724,10 +25796,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..f71933fcc5e52845e422fe9ce424d955fd772e6b
+index 0000000000000000000000000000000000000000..06916fad8d2d1dbb0ff1e0e78a85da50e6aa05a7
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1798 @@
+@@ -0,0 +1,1799 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -26004,6 +26076,7 @@ index 0000000000000000000000000000000000000000..f71933fcc5e52845e422fe9ce424d955
 +    NativeInitializers.Check ();
 +    QualifiedValues.Check ();
 +    LocationValues.Check ();
++    MediaPixels.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -33301,7 +33374,7 @@ index 0000000000000000000000000000000000000000..09dbd86ec8f1149da74a11e1cec53e0a
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..62063cb78751030b3ea94ede440a54d603542aac
+index 0000000000000000000000000000000000000000..2783cba47ee67eea4da26281d7402c6d39cc823c
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -33698,7 +33771,7 @@ index 0000000000000000000000000000000000000000..62063cb78751030b3ea94ede440a54d6
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -36955,10 +37028,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe537ac9319
+index 0000000000000000000000000000000000000000..967f1a1f6349c02241f95eacfc05696a0aedb38d
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,225571 @@
+@@ -0,0 +1,225712 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -137008,6 +137081,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)AVAssetWriterInput(cm)assetWriterInputWithMediaType:outputSettings:": [
 +    "AVFoundation.AVAssetWriterInput.CreateAssetWriterInputWithMediaTypeOutputSettings"
 +  ],
++  "c:objc(cs)AVAssetWriterInput(cm)assetWriterInputWithMediaType:outputSettings:sourceFormatHint:": [
++    "AVFoundation.AVAssetWriterInput.CreateAssetWriterInputWithMediaTypeOutputSettingsSourceFormatHint"
++  ],
 +  "c:objc(cs)AVAssetWriterInput(im)addTrackAssociationWithTrackOfInput:type:": [
 +    "AVFoundation.AVAssetWriterInput.AddTrackAssociationWithTrackOfInput"
 +  ],
@@ -137015,6 +137091,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +    "AVFoundation.AVAssetWriterInput.CanAddTrackAssociationWithTrackOfInput"
 +  ],
 +  "c:objc(cs)AVAssetWriterInput(im)initWithMediaType:outputSettings:": [
++    "AVFoundation.AVAssetWriterInput..ctor"
++  ],
++  "c:objc(cs)AVAssetWriterInput(im)initWithMediaType:outputSettings:sourceFormatHint:": [
 +    "AVFoundation.AVAssetWriterInput..ctor"
 +  ],
 +  "c:objc(cs)AVAssetWriterInput(im)markAsFinished": [
@@ -137093,6 +137172,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +    "AVFoundation.AVAssetWriterInput.get_SampleReferenceBaseUrl",
 +    "AVFoundation.AVAssetWriterInput.set_SampleReferenceBaseUrl"
 +  ],
++  "c:objc(cs)AVAssetWriterInput(py)sourceFormatHint": [
++    "AVFoundation.AVAssetWriterInput.get_SourceFormatHint"
++  ],
 +  "c:objc(cs)AVAssetWriterInput(py)transform": [
 +    "AVFoundation.AVAssetWriterInput.get_Transform",
 +    "AVFoundation.AVAssetWriterInput.set_Transform"
@@ -137138,6 +137220,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  ],
 +  "c:objc(cs)AVAssetWriterInputPixelBufferAdaptor(cm)assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:": [
 +    "AVFoundation.AVAssetWriterInputPixelBufferAdaptor.FromInput"
++  ],
++  "c:objc(cs)AVAssetWriterInputPixelBufferAdaptor(im)appendPixelBuffer:withPresentationTime:": [
++    "AVFoundation.AVAssetWriterInputPixelBufferAdaptor.AppendPixelBufferWithPresentationTime"
 +  ],
 +  "c:objc(cs)AVAssetWriterInputPixelBufferAdaptor(im)initWithAssetWriterInput:sourcePixelBufferAttributes:": [
 +    "AVFoundation.AVAssetWriterInputPixelBufferAdaptor..ctor"
@@ -137217,8 +137302,14 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)AVAsynchronousVideoCompositionRequest(im)finishCancelledRequest": [
 +    "AVFoundation.AVAsynchronousVideoCompositionRequest.FinishCancelledRequest"
 +  ],
++  "c:objc(cs)AVAsynchronousVideoCompositionRequest(im)finishWithComposedVideoFrame:": [
++    "AVFoundation.AVAsynchronousVideoCompositionRequest.FinishWithComposedVideoFrame"
++  ],
 +  "c:objc(cs)AVAsynchronousVideoCompositionRequest(im)finishWithError:": [
 +    "AVFoundation.AVAsynchronousVideoCompositionRequest.FinishWithError"
++  ],
++  "c:objc(cs)AVAsynchronousVideoCompositionRequest(im)sourceFrameByTrackID:": [
++    "AVFoundation.AVAsynchronousVideoCompositionRequest.SourceFrameByTrackID"
 +  ],
 +  "c:objc(cs)AVAsynchronousVideoCompositionRequest(im)sourceTimedMetadataByTrackID:": [
 +    "AVFoundation.AVAsynchronousVideoCompositionRequest.GetSourceTimedMetadata"
@@ -139048,6 +139139,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)AVCaptureDeviceFormat": [
 +    "AVFoundation.AVCaptureDeviceFormat"
 +  ],
++  "c:objc(cs)AVCaptureDeviceFormat(py)formatDescription": [
++    "AVFoundation.AVCaptureDeviceFormat.get_FormatDescription"
++  ],
 +  "c:objc(cs)AVCaptureDeviceFormat(py)lowLightVideoNoiseReductionSupported": [
 +    "AVFoundation.AVCaptureDeviceFormat.get_LowLightVideoNoiseReductionSupported"
 +  ],
@@ -139580,6 +139674,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  ],
 +  "c:objc(cs)AVDepthData(py)depthDataFiltered": [
 +    "AVFoundation.AVDepthData.get_IsDepthDataFiltered"
++  ],
++  "c:objc(cs)AVDepthData(py)depthDataMap": [
++    "AVFoundation.AVDepthData.get_DepthDataMap"
 +  ],
 +  "c:objc(cs)AVDepthData(py)depthDataQuality": [
 +    "AVFoundation.AVDepthData.get_DepthDataQuality"
@@ -140613,6 +140710,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)AVMutableCompositionTrack(im)removeTrackAssociationToTrack:type:": [
 +    "AVFoundation.AVMutableCompositionTrack.RemoveTrackAssociation"
 +  ],
++  "c:objc(cs)AVMutableCompositionTrack(im)replaceFormatDescription:withFormatDescription:": [
++    "AVFoundation.AVMutableCompositionTrack.ReplaceFormatDescription"
++  ],
 +  "c:objc(cs)AVMutableCompositionTrack(im)scaleTimeRange:toDuration:": [
 +    "AVFoundation.AVMutableCompositionTrack.ScaleTimeRangeToDuration"
 +  ],
@@ -140860,6 +140960,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  ],
 +  "c:objc(cs)AVMutableMovieTrack(im)removeTrackAssociationToTrack:type:": [
 +    "AVFoundation.AVMutableMovieTrack.RemoveTrackAssociation"
++  ],
++  "c:objc(cs)AVMutableMovieTrack(im)replaceFormatDescription:withFormatDescription:": [
++    "AVFoundation.AVMutableMovieTrack.ReplaceFormatDescription"
 +  ],
 +  "c:objc(cs)AVMutableMovieTrack(im)samplePresentationTimeForTrackTime:": [
 +    "AVFoundation.AVMutableMovieTrack.SamplePresentationTimeForTrackTime"
@@ -141263,6 +141366,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  ],
 +  "c:objc(cs)AVPlannedVideoSegmentWritingRequest": [
 +    "AVFoundation.AVPlannedVideoSegmentWritingRequest"
++  ],
++  "c:objc(cs)AVPlannedVideoSegmentWritingRequest(im)resumableAssetWriterInputWithMediaType:outputSettings:sourceFormatHint:returningError:": [
++    "AVFoundation.AVPlannedVideoSegmentWritingRequest.GetResumableAssetWriterInput"
 +  ],
 +  "c:objc(cs)AVPlannedVideoSegmentWritingRequest(py)frameCount": [
 +    "AVFoundation.AVPlannedVideoSegmentWritingRequest.get_FrameCount"
@@ -142313,6 +142419,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)AVPortraitEffectsMatte(im)portraitEffectsMatteByApplyingExifOrientation:": [
 +    "AVFoundation.AVPortraitEffectsMatte.Create"
 +  ],
++  "c:objc(cs)AVPortraitEffectsMatte(py)mattingImage": [
++    "AVFoundation.AVPortraitEffectsMatte.get_MattingImage"
++  ],
 +  "c:objc(cs)AVPortraitEffectsMatte(py)pixelFormatType": [
 +    "AVFoundation.AVPortraitEffectsMatte.get_PixelFormatType"
 +  ],
@@ -142612,6 +142721,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)AVSemanticSegmentationMatte(py)matteType": [
 +    "AVFoundation.AVSemanticSegmentationMatte.get_MatteType"
 +  ],
++  "c:objc(cs)AVSemanticSegmentationMatte(py)mattingImage": [
++    "AVFoundation.AVSemanticSegmentationMatte.get_MattingImage"
++  ],
 +  "c:objc(cs)AVSemanticSegmentationMatte(py)pixelFormatType": [
 +    "AVFoundation.AVSemanticSegmentationMatte.get_PixelFormatType"
 +  ],
@@ -142619,6 +142731,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +    "AVFoundation.AVSpatialVideoConfiguration"
 +  ],
 +  "c:objc(cs)AVSpatialVideoConfiguration(im)init": [
++    "AVFoundation.AVSpatialVideoConfiguration..ctor"
++  ],
++  "c:objc(cs)AVSpatialVideoConfiguration(im)initWithFormatDescription:": [
 +    "AVFoundation.AVSpatialVideoConfiguration..ctor"
 +  ],
 +  "c:objc(cs)AVSpatialVideoConfiguration(py)cameraSystemBaseline": [
@@ -145719,13 +145834,25 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)CIContext(im)HEIF10RepresentationOfImage:colorSpace:options:error:": [
 +    "CoreImage.CIContext.HEIF10RepresentationOfImageColorSpaceOptionsError"
 +  ],
++  "c:objc(cs)CIContext(im)HEIFRepresentationOfImage:format:colorSpace:options:": [
++    "CoreImage.CIContext.HEIFRepresentationOfImageFormatColorSpaceOptions"
++  ],
 +  "c:objc(cs)CIContext(im)JPEGRepresentationOfImage:colorSpace:options:": [
 +    "CoreImage.CIContext.JPEGRepresentationOfImageColorSpaceOptions"
 +  ],
 +  "c:objc(cs)CIContext(im)OpenEXRRepresentationOfImage:options:error:": [
 +    "CoreImage.CIContext.OpenEXRRepresentationOfImageOptionsError"
 +  ],
++  "c:objc(cs)CIContext(im)PNGRepresentationOfImage:format:colorSpace:options:": [
++    "CoreImage.CIContext.PNGRepresentationOfImageFormatColorSpaceOptions"
++  ],
++  "c:objc(cs)CIContext(im)TIFFRepresentationOfImage:format:colorSpace:options:": [
++    "CoreImage.CIContext.TIFFRepresentationOfImageFormatColorSpaceOptions"
++  ],
 +  "c:objc(cs)CIContext(im)calculateHDRStatsForCGImage:": [
++    "CoreImage.CIContext.CalculateHdrStats"
++  ],
++  "c:objc(cs)CIContext(im)calculateHDRStatsForCVPixelBuffer:": [
 +    "CoreImage.CIContext.CalculateHdrStats"
 +  ],
 +  "c:objc(cs)CIContext(im)calculateHDRStatsForImage:": [
@@ -145773,6 +145900,12 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)CIContext(im)prepareRender:fromRect:toDestination:atPoint:error:": [
 +    "CoreImage.CIContext.PrepareRender"
 +  ],
++  "c:objc(cs)CIContext(im)render:toCVPixelBuffer:": [
++    "CoreImage.CIContext.Render"
++  ],
++  "c:objc(cs)CIContext(im)render:toCVPixelBuffer:bounds:colorSpace:": [
++    "CoreImage.CIContext.RenderToCVPixelBufferBoundsColorSpace"
++  ],
 +  "c:objc(cs)CIContext(im)render:toMTLTexture:commandBuffer:bounds:colorSpace:": [
 +    "CoreImage.CIContext.RenderToMTLTextureCommandBufferBoundsColorSpace"
 +  ],
@@ -145788,11 +145921,23 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)CIContext(im)writeHEIF10RepresentationOfImage:toURL:colorSpace:options:error:": [
 +    "CoreImage.CIContext.WriteHEIF10RepresentationOfImageToURLColorSpaceOptionsError"
 +  ],
++  "c:objc(cs)CIContext(im)writeHEIFRepresentationOfImage:toURL:format:colorSpace:options:error:": [
++    "CoreImage.CIContext.WriteHEIFRepresentationOfImageToURLFormatColorSpaceOptionsError"
++  ],
 +  "c:objc(cs)CIContext(im)writeJPEGRepresentationOfImage:toURL:colorSpace:options:error:": [
 +    "CoreImage.CIContext.WriteJPEGRepresentationOfImageToURLColorSpaceOptionsError"
 +  ],
 +  "c:objc(cs)CIContext(im)writeOpenEXRRepresentationOfImage:toURL:options:error:": [
 +    "CoreImage.CIContext.WriteOpenEXRRepresentationOfImageToURLOptionsError"
++  ],
++  "c:objc(cs)CIContext(im)writePNGRepresentationOfImage:toURL:format:colorSpace:options:error:": [
++    "CoreImage.CIContext.WritePNGRepresentationOfImageToURLFormatColorSpaceOptionsError"
++  ],
++  "c:objc(cs)CIContext(im)writeTIFFRepresentationOfImage:toURL:format:colorSpace:options:error:": [
++    "CoreImage.CIContext.WriteTIFFRepresentationOfImageToURLFormatColorSpaceOptionsError"
++  ],
++  "c:objc(cs)CIContext(py)workingFormat": [
++    "CoreImage.CIContext.get_WorkingFormat"
 +  ],
 +  "c:objc(cs)CIDataMatrixCodeDescriptor": [
 +    "CoreImage.CIDataMatrixCodeDescriptor"
@@ -146689,6 +146834,12 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)CIImage(cm)imageWithCGImage:options:": [
 +    "CoreImage.CIImage.FromCGImage"
 +  ],
++  "c:objc(cs)CIImage(cm)imageWithCVPixelBuffer:": [
++    "CoreImage.CIImage.FromImageBuffer"
++  ],
++  "c:objc(cs)CIImage(cm)imageWithCVPixelBuffer:options:": [
++    "CoreImage.CIImage.FromImageBuffer"
++  ],
 +  "c:objc(cs)CIImage(cm)imageWithColor:": [
 +    "CoreImage.CIImage.ImageWithColor"
 +  ],
@@ -146857,6 +147008,12 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)CIImage(im)initWithCGImage:options:": [
 +    "CoreImage.CIImage..ctor"
 +  ],
++  "c:objc(cs)CIImage(im)initWithCVPixelBuffer:": [
++    "CoreImage.CIImage..ctor"
++  ],
++  "c:objc(cs)CIImage(im)initWithCVPixelBuffer:options:": [
++    "CoreImage.CIImage..ctor"
++  ],
 +  "c:objc(cs)CIImage(im)initWithColor:": [
 +    "CoreImage.CIImage..ctor"
 +  ],
@@ -146917,6 +147074,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)CIImage(py)opaque": [
 +    "CoreImage.CIImage.get_Opaque"
 +  ],
++  "c:objc(cs)CIImage(py)pixelBuffer": [
++    "CoreImage.CIImage.get_PixelBuffer"
++  ],
 +  "c:objc(cs)CIImage(py)portraitEffectsMatte": [
 +    "CoreImage.CIImage.get_PortraitEffectsMatte"
 +  ],
@@ -146937,6 +147097,12 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  ],
 +  "c:objc(cs)CIImageAccumulator(im)image": [
 +    "CoreImage.CIImageAccumulator.get_Image"
++  ],
++  "c:objc(cs)CIImageAccumulator(im)initWithExtent:format:": [
++    "CoreImage.CIImageAccumulator..ctor"
++  ],
++  "c:objc(cs)CIImageAccumulator(im)initWithExtent:format:colorSpace:": [
++    "CoreImage.CIImageAccumulator..ctor"
 +  ],
 +  "c:objc(cs)CIImageAccumulator(im)setImage:": [
 +    "CoreImage.CIImageAccumulator.SetImage",
@@ -146963,11 +147129,20 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)CIImageProcessorKernel(cm)applyWithTiledExtent:inputs:arguments:error:": [
 +    "CoreImage.CIImageProcessorKernel.ApplyWithTiledExtentInputsArgumentsError"
 +  ],
++  "c:objc(cs)CIImageProcessorKernel(cm)formatForInputAtIndex:": [
++    "CoreImage.CIImageProcessorKernel.FormatForInputAtIndex"
++  ],
++  "c:objc(cs)CIImageProcessorKernel(cm)outputFormatAtIndex:arguments:": [
++    "CoreImage.CIImageProcessorKernel.OutputFormatAtIndexArguments"
++  ],
 +  "c:objc(cs)CIImageProcessorKernel(cm)roiForInput:arguments:outputRect:": [
 +    "CoreImage.CIImageProcessorKernel.RoiForInputArgumentsOutputRect"
 +  ],
 +  "c:objc(cs)CIImageProcessorKernel(cm)roiTileArrayForInput:arguments:outputRect:": [
 +    "CoreImage.CIImageProcessorKernel.RoiTileArrayForInputArgumentsOutputRect"
++  ],
++  "c:objc(cs)CIImageProcessorKernel(cpy)outputFormat": [
++    "CoreImage.CIImageProcessorKernel.get_OutputFormat"
 +  ],
 +  "c:objc(cs)CIImageProcessorKernel(cpy)outputIsOpaque": [
 +    "CoreImage.CIImageProcessorKernel.get_OutputIsOpaque"
@@ -147064,6 +147239,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  ],
 +  "c:objc(cs)CIRAWFilter(cm)downloadAllResourcesWithTimeout:completionHandler:": [
 +    "CoreImage.CIRawFilter.DownloadAllResourcesWithTimeoutCompletionHandler"
++  ],
++  "c:objc(cs)CIRAWFilter(cm)filterWithCVPixelBuffer:properties:": [
++    "CoreImage.CIRawFilter.Create"
 +  ],
 +  "c:objc(cs)CIRAWFilter(cm)filterWithImageData:identifierHint:": [
 +    "CoreImage.CIRawFilter.Create"
@@ -147272,6 +147450,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +    "CoreImage.CIRenderDestination..ctor"
 +  ],
 +  "c:objc(cs)CIRenderDestination(im)initWithMTLTexture:commandBuffer:": [
++    "CoreImage.CIRenderDestination..ctor"
++  ],
++  "c:objc(cs)CIRenderDestination(im)initWithPixelBuffer:": [
 +    "CoreImage.CIRenderDestination..ctor"
 +  ],
 +  "c:objc(cs)CIRenderDestination(py)alphaMode": [
@@ -162027,6 +162208,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)MLFeatureValue(cm)featureValueWithMultiArray:": [
 +    "CoreML.MLFeatureValue.Create"
 +  ],
++  "c:objc(cs)MLFeatureValue(cm)featureValueWithPixelBuffer:": [
++    "CoreML.MLFeatureValue.Create"
++  ],
 +  "c:objc(cs)MLFeatureValue(cm)featureValueWithSequence:": [
 +    "CoreML.MLFeatureValue.Create"
 +  ],
@@ -162041,6 +162225,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  ],
 +  "c:objc(cs)MLFeatureValue(py)doubleValue": [
 +    "CoreML.MLFeatureValue.get_DoubleValue"
++  ],
++  "c:objc(cs)MLFeatureValue(py)imageBufferValue": [
++    "CoreML.MLFeatureValue.get_ImageBufferValue"
 +  ],
 +  "c:objc(cs)MLFeatureValue(py)int64Value": [
 +    "CoreML.MLFeatureValue.get_Int64Value"
@@ -162330,6 +162517,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)MLMultiArray(cm)multiArrayByConcatenatingMultiArrays:alongAxis:dataType:": [
 +    "CoreML.MLMultiArray.Concat"
 +  ],
++  "c:objc(cs)MLMultiArray(im)initWithPixelBuffer:shape:": [
++    "CoreML.MLMultiArray..ctor"
++  ],
 +  "c:objc(cs)MLMultiArray(im)initWithShape:dataType:error:": [
 +    "CoreML.MLMultiArray..ctor"
 +  ],
@@ -162356,6 +162546,9 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  ],
 +  "c:objc(cs)MLMultiArray(py)dataType": [
 +    "CoreML.MLMultiArray.get_DataType"
++  ],
++  "c:objc(cs)MLMultiArray(py)pixelBuffer": [
++    "CoreML.MLMultiArray.get_PixelBuffer"
 +  ],
 +  "c:objc(cs)MLMultiArray(py)shape": [
 +    "CoreML.MLMultiArray.get_Shape"
@@ -246929,6 +247122,12 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)VNImageRequestHandler(im)initWithCIImage:orientation:options:": [
 +    "Vision.VNImageRequestHandler..ctor"
 +  ],
++  "c:objc(cs)VNImageRequestHandler(im)initWithCVPixelBuffer:options:": [
++    "Vision.VNImageRequestHandler..ctor"
++  ],
++  "c:objc(cs)VNImageRequestHandler(im)initWithCVPixelBuffer:orientation:options:": [
++    "Vision.VNImageRequestHandler..ctor"
++  ],
 +  "c:objc(cs)VNImageRequestHandler(im)initWithData:options:": [
 +    "Vision.VNImageRequestHandler..ctor"
 +  ],
@@ -247276,11 +247475,26 @@ index 0000000000000000000000000000000000000000..72e11e37118b6742e08c3453d1722fe5
 +  "c:objc(cs)VTFrameProcessorFrame": [
 +    "VideoToolbox.VTFrameProcessorFrame"
 +  ],
++  "c:objc(cs)VTFrameProcessorFrame(im)initWithBuffer:presentationTimeStamp:": [
++    "VideoToolbox.VTFrameProcessorFrame..ctor"
++  ],
++  "c:objc(cs)VTFrameProcessorFrame(py)buffer": [
++    "VideoToolbox.VTFrameProcessorFrame.get_Buffer"
++  ],
 +  "c:objc(cs)VTFrameProcessorFrame(py)presentationTimeStamp": [
 +    "VideoToolbox.VTFrameProcessorFrame.get_PresentationTimeStamp"
 +  ],
 +  "c:objc(cs)VTFrameProcessorOpticalFlow": [
 +    "VideoToolbox.VTFrameProcessorOpticalFlow"
++  ],
++  "c:objc(cs)VTFrameProcessorOpticalFlow(im)initWithForwardFlow:backwardFlow:": [
++    "VideoToolbox.VTFrameProcessorOpticalFlow..ctor"
++  ],
++  "c:objc(cs)VTFrameProcessorOpticalFlow(py)backwardFlow": [
++    "VideoToolbox.VTFrameProcessorOpticalFlow.get_BackwardFlow"
++  ],
++  "c:objc(cs)VTFrameProcessorOpticalFlow(py)forwardFlow": [
++    "VideoToolbox.VTFrameProcessorOpticalFlow.get_ForwardFlow"
 +  ],
 +  "c:objc(cs)WCSession": [
 +    "WatchConnectivity.WCSession"
@@ -263297,10 +263511,10 @@ index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145
 +    return '\n'.join(lines)
 diff --git a/visionos/generate.py b/visionos/generate.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7449a1cc847e5e9f2c49e6000b7d41af0f0e050f
+index 0000000000000000000000000000000000000000..f35da54c65334046b178cd0bd388ea4a63bf324b
 --- /dev/null
 +++ b/visionos/generate.py
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,138 @@
 +"""Extract verified macios definitions, then run the visionOS profile of bgen."""
 +import json
 +import re
@@ -263368,6 +263582,8 @@ index 0000000000000000000000000000000000000000..7449a1cc847e5e9f2c49e6000b7d41af
 +            names.discard(tuple(item['member'].rsplit('.', 1)))
 +    names.discard(('CoreFoundation', 'DispatchQueue'))
 +    names.discard(('CoreFoundation', 'DispatchData'))
++    names.discard(('CoreVideo', 'CVPixelBuffer'))
++    names.discard(('CoreVideo', 'CVImageBuffer'))
 +    names.discard(('CoreMedia', 'CMFormatDescription'))
 +    names.discard(('CoreMedia', 'CMAudioFormatDescription'))
 +    metadata = OBJ / 'Catalog.cs'
@@ -269724,20 +269940,20 @@ index 0000000000000000000000000000000000000000..dd21aa1ed5b35a05ffa7622387a41c1a
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..91992358dbdcdb6a47a2ff03102cb2df93cba440
+index 0000000000000000000000000000000000000000..c3fa547c2d601ac7d3568dea2b377f414b56ede4
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 260
++  "packRevision": 261
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b7787a2ea103
+index 0000000000000000000000000000000000000000..63fb84dc55d35b280b2add025ae226438800ea6a
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,39020 @@
+@@ -0,0 +1,39068 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -282106,7 +282322,10 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "mediaDataLocation",
 +      "preferredMediaChunkDuration",
 +      "assetWriterInputWithMediaType:outputSettings:",
-+      "requestMediaDataWhenReadyOnQueue:usingBlock:"
++      "requestMediaDataWhenReadyOnQueue:usingBlock:",
++      "assetWriterInputWithMediaType:outputSettings:sourceFormatHint:",
++      "initWithMediaType:outputSettings:sourceFormatHint:",
++      "sourceFormatHint"
 +    ],
 +    "AVAssetWriterInputMetadataAdaptor": [
 +      "initWithAssetWriterInput:",
@@ -282121,7 +282340,8 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "assetWriterInput",
 +      "sourcePixelBufferAttributes",
 +      "assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:",
-+      "initWithAssetWriterInput:sourcePixelBufferAttributes:"
++      "initWithAssetWriterInput:sourcePixelBufferAttributes:",
++      "appendPixelBuffer:withPresentationTime:"
 +    ],
 +    "AVAssetWriterInputTaggedPixelBufferGroupAdaptor": [
 +      "assetWriterInput",
@@ -282156,7 +282376,9 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "finishCancelledRequest",
 +      "sourceTimedMetadataByTrackID:",
 +      "compositionTime",
-+      "sourceSampleDataTrackIDs"
++      "sourceSampleDataTrackIDs",
++      "finishWithComposedVideoFrame:",
++      "sourceFrameByTrackID:"
 +    ],
 +    "AVAudioMix": [
 +      "inputParameters"
@@ -282211,7 +282433,8 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +    "AVCaptureDeviceFormat": [
 +      "mediaType",
 +      "videoSupportedFrameRateRanges",
-+      "lowLightVideoNoiseReductionSupported"
++      "lowLightVideoNoiseReductionSupported",
++      "formatDescription"
 +    ],
 +    "AVCaptureOutput": [
 +      "connectionWithMediaType:"
@@ -282314,7 +282537,8 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "depthDataAccuracy",
 +      "cameraCalibrationData",
 +      "depthDataQuality",
-+      "depthDataType"
++      "depthDataType",
++      "depthDataMap"
 +    ],
 +    "AVFragmentedAssetMinder": [
 +      "fragmentedAssetMinderWithAsset:mindingInterval:",
@@ -282738,7 +282962,8 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +    "AVPortraitEffectsMatte": [
 +      "portraitEffectsMatteFromDictionaryRepresentation:error:",
 +      "portraitEffectsMatteByApplyingExifOrientation:",
-+      "pixelFormatType"
++      "pixelFormatType",
++      "mattingImage"
 +    ],
 +    "AVRouteDetector": [
 +      "routeDetectionEnabled",
@@ -282833,13 +283058,15 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "semanticSegmentationMatteFromImageSourceAuxiliaryDataType:dictionaryRepresentation:error:",
 +      "semanticSegmentationMatteByApplyingExifOrientation:",
 +      "matteType",
-+      "pixelFormatType"
++      "pixelFormatType",
++      "mattingImage"
 +    ],
 +    "AVSpatialVideoConfiguration": [
 +      "init",
 +      "cameraSystemBaseline",
 +      "disparityAdjustment",
-+      "horizontalFieldOfView"
++      "horizontalFieldOfView",
++      "initWithFormatDescription:"
 +    ],
 +    "AVSynchronizedLayer": [
 +      "synchronizedLayerWithPlayerItem:",
@@ -283184,7 +283411,8 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "setTransformRampFromStartTransform:toEndTransform:timeRange:"
 +    ],
 +    "AVPlannedVideoSegmentWritingRequest": [
-+      "frameCount"
++      "frameCount",
++      "resumableAssetWriterInputWithMediaType:outputSettings:sourceFormatHint:returningError:"
 +    ],
 +    "AVPlayerInterstitialEventController": [
 +      "interstitialEventControllerWithPrimaryPlayer:",
@@ -283278,7 +283506,8 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "removeTimeRange:",
 +      "scaleTimeRange:toDuration:",
 +      "insertTimeRange:ofTrack:atTime:error:",
-+      "insertTimeRanges:ofTracks:atTime:error:"
++      "insertTimeRanges:ofTracks:atTime:error:",
++      "replaceFormatDescription:withFormatDescription:"
 +    ],
 +    "AVMutableDateRangeMetadataGroup": [
 +      "startDate",
@@ -283353,7 +283582,8 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "segmentForTrackTime:",
 +      "insertTimeRange:ofTrack:atTime:copySampleData:error:",
 +      "addTrackAssociationToTrack:type:",
-+      "removeTrackAssociationToTrack:type:"
++      "removeTrackAssociationToTrack:type:",
++      "replaceFormatDescription:withFormatDescription:"
 +    ],
 +    "AVMutableTimedMetadataGroup": [
 +      "items",
@@ -284301,7 +284531,17 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "JPEGRepresentationOfImage:colorSpace:options:",
 +      "render:toMTLTexture:commandBuffer:bounds:colorSpace:",
 +      "writeHEIF10RepresentationOfImage:toURL:colorSpace:options:error:",
-+      "writeJPEGRepresentationOfImage:toURL:colorSpace:options:error:"
++      "writeJPEGRepresentationOfImage:toURL:colorSpace:options:error:",
++      "HEIFRepresentationOfImage:format:colorSpace:options:",
++      "PNGRepresentationOfImage:format:colorSpace:options:",
++      "TIFFRepresentationOfImage:format:colorSpace:options:",
++      "calculateHDRStatsForCVPixelBuffer:",
++      "render:toCVPixelBuffer:",
++      "render:toCVPixelBuffer:bounds:colorSpace:",
++      "writeHEIFRepresentationOfImage:toURL:format:colorSpace:options:error:",
++      "writePNGRepresentationOfImage:toURL:format:colorSpace:options:error:",
++      "writeTIFFRepresentationOfImage:toURL:format:colorSpace:options:error:",
++      "workingFormat"
 +    ],
 +    "CIDetector": [
 +      "featuresInImage:",
@@ -284660,7 +284900,12 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "properties",
 +      "imageWithMTLTexture:options:",
 +      "imageByColorMatchingColorSpaceToWorkingSpace:",
-+      "imageByColorMatchingWorkingSpaceToColorSpace:"
++      "imageByColorMatchingWorkingSpaceToColorSpace:",
++      "imageWithCVPixelBuffer:",
++      "imageWithCVPixelBuffer:options:",
++      "initWithCVPixelBuffer:",
++      "initWithCVPixelBuffer:options:",
++      "pixelBuffer"
 +    ],
 +    "CIImageAccumulator": [
 +      "extent",
@@ -284668,7 +284913,9 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "setImage:dirtyRect:",
 +      "clear",
 +      "image",
-+      "setImage:"
++      "setImage:",
++      "initWithExtent:format:",
++      "initWithExtent:format:colorSpace:"
 +    ],
 +    "CIImageProcessorKernel": [
 +      "synchronizeInputs",
@@ -284677,7 +284924,10 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "roiTileArrayForInput:arguments:outputRect:",
 +      "applyWithExtent:inputs:arguments:error:",
 +      "applyWithExtents:inputs:arguments:error:",
-+      "applyWithTiledExtent:inputs:arguments:error:"
++      "applyWithTiledExtent:inputs:arguments:error:",
++      "formatForInputAtIndex:",
++      "outputFormatAtIndex:arguments:",
++      "outputFormat"
 +    ],
 +    "CIKernel": [
 +      "kernelsWithMetalString:error:",
@@ -284698,7 +284948,8 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "blendKernel",
 +      "blendsInDestinationColorSpace",
 +      "captureTraceURL",
-+      "initWithIOSurface:"
++      "initWithIOSurface:",
++      "initWithPixelBuffer:"
 +    ],
 +    "CIRenderInfo": [
 +      "kernelExecutionTime",
@@ -284923,7 +285174,8 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "filterWithImageData:identifierHint:",
 +      "filterWithImageURL:",
 +      "downloadAllResourcesWithTimeout:completionHandler:",
-+      "downloadResourcesWithTimeout:completionHandler:"
++      "downloadResourcesWithTimeout:completionHandler:",
++      "filterWithCVPixelBuffer:properties:"
 +    ]
 +  },
 +  "CoreData": {
@@ -286541,7 +286793,9 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "featureValueWithImageAtURL:orientation:pixelsWide:pixelsHigh:pixelFormatType:options:error:",
 +      "featureValueWithImageAtURL:pixelsWide:pixelsHigh:pixelFormatType:options:error:",
 +      "featureValueWithCGImage:orientation:pixelsWide:pixelsHigh:pixelFormatType:options:error:",
-+      "featureValueWithCGImage:pixelsWide:pixelsHigh:pixelFormatType:options:error:"
++      "featureValueWithCGImage:pixelsWide:pixelsHigh:pixelFormatType:options:error:",
++      "featureValueWithPixelBuffer:",
++      "imageBufferValue"
 +    ],
 +    "MLGPUComputeDevice": [
 +      "metalDevice"
@@ -286656,7 +286910,9 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "objectForKeyedSubscript:",
 +      "setObject:forKeyedSubscript:",
 +      "shape",
-+      "strides"
++      "strides",
++      "initWithPixelBuffer:shape:",
++      "pixelBuffer"
 +    ],
 +    "MLMultiArrayConstraint": [
 +      "dataType",
@@ -289944,7 +290200,9 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "initWithURL:options:",
 +      "initWithURL:orientation:options:",
 +      "initWithData:options:",
-+      "initWithData:orientation:options:"
++      "initWithData:orientation:options:",
++      "initWithCVPixelBuffer:options:",
++      "initWithCVPixelBuffer:orientation:options:"
 +    ],
 +    "VNPoint": [
 +      "zeroPoint",
@@ -308578,9 +308836,15 @@ index 0000000000000000000000000000000000000000..1ae1f5c78657a5b62fbddd112997b778
 +      "processWithCommandBuffer:parameters:"
 +    ],
 +    "VTFrameProcessorFrame": [
-+      "presentationTimeStamp"
++      "presentationTimeStamp",
++      "initWithBuffer:presentationTimeStamp:",
++      "buffer"
 +    ],
-+    "VTFrameProcessorOpticalFlow": []
++    "VTFrameProcessorOpticalFlow": [
++      "initWithForwardFlow:backwardFlow:",
++      "backwardFlow",
++      "forwardFlow"
++    ]
 +  },
 +  "IOSurface": {
 +    "IOSurface": [
@@ -313586,10 +313850,10 @@ index 0000000000000000000000000000000000000000..d31de18df36333cff54a460f7b14c88c
 +}
 diff --git a/visionos/paired-definitions.json b/visionos/paired-definitions.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f067b4fd3
+index 0000000000000000000000000000000000000000..8f5d64f85b4890d7c2d580ec6ba2ee1bf922c8fb
 --- /dev/null
 +++ b/visionos/paired-definitions.json
-@@ -0,0 +1,2670 @@
+@@ -0,0 +1,2717 @@
 +{
 +  "members": [
 +    "AVFoundation.AVAsset.duration",
@@ -313643,8 +313907,12 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "AVFoundation.AVAssetWriter.preferredOutputSegmentInterval",
 +    "AVFoundation.AVAssetWriter.startSessionAtSourceTime:",
 +    "AVFoundation.AVAssetWriterInput.assetWriterInputWithMediaType:outputSettings:",
++    "AVFoundation.AVAssetWriterInput.assetWriterInputWithMediaType:outputSettings:sourceFormatHint:",
++    "AVFoundation.AVAssetWriterInput.initWithMediaType:outputSettings:sourceFormatHint:",
 +    "AVFoundation.AVAssetWriterInput.preferredMediaChunkDuration",
 +    "AVFoundation.AVAssetWriterInput.requestMediaDataWhenReadyOnQueue:usingBlock:",
++    "AVFoundation.AVAssetWriterInput.sourceFormatHint",
++    "AVFoundation.AVAssetWriterInputPixelBufferAdaptor.appendPixelBuffer:withPresentationTime:",
 +    "AVFoundation.AVAssetWriterInputTaggedPixelBufferGroupAdaptor.assetWriterInputTaggedPixelBufferGroupAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:",
 +    "AVFoundation.AVAssetWriterInputTaggedPixelBufferGroupAdaptor.initWithAssetWriterInput:sourcePixelBufferAttributes:",
 +    "AVFoundation.AVAssetWriterInputTaggedPixelBufferGroupAdaptor.sourcePixelBufferAttributes",
@@ -313654,11 +313922,14 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "AVFoundation.AVAssetWritingPlanner.segmentBoundaryRecommendationsForVideoAVAssetTrack:minimumSegmentDuration:minimumSegmentFrameCount:",
 +    "AVFoundation.AVAsynchronousCIImageFilteringRequest.compositionTime",
 +    "AVFoundation.AVAsynchronousVideoCompositionRequest.compositionTime",
++    "AVFoundation.AVAsynchronousVideoCompositionRequest.finishWithComposedVideoFrame:",
++    "AVFoundation.AVAsynchronousVideoCompositionRequest.sourceFrameByTrackID:",
 +    "AVFoundation.AVAsynchronousVideoCompositionRequest.sourceSampleDataTrackIDs",
 +    "AVFoundation.AVCaptureDevice.activeVideoMaxFrameDuration",
 +    "AVFoundation.AVCaptureDevice.activeVideoMinFrameDuration",
 +    "AVFoundation.AVCaptureDevice.defaultDeviceWithDeviceType:mediaType:position:",
 +    "AVFoundation.AVCaptureDevice.requestAccessForMediaType:completionHandler:",
++    "AVFoundation.AVCaptureDeviceFormat.formatDescription",
 +    "AVFoundation.AVCaptureSystemPressureState.level",
 +    "AVFoundation.AVCaptureVideoDataOutput.availableVideoCVPixelFormatTypes",
 +    "AVFoundation.AVComposition.URLAssetInitializationOptions",
@@ -313691,6 +313962,7 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "AVFoundation.AVDelegatingPlaybackCoordinatorPlayCommand.hostClockTime",
 +    "AVFoundation.AVDelegatingPlaybackCoordinatorPlayCommand.itemTime",
 +    "AVFoundation.AVDelegatingPlaybackCoordinatorSeekCommand.itemTime",
++    "AVFoundation.AVDepthData.depthDataMap",
 +    "AVFoundation.AVDepthData.depthDataType",
 +    "AVFoundation.AVFrameRateRange.maxFrameDuration",
 +    "AVFoundation.AVFrameRateRange.minFrameDuration",
@@ -313736,6 +314008,7 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "AVFoundation.AVMutableCompositionTrack.insertTimeRange:ofTrack:atTime:error:",
 +    "AVFoundation.AVMutableCompositionTrack.insertTimeRanges:ofTracks:atTime:error:",
 +    "AVFoundation.AVMutableCompositionTrack.removeTimeRange:",
++    "AVFoundation.AVMutableCompositionTrack.replaceFormatDescription:withFormatDescription:",
 +    "AVFoundation.AVMutableCompositionTrack.scaleTimeRange:toDuration:",
 +    "AVFoundation.AVMutableMetadataItem.duration",
 +    "AVFoundation.AVMutableMetadataItem.time",
@@ -313767,6 +314040,7 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "AVFoundation.AVMutableMovieTrack.preferredMediaChunkDuration",
 +    "AVFoundation.AVMutableMovieTrack.removeTimeRange:",
 +    "AVFoundation.AVMutableMovieTrack.removeTrackAssociationToTrack:type:",
++    "AVFoundation.AVMutableMovieTrack.replaceFormatDescription:withFormatDescription:",
 +    "AVFoundation.AVMutableMovieTrack.samplePresentationTimeForTrackTime:",
 +    "AVFoundation.AVMutableMovieTrack.scaleTimeRange:toDuration:",
 +    "AVFoundation.AVMutableMovieTrack.segmentForTrackTime:",
@@ -313789,6 +314063,7 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "AVFoundation.AVPlannedSegmentConfiguration.initWithDuration:",
 +    "AVFoundation.AVPlannedSegmentWritingRequest.timeRange",
 +    "AVFoundation.AVPlannedVideoSegmentConfiguration.initWithNumberOfFrames:duration:",
++    "AVFoundation.AVPlannedVideoSegmentWritingRequest.resumableAssetWriterInputWithMediaType:outputSettings:sourceFormatHint:returningError:",
 +    "AVFoundation.AVPlaybackCoordinator.expectedItemTimeAtHostTime:",
 +    "AVFoundation.AVPlayer.addBoundaryTimeObserverForTimes:queue:usingBlock:",
 +    "AVFoundation.AVPlayer.currentTime",
@@ -313845,6 +314120,7 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "AVFoundation.AVPlayerLooper.playerLooperWithPlayer:templateItem:timeRange:",
 +    "AVFoundation.AVPlayerMediaSelectionCriteria.principalMediaCharacteristics",
 +    "AVFoundation.AVPlayerVideoOutputConfiguration.activationTime",
++    "AVFoundation.AVPortraitEffectsMatte.mattingImage",
 +    "AVFoundation.AVSampleBufferAudioRenderer.flush",
 +    "AVFoundation.AVSampleBufferAudioRenderer.flushFromSourceTime:completionHandler:",
 +    "AVFoundation.AVSampleBufferAudioRenderer.hasSufficientMediaDataForReliablePlaybackStart",
@@ -313877,10 +314153,12 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "AVFoundation.AVSampleCursor.decodeTimeStamp",
 +    "AVFoundation.AVSampleCursor.presentationTimeStamp",
 +    "AVFoundation.AVSemanticSegmentationMatte.matteType",
++    "AVFoundation.AVSemanticSegmentationMatte.mattingImage",
 +    "AVFoundation.AVSemanticSegmentationMatte.pixelFormatType",
 +    "AVFoundation.AVSpatialVideoConfiguration.cameraSystemBaseline",
 +    "AVFoundation.AVSpatialVideoConfiguration.disparityAdjustment",
 +    "AVFoundation.AVSpatialVideoConfiguration.horizontalFieldOfView",
++    "AVFoundation.AVSpatialVideoConfiguration.initWithFormatDescription:",
 +    "AVFoundation.AVTextStyleRule.textStyleRuleWithTextMarkupAttributes:",
 +    "AVFoundation.AVTextStyleRule.textStyleRuleWithTextMarkupAttributes:textSelector:",
 +    "AVFoundation.AVTimedMetadataGroup.initWithItems:timeRange:",
@@ -314052,8 +314330,12 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "CoreImage.CIColor.initWithRed:green:blue:colorSpace:",
 +    "CoreImage.CIColor.stringRepresentation",
 +    "CoreImage.CIContext.HEIF10RepresentationOfImage:colorSpace:options:error:",
++    "CoreImage.CIContext.HEIFRepresentationOfImage:format:colorSpace:options:",
 +    "CoreImage.CIContext.JPEGRepresentationOfImage:colorSpace:options:",
 +    "CoreImage.CIContext.OpenEXRRepresentationOfImage:options:error:",
++    "CoreImage.CIContext.PNGRepresentationOfImage:format:colorSpace:options:",
++    "CoreImage.CIContext.TIFFRepresentationOfImage:format:colorSpace:options:",
++    "CoreImage.CIContext.calculateHDRStatsForCVPixelBuffer:",
 +    "CoreImage.CIContext.contextWithCGContext:options:",
 +    "CoreImage.CIContext.contextWithMTLCommandQueue:options:",
 +    "CoreImage.CIContext.contextWithMTLDevice:options:",
@@ -314066,13 +314348,19 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "CoreImage.CIContext.estimateRender:fromRect:toDestination:atPoint:error:",
 +    "CoreImage.CIContext.initWithOptions:",
 +    "CoreImage.CIContext.prepareRender:fromRect:toDestination:atPoint:error:",
++    "CoreImage.CIContext.render:toCVPixelBuffer:",
++    "CoreImage.CIContext.render:toCVPixelBuffer:bounds:colorSpace:",
 +    "CoreImage.CIContext.render:toMTLTexture:commandBuffer:bounds:colorSpace:",
 +    "CoreImage.CIContext.startTaskToClear:error:",
 +    "CoreImage.CIContext.startTaskToRender:fromRect:toDestination:atPoint:error:",
 +    "CoreImage.CIContext.startTaskToRender:toDestination:error:",
++    "CoreImage.CIContext.workingFormat",
 +    "CoreImage.CIContext.writeHEIF10RepresentationOfImage:toURL:colorSpace:options:error:",
++    "CoreImage.CIContext.writeHEIFRepresentationOfImage:toURL:format:colorSpace:options:error:",
 +    "CoreImage.CIContext.writeJPEGRepresentationOfImage:toURL:colorSpace:options:error:",
 +    "CoreImage.CIContext.writeOpenEXRRepresentationOfImage:toURL:options:error:",
++    "CoreImage.CIContext.writePNGRepresentationOfImage:toURL:format:colorSpace:options:error:",
++    "CoreImage.CIContext.writeTIFFRepresentationOfImage:toURL:format:colorSpace:options:error:",
 +    "CoreImage.CIDataMatrixCodeDescriptor.descriptorWithPayload:rowCount:columnCount:eccVersion:",
 +    "CoreImage.CIDataMatrixCodeDescriptor.eccVersion",
 +    "CoreImage.CIDataMatrixCodeDescriptor.initWithPayload:rowCount:columnCount:eccVersion:",
@@ -314084,13 +314372,23 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "CoreImage.CIImage.imageByColorMatchingColorSpaceToWorkingSpace:",
 +    "CoreImage.CIImage.imageByColorMatchingWorkingSpaceToColorSpace:",
 +    "CoreImage.CIImage.imageTransformForOrientation:",
++    "CoreImage.CIImage.imageWithCVPixelBuffer:",
++    "CoreImage.CIImage.imageWithCVPixelBuffer:options:",
 +    "CoreImage.CIImage.imageWithMTLTexture:options:",
++    "CoreImage.CIImage.initWithCVPixelBuffer:",
++    "CoreImage.CIImage.initWithCVPixelBuffer:options:",
++    "CoreImage.CIImage.pixelBuffer",
 +    "CoreImage.CIImage.properties",
 +    "CoreImage.CIImageAccumulator.image",
++    "CoreImage.CIImageAccumulator.initWithExtent:format:",
++    "CoreImage.CIImageAccumulator.initWithExtent:format:colorSpace:",
 +    "CoreImage.CIImageAccumulator.setImage:",
 +    "CoreImage.CIImageProcessorKernel.applyWithExtent:inputs:arguments:error:",
 +    "CoreImage.CIImageProcessorKernel.applyWithExtents:inputs:arguments:error:",
 +    "CoreImage.CIImageProcessorKernel.applyWithTiledExtent:inputs:arguments:error:",
++    "CoreImage.CIImageProcessorKernel.formatForInputAtIndex:",
++    "CoreImage.CIImageProcessorKernel.outputFormat",
++    "CoreImage.CIImageProcessorKernel.outputFormatAtIndex:arguments:",
 +    "CoreImage.CIImageProcessorKernel.roiForInput:arguments:outputRect:",
 +    "CoreImage.CIImageProcessorKernel.roiTileArrayForInput:arguments:outputRect:",
 +    "CoreImage.CIKernel.setROISelector:",
@@ -314098,9 +314396,11 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "CoreImage.CIQRCodeFeature.symbolDescriptor",
 +    "CoreImage.CIRAWFilter.downloadAllResourcesWithTimeout:completionHandler:",
 +    "CoreImage.CIRAWFilter.downloadResourcesWithTimeout:completionHandler:",
++    "CoreImage.CIRAWFilter.filterWithCVPixelBuffer:properties:",
 +    "CoreImage.CIRAWFilter.filterWithImageData:identifierHint:",
 +    "CoreImage.CIRAWFilter.filterWithImageURL:",
 +    "CoreImage.CIRenderDestination.initWithIOSurface:",
++    "CoreImage.CIRenderDestination.initWithPixelBuffer:",
 +    "CoreImage.CISampler.initWithImage:options:",
 +    "CoreImage.CISampler.samplerWithImage:options:",
 +    "CoreImage.CIVector.stringRepresentation",
@@ -314126,6 +314426,8 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "CoreML.MLFeatureValue.featureValueWithCGImage:pixelsWide:pixelsHigh:pixelFormatType:options:error:",
 +    "CoreML.MLFeatureValue.featureValueWithImageAtURL:orientation:pixelsWide:pixelsHigh:pixelFormatType:options:error:",
 +    "CoreML.MLFeatureValue.featureValueWithImageAtURL:pixelsWide:pixelsHigh:pixelFormatType:options:error:",
++    "CoreML.MLFeatureValue.featureValueWithPixelBuffer:",
++    "CoreML.MLFeatureValue.imageBufferValue",
 +    "CoreML.MLModel.compileModelAtURL:completionHandler:",
 +    "CoreML.MLModel.loadContentsOfURL:configuration:completionHandler:",
 +    "CoreML.MLModel.loadModelAsset:configuration:completionHandler:",
@@ -314135,7 +314437,9 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "CoreML.MLModelDescription.metadata",
 +    "CoreML.MLModelStructure.loadContentsOfURL:completionHandler:",
 +    "CoreML.MLModelStructure.loadModelAsset:completionHandler:",
++    "CoreML.MLMultiArray.initWithPixelBuffer:shape:",
 +    "CoreML.MLMultiArray.objectForKeyedSubscript:",
++    "CoreML.MLMultiArray.pixelBuffer",
 +    "CoreML.MLMultiArray.setObject:forKeyedSubscript:",
 +    "CoreML.MLMultiArray.shape",
 +    "CoreML.MLMultiArray.strides",
@@ -315488,10 +315792,17 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +    "VideoSubscriberAccount.VSUserAccountManager.queryAutoSignInTokenWithCompletionHandler:",
 +    "VideoSubscriberAccount.VSUserAccountManager.queryUserAccountsWithOptions:completion:",
 +    "VideoSubscriberAccount.VSUserAccountManager.updateUserAccount:completion:",
++    "VideoToolbox.VTFrameProcessorFrame.buffer",
++    "VideoToolbox.VTFrameProcessorFrame.initWithBuffer:presentationTimeStamp:",
 +    "VideoToolbox.VTFrameProcessorFrame.presentationTimeStamp",
++    "VideoToolbox.VTFrameProcessorOpticalFlow.backwardFlow",
++    "VideoToolbox.VTFrameProcessorOpticalFlow.forwardFlow",
++    "VideoToolbox.VTFrameProcessorOpticalFlow.initWithForwardFlow:backwardFlow:",
 +    "Vision.VNCircle.initWithCenter:diameter:",
 +    "Vision.VNCircle.initWithCenter:radius:",
 +    "Vision.VNContour.normalizedPath",
++    "Vision.VNImageRequestHandler.initWithCVPixelBuffer:options:",
++    "Vision.VNImageRequestHandler.initWithCVPixelBuffer:orientation:options:",
 +    "Vision.VNVector.initWithR:theta:",
 +    "Vision.VNVideoProcessor.analyzeTimeRange:error:",
 +    "WatchConnectivity.WCSession.applicationContext",
@@ -316262,10 +316573,10 @@ index 0000000000000000000000000000000000000000..c0c6397d131ca3c160c31676bcfac02f
 +}
 diff --git a/visionos/paired_definitions.py b/visionos/paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..ac7c0b914ad66bb53d84285c04fce6a6120f7809
+index 0000000000000000000000000000000000000000..f22ee25228ec7f557cef0b2566d158deaa5e35ea
 --- /dev/null
 +++ b/visionos/paired_definitions.py
-@@ -0,0 +1,345 @@
+@@ -0,0 +1,352 @@
 +"""Generate bgen inputs for concrete owners with matching declarations in both SDKs."""
 +from collections import Counter
 +import json
@@ -316276,13 +316587,14 @@ index 0000000000000000000000000000000000000000..ac7c0b914ad66bb53d84285c04fce6a6
 +
 +VALUES = dict(BOOL='bool', NSInteger='nint', NSUInteger='nuint', CGFloat='nfloat', double='double',
 +              float='float', int='int', NSTimeInterval='double', uint32_t='uint', int32_t='int',
-+              CMPersistentTrackID='int', SEL='Selector',
++              CMPersistentTrackID='int', SEL='Selector', CIFormat='int',
 +              uint64_t='ulong', int64_t='long', NSRange='NSRange', CGPoint='CGPoint', CGSize='CGSize',
 +              CGRect='CGRect', CGAffineTransform='CGAffineTransform', UIEdgeInsets='UIEdgeInsets',
 +              NSDirectionalEdgeInsets='NSDirectionalEdgeInsets', CGVector='CGVector', CATransform3D='CATransform3D')
 +# Native peer types backed by the CoreGraphics/Dispatch ownership checks
 +# in Runtime.cs and by bgen's concrete Metal protocol wrappers.
 +NATIVE_PEERS = {
++    'CVPixelBufferRef': 'CoreVideo.CVPixelBuffer', 'CMFormatDescriptionRef': 'CoreMedia.CMFormatDescription',
 +    'CGColorRef': 'CGColor', 'CGColorSpaceRef': 'CGColorSpace', 'CGContextRef': 'CGContext',
 +    'CGImageRef': 'CGImage', 'CGPathRef': 'CGPath', 'dispatch_queue_t': 'CoreFoundation.DispatchQueue',
 +    'id<MTLDevice>': 'Metal.IMTLDevice', 'id<MTLCommandQueue>': 'Metal.IMTLCommandQueue',
@@ -316507,12 +316819,18 @@ index 0000000000000000000000000000000000000000..ac7c0b914ad66bb53d84285c04fce6a6
 +                # out a simulator-only forward declaration.
 +                lines.append(f'static Protocol *check{peer.split(".")[-1]}(void) {{ return @protocol({native[3:-1]}); }}')
 +                continue
-+            if native == 'dispatch_queue_t':
++            if native == 'CVPixelBufferRef':
++                expected = 'struct __CVBuffer *'
++            elif native == 'CMFormatDescriptionRef':
++                expected = 'const struct opaqueCMFormatDescription *'
++            elif native == 'dispatch_queue_t':
 +                expected = 'NSObject<OS_dispatch_queue> *'
 +            else:
 +                expected = ('const ' if native == 'CGPathRef' else '') + 'struct ' + peer + ' *'
 +            lines.append(f'_Static_assert(__builtin_types_compatible_p({native}, {expected}), '
 +                         f'"Review {native} peer ABI");')
++        if any('CIFormat' in r['declaration'] for r in selected):
++            lines.append('_Static_assert(__builtin_types_compatible_p(CIFormat, int32_t), "Review CIFormat ABI");')
 +        if any('CMPersistentTrackID' in r['declaration'] for r in selected):
 +            lines.append('@import CoreMedia;')
 +            lines.append('_Static_assert(__builtin_types_compatible_p(CMPersistentTrackID, int32_t), '
@@ -321477,10 +321795,10 @@ index 0000000000000000000000000000000000000000..077c2f62220fe1602ba45aa3deb3378d
 +                             ['Metal.IMTLDevice.Convert'])
 diff --git a/visionos/test_paired_definitions.py b/visionos/test_paired_definitions.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..a96b1a5fff94806c646972981944e1fa37b92137
+index 0000000000000000000000000000000000000000..506a722fe128c73ef831ba204b54be0ac75dc51e
 --- /dev/null
 +++ b/visionos/test_paired_definitions.py
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,212 @@
 +import unittest
 +
 +from paired_definitions import binding, call_site, common, VALUES
@@ -321494,6 +321812,18 @@ index 0000000000000000000000000000000000000000..a96b1a5fff94806c646972981944e1fa
 +
 +
 +class PairedTests(unittest.TestCase):
++    def test_borrowed_media_peers_keep_nullability_and_nominal_identity(self):
++        from paired_definitions import NATIVE_PEERS
++        for native, managed in [('CVPixelBufferRef', 'CoreVideo.CVPixelBuffer'),
++                                ('CMFormatDescriptionRef', 'CoreMedia.CMFormatDescription')]:
++            row = dict(name='Owner.data', kind='property', selectors=['data'],
++                       declaration=f'@property (readonly, nullable) {native} data;')
++            self.assertIn('[NullAllowed] ' + managed + ' Data', binding(row, NATIVE_PEERS))
++            for bad in [native + ' *', 'CVBufferRef', 'CVImageBufferRef']:
++                unknown = dict(row, declaration=row['declaration'].replace(native, bad))
++                self.assertIsNone(binding(unknown, NATIVE_PEERS))
++        self.assertEqual(VALUES['CIFormat'], 'int')
++
 +    def test_object_completion_only_pairs_exact_classes_and_collections(self):
 +        from paired_definitions import completion_types, object_completion
 +        for unsupported in ('void (^)(id result, NSError *error)', 'void (^)(Widget **result, NSError *error)',

@@ -588,6 +588,15 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Core Image BGRA render, Core ML retained pixels and format description type checks': [
+        'c:objc(cs)CIContext(im)render:toCVPixelBuffer:',
+        'c:objc(cs)CIContext(py)workingFormat',
+        'c:objc(cs)CIImage(im)initWithCVPixelBuffer:',
+        'c:objc(cs)CIImage(py)pixelBuffer',
+        'c:objc(cs)CIRenderDestination(im)initWithPixelBuffer:',
+        'c:objc(cs)MLFeatureValue(cm)featureValueWithPixelBuffer:',
+        'c:objc(cs)MLFeatureValue(py)imageBufferValue',
+    ],
     'Location coordinate ABI, distance, source, camera, map point and region round trips': [
         'c:@F@CLLocationCoordinate2DIsValid',
         'c:@F@CLLocationCoordinate2DMake',
