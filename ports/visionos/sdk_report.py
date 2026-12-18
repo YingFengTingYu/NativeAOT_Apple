@@ -547,11 +547,15 @@ SCENE_EXERCISES = {
 
 
 def scene_exercised(obj):
-    receipt = obj / 'scene.sha256'
+    return probe_exercised(obj, 'scene', 'SceneProbe', SCENE_EXERCISES)
+
+
+def probe_exercised(obj, name, project, markers):
+    receipt = obj / (name + '.sha256')
     if not receipt.is_file():
         return {}
-    probe = obj.parent / 'SceneProbe'
-    log, dll = obj / 'scene.log', obj / 'Microsoft.visionOS.dll'
+    probe = obj.parent / project
+    log, dll = obj / (name + '.log'), obj / 'Microsoft.visionOS.dll'
     paths = [log, dll, *sorted(probe.glob('*.cs'))]
     if not dll.is_file():
         return {}
@@ -560,18 +564,46 @@ def scene_exercised(obj):
         platform = folder / dll.name
         if not platform.is_file() or platform.read_bytes() != dll.read_bytes():
             return {}
-        paths.extend([folder / 'SceneProbe.dll', obj / 'SceneProbe' / rid / 'SceneProbe.app/SceneProbe'])
+        paths.extend([folder / (project + '.dll'), obj / project / rid / (project + '.app') / project])
     if not all(p.is_file() for p in paths):
         return {}
     digest = hashlib.sha256(b''.join(hashlib.sha256(p.read_bytes()).digest() for p in paths))
     if digest.hexdigest() != receipt.read_text().strip():
         return {}
     contents = log.read_text(errors='replace')
-    return {key: marker for marker, ids in SCENE_EXERCISES.items()
+    return {key: marker for marker, ids in markers.items()
             if 'macios ' + marker + ' PASS' in contents for key in ids}
 
 
+STORAGE_EXERCISES = {
+    'SceneStorage copied value and binding redraw': [
+        's:7SwiftUI12SceneStorageV12wrappedValuexvp',
+        's:7SwiftUI12SceneStorageV14projectedValueAA7BindingVyxGvp',
+    ],
+}
+
+
 WINDOW_EXERCISES = {
+    'SceneStorage 18 mounted values and release': [
+        's:7SwiftUI12SceneStorageV12wrappedValue_ACy10Foundation3URLVGAG_SStcAGRszlufc',
+        's:7SwiftUI12SceneStorageV12wrappedValue_ACy10Foundation4DataVGAG_SStcAGRszlufc',
+        's:7SwiftUI12SceneStorageV12wrappedValue_ACy10Foundation4DateVGAG_SStcAGRszlufc',
+        's:7SwiftUI12SceneStorageV12wrappedValue_ACySSGSS_SStcSSRszlufc',
+        's:7SwiftUI12SceneStorageV12wrappedValue_ACySbGSb_SStcSbRszlufc',
+        's:7SwiftUI12SceneStorageV12wrappedValue_ACySdGSd_SStcSdRszlufc',
+        's:7SwiftUI12SceneStorageV12wrappedValue_ACySiGSi_SStcSiRszlufc',
+        's:7SwiftUI12SceneStorageV12wrappedValue_ACyxGx_SStcSYRzSS03RawF0Rtzlufc',
+        's:7SwiftUI12SceneStorageV12wrappedValue_ACyxGx_SStcSYRzSi03RawF0Rtzlufc',
+        's:7SwiftUI12SceneStorageVAAs23ExpressibleByNilLiteralRzlEyACy10Foundation3URLVSgGSScAHRszrlufc',
+        's:7SwiftUI12SceneStorageVAAs23ExpressibleByNilLiteralRzlEyACy10Foundation4DataVSgGSScAHRszrlufc',
+        's:7SwiftUI12SceneStorageVAAs23ExpressibleByNilLiteralRzlEyACy10Foundation4DateVSgGSScAHRszrlufc',
+        's:7SwiftUI12SceneStorageVAAs23ExpressibleByNilLiteralRzlEyACySSSgGSScAERszrlufc',
+        's:7SwiftUI12SceneStorageVAAs23ExpressibleByNilLiteralRzlEyACySbSgGSScAERszrlufc',
+        's:7SwiftUI12SceneStorageVAAs23ExpressibleByNilLiteralRzlEyACySdSgGSScAERszrlufc',
+        's:7SwiftUI12SceneStorageVAAs23ExpressibleByNilLiteralRzlEyACySiSgGSScAERszrlufc',
+        's:7SwiftUI12SceneStorageVyACyqd__SgGSScADRszSYRd__SS8RawValueRtd__lufc',
+        's:7SwiftUI12SceneStorageVyACyqd__SgGSScADRszSYRd__Si8RawValueRtd__lufc',
+    ],
     'AppStorage 18 initializers, binding ownership and nil removal': [
         's:7SwiftUI10AppStorageV12wrappedValue_5storeACy10Foundation3URLVGAH_SSSo14NSUserDefaultsCSgtcAHRszlufc',
         's:7SwiftUI10AppStorageV12wrappedValue_5storeACy10Foundation4DataVGAH_SSSo14NSUserDefaultsCSgtcAHRszlufc',
@@ -2422,7 +2454,8 @@ def report(index, obj, output, *, record=False):
     host = read(obj / 'host/coverage.json')
     candidates = {(r['framework'], r['owner'] + '.' + r['selector'], r['isStatic'])
                   for r in read(obj / 'candidates.json')}
-    tested = {'clang': {**exercised(obj), **scene_exercised(obj)}, 'swift': {}}
+    tested = {'clang': {**exercised(obj), **scene_exercised(obj)},
+              'swift': probe_exercised(obj, 'storage', 'StorageProbe', STORAGE_EXERCISES)}
     for key, marker in window_exercised(obj).items():
         tested['clang' if key.startswith('c:') else 'swift'][key] = marker
     output.mkdir(exist_ok=True, parents=True)

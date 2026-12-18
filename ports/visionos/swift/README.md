@@ -1991,3 +1991,20 @@ using var name = SwiftBindings.SwiftUI.StoredString.Open ("displayName", "访客
 using var edit = name.ProjectedValue;
 edit.Value = "来宾";
 ```
+
+### SwiftUI SceneStorage
+
+`SceneStoredBool.Create` 等工厂将同一组 18 种值和可选值放入 SwiftUI 场景。使用场景自己的键，不接受 UserDefaults。
+在主线程运行回调。参数仅在回调期间有效，跨回调使用时调用 `Copy ()`，或取独立持有的 `ProjectedValue`，用完分别释放。
+在回调返回后更改值，避免在生成视图的过程中写回状态。
+
+```csharp
+using var content = SwiftBindings.SwiftUI.SceneStoredBool.Create ("isOpen", false,
+    flag => SwiftBindings.SwiftUI.Text.CreateVerbatim (flag.Value ? "展开" : "收起"));
+return SwiftBindings.SwiftUI.VisionApplication.Main (content);
+```
+
+项目设置 `<VisionOSAppHost>SwiftUI</VisionOSAppHost>` 后可使用此入口。
+StorageProbe 在 SwiftUI 原生场景验证副本与 Binding 双向写入和两次重绘。
+WindowProbe 在 UIKit 嵌入的 UIHostingController 验证初值和回调释放，该环境下未观察到写入后的重绘。
+没有验证跨进程重启后的场景恢复。

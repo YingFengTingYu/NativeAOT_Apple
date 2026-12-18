@@ -11,6 +11,14 @@ class PreferenceTests(unittest.TestCase):
         self.assertIsNone(storage.plan('init' + optional + 'Float?'))
         self.assertIsNone(storage.plan('init(_ key: String) where Value == Bool?'))
 
+    def test_scene_initializers_cannot_select_a_preferences_store(self):
+        declaration = 'init(_ key: String) where Value == Bool?'
+        self.assertEqual(storage.plan(declaration, scene=True), ('Bool', True))
+        self.assertIsNone(storage.plan(declaration.replace('String)', 'String, store: UserDefaults? = nil)'), scene=True))
+        self.assertIsNone(storage.plan('init(_ key: String) where Value == Float?', scene=True))
+        usr = 's:7SwiftUI12SceneStorageV12wrappedValuexvp'
+        self.assertEqual(storage.target(usr, 'set'), '$s7SwiftUI12SceneStorageV12wrappedValuexvs')
+
     def test_exact_allocator_and_binary_evidence(self):
         usr = 's:7SwiftUI10AppStorageV12wrappedValue_5storeACySiGSi_SSSo14NSUserDefaultsCSgtcSiRszlufc'
         row = dict(id=usr, preference='StoredInt.Open', imports={'call': {'entryPoint': 'entry'}})

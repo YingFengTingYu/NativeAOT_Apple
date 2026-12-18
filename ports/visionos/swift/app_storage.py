@@ -1,4 +1,4 @@
-"""Specialize SwiftUI.AppStorage while preserving native Binding ownership and optional removal."""
+"""Specialize SwiftUI.AppStorage and SceneStorage while preserving native Binding ownership and optional removal."""
 import re
 
 # Swift value, C# value, input and output conversions on either side of the ABI.
@@ -44,7 +44,11 @@ public sealed class PreferenceBinding<T> : IDisposable {
 '''
 
 
-def plan(declaration):
+def plan(declaration, scene=False):
+    if scene:
+        if '_ key: String)' not in declaration:
+            return None
+        declaration = declaration.replace('_ key: String)', '_ key: String, store: UserDefaults? = nil)')
     for name in TYPES:
         raw = name.startswith('Raw')
         value = name[3:] if raw else name
@@ -71,43 +75,74 @@ def report(emitter, row, member, methods):
 
 
 def append(emitter, rows):
-    selected, properties = {}, {}
-    for row in rows:
-        if not row['name'].startswith('AppStorage.') or row['status'] not in ('available', 'introduced-later'):
-            continue
-        if row['kind'] == 'property':
-            properties[row['name'].split('.')[1]] = row
-        elif recipe := plan(row['declaration']):
-            if recipe in selected:
-                raise ValueError('Ambiguous AppStorage initializer ' + row['id'])
-            selected[recipe] = row
-    emitter.swift.append('private struct VSBStoredRaw<Value>: RawRepresentable { let rawValue: Value }')
+    emitter.swift.append('''private struct VSBStoredRaw<Value>: RawRepresentable { let rawValue: Value }
+@MainActor private struct VSBScenePreference<Value>: SwiftUI.View {
+    @SceneStorage private var current: Value
+    let factory: VSBPresentationFactory
+
+    init(_ storage: SwiftUI.SceneStorage<Value>, _ factory: VSBPresentationFactory) {
+        _current = storage
+        self.factory = factory
+    }
+
+    var body: some SwiftUI.View {
+        // Register the dependency while SwiftUI evaluates this live scene.
+        let _ = current
+        return factory.buildDynamicValue(_current)
+    }
+}''')
+    emitter.swift.append('''@MainActor public func vsbcopylocation(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {
+    Unmanaged<AnyObject>.fromOpaque(raw).retain().toOpaque()
+}''')
     emitter.managed.append(HEAD)
-    for (name, optional), row in sorted(selected.items()):
-        emit(emitter, row, properties, name, optional)
+    for kind in ('AppStorage', 'SceneStorage'):
+        append_kind(emitter, rows, kind)
     emitter.managed.append('}')
 
 
-def emit(emitter, row, properties, name, optional):
+def append_kind(emitter, rows, kind):
+    selected, properties = {}, {}
+    for row in rows:
+        if not row['name'].startswith(kind + '.') or row['status'] not in ('available', 'introduced-later'):
+            continue
+        if row['kind'] == 'property':
+            properties[row['name'].split('.')[1]] = row
+        elif recipe := plan(row['declaration'], kind == 'SceneStorage'):
+            if recipe in selected:
+                raise ValueError('Ambiguous AppStorage initializer ' + row['id'])
+            selected[recipe] = row
+    for (name, optional), row in sorted(selected.items()):
+        emit(emitter, row, properties, name, optional, kind)
+
+
+def emit(emitter, row, properties, name, optional, kind):
+    scene = kind == 'SceneStorage'
     swift, cs, parse, encode, pack, unpack = TYPES[name]
     label = ('Optional' if optional else '') + name
-    owner = 'Stored' + label
+    owner = ('SceneStored' if scene else 'Stored') + label
     value_type = cs + ('?' if optional else '')
     native = swift + ('?' if optional else '')
-    token = 'vsbpreference' + label.lower()
+    token = ('vsbscenepreference' if scene else 'vsbpreference') + label.lower()
     create, read, write, project = [token + s for s in ('make', 'read', 'write', 'project')]
-    entry = report(emitter, row, owner + '.Open', {'call': create})
+    entry = report(emitter, row, owner + ('.Create' if scene else '.Open'), {'call': create})
     floor = row['introduced'] if row['status'] == 'introduced-later' else None
     emitter.wrappers[len(emitter.swift)] = create, entry, floor
     args = '_ bytes: UnsafeRawPointer?, _ size: Int'
     decode = f'guard let value = ({parse}) else {{ return nil }}'
     start = '' if optional else f'let text = vsbString(bytes, size)\n    {decode}'
     initial = '' if optional else 'wrappedValue: value, '
+    if scene:
+        setup = 'guard let raw else { return nil }; let factory = vsbBorrow(raw, VSBPresentationFactory.self).value'
+        construct = f'SwiftUI.SceneStorage<{native}>({initial}vsbString(key, length))'
+        result = f'SwiftUI.AnyView(VSBScenePreference({construct}, factory))'
+    else:
+        setup = 'let store = raw.map { Unmanaged<Foundation.UserDefaults>.fromOpaque($0).takeUnretainedValue() }'
+        result = f'SwiftUI.AppStorage<{native}>({initial}vsbString(key, length), store: store)'
     emitter.swift.append(f'''@MainActor public func {create}(_ key: UnsafeRawPointer?, _ length: Int, {args},
     _ raw: UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer? {{
-    let store = raw.map {{ Unmanaged<Foundation.UserDefaults>.fromOpaque($0).takeUnretainedValue() }}
+    {setup}
     {start}
-    return vsbRetain(SwiftUI.AppStorage<{native}>({initial}vsbString(key, length), store: store))
+    return vsbRetain({result})
 }}''')
     # Each Swift property has one USR, regardless of the specialization count.
     # Audit its direct getter/setter on StoredBool and test all closed variants.
@@ -116,7 +151,7 @@ def emit(emitter, row, properties, name, optional):
         value = report(emitter, properties['wrappedValue'], owner + '.Value', {'get': read, 'set': write})
         binding = report(emitter, properties['projectedValue'], owner + '.ProjectedValue', {'get': project})
         emitter.wrappers[len(emitter.swift)] = project, binding, None
-    storage = f'vsbBorrow(raw, SwiftUI.AppStorage<{native}>.self).value'
+    storage = f'vsbBorrow(raw, SwiftUI.{kind}<{native}>.self).value'
     bound = f'vsbBorrow(raw, SwiftUI.Binding<{native}>.self).value'
     emitter.swift.append(f'''@MainActor public func {project}(_ raw: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer {{
     vsbRetain({storage}.projectedValue)
@@ -153,9 +188,32 @@ def emit(emitter, row, properties, name, optional):
     check = '' if cs in ('long', 'bool', 'double', 'DateTimeOffset') else 'ArgumentNullException.ThrowIfNull(input);'
     pack_arg = 'input.Value' if optional and not check else 'input'
     pack_code = f'input == null ? null : Pack({pack_arg})' if optional else 'Pack(input)'
+    if scene:
+        last_arg = ', SwiftHandle factory'
+        signature = f'AnyView Create(string key, {param}Func<{owner}, View> content)'
+        borrow = f'''ArgumentNullException.ThrowIfNull(content);
+        using var factory = PresentationFactory.RetainFactory(content, data => {{
+            using var borrowed = new {owner}(data);
+            return content(borrowed);
+        }});'''
+        last_value, output = 'factory', 'AnyView'
+    else:
+        last_arg = ', global::Foundation.ObjCHandle store'
+        signature = f'{owner} Open(string key, {param}global::Foundation.NSUserDefaults? store = null)'
+        borrow = ''
+        last_value, output = 'store?.NativeHandle ?? global::Foundation.ObjCHandle.Nil', owner
+    copy = ''
+    if scene:
+        copy = imports('vsbcopylocation', 'SwiftHandle pointer') + f'''
+    /// <summary>Retain this location for later actions while the SwiftUI view is mounted.</summary>
+    public {owner} Copy() {{
+        global::UIKit.MainThread.VerifyAccess();
+        return new {owner}(vsbcopylocation(handle));
+    }}'''
     emitter.managed.append(f'''public sealed class {owner} : IDisposable {{
     readonly SwiftHandle handle;
     {owner}(nint pointer) => handle = new SwiftHandle(pointer);
+{copy}
     static global::System.Globalization.CultureInfo Culture => global::System.Globalization.CultureInfo.InvariantCulture;
     static byte[] Pack({cs} input) {{
         {check}
@@ -166,19 +224,19 @@ def emit(emitter, row, properties, name, optional):
         string text = SwiftHandle.Read(data);
         return {unpack};
     }}
-{imports(create, '[In] byte[] key, nint length, ' + abi + ', global::Foundation.ObjCHandle store')}
+{imports(create, '[In] byte[] key, nint length, ' + abi + last_arg)}
 {imports(read, 'SwiftHandle pointer, byte binding')}
 {imports(write, 'SwiftHandle pointer, byte binding, ' + abi, 'byte')}
 {imports(project, 'SwiftHandle pointer')}
-    /*available:{create}*/public static {owner} Open(string key, {param}global::Foundation.NSUserDefaults? store = null) {{
+    /*available:{create}*/public static {signature} {{
         /*guard:{create}*/global::UIKit.MainThread.VerifyAccess();
         ArgumentException.ThrowIfNullOrEmpty(key);
         var name = Encoding.UTF8.GetBytes(key);
         byte[]? data = {default};
-        var pointer = {create}(name, name.Length, data ?? Array.Empty<byte>(), data?.Length ?? -1,
-            store?.NativeHandle ?? global::Foundation.ObjCHandle.Nil);
+        {borrow}
+        var pointer = {create}(name, name.Length, data ?? Array.Empty<byte>(), data?.Length ?? -1, {last_value});
         if (pointer == 0) throw new ArgumentException("Invalid initial preference value.");
-        return new {owner}(pointer);
+        return new {output}(pointer);
     }}
     public {value_type} Value {{
         get {{ global::UIKit.MainThread.VerifyAccess(); return Unpack({read}(handle, 0)); }}
@@ -206,7 +264,7 @@ def emit(emitter, row, properties, name, optional):
 
 def target(usr, role):
     ending = 'fc' if role == 'call' else 'vp'
-    if not usr.startswith('s:7SwiftUI10AppStorageV') or not usr.endswith(ending):
+    if not usr.startswith(('s:7SwiftUI10AppStorageV', 's:7SwiftUI12SceneStorageV')) or not usr.endswith(ending):
         raise ValueError('Unexpected AppStorage accessor ' + usr)
     return '$s' + usr[2:-1] + ('C' if role == 'call' else role[0])
 
@@ -220,7 +278,7 @@ def audit(functions, linked, rows):
         for role, link in row['imports'].items():
             entry = link['entryPoint']
             expected = target(row['id'], role)
-            matches = re.findall(r' = function_ref @(\$s7SwiftUI10AppStorageV[^ ]+) : ', functions.get(entry, ''))
+            matches = re.findall(r' = function_ref @(\$s7SwiftUI(?:10App|12Scene)StorageV[^ ]+) : ', functions.get(entry, ''))
             if entry not in linked or matches != [expected]:
                 raise ValueError(f'AppStorage dispatch mismatch: {entry} -> {matches}, expected {expected}')
             calls[role] = dict(entryPoint=entry, target=expected)
@@ -230,22 +288,25 @@ def audit(functions, linked, rows):
 
 def verify(records, declarations):
     for key, row in records.items():
-        if not key.startswith('SwiftUI:') or not row['name'].startswith('AppStorage.'):
+        if not key.startswith('SwiftUI:') or not row['name'].startswith(('AppStorage.', 'SceneStorage.')):
             continue
         source = declarations[key]
-        recipe = plan(source['declaration'])
+        kind = row['name'].partition('.')[0]
+        scene = kind == 'SceneStorage'
+        prefix = 'SceneStored' if scene else 'Stored'
+        recipe = plan(source['declaration'], scene)
         if recipe:
             name, optional = recipe
-            member = 'Stored' + ('Optional' if optional else '') + name + '.Open'
+            member = prefix + ('Optional' if optional else '') + name + ('.Create' if scene else '.Open')
             roles = {'call'}
-        elif row['name'] == 'AppStorage.wrappedValue':
-            member, roles = 'StoredBool.Value', {'get', 'set'}
-        elif row['name'] == 'AppStorage.projectedValue':
-            member, roles = 'StoredBool.ProjectedValue', {'get'}
+        elif row['name'] == kind + '.wrappedValue':
+            member, roles = prefix + 'Bool.Value', {'get', 'set'}
+        elif row['name'] == kind + '.projectedValue':
+            member, roles = prefix + 'Bool.ProjectedValue', {'get'}
         else:
             raise ValueError('Unknown preference specialization ' + key)
         expected = {role: dict(entryPoint=link['entryPoint'], target=target(key.split(':', 1)[1], role))
                     for role, link in row['imports'].items()}
         if (set(expected) != roles or source.get('preferenceCalls') != expected or
                 row['managed'] != 'SwiftBindings.SwiftUI.' + member):
-            raise ValueError('Incorrect AppStorage projection ' + key)
+            raise ValueError('Incorrect SwiftUI storage projection ' + key)

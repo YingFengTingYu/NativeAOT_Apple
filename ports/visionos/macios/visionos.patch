@@ -11706,6 +11706,72 @@ index 0000000000000000000000000000000000000000..3084ab61f439c87219f26451434484ff
 +foundation.WriteLine ("}");
 +
 +sealed record PropertyShape (string Getter, bool ReadOnly, bool Nullable);
+diff --git a/visionos/StorageProbe/Program.cs b/visionos/StorageProbe/Program.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0462f9bff05f256bd2f003b67697028b16324691
+--- /dev/null
++++ b/visionos/StorageProbe/Program.cs
+@@ -0,0 +1,44 @@
++using SwiftBindings.SwiftUI;
++using UIKit;
++
++var test = new StorageProbe ();
++using var content = SceneStoredBool.Create ("flag." + Guid.NewGuid ().ToString ("N"), false, test.Render);
++return VisionApplication.Main (content);
++
++sealed class StorageProbe {
++    SceneStoredBool? copy;
++    PreferenceBinding<bool>? binding;
++    int step;
++
++    public View Render (SceneStoredBool borrowed) {
++        Console.WriteLine ($"SceneStorage {step} renders {borrowed.Value}");
++        if (step == 0 && !borrowed.Value) {
++            copy = borrowed.Copy ();
++            binding = borrowed.ProjectedValue;
++            step = 1;
++            _ = Write (true);
++        } else if (step == 1 && borrowed.Value && binding!.Value) {
++            step = 2;
++            _ = Write (false);
++        } else if (step == 2 && !borrowed.Value && !copy!.Value) {
++            step = 3;
++            copy.Dispose ();
++            binding!.Dispose ();
++            Console.WriteLine ("macios SceneStorage copied value and binding redraw PASS");
++        }
++        return Text.CreateVerbatim (borrowed.Value ? "On" : "Off");
++    }
++
++    async Task Write (bool value) {
++        try {
++            await Task.Delay (150);
++            await MainThread.InvokeAsync (() => {
++                if (value) copy!.Value = true;
++                else binding!.Value = false;
++                Console.WriteLine ($"SceneStorage wrote {value} and read {copy!.Value}, {binding!.Value}");
++            });
++        } catch (Exception error) {
++            Console.WriteLine (error);
++        }
++    }
++}
+diff --git a/visionos/StorageProbe/StorageProbe.csproj b/visionos/StorageProbe/StorageProbe.csproj
+new file mode 100644
+index 0000000000000000000000000000000000000000..24f9cf416b0f2122c6e789b7cc8ef3fbd780ca73
+--- /dev/null
++++ b/visionos/StorageProbe/StorageProbe.csproj
+@@ -0,0 +1,10 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <TargetFramework>$(NativeAOTVisionOSTargetFramework)</TargetFramework>
++    <OutputType>Exe</OutputType>
++    <VisionOSAppHost>SwiftUI</VisionOSAppHost>
++    <ImplicitUsings>enable</ImplicitUsings>
++    <Nullable>enable</Nullable>
++    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
++  </PropertyGroup>
++</Project>
 diff --git a/visionos/SwiftBridge.cs b/visionos/SwiftBridge.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..9381b6e195e8acf6bf2a1ae12bff1e00d6b47260
@@ -18066,10 +18132,10 @@ index 0000000000000000000000000000000000000000..f5d234915fa26dd9d3bf89a1fea8d608
 +}
 diff --git a/visionos/WindowProbe/Hosting.cs b/visionos/WindowProbe/Hosting.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7e69e79b4cf54daa282f7acfa1a926f099759ed7
+index 0000000000000000000000000000000000000000..cb7575ae0c8062aec28fca36f21997af2169a933
 --- /dev/null
 +++ b/visionos/WindowProbe/Hosting.cs
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,226 @@
 +using CoreGraphics;
 +using Foundation;
 +using ObjCRuntime;
@@ -18250,6 +18316,7 @@ index 0000000000000000000000000000000000000000..7e69e79b4cf54daa282f7acfa1a926f0
 +                    await SymbolEffects.Check (parent);
 +                await ChangeProbe.Check (host);
 +                await GeometryReaders.Check (host);
++                await ScenePreferences.Check (host);
 +                await FocusProbe.Check (host);
 +                await FocusedTextProbe.Check (host);
 +                await EnvironmentTextProbe.Check (host);
@@ -23502,6 +23569,101 @@ index 0000000000000000000000000000000000000000..278941efa392fe72fa35db72e27ccc08
 +        Console.WriteLine ("macios RealityKit HasAnchoring cast and ownership PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/ScenePreferences.cs b/visionos/WindowProbe/ScenePreferences.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa599c919fb373d1df63cc4f0590b766f23f0f52
+--- /dev/null
++++ b/visionos/WindowProbe/ScenePreferences.cs
+@@ -0,0 +1,89 @@
++using SwiftBindings.SwiftUI;
++using UIKit;
++using System.Runtime.CompilerServices;
++using System.Runtime.Versioning;
++
++static class ScenePreferences {
++    sealed class State {
++        internal int Calls;
++        internal bool Initial;
++    }
++
++    sealed class Observer (State state) {
++        internal View Observe<T> (T actual, T expected) {
++            bool same = actual is byte[] a && expected is byte[] b ? a.SequenceEqual (b) :
++                EqualityComparer<T>.Default.Equals (actual, expected);
++            state.Initial = same;
++            state.Calls++;
++            return Text.CreateVerbatim ("Stored " + state.Calls);
++        }
++    }
++
++    [SupportedOSPlatform ("visionos2.0")]
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static WeakReference Mount (UIHostingController host, int index, State state) {
++        string key = "pref." + Guid.NewGuid ().ToString ("N");
++        var observer = new Observer (state);
++        using var root = index switch {
++            0 => SceneStoredBool.Create (key, false, b => observer.Observe (b.Value, false)),
++            1 => SceneStoredInt.Create (key, 1L << 35, b => observer.Observe<long> (b.Value, 1L << 35)),
++            2 => SceneStoredDouble.Create (key, 1.25, b => observer.Observe<double> (b.Value, 1.25)),
++            3 => SceneStoredString.Create (key, "场景🌍", b => observer.Observe<string> (b.Value, "场景🌍")),
++            4 => SceneStoredURL.Create (key, new Uri ("https://example.org/data"), b => observer.Observe<Uri> (b.Value, new Uri ("https://example.org/data"))),
++            5 => SceneStoredData.Create (key, new byte[] { 0, 255, 127 }, b => observer.Observe<byte[]> (b.Value, new byte[] { 0, 255, 127 })),
++            6 => SceneStoredDate.Create (key, DateTimeOffset.FromUnixTimeMilliseconds (1700000000123), b => observer.Observe<DateTimeOffset> (b.Value, DateTimeOffset.FromUnixTimeMilliseconds (1700000000123))),
++            7 => SceneStoredRawString.Create (key, "跟随", b => observer.Observe<string> (b.Value, "跟随")),
++            8 => SceneStoredRawInt.Create (key, -17L, b => observer.Observe<long> (b.Value, -17L)),
++            9 => SceneStoredOptionalBool.Create (key, b => observer.Observe<bool?> (b.Value, null)),
++            10 => SceneStoredOptionalInt.Create (key, b => observer.Observe<long?> (b.Value, null)),
++            11 => SceneStoredOptionalDouble.Create (key, b => observer.Observe<double?> (b.Value, null)),
++            12 => SceneStoredOptionalString.Create (key, b => observer.Observe<string?> (b.Value, null)),
++            13 => SceneStoredOptionalURL.Create (key, b => observer.Observe<Uri?> (b.Value, null)),
++            14 => SceneStoredOptionalData.Create (key, b => observer.Observe<byte[]?> (b.Value, null)),
++            15 => SceneStoredOptionalDate.Create (key, b => observer.Observe<DateTimeOffset?> (b.Value, null)),
++            16 => SceneStoredOptionalRawString.Create (key, b => observer.Observe<string?> (b.Value, null)),
++            17 => SceneStoredOptionalRawInt.Create (key, b => observer.Observe<long?> (b.Value, null)),
++            _ => throw new ArgumentOutOfRangeException (nameof (index))
++        };
++        host.RootView = root;
++        return new WeakReference (observer);
++    }
++
++    static async Task Wait (Func<bool> matches, string message) {
++        for (int i = 0; i < 60; ++i) {
++            bool ready = false;
++            await MainThread.InvokeAsync (() => ready = matches ());
++            if (ready) return;
++            await Task.Delay (40);
++        }
++        throw new Exception (message);
++    }
++
++    internal static async Task Check (UIHostingController host) {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) return;
++        await CheckOnSupportedSystem (host);
++    }
++
++    [SupportedOSPlatform ("visionos2.0")]
++    static async Task CheckOnSupportedSystem (UIHostingController host) {
++        var clients = new List<WeakReference> ();
++        for (int i = 0; i < 18; ++i) {
++            var state = new State ();
++            await MainThread.InvokeAsync (() => clients.Add (Mount (host, i, state)));
++            await Wait (() => state.Calls != 0, $"SceneStorage {i} did not mount");
++            if (!state.Initial) throw new Exception ($"SceneStorage {i} returned the wrong initial value");
++        }
++        await MainThread.InvokeAsync (() => {
++            using var text = Text.CreateVerbatim ("Done");
++            using var root = text.AsAnyView ();
++            host.RootView = root;
++        });
++        for (int i = 0; i < 60 && clients.Any (c => c.IsAlive); ++i) {
++            GC.Collect ();
++            GC.WaitForPendingFinalizers ();
++            await Task.Delay (50);
++        }
++        if (clients.Any (c => c.IsAlive)) throw new Exception ("SceneStorage retained its view factory");
++        Console.WriteLine ("macios SceneStorage 18 mounted values and release PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/SceneServices.cs b/visionos/WindowProbe/SceneServices.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..c64551489afabcf7a8adec657157ee88be1d74ff
@@ -26014,10 +26176,10 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..d592ab02c4f55ac3318f1ff0c0942df071464e1d
+index 0000000000000000000000000000000000000000..237b140d96e916f2f81a4836b1852f3432737763
 --- /dev/null
 +++ b/visionos/check.py
-@@ -0,0 +1,752 @@
+@@ -0,0 +1,769 @@
 +"""Repeatable two-target verification of the isolated macios visionOS experiment."""
 +import argparse
 +import hashlib
@@ -26403,7 +26565,7 @@ index 0000000000000000000000000000000000000000..d592ab02c4f55ac3318f1ff0c0942df0
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'MPSGraph matrix shape operation and executable identity', 'MPSGraph simulator execution guards', 'MPS matrix multiplication, vector storage and buffer offsets', 'MPS image channel layout round trip', 'Foundation input stream factories and file URL bytes', 'AVFoundation local URL asset and format queries', 'Core Image QR descriptor and UIKit image orientation', 'Foundation ordered differences and native transform block', 'UIKit diffable item and section identifiers', 'UIKit hierarchical snapshots and expansion', 'UIKit diffable table and collection native cell providers', 'Symbols factories, directions and repeat options', 'UIKit bar item, button and image view symbol transitions', 'UIKit symbol completion context and release', 'Metal layer device and drawable', 'CoreGraphics boolean paths, CTM and pixel readback', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'AppStorage 18 initializers, binding ownership and nil removal', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'ARKit coordinate provider and anchor timestamp paths', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'AVFAudio offline input, render, no-copy release and filter', 'AVFAudio nonblocking block ownership and offline stereo render', 'paired locale, text, CMTime and SceneKit transforms', 'AppStorage 18 initializers, binding ownership and nil removal', 'SceneStorage 18 mounted values and release', 'audio unit buses, layout factories and presets', 'parameter tree, Unicode callback and observer removal', 'spatial audio size and anchoring', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'RealityKit mesh container protocol writeback and release', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit WorldAnchor update events and native hashing', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -26480,6 +26642,22 @@ index 0000000000000000000000000000000000000000..d592ab02c4f55ac3318f1ff0c0942df0
 +    if not digest:
 +        raise ValueError('Missing UIHostingController override or lifetime evidence')
 +    HOSTING_RECEIPT.write_text(digest + '\n')
++
++
++def storage_probe(env, device):
++    receipt = OBJ / 'storage.sha256'
++    receipt.unlink(missing_ok=True)
++    probe = HERE / 'StorageProbe'
++    paths = [OBJ / 'storage.log', OBJ / 'Microsoft.visionOS.dll', *sorted(probe.glob('*.cs'))]
++    identifier = 'org.nativeaot.macios.p' + uuid.uuid4().hex
++    for rid in TARGETS:
++        app = publish(rid, env, identifier, 'StorageProbe')
++        folder = probe / 'bin/Release' / (FRAMEWORK + '-visionos') / rid
++        paths.extend([folder / 'StorageProbe.dll', app / 'StorageProbe'])
++        if rid == 'visionossimulator-arm64':
++            run(app, identifier, device, ['SceneStorage copied value and binding redraw'], 'storage')
++    digest = hashlib.sha256(b''.join(hashlib.sha256(p.read_bytes()).digest() for p in paths))
++    receipt.write_text(digest.hexdigest() + '\n')
 +
 +
 +def event_probe(env, device):
@@ -26756,6 +26934,7 @@ index 0000000000000000000000000000000000000000..d592ab02c4f55ac3318f1ff0c0942df0
 +    reject_stub_export()
 +    env = overlay()
 +    window_probe(env, args.device)
++    storage_probe(env, args.device)
 +    event_probe(env, args.device)
 +    search_probe(env, args.device)
 +    asset_probe(env, args.device)
@@ -250888,13 +251067,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..bed5cd9fcd56f9482d3a05dba423a861f0bd6c7d
+index 0000000000000000000000000000000000000000..6a29880982cdcbea25000dd6645c0a687678a901
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 176
++  "packRevision": 177
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
