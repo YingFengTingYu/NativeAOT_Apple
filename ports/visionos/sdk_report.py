@@ -607,6 +607,11 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'Vision and FoundationModels optional orientation and invalid enum rejection': [
+        's:16FoundationModels10TranscriptV15ImageAttachmentV_11orientationAESo7CIImageC_So26CGImagePropertyOrientationVSgtcfc',
+        's:6Vision19ImageRequestHandlerC_11orientationACSo7CIImageC_So26CGImagePropertyOrientationVSgtcfc',
+        's:6Vision27TargetedImageRequestHandlerC6source6target11orientationACSo7CIImageC_AHSo26CGImagePropertyOrientationVSgtcfc',
+    ],
     'Foundation enumeration stop, predicate, range and nullable completion': [
         'c:objc(cs)NSAttributedString(im)enumerateAttribute:inRange:options:usingBlock:',
         'c:objc(cs)NSAttributedString(im)enumerateAttributesInRange:options:usingBlock:',

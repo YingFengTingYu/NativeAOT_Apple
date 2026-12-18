@@ -1436,6 +1436,7 @@ def reason(row, owner, types):
            and not (row.get('metric_conversion') and p in METRIC_TYPES)
            and not (row.get('swiftui_ranges') and p in RANGES)
            and not (p == HARMONICS and set(HARMONIC_TYPES) <= types and row['kind'] == 'init')
+           and not (row['kind'] == 'init' and p == ORIENTATION + '?')
            and p not in LINE_ENUMS and not external_value(p) and not value_array(p) and not boxed(p, types)
            and p not in numerics.TYPES and p not in numerics.OPTIONAL and p not in OPTIONAL_SCALARS
            and p not in SCALARS and p not in ('Bool', 'String', 'String?', 'UUID') for p in row['parameters']):
@@ -1808,7 +1809,12 @@ def share_owners(row, module, types):
             return t
         return shared + t[len(name):]
 
-    return dict(row, parameters=[qualify(t) for t in row['parameters']], result=qualify(row['result']))
+    args = [qualify(t) for t in row['parameters']]
+    if (row.get('kind') == 'init' and module in ('Vision', 'FoundationModels') and args
+            and args[-1] == 'CGImagePropertyOrientation?' and 'CGImagePropertyOrientation' not in types
+            and row['declaration'].endswith('orientation: CGImagePropertyOrientation? = nil)')):
+        args[-1] = ORIENTATION + '?'
+    return dict(row, parameters=args, result=qualify(row['result']))
 
 
 EXTERNAL_BOXES = frozenset(SHARED_OWNERS.values()) | MEDIA_VALUES | {'Metal.MTLClearColor', 'SwiftAny'} | frozenset(MESH_VALUES.values()) | {LINE_HEIGHT} | frozenset(foundation_keys.VALUES.values())
@@ -1989,7 +1995,7 @@ def cs_type(typ, *, mesh_text=False, custom_content=False):
         return 'global::CoreGraphics.CGImage[]'
     if typ in TRACKING_INPUTS:
         return TRACKING_INPUTS[typ][0]
-    if typ == ORIENTATION:
+    if typ.removesuffix('?') == ORIENTATION:
         return 'global::' + typ
     if typ == '[any Material]':
         return 'IMaterial[]'
@@ -2459,7 +2465,7 @@ class Emitter:
                 if not reason(lowered, owners.get(owner), types):
                     row, skip = lowered, None
                     for typ in [*row['parameters'], row['result']]:
-                        if (typ.removesuffix('?') in CF_PEERS.values() or typ == ORIENTATION or
+                        if (typ.removesuffix('?') in CF_PEERS.values() or typ.removesuffix('?') == ORIENTATION or
                                 typ.removesuffix('?') in SHARED_OWNERS.values()):
                             dependency = 'import ' + typ.partition('.')[0]
                             if dependency not in self.swift:
@@ -2818,6 +2824,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                             f' arg{i}' for i, p in enumerate(args))
         if row.get('tracking') == 'image':
             formals += ' = global::ImageIO.CGImagePropertyOrientation.Up'
+        elif args and args[-1] == ORIENTATION + '?':
+            formals += ' = null'
         if row.get('preference'):
             role = row['preference']
             if role == 'PreferenceBuilder':
@@ -3439,6 +3447,14 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if asynchronous:
                         copies.append(f'let object{i} = {sw}')
                         sw = f'object{i}'
+                elif typ == ORIENTATION + '?':
+                    # Preserve nil explicitly across the C ABI even if Apple
+                    # adds a new raw enum value with ordinal zero.
+                    swift_params.extend([f'_ {sw}Present: UInt8', f'_ {sw}: UInt32'])
+                    pinvoke_params.extend([f'byte {sw}Present', f'uint {sw}'])
+                    steps.append(f'if ({variable}.HasValue && !Enum.IsDefined({variable}.Value)) throw new ArgumentOutOfRangeException(nameof({variable}));')
+                    call.extend([f'(byte)({variable}.HasValue ? 1 : 0)', f'(uint){variable}.GetValueOrDefault()'])
+                    sw = f'({sw}Present == 0 ? nil : ImageIO.CGImagePropertyOrientation(rawValue: {sw}))'
                 elif typ == ORIENTATION:
                     swift_params.append(f'_ {sw}: UInt32')
                     pinvoke_params.append(f'uint {sw}')

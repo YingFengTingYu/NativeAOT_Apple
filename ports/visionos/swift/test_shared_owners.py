@@ -53,3 +53,33 @@ class SharedOwnersTests(unittest.TestCase):
         for effect in ('sending', 'inout', 'consuming', 'borrowing', 'isolated'):
             row = dict(declaration=f'func store(_ value: {effect} Decimal)', parameters=['Decimal'], result='()')
             self.assertEqual(share_owners(row, 'SwiftUI', {}), row)
+
+    def test_orientation_is_optional_only_for_matching_initializer_inputs(self):
+        from emit import ORIENTATION
+        row = dict(kind='init', declaration='init(_ image: CGImage, orientation: CGImagePropertyOrientation? = nil)',
+                   parameters=['CGImage', 'CGImagePropertyOrientation?'], result='Void')
+        for module in ['Vision', 'FoundationModels']:
+            self.assertEqual(share_owners(row, module, {})['parameters'][-1], ORIENTATION + '?')
+            self.assertEqual(cs_type(ORIENTATION + '?'), 'global::ImageIO.CGImagePropertyOrientation?')
+            self.assertEqual(share_owners(row, module, {'CGImagePropertyOrientation'}), row)
+            changed = dict(row, declaration=row['declaration'].replace('nil', '.up'))
+            self.assertEqual(share_owners(changed, module, {}), changed)
+        getter = dict(row, kind='property', parameters=[], result='CGImagePropertyOrientation?')
+        self.assertEqual(share_owners(getter, 'Vision', {}), getter)
+
+    def test_optional_orientation_carries_presence_and_checks_raw_value(self):
+        from emit import Emitter
+        from test_projection import item
+        owner = item(['ImageRequestHandler'], 'class', 'class ImageRequestHandler')
+        init = item(['ImageRequestHandler', 'init(_:orientation:)'], 'init',
+                    'convenience init(_ data: Data, orientation: CGImagePropertyOrientation? = nil)',
+                    args=['Data', 'CGImagePropertyOrientation?'])
+        emitter = Emitter('Bridge', set())
+        emitter.module('Vision', [owner, init], {'ImageRequestHandler': ['init(_:orientation:)']})
+        swift = '\n'.join(emitter.swift)
+        managed = '\n'.join(emitter.managed)
+        self.assertIn('_ a1Present: UInt8, _ a1: UInt32', swift)
+        self.assertIn('a1Present == 0 ? nil : ImageIO.CGImagePropertyOrientation(rawValue: a1)', swift)
+        self.assertIn('global::ImageIO.CGImagePropertyOrientation? arg1 = null', managed)
+        self.assertIn('arg1.HasValue && !Enum.IsDefined(arg1.Value)', managed)
+        self.assertIn('(byte)(arg1.HasValue ? 1 : 0), (uint)arg1.GetValueOrDefault()', managed)
