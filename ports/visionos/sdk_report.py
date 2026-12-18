@@ -572,6 +572,12 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'AVFAudio nonblocking block ownership and offline stereo render': [
+        'c:objc(cs)AVAudioInputNode(im)setRealtimeSafeManualRenderingInputPCMFormat:inputBlock:',
+        'c:objc(cs)AVAudioSinkNode(im)initWithRealtimeSafeReceiverBlock:',
+        'c:objc(cs)AVAudioSourceNode(im)initWithFormat:realtimeSafeRenderBlock:',
+        'c:objc(cs)AVAudioSourceNode(im)initWithRealtimeSafeRenderBlock:',
+    ],
     'AVFAudio offline input, render, no-copy release and filter': [
         'c:objc(cs)AVAudioEngine(py)manualRenderingBlock',
         'c:objc(cs)AVAudioFormat(im)initWithFormatDescription:',
