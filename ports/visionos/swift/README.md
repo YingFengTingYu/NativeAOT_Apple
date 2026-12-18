@@ -2084,3 +2084,12 @@ RemoveWhere 的参数只在回调内有效，回调中禁止修改同一层级�
 DefaultVisibility 与 CustomizationBehavior 接受零至三个布局位置。标签、提示、输入别名、帮助、徽标支持
 对应的文本和本地化重载。ContextMenu、SectionActions 和 SwipeActions 是同步内容构造器。
 模拟器检查构造器调用和异常、标签页挂载、切换及释放。未模拟 VoiceOver 播报和用户手势。
+
+### Spatial 与 SIMD 转换
+
+[转换生成器](spatial_simd.py) 根据 SIMD3、SIMD4 扩展的精确符号选择单精度或双精度，
+对每个入口检查 Swift 编译器实际选择的转换。SpatialConversions 的扩展方法输出
+System.Numerics 或 SwiftBindings.Simd 值。跨 ABI 只传标量分量，三分量向量没有额外填充字段。
+矩阵的 C0 到 C3 表示 Swift 的列，System.Numerics.Matrix4x4 按 .NET 的行向量约定写入。
+FromPackedVector 调用原生四分量初始化方法。RotationAxis3DFloat 的可变轴分量公开为
+ComponentX、ComponentY、ComponentZ，静态 X、Y、Z 保留原意。

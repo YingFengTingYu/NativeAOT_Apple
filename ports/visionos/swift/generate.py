@@ -284,6 +284,9 @@ def generate(target, output, module, sources, frameworks, bridge):
                            modifiers=spec.get('modifiers'), prefer_methods=spec.get('preferMethodNames', []),
                            view_protocols=spec.get('viewProtocols', ()), factory_protocols=spec.get('factoryProtocols', ()))
             extension_members.separate(emitter, name, helpers)
+            if spec.get('simdConversions'):
+                import spatial_simd
+                spatial_simd.append(emitter, target.inspect(name, extensions=True))
             if name == 'ARKit' and spec.get('anchorProtocols'):
                 reality_tracked.anchor_protocols(emitter, rows)
             if name == 'Symbols':

@@ -44,6 +44,8 @@ def check_calls(sil, linked, rows):
     verify_mesh_protocol(functions, linked, rows)
     from entity_lists import verify_lists
     verify_lists(functions, linked, rows)
+    from spatial_simd import verify_calls
+    verify_calls(functions, linked, rows)
 
     def references(symbol):
         return re.findall(r' = function_ref @(\$s\S+|' + re.escape(modifier_audit.SECTION_ENTRY) +
