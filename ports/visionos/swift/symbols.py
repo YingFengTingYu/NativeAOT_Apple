@@ -147,6 +147,9 @@ def inventory(graph, minimum):
                          status=availability(symbol, minimum)))
         if path[0] == 'MeshBuffer' and len(path) == 2 and kind == 'init':
             rows[-1]['meshGenerics'] = (symbol.get('swiftGenerics', {}), symbol.get('swiftExtension', {}))
+        if path[0] == 'ModifiedContent' and len(path) == 2 and path[1].startswith('accessibility'):
+            import attachment_view
+            rows[-1]['attachment'] = attachment_view.specialization(symbol)
         if path[0] in reality_animation.OWNERS:
             rows[-1]['animationValues'] = [v for v in reality_animation.VALUES if reality_animation.constraints(symbol, v)]
         if framework == 'ARKit' and symbol['identifier']['precise'] in anchors:

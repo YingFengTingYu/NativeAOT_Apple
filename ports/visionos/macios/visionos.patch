@@ -3940,10 +3940,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..aec00fcff157f8007fa4bda51c532fd692199231
+index 0000000000000000000000000000000000000000..edca2559cf1ae60ab360776a599d514b373d4617
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,447 @@
+@@ -0,0 +1,451 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4391,6 +4391,10 @@ index 0000000000000000000000000000000000000000..aec00fcff157f8007fa4bda51c532fd6
 +### RealityKit 高斯泼溅
 +
 +visionOS 27 的真机 SDK 提供 GaussianSplatResource、GaussianSplatComponent 和 GaussianSplatEvents。生成器按两个 SDK 的符号图核对差异，单独锁定真机成员。共享程序集用 UnsupportedSimulator 标注，并在调用 Swift 前检查目标和系统版本。模拟器导入只保留拒绝路径，不计入绑定。WindowProbe 在模拟器验证枚举和带球谐参数的缓冲区构造器被拒绝。资源加载、排序和渲染仍须在真机验证。
++
++### SwiftUI 无障碍修饰符
++
++用 AnyView.WithAccessibilityLabel(Text) 进入保留具体泛型的 AccessibilityView。连续调用仍使用 ModifiedContent<AnyView, AccessibilityAttachmentModifier>，可以直接创建托管控制器。两个 SDK 都须满足原扩展的同类型约束，字符串重载单独检查 StringProtocol。逐个比对 Swift 编译器的实际调用目标，建立入口的辅助方法不增加覆盖数。WindowProbe 为各重载创建托管视图并检查闭包释放，不模拟 VoiceOver 朗读和用户交互。
 diff --git a/visionos/RecordSurface.cs b/visionos/RecordSurface.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3dcc8cd6ca
@@ -11729,6 +11733,162 @@ index 0000000000000000000000000000000000000000..819af3e8b82c105f02ae0febe8fc154b
 +            foreach (var item in modes) item.Dispose ();
 +        }
 +        Console.WriteLine ("macios ARKit native cases and provider arrays PASS");
++    }
++}
+diff --git a/visionos/WindowProbe/AccessibilityAttachments.cs b/visionos/WindowProbe/AccessibilityAttachments.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..df96fb395d43b8145dcf1e611fb9a7919d2c9698
+--- /dev/null
++++ b/visionos/WindowProbe/AccessibilityAttachments.cs
+@@ -0,0 +1,150 @@
++using System.Runtime.CompilerServices;
++using SwiftBindings.SwiftUI;
++
++static class AccessibilityAttachments {
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static AccessibilityView Chain (AccessibilityView source, AccessibilityActionKind kind, out WeakReference weak) {
++        var token = new object ();
++        weak = new WeakReference (token);
++        using var withAction = source.AccessibilityAction (kind, () => GC.KeepAlive (token));
++        return withAction.AccessibilityHidden (false);
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static WeakReference Capture (AccessibilityView source, AccessibilityActionKind kind) {
++        using var chained = Chain (source, kind, out var weak);
++        GC.Collect ();
++        GC.WaitForPendingFinalizers ();
++        if (!weak.IsAlive) throw new Exception ("The attached action was collected while still in use");
++        GC.KeepAlive (chained);
++        return weak;
++    }
++
++    internal static void Check (AnyView content, Text label) {
++        using var source = content.WithAccessibilityLabel (label);
++        using var kind = AccessibilityActionKind.Default;
++        callback = Capture (source, kind);
++
++        using var center = UnitPoint.Center;
++        using var key = LocalizedStringKey.Create ("Navigation");
++        using var custom = AccessibilityCustomContentKey.Create (key);
++        using var resource = new LocalizedStringResource ("Navigation");
++        using var traits = AccessibilityTraits.IsHeader;
++        using var heading = AccessibilityHeadingLevel.H2;
++        using var options = AccessibilityDirectTouchOptions.SilentOnTouch;
++        using var type = AccessibilityTextContentType.Plain;
++        int count = 0;
++        void Host (AccessibilityView result) {
++            using (result) {
++                using var host = result.CreateHostingController ();
++                if (host.View is null) throw new Exception ("No hosting view for attachment");
++                count++;
++            }
++        }
++
++        Host (source.AccessibilityAction (kind, static () => { }));
++        Host (source.AccessibilityAction (resource, static () => { }));
++        Host (source.AccessibilityAction (key, static () => { }));
++        Host (source.AccessibilityAction (label, static () => { }));
++        Host (source.AccessibilityAction ("航行 🚀", static () => { }));
++        Host (source.AccessibilityActivationPoint (center));
++        Host (source.AccessibilityActivationPoint (new CoreGraphics.CGPoint (16, 24)));
++        Host (source.AccessibilityAddTraits (traits));
++        Host (source.AccessibilityAdjustableAction (static value => value.Dispose ()));
++        Host (source.AccessibilityCustomContent (resource, label, AccessibilityCustomContentImportance.High));
++        Host (source.AccessibilityCustomContent (resource, resource, AccessibilityCustomContentImportance.High));
++        Host (source.AccessibilityCustomContent (custom, resource, AccessibilityCustomContentImportance.High));
++        Host (source.AccessibilityCustomContent (custom, key, AccessibilityCustomContentImportance.High));
++        Host (source.AccessibilityCustomContent (custom, (Text?) null, AccessibilityCustomContentImportance.High));
++        Host (source.AccessibilityCustomContent (custom, "航行 🚀", AccessibilityCustomContentImportance.High));
++        Host (source.AccessibilityCustomContent (key, label, AccessibilityCustomContentImportance.High));
++        Host (source.AccessibilityCustomContent (key, key, AccessibilityCustomContentImportance.High));
++        Host (source.AccessibilityCustomContent (key, "航行 🚀", AccessibilityCustomContentImportance.High));
++        Host (source.AccessibilityCustomContent (label, label, AccessibilityCustomContentImportance.High));
++        Host (source.AccessibilityDirectTouch (true, options));
++        Host (source.AccessibilityDragPoint (center, resource));
++        Host (source.AccessibilityDragPoint (center, key));
++        Host (source.AccessibilityDragPoint (center, label));
++        Host (source.AccessibilityDragPoint (center, "航行 🚀"));
++        Host (source.AccessibilityDropPoint (center, resource));
++        Host (source.AccessibilityDropPoint (center, key));
++        Host (source.AccessibilityDropPoint (center, label));
++        Host (source.AccessibilityDropPoint (center, "航行 🚀"));
++        Host (source.AccessibilityHeading (heading));
++        Host (source.AccessibilityHidden (true));
++        Host (source.AccessibilityHint (resource));
++        Host (source.AccessibilityHint (key));
++        Host (source.AccessibilityHint (label));
++        Host (source.AccessibilityHint ("航行 🚀"));
++        Host (source.AccessibilityIdentifier ("航行 🚀"));
++        Host (source.AccessibilityInputLabels (new [] { key }));
++        Host (source.AccessibilityInputLabels (new [] { label }));
++        Host (source.AccessibilityInputLabels (new [] { "navigation", "导航" }));
++        Host (source.AccessibilityLabel (resource));
++        Host (source.AccessibilityLabel (key));
++        Host (source.AccessibilityLabel (label));
++        Host (source.AccessibilityLabel ("航行 🚀"));
++        Host (source.AccessibilityRemoveTraits (traits));
++        Host (source.AccessibilityRespondsToUserInteraction (true));
++        Host (source.AccessibilityScrollAction (static value => value.Dispose ()));
++        Host (source.AccessibilitySortPriority (2.5));
++        Host (source.AccessibilityTextContentType (type));
++        Host (source.AccessibilityValue (resource));
++        Host (source.AccessibilityValue (key));
++        Host (source.AccessibilityValue (label));
++        Host (source.AccessibilityValue ("航行 🚀"));
++        Host (source.AccessibilityZoomAction (static value => value.Dispose ()));
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 2)) {
++            Host (source.AccessibilityActivationPoint (center, true));
++            Host (source.AccessibilityActivationPoint (new CoreGraphics.CGPoint (16, 24), true));
++            Host (source.AccessibilityDragPoint (center, resource, true));
++            Host (source.AccessibilityDragPoint (center, key, true));
++            Host (source.AccessibilityDragPoint (center, label, true));
++            Host (source.AccessibilityDragPoint (center, "航行 🚀", true));
++            Host (source.AccessibilityDropPoint (center, resource, true));
++            Host (source.AccessibilityDropPoint (center, key, true));
++            Host (source.AccessibilityDropPoint (center, label, true));
++            Host (source.AccessibilityDropPoint (center, "航行 🚀", true));
++            Host (source.AccessibilityHidden (true, true));
++            Host (source.AccessibilityHint (resource, true));
++            Host (source.AccessibilityHint (key, true));
++            Host (source.AccessibilityHint (label, true));
++            Host (source.AccessibilityHint ("航行 🚀", true));
++            Host (source.AccessibilityIdentifier ("航行 🚀", true));
++            Host (source.AccessibilityInputLabels (new [] { key }, true));
++            Host (source.AccessibilityInputLabels (new [] { label }, true));
++            Host (source.AccessibilityInputLabels (new [] { "navigation", "导航" }, true));
++            Host (source.AccessibilityLabel (resource, true));
++            Host (source.AccessibilityLabel (key, true));
++            Host (source.AccessibilityLabel (label, true));
++            Host (source.AccessibilityLabel ("航行 🚀", true));
++            Host (source.AccessibilityRespondsToUserInteraction (true, true));
++            Host (source.AccessibilityValue (resource, true));
++            Host (source.AccessibilityValue (key, true));
++            Host (source.AccessibilityValue (label, true));
++            Host (source.AccessibilityValue ("航行 🚀", true));
++        }
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) {
++            Host (source.AccessibilityScrollStatus (resource, true));
++            Host (source.AccessibilityScrollStatus (key, true));
++            Host (source.AccessibilityScrollStatus (label, true));
++            Host (source.AccessibilityScrollStatus ("航行 🚀", true));
++        }
++        if (count != 84) throw new Exception ($"Expected 84 hosted accessibility modifiers, got {count}");
++    }
++
++    static WeakReference? callback;
++    internal static async Task CheckRelease () {
++        var weak = callback ?? throw new Exception ("Missing accessibility attachment test");
++        // SwiftUI can retain the attachment until the UI event's autorelease
++        // pool drains. Observe the weak target after yielding the main thread.
++        for (var i = 0; i < 50 && weak.IsAlive; i++) {
++            await Task.Delay (50);
++            GC.Collect ();
++            GC.WaitForPendingFinalizers ();
++            GC.Collect ();
++        }
++        if (weak.IsAlive) throw new Exception ("The disposed accessibility chain retained its closure");
++        Console.WriteLine ("macios SwiftUI 84 accessibility attachment overloads and release PASS");
 +    }
 +}
 diff --git a/visionos/WindowProbe/AnimationClocks.cs b/visionos/WindowProbe/AnimationClocks.cs
@@ -19410,10 +19570,10 @@ index 0000000000000000000000000000000000000000..386ba11d442e1e7856de8ac3cc1654c0
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7800fa4819c7461df23bd426537b64a63c6eeff8
+index 0000000000000000000000000000000000000000..0b329c72272d729780fcc85aea0293852fed1e5a
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1714 @@
+@@ -0,0 +1,1716 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -20729,6 +20889,7 @@ index 0000000000000000000000000000000000000000..7800fa4819c7461df23bd426537b64a6
 +            if (DateTime.UtcNow >= deadline) throw new Exception ("UIHostingController leaked its retained reference");
 +            await Task.Delay (50);
 +        }
++        await AccessibilityAttachments.CheckRelease ();
 +        Console.WriteLine ("macios SwiftUI release and material lifetime PASS");
 +    } catch (Exception error) {
 +        Console.Error.WriteLine (error);
@@ -20790,6 +20951,7 @@ index 0000000000000000000000000000000000000000..7800fa4819c7461df23bd426537b64a6
 +}
 +
 +static UIViewController HostAccessibleText (AnyView content, Text label) {
++    AccessibilityAttachments.Check (content, label);
 +    using var heading = AccessibilityHeadingLevel.H2;
 +    using var decoded = AccessibilityHeadingLevel.CreateRawValue (heading.RawValue);
 +    using var invalid = AccessibilityHeadingLevel.CreateRawValue (nuint.MaxValue);
@@ -23232,7 +23394,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..94de8aa90b918cc670e3333f8a137c5b83935dd5
+index 0000000000000000000000000000000000000000..5c418a7336cf5155ae9abfc48f28c7495fda55c4
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,745 @@
@@ -23621,7 +23783,7 @@ index 0000000000000000000000000000000000000000..94de8aa90b918cc670e3333f8a137c5b
 +    simctl = ['xcrun', 'simctl']
 +    log = OBJ / (log_name + '.log')
 +    markers = markers or ['Foundation', 'window', 'protocol wrappers', 'scene and session', 'controls and Unicode', 'CoreAnimation and Metal layer', 'layer order and affine transform', 'Core Graphics layer retention', 'Metal buffers and queue lifetime', 'Metal layer device and drawable', 'QuartzCore bitmap colors paths and EDR', 'display frames and release', 'transaction scope and completion release',
-+               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
++               'Foundation and UIKit arrays', 'bundle localization and URL reachability', 'bundle, defaults and user activity', 'tabs navigation and controller configuration', 'menu and action removal', 'deferred menu completion', 'responder input and undo dispatch', 'scene activity items and detach', 'responder chain and scene request', 'scene audio and block release', 'UIKit animation and block release', 'view interactions and guarded geometry', 'native protocols and trait overrides', 'versioned layout regions', 'Auto Layout anchors and guide ownership', 'UIKit physical and directional insets', 'visionOS window geometry', 'UIKit geometry request', 'SwiftUI hosting', 'SwiftUI release and material lifetime', 'Spatial and Swift arrays', 'Swift JSON coding', 'Spatial quaternion storage bits', 'Spatial double angle functions', 'Spatial float angle functions', 'Spatial storage and Swift constructors', 'discovered audio, rotation and layout types', 'numeric arrays and coordinate events', 'RealityKit component resource dictionaries', 'Spatial Euler angle round trips', 'SwiftUI layout queries and affine paths', 'SwiftUI style protocols and ownership', 'RealityKit entity component initialization', 'RealityKit entity accessibility and ownership', 'RealityKit localized custom actions and atomic rejection', 'RealityKit isolated anchor physics', 'SwiftUI points and mesh matrix inputs', 'RealityKit nullable geometry and release', 'RealityKit pin alignment and optional matrix', 'RealityKit component sets and ownership', 'RealityKit material aliases and color ownership', 'Swift tuple ownership and physics writeback', 'ARKit protocol and optional hand anchors', 'Swift Mirror metadata and ownership', 'SwiftUI CoreGraphics geometry', 'Spatial transforms across frameworks', 'SwiftUI styles and custom content', 'SwiftUI rotor ranges and release', 'cross-framework Swift hasher and disposal', 'SwiftUI immersion styles and ranges', 'SwiftUI toolbar placements and size ranges', 'SwiftUI regional settings and key paths', 'SwiftUI environment and modifiers', 'SwiftUI accessibility and traits', 'SwiftUI 84 accessibility attachment overloads and release', 'SwiftUI appearance callbacks and release', 'SwiftUI drag selection and text destination', 'SwiftUI reorder, selection menus and drop configuration release', 'SwiftUI item providers and drop delegates released', 'SwiftUI native text transfer and release', 'SwiftUI text drag construction and release', 'SwiftUI namespace modifiers and release', 'SwiftUI stroke geometry', 'RealityKit optional anchor and release', 'RealityKit async collision shapes', 'RealityKit path extrusion and release', 'SwiftUI input callback retention and release', 'SwiftUI preference values, bounds and release', 'SwiftUI activity registration and release', 'SwiftUI view task cancellation and release', 'SwiftUI change triggers and release', 'SwiftUI root replacement, sizing and release', 'SwiftUI geometry readers, transitions and release', 'SwiftUI focus bindings and release', 'SwiftUI focused values and release', 'SwiftUI environment objects and release', 'SwiftUI environment keys, UIKit traits, Core Data and release', 'SwiftUI attributed text scope, path and kerning', 'SwiftUI native text drawing', 'SwiftUI search selection, Unicode boundaries and invalidation', 'SwiftUI layout and container value snapshots', 'SwiftUI manipulation bindings and observer release', 'SwiftUI accessibility chart labels, series and update', 'SwiftUI scene task configuration, preview cancellation and release', 'RealityKit HasAnchoring cast and ownership', 'compositor clock, layout, tracking values and lifetime', 'compositor sync wait and async sleep', 'compositor configuration callbacks released', 'tracked ARKit anchor simulator guard', 'Gaussian splat simulator guards', 'AAC format, audio records and controller inline arrays', 'RealityKit audio layouts, PCM capacity and lifetime', 'RealityKit component serialization and rejected input', 'RealityKit parameter types, animated values and ownership', 'RealityKit entity write options and array lifetime', 'RealityKit animation clock, custom timebase and handoff', 'SwiftUI motion triggers and interpolation', 'SwiftUI image URL session', 'SwiftUI document menus, file predicates and Combine cancellation', 'SwiftUI dynamic overrides', 'SwiftUI dialog builders and bindings', 'SwiftUI data dialogs and callback release', 'SwiftUI typed keyboard, content hints and Equatable Text', 'SwiftUI detents, scroll IDs and selection release', 'RealityKit child path identity', 'SwiftUI line height layout and release', 'SwiftUI widget background', 'Unicode key filter', 'RealityKit typed component accessors', 'RealityKit observable component constraints and removal', 'RealityKit text meshes and skeleton arrays', 'RealityKit typed mesh array sequence and indices', 'RealityKit mesh buffers and ownership', 'SwiftUI reorder row content and release', 'SwiftUI scroll position, tab customization and observer release', 'SwiftUI live edit mode, toolbar style and release', 'SwiftUI symbol effects, transitions and release', 'SwiftUI visual effects and release', 'SwiftUI placeholder transforms and modifier lifetime', 'SwiftUI button style and release', 'SwiftUI customizable button style and release',
 +               'SwiftUI toolbar button mount and release', 'SwiftUI customizable toolbar button mount and release',
 +               'SwiftUI item navigation and presentation', 'SwiftUI presentation, writeback and release', 'SwiftUI synchronous content and factory release', 'SwiftUI localized resources and string overloads', 'SwiftUI status preference values', 'SwiftUI secure decoder and factory release', 'RealityKit hierarchy and skeleton', 'ARKit reference image constructors and release', 'ARKit accessory source and async completion', 'Core Video and controller inputs', 'Core Video read-only pixels and release', 'ARKit native cases and provider arrays', 'ARKit provider streams and release', 'ARKit anchor streams and cancellation', 'ARKit configuration and region', 'neutral hand skeleton', 'ARKit session and status', 'ARKit event cancellation and disposal',
 +               'guarded scene conditions', 'binary data, files and bookmarks', 'named URL initializers', 'process version and activities', 'typed scenes, sessions and set identity', 'NSString ownership and dictionary payload', 'notification delivery and release', 'operation queue and barrier',
@@ -231347,13 +231509,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..456efee656464f0ecac2448709d6aece7cc46565
+index 0000000000000000000000000000000000000000..fa704d4d64de205bc4f9dd28943a1b678a5daa67
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 155
++  "packRevision": 156
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -268391,10 +268553,10 @@ index 0000000000000000000000000000000000000000..b1f1f75ac4c8e870f0a93784a6e5a2c5
 +    suggest(parser.parse_args().classes)
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..10b317aa2ca0a49c1122a94d194026be278c39fb
+index 0000000000000000000000000000000000000000..cf293727397720634799af33954603f73a067bd9
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,633 @@
+@@ -0,0 +1,641 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import hashlib
@@ -268757,6 +268919,14 @@ index 0000000000000000000000000000000000000000..10b317aa2ca0a49c1122a94d194026be
 +                    raise ValueError(f'Mismatched SwiftUI subscript {role} for {key}')
 +        if not key.startswith('SwiftUI:') or not modifier_audit.modifier(record['name'], record['status']):
 +            continue
++        if record['name'].startswith('ModifiedContent.accessibility'):
++            spec = record.get('builderSpecialization', {})
++            if (not record['managed'].startswith('SwiftBindings.SwiftUI.AccessibilityView.') or
++                    spec.get('Content') != 'AnyView' or spec.get('Modifier') != 'AccessibilityAttachmentModifier' or
++                    any(k not in ('S', 'V', 'some StringProtocol') or spec[k] != 'String'
++                        for k in spec.keys() - {'Content', 'Modifier'}) or
++                    spec != declarations.get(key, {}).get('specialization')):
++                raise ValueError('Wrong SwiftUI attachment receiver for ' + key)
 +        proof = declarations.get(key, {}).get('modifierCall', {})
 +        entry = record.get('imports', {}).get('call', {}).get('entryPoint')
 +        permitted = modifier_audit.targets(key.removeprefix('SwiftUI:'), record['name'])
@@ -268843,7 +269013,7 @@ index 0000000000000000000000000000000000000000..10b317aa2ca0a49c1122a94d194026be
 +        if (declaration.get('specialization') and not record.get('animationValue')
 +                and not record.get('builderSpecialization') and not record.get('meshElement')):
 +            raise ValueError('Missing generic specialization for ' + key)
-+        if record.get('builderSpecialization'):
++        if record.get('builderSpecialization') and not record['name'].startswith('ModifiedContent.accessibility'):
 +            text = declaration.get('declaration', '')
 +            spec = record['builderSpecialization']
 +            picker = (record['name'].startswith('Picker.init(') and spec == {'SelectionValue': 'String'}

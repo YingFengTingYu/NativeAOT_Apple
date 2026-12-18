@@ -6,7 +6,7 @@ DIALOGS = ('View.alert(', 'View.confirmationDialog(')
 
 def modifier(name, status):
     return (status == 'swift-wrapper' and name.startswith((
-        'View.', 'Scene.', 'DynamicViewContent.reorderable(',
+        'View.', 'Scene.', 'ModifiedContent.accessibility', 'DynamicViewContent.reorderable(',
         'ContentTransition.symbolEffect(', 'Transition.symbolEffect(', 'SymbolEffectTransition.init(', 'DropSession.reorderDestination(',
         'ScrollPosition.scrollTo(', 'ScrollPosition.viewID(type:)',
         'DropInfo.itemProviders(', 'DropInfo.hasItemsConforming('))

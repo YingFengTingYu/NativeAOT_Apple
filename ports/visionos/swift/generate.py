@@ -248,6 +248,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                 rows = [row for row in rows if row['id'] != reality_tracked.ID]
             if common is not None:
                 rows = [r for r in rows if r['id'] in common]
+            if spec.get('accessibilityAttachments'):
+                import attachment_view
+                if name != 'SwiftUI':
+                    raise ValueError('Expected SwiftUI for ModifiedContent')
+                rows, types = attachment_view.project(rows, types, helpers)
             if spec.get('animationValues'):
                 import reality_animation
                 if name != 'RealityKit':

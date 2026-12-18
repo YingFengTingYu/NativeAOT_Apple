@@ -30,6 +30,8 @@ def audit(target, output, spec):
         raise ValueError('Rebuild the Swift platform bindings for this Xcode SDK.')
     overloads = audit_overloads(target, output, report['symbols'])
     managed = imports(report)
+    attachments = {s['module'] + ':' + s['id']: s.get('builderSpecialization') for s in report['symbols']
+                   if s['name'].startswith('ModifiedContent.accessibility') and s['status'] in BOUND}
     animations = {s['module'] + ':' + s['id']: s['animationValue'] for s in report['symbols']
                   if s.get('animationValue') and s['status'] in BOUND}
     meshes = {s['module'] + ':' + s['id']: (s['meshElement'], s['managed'].split('.')[-1])
@@ -69,6 +71,10 @@ def audit(target, output, spec):
                     if (concrete not in row.get('animationValues', ()) or
                             concrete not in config.get('animationValues', ())):
                         raise ValueError(f'Animation type {concrete} does not satisfy {key}')
+                if name == 'SwiftUI' and row['name'].startswith('ModifiedContent.accessibility'):
+                    if (not row.get('attachment') or not config.get('accessibilityAttachments')
+                            or row['attachment'] != attachments.get(key)):
+                        raise ValueError('Unverified accessibility specialization for ' + key)
                 # Capture the SDK declaration before lowering or generic specialization.
                 # A managed method name alone cannot distinguish Swift overloads.
                 declarations[key] = {field: row[field] for field in

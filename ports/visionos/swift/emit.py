@@ -1826,10 +1826,10 @@ class Emitter:
                     row = lower_rotor(row)
                 row = ui.lower(lower_styles(row), view_protocols)
                 row = lower_toolbar(lower_size_range(row), toolbar_arity)
-            if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'Text'):
+            if name == 'SwiftUI' and selection is not None and owner in ('AnyView', 'Text', 'AccessibilityView'):
                 # Keep the entire generic signature intact until binding specialization.
                 row = dict(row, swiftui_text=True) if "Binding<String>" in row["parameters"] else lower_text(row)
-                if (owner == 'AnyView' and row['name'] == 'View.accessibilityCustomContent(_:_:importance:)'
+                if (owner in ('AnyView', 'AccessibilityView') and row['path'][-1] == 'accessibilityCustomContent(_:_:importance:)'
                         and len(row['parameters']) == 3 and row['parameters'][-1] == 'AXCustomContent.Importance'):
                     row = dict(row, custom_content=True)
             if name == 'SwiftUI' and selection is not None and any(t in RANGES for t in row['parameters']):
@@ -1912,7 +1912,8 @@ class Emitter:
                 else:
                     lower = lower_bool_modifier if 'Binding<Bool>' in row['parameters'] else lower_content_builders
                 row = dict(lower(row), result='AnyView', erase_view=True)
-                if row['kind'] == 'method' and row['path'][0] == 'View':
+            if name == 'SwiftUI' and (row.get('erase_view') or row.get('attachment')):
+                if row['kind'] == 'method' and row['path'][0] in ('View', 'AccessibilityView'):
                     payloads = {p: fields for p in row['parameters'] if p not in VIEW_ACTIONS
                                 and (fields := payload_arguments(p)) and set(fields) <= types}
                     if payloads or any(p in VIEW_ACTIONS for p in row['parameters']):
@@ -1980,6 +1981,8 @@ class Emitter:
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
             member = 'HashInto' if row.get('hash_into') else pascal(api)
+            if row.get('attachmentFactory'):
+                member = 'WithAccessibilityLabel'
             if row.get('constant'):
                 member = 'IsARKitAvailable'
             if name == 'Spatial' and selection is not None and row['kind'] == 'init':
@@ -2109,7 +2112,7 @@ class Emitter:
                     self.managed.append('SwiftHandle IViewBodySource.BodyHandle => Handle;')
                 if view:
                     info = owners[owner]
-                    self.host_view(name, owner, info['introduced'] if info['status'] == 'introduced-later' else None)
+                    self.host_view(name, info.get('specializedType', owner), info['introduced'] if info['status'] == 'introduced-later' else None)
             for row, member, entry in by_owner[owner]:
                 start = len(self.managed)
                 self.member(name, owner, owners.get(owner, {}), row, member, entry)
@@ -2269,6 +2272,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             entry['binaryFloat'] = row['binary_float']
         if row.get('coding'):
             entry['coding'] = row['coding']
+        if row.get('attachment'):
+            entry['builderSpecialization'] = row['attachment']
         if row.get('animationValue'):
             entry['animationValue'] = row['animationValue']
         if factory_protocol := row.get('factoryProtocol'):
