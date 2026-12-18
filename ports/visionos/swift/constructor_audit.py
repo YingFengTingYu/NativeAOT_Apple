@@ -42,6 +42,8 @@ def check_calls(sil, linked, rows):
     verify_clocks(functions, linked, rows)
     from reality_buffers import verify_mesh_protocol
     verify_mesh_protocol(functions, linked, rows)
+    from entity_lists import verify_lists
+    verify_lists(functions, linked, rows)
 
     def references(symbol):
         return re.findall(r' = function_ref @(\$s\S+|' + re.escape(modifier_audit.SECTION_ENTRY) +

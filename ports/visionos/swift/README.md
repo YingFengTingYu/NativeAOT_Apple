@@ -2067,3 +2067,12 @@ TextSelection.CreateInsertionPoint、CreateRange 和 CreateRanges 可单独构�
 CreateFormattedNumber 固定使用 FloatingPointFormatStyle<Double>.number。后两者可选闭区间，
 调用前检查有限数值和上下界。格式、数值类型和标签采用这些具体特化。
 模拟器逐一挂载控件、核对自定义标签、状态更新和取消挂载后的释放。未模拟点按加减按钮。
+
+### RealityKit 实体集合
+
+[实体集合生成器](entity_lists.py) 把 Entity.ChildCollection 包装为 EntityCollection，
+修改会同步反映在实体层级。独立的 EntityList 实现 Swift 集合下标、插入序列和按下标移除两个修改原语，
+其余七个操作直接调用 RealityKit 的默认实现。双端 SIL 审计分别核对协议分派的参数类型和扩展实现的原生符号。
+AppendRange、InsertRange 和 ReplaceAll 在进入 Swift 前枚举一次 IEnumerable<Entity>。
+RemoveWhere 的参数只在回调内有效，回调中禁止修改同一层级。异常在返回托管端后重新抛出，
+实时子实体集合遵循原生操作的修改语义。ToArray 返回的每个实体包装都由调用方释放。

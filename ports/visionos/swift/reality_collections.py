@@ -165,6 +165,8 @@ def append_entity_path(emitter, rows):
 
 def append_collections(emitter, rows):
     emitter.managed.append('namespace SwiftBindings.RealityKit {')
+    from entity_lists import append_lists
+    append_lists(emitter, rows)
     append_entity_path(emitter, rows)
     for typ in (ROOTS, CHILDREN):
         append_subscript(emitter, rows, typ)
