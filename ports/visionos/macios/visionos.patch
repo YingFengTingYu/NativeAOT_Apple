@@ -245,7 +245,7 @@ index 1afd26815ce014534fe5a52b768706685037e583..0cff1abfb3bb6b3767191755bc4c4035
  			frameworks = iosframeworks;
  			break;
 diff --git a/src/bgen/Generator.cs b/src/bgen/Generator.cs
-index 40a2fe251a2755905234df34bce883391c1f1786..9010cf36f186ab3eafe8616cd8ff794f111b7ff7 100644
+index 40a2fe251a2755905234df34bce883391c1f1786..626ad320ed573a17087e77f765a12eb70420ba2e 100644
 --- a/src/bgen/Generator.cs
 +++ b/src/bgen/Generator.cs
 @@ -1593,19 +1593,55 @@ public partial class Generator : IMemberGatherer {
@@ -477,20 +477,22 @@ index 40a2fe251a2755905234df34bce883391c1f1786..9010cf36f186ab3eafe8616cd8ff794f
  							var indentation = 3;
  							WriteIsDirectBindingCondition (sw, ref indentation, is_direct_binding, is_direct_binding_value,
  														   () => string.Format ("InitializeHandle (global::{1}.IntPtr_objc_msgSend (this.Handle, global::ObjCRuntime.{0}), \"init\");", initSelector, NamespaceCache.Messaging),
-@@ -6617,6 +6736,31 @@ public partial class Generator : IMemberGatherer {
+@@ -6617,6 +6736,33 @@ public partial class Generator : IMemberGatherer {
  			if (field_exports.Count != 0) {
  				foreach (var field_pi in field_exports.OrderBy (f => f.Name, StringComparer.Ordinal)) {
  					var fieldAttr = AttributeManager.GetCustomAttribute<FieldAttribute> (field_pi);
-+					if (CurrentPlatform == PlatformName.VisionOS && field_pi.PropertyType == TypeCache.NSString &&
++					if (CurrentPlatform == PlatformName.VisionOS &&
++						(field_pi.PropertyType == TypeCache.NSString || field_pi.PropertyType.FullName == "UniformTypeIdentifiers.UTType") &&
 +						field_pi.CanRead && !field_pi.CanWrite && fieldAttr?.SymbolName is { } symbol &&
 +						!fieldAttr.SymbolAddress) {
 +						// Reference the SDK declaration through the native linker. Never cache
-+						// a disposable NSString wrapper in a generated static field.
++						// a disposable native wrapper in a generated static field.
++						var objectType = field_pi.PropertyType.FullName;
 +						print ("[global::System.Runtime.InteropServices.DllImport (\"__Internal\", EntryPoint = \"VisionField_{0}\")]", symbol);
 +						print ("static extern IntPtr __Field_{0} ();", symbol);
 +						PrintPlatformAttributes (field_pi);
 +						print ("[Field (\"{0}\", \"{1}\")]", symbol, fieldAttr.LibraryName);
-+						print ("public static global::Foundation.NSString {0} {{", field_pi.Name);
++						print ("public static global::{1} {0} {{", field_pi.Name, objectType);
 +						indent++;
 +						print ("get {");
 +						indent++;
@@ -499,7 +501,7 @@ index 40a2fe251a2755905234df34bce883391c1f1786..9010cf36f186ab3eafe8616cd8ff794f
 +							.Max (a => a.Version);
 +						if (minimum is not null && minimum > CurrentPlatform.GetPlatformMinimum ())
 +							print ("global::VisionOS.Platform.Require ({0}, {1}, {2});", minimum.Major, minimum.Minor, Math.Max (0, minimum.Build));
-+						print ("return global::ObjCRuntime.Runtime.GetNSObject<global::Foundation.NSString> (__Field_{0} ()) ?? throw new InvalidOperationException (\"Missing {0}\");", symbol);
++						print ("return global::ObjCRuntime.Runtime.GetNSObject<global::{1}> (__Field_{0} ()) ?? throw new InvalidOperationException (\"Missing {0}\");", symbol, objectType);
 +						indent--;
 +						print ("}");
 +						indent--;
@@ -3916,10 +3918,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..0fd30f06f739f24c3a0a1257bf653f456753bffa
+index 0000000000000000000000000000000000000000..07a872d6696029cf27fa65988dc82273594c637a
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,433 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4098,6 +4100,10 @@ index 0000000000000000000000000000000000000000..0fd30f06f739f24c3a0a1257bf653f45
 +监听位置和语音标记。设备音频时序、实际录音及 MIDI 外设仍需硬件验证。
 +
 +## 文档类型和文本选择
++
++`UniformTypeIdentifiers.UTTypes.Png` 等静态属性按 macios 的公开名称提供原生类型。
++生成器要求两个 SDK 都声明同名常量，Clang 验证指针类型，运行时按系统版本访问。
++[字段探针](fields.py) 在模拟器上逐个读取所有文件类型的标识符。
 +
 +`UniformTypeIdentifiers.UTType.CreateFromIdentifier ("public.image")` 返回原生 Objective-C
 +对象，可以直接传入 `UIDocumentPickerViewController`。用 `Tags.ObjectForKey` 读取
@@ -8846,10 +8852,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..41c2c93cb23d35884ed466415e585718deaf9541
+index 0000000000000000000000000000000000000000..cd08fe8749e88636ea580368124347f1bb0e9c60
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,1917 @@
+@@ -0,0 +1,1939 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -9008,10 +9014,13 @@ index 0000000000000000000000000000000000000000..41c2c93cb23d35884ed466415e585718
 +// its native owner in a later revision of the SDK.
 +using var previousExports = JsonDocument.Parse (File.ReadAllText ("exports-baseline.json"));
 +var fieldNames = new Dictionary<string, string> (StringComparer.Ordinal);
-+PropertyDeclarationSyntax StringField (string symbol, string member, string owner) {
++PropertyDeclarationSyntax ObjectField (string symbol, string member, string owner) {
 +    var spec = stringFields [symbol];
++    var type = spec.GetValueOrDefault ("type", "NSString");
++    if (type is not ("NSString" or "UTType"))
++        throw new InvalidOperationException ("Unexpected object field type " + type);
 +    var declaration = (PropertyDeclarationSyntax) ParseMemberDeclaration (
-+        $"[Field (\"{symbol}\", \"{spec ["module"]}\")] NSString {member} {{ get; }}")!;
++        $"[Field (\"{symbol}\", \"{spec ["module"]}\")] {type} {member} {{ get; }}")!;
 +    if (spec ["version"].Length > 0)
 +        declaration = declaration.AddAttributeLists (SupportedSince (spec ["version"]));
 +    fieldNames.Add (symbol, owner + "." + member);
@@ -9817,7 +9826,7 @@ index 0000000000000000000000000000000000000000..41c2c93cb23d35884ed466415e585718
 +                    return;
 +                if (stringFields.TryGetValue (symbol, out var spec) && spec ["module"] == framework &&
 +                    !fieldNames.ContainsKey (symbol) && selected.All (m => m is not PropertyDeclarationSyntax p || p.Identifier.Text != property))
-+                    selected.Add (StringField (symbol, property, wrapperMap [nativeName]));
++                    selected.Add (ObjectField (symbol, property, wrapperMap [nativeName]));
 +            }
 +            foreach (var property in decl.Members.OfType<PropertyDeclarationSyntax> ()) {
 +                if (property.Type.ToString () != "NSString" || property.AccessorList?.Accessors.Count != 1 ||
@@ -9901,13 +9910,32 @@ index 0000000000000000000000000000000000000000..41c2c93cb23d35884ed466415e585718
 +        Console.WriteLine ($"CoreImage reuse: {reusedFilters} macios protocols, {reusedProperties} properties");
 +    api.WriteLine ("}");
 +}
++// Keep the public names in the upstream static class. Only fields
++// proven by both Clang targets are eligible, including later releases.
++var uniformTypes = stringFields.Where (p => p.Value.GetValueOrDefault ("type") == "UTType")
++    .Select (p => p.Key).ToHashSet ();
++if (uniformTypes.Count != 0) {
++    var upstream = Read ("uniformtypeidentifiers").DescendantNodes ().OfType<InterfaceDeclarationSyntax> ()
++        .Single (i => i.Identifier.Text == "UTTypes");
++    api.WriteLine ("namespace UniformTypeIdentifiers { [Static] interface UTTypes {");
++    foreach (var item in upstream.Members.OfType<PropertyDeclarationSyntax> ()) {
++        var field = Attributes (item).SingleOrDefault (a => a.Name.ToString () == "Field");
++        if (item.Type.ToString () == "UTType" && field?.ArgumentList?.Arguments.First ().Expression is LiteralExpressionSyntax key &&
++            uniformTypes.Remove (key.Token.ValueText))
++            api.WriteLine (ObjectField (key.Token.ValueText, item.Identifier.Text, "UniformTypeIdentifiers.UTTypes")
++                .NormalizeWhitespace ().ToFullString ());
++    }
++    if (uniformTypes.Count != 0)
++        throw new InvalidOperationException ("Unmapped uniform types " + string.Join (", ", uniformTypes));
++    api.WriteLine ("} }");
++}
 +// Include C-only frameworks with no Objective-C owner (Security, CoreGraphics).
 +foreach (var group in stringFields.Where (p => !fieldNames.ContainsKey (p.Key)).GroupBy (p => p.Value ["module"])) {
 +    var framework = group.Key;
 +    var managedNamespace = namespaces.GetValueOrDefault (framework, framework);
 +    api.WriteLine ($"namespace {managedNamespace} {{ [Static] interface {framework}Constants {{");
 +    foreach (var item in group)
-+        api.WriteLine (StringField (item.Key, item.Key, managedNamespace + "." + framework + "Constants").NormalizeWhitespace ().ToFullString ());
++        api.WriteLine (ObjectField (item.Key, item.Key, managedNamespace + "." + framework + "Constants").NormalizeWhitespace ().ToFullString ());
 +    api.WriteLine ("}");
 +    api.WriteLine ("}");
 +}
@@ -25613,10 +25641,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..fe9dfc96289e7ca7859a9e1cb9cb65cf3fac688d
+index 0000000000000000000000000000000000000000..8a31880c269a488b5a14f983c96b0d35ebe32002
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,172419 @@
+@@ -0,0 +1,172842 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -108606,6 +108634,429 @@ index 0000000000000000000000000000000000000000..fe9dfc96289e7ca7859a9e1cb9cb65cf
 +  ],
 +  "c:@UTTagClassMIMEType": [
 +    "UniformTypeIdentifiers.UniformTypeIdentifiersConstants.UTTagClassMIMEType"
++  ],
++  "c:@UTType3DContent": [
++    "UniformTypeIdentifiers.UTTypes.ThreeDContent"
++  ],
++  "c:@UTTypeAHAP": [
++    "UniformTypeIdentifiers.UTTypes.Ahap"
++  ],
++  "c:@UTTypeAIFF": [
++    "UniformTypeIdentifiers.UTTypes.Aiff"
++  ],
++  "c:@UTTypeARReferenceObject": [
++    "UniformTypeIdentifiers.UTTypes.ARReferenceObject"
++  ],
++  "c:@UTTypeAVI": [
++    "UniformTypeIdentifiers.UTTypes.Avi"
++  ],
++  "c:@UTTypeAliasFile": [
++    "UniformTypeIdentifiers.UTTypes.AliasFile"
++  ],
++  "c:@UTTypeAppleArchive": [
++    "UniformTypeIdentifiers.UTTypes.AppleArchive"
++  ],
++  "c:@UTTypeAppleProtectedMPEG4Audio": [
++    "UniformTypeIdentifiers.UTTypes.AppleProtectedMpeg4Audio"
++  ],
++  "c:@UTTypeAppleProtectedMPEG4Video": [
++    "UniformTypeIdentifiers.UTTypes.AppleProtectedMpeg4Video"
++  ],
++  "c:@UTTypeAppleScript": [
++    "UniformTypeIdentifiers.UTTypes.AppleScript"
++  ],
++  "c:@UTTypeApplication": [
++    "UniformTypeIdentifiers.UTTypes.Application"
++  ],
++  "c:@UTTypeApplicationBundle": [
++    "UniformTypeIdentifiers.UTTypes.ApplicationBundle"
++  ],
++  "c:@UTTypeApplicationExtension": [
++    "UniformTypeIdentifiers.UTTypes.ApplicationExtension"
++  ],
++  "c:@UTTypeArchive": [
++    "UniformTypeIdentifiers.UTTypes.Archive"
++  ],
++  "c:@UTTypeAssemblyLanguageSource": [
++    "UniformTypeIdentifiers.UTTypes.AssemblyLanguageSource"
++  ],
++  "c:@UTTypeAudio": [
++    "UniformTypeIdentifiers.UTTypes.Audio"
++  ],
++  "c:@UTTypeAudiovisualContent": [
++    "UniformTypeIdentifiers.UTTypes.AudiovisualContent"
++  ],
++  "c:@UTTypeBMP": [
++    "UniformTypeIdentifiers.UTTypes.Bmp"
++  ],
++  "c:@UTTypeBZ2": [
++    "UniformTypeIdentifiers.UTTypes.BZ2"
++  ],
++  "c:@UTTypeBinaryPropertyList": [
++    "UniformTypeIdentifiers.UTTypes.BinaryPropertyList"
++  ],
++  "c:@UTTypeBookmark": [
++    "UniformTypeIdentifiers.UTTypes.Bookmark"
++  ],
++  "c:@UTTypeBundle": [
++    "UniformTypeIdentifiers.UTTypes.Bundle"
++  ],
++  "c:@UTTypeCHeader": [
++    "UniformTypeIdentifiers.UTTypes.CHeader"
++  ],
++  "c:@UTTypeCPlusPlusHeader": [
++    "UniformTypeIdentifiers.UTTypes.CPlusPlusHeader"
++  ],
++  "c:@UTTypeCPlusPlusSource": [
++    "UniformTypeIdentifiers.UTTypes.CPlusPlusSource"
++  ],
++  "c:@UTTypeCSS": [
++    "UniformTypeIdentifiers.UTTypes.Css"
++  ],
++  "c:@UTTypeCSource": [
++    "UniformTypeIdentifiers.UTTypes.CSource"
++  ],
++  "c:@UTTypeCalendarEvent": [
++    "UniformTypeIdentifiers.UTTypes.CalendarEvent"
++  ],
++  "c:@UTTypeCommaSeparatedText": [
++    "UniformTypeIdentifiers.UTTypes.CommaSeparatedText"
++  ],
++  "c:@UTTypeCompositeContent": [
++    "UniformTypeIdentifiers.UTTypes.CompositeContent"
++  ],
++  "c:@UTTypeContact": [
++    "UniformTypeIdentifiers.UTTypes.Contact"
++  ],
++  "c:@UTTypeContent": [
++    "UniformTypeIdentifiers.UTTypes.Content"
++  ],
++  "c:@UTTypeDNG": [
++    "UniformTypeIdentifiers.UTTypes.Dng"
++  ],
++  "c:@UTTypeData": [
++    "UniformTypeIdentifiers.UTTypes.Data"
++  ],
++  "c:@UTTypeDatabase": [
++    "UniformTypeIdentifiers.UTTypes.Database"
++  ],
++  "c:@UTTypeDelimitedText": [
++    "UniformTypeIdentifiers.UTTypes.DelimitedText"
++  ],
++  "c:@UTTypeDirectory": [
++    "UniformTypeIdentifiers.UTTypes.Directory"
++  ],
++  "c:@UTTypeDiskImage": [
++    "UniformTypeIdentifiers.UTTypes.DiskImage"
++  ],
++  "c:@UTTypeEPUB": [
++    "UniformTypeIdentifiers.UTTypes.Epub"
++  ],
++  "c:@UTTypeEXE": [
++    "UniformTypeIdentifiers.UTTypes.Exe"
++  ],
++  "c:@UTTypeEXR": [
++    "UniformTypeIdentifiers.UTTypes.Exr"
++  ],
++  "c:@UTTypeEmailMessage": [
++    "UniformTypeIdentifiers.UTTypes.EmailMessage"
++  ],
++  "c:@UTTypeExecutable": [
++    "UniformTypeIdentifiers.UTTypes.Executable"
++  ],
++  "c:@UTTypeFileURL": [
++    "UniformTypeIdentifiers.UTTypes.FileUrl"
++  ],
++  "c:@UTTypeFlatRTFD": [
++    "UniformTypeIdentifiers.UTTypes.FlatRtfd"
++  ],
++  "c:@UTTypeFolder": [
++    "UniformTypeIdentifiers.UTTypes.Folder"
++  ],
++  "c:@UTTypeFont": [
++    "UniformTypeIdentifiers.UTTypes.Font"
++  ],
++  "c:@UTTypeFramework": [
++    "UniformTypeIdentifiers.UTTypes.Framework"
++  ],
++  "c:@UTTypeGIF": [
++    "UniformTypeIdentifiers.UTTypes.Gif"
++  ],
++  "c:@UTTypeGZIP": [
++    "UniformTypeIdentifiers.UTTypes.Gzip"
++  ],
++  "c:@UTTypeGeoJSON": [
++    "UniformTypeIdentifiers.UTTypes.GeoJson"
++  ],
++  "c:@UTTypeHEIC": [
++    "UniformTypeIdentifiers.UTTypes.Heic"
++  ],
++  "c:@UTTypeHEICS": [
++    "UniformTypeIdentifiers.UTTypes.Heics"
++  ],
++  "c:@UTTypeHEIF": [
++    "UniformTypeIdentifiers.UTTypes.Heif"
++  ],
++  "c:@UTTypeHTML": [
++    "UniformTypeIdentifiers.UTTypes.Html"
++  ],
++  "c:@UTTypeICNS": [
++    "UniformTypeIdentifiers.UTTypes.Icns"
++  ],
++  "c:@UTTypeICO": [
++    "UniformTypeIdentifiers.UTTypes.Ico"
++  ],
++  "c:@UTTypeImage": [
++    "UniformTypeIdentifiers.UTTypes.Image"
++  ],
++  "c:@UTTypeInternetLocation": [
++    "UniformTypeIdentifiers.UTTypes.InternetLocation"
++  ],
++  "c:@UTTypeInternetShortcut": [
++    "UniformTypeIdentifiers.UTTypes.Shortcut"
++  ],
++  "c:@UTTypeItem": [
++    "UniformTypeIdentifiers.UTTypes.Item"
++  ],
++  "c:@UTTypeJPEG": [
++    "UniformTypeIdentifiers.UTTypes.Jpeg"
++  ],
++  "c:@UTTypeJPEGXL": [
++    "UniformTypeIdentifiers.UTTypes.JpegXl"
++  ],
++  "c:@UTTypeJSON": [
++    "UniformTypeIdentifiers.UTTypes.Json"
++  ],
++  "c:@UTTypeJavaScript": [
++    "UniformTypeIdentifiers.UTTypes.JavaScript"
++  ],
++  "c:@UTTypeLinkPresentationMetadata": [
++    "UniformTypeIdentifiers.UTTypes.LinkPresentationMetadata"
++  ],
++  "c:@UTTypeLivePhoto": [
++    "UniformTypeIdentifiers.UTTypes.LivePhoto"
++  ],
++  "c:@UTTypeLog": [
++    "UniformTypeIdentifiers.UTTypes.Log"
++  ],
++  "c:@UTTypeM3UPlaylist": [
++    "UniformTypeIdentifiers.UTTypes.M3uPlaylist"
++  ],
++  "c:@UTTypeMIDI": [
++    "UniformTypeIdentifiers.UTTypes.Midi"
++  ],
++  "c:@UTTypeMP3": [
++    "UniformTypeIdentifiers.UTTypes.MP3"
++  ],
++  "c:@UTTypeMPEG": [
++    "UniformTypeIdentifiers.UTTypes.Mpeg"
++  ],
++  "c:@UTTypeMPEG2TransportStream": [
++    "UniformTypeIdentifiers.UTTypes.Mpeg2TransportStream"
++  ],
++  "c:@UTTypeMPEG2Video": [
++    "UniformTypeIdentifiers.UTTypes.Mpeg2Video"
++  ],
++  "c:@UTTypeMPEG4Audio": [
++    "UniformTypeIdentifiers.UTTypes.Mpeg4Audio"
++  ],
++  "c:@UTTypeMPEG4Movie": [
++    "UniformTypeIdentifiers.UTTypes.Mpeg4Movie"
++  ],
++  "c:@UTTypeMakefile": [
++    "UniformTypeIdentifiers.UTTypes.Makefile"
++  ],
++  "c:@UTTypeMarkdown": [
++    "UniformTypeIdentifiers.UTTypes.Markdown"
++  ],
++  "c:@UTTypeMessage": [
++    "UniformTypeIdentifiers.UTTypes.Message"
++  ],
++  "c:@UTTypeMountPoint": [
++    "UniformTypeIdentifiers.UTTypes.MountPoint"
++  ],
++  "c:@UTTypeMovie": [
++    "UniformTypeIdentifiers.UTTypes.Movie"
++  ],
++  "c:@UTTypeOSAScript": [
++    "UniformTypeIdentifiers.UTTypes.OsaScript"
++  ],
++  "c:@UTTypeOSAScriptBundle": [
++    "UniformTypeIdentifiers.UTTypes.OsaScriptBundle"
++  ],
++  "c:@UTTypeObjectiveCPlusPlusSource": [
++    "UniformTypeIdentifiers.UTTypes.ObjectiveCPlusPlusSource"
++  ],
++  "c:@UTTypeObjectiveCSource": [
++    "UniformTypeIdentifiers.UTTypes.ObjectiveCSource"
++  ],
++  "c:@UTTypePDF": [
++    "UniformTypeIdentifiers.UTTypes.Pdf"
++  ],
++  "c:@UTTypePHPScript": [
++    "UniformTypeIdentifiers.UTTypes.PhpScript"
++  ],
++  "c:@UTTypePKCS12": [
++    "UniformTypeIdentifiers.UTTypes.Pkcs12"
++  ],
++  "c:@UTTypePNG": [
++    "UniformTypeIdentifiers.UTTypes.Png"
++  ],
++  "c:@UTTypePackage": [
++    "UniformTypeIdentifiers.UTTypes.Package"
++  ],
++  "c:@UTTypePerlScript": [
++    "UniformTypeIdentifiers.UTTypes.PerlScript"
++  ],
++  "c:@UTTypePlainText": [
++    "UniformTypeIdentifiers.UTTypes.PlainText"
++  ],
++  "c:@UTTypePlaylist": [
++    "UniformTypeIdentifiers.UTTypes.Playlist"
++  ],
++  "c:@UTTypePluginBundle": [
++    "UniformTypeIdentifiers.UTTypes.PluginBundle"
++  ],
++  "c:@UTTypePresentation": [
++    "UniformTypeIdentifiers.UTTypes.Presentation"
++  ],
++  "c:@UTTypePropertyList": [
++    "UniformTypeIdentifiers.UTTypes.PropertyList"
++  ],
++  "c:@UTTypePythonScript": [
++    "UniformTypeIdentifiers.UTTypes.PythonScript"
++  ],
++  "c:@UTTypeQuickLookGenerator": [
++    "UniformTypeIdentifiers.UTTypes.QuickLookGenerator"
++  ],
++  "c:@UTTypeQuickTimeMovie": [
++    "UniformTypeIdentifiers.UTTypes.QuickTimeMovie"
++  ],
++  "c:@UTTypeRAWImage": [
++    "UniformTypeIdentifiers.UTTypes.RawImage"
++  ],
++  "c:@UTTypeRTF": [
++    "UniformTypeIdentifiers.UTTypes.Rtf"
++  ],
++  "c:@UTTypeRTFD": [
++    "UniformTypeIdentifiers.UTTypes.Rtfd"
++  ],
++  "c:@UTTypeRealityFile": [
++    "UniformTypeIdentifiers.UTTypes.RealityFile"
++  ],
++  "c:@UTTypeResolvable": [
++    "UniformTypeIdentifiers.UTTypes.Resolvable"
++  ],
++  "c:@UTTypeRubyScript": [
++    "UniformTypeIdentifiers.UTTypes.RubyScript"
++  ],
++  "c:@UTTypeSVG": [
++    "UniformTypeIdentifiers.UTTypes.Svg"
++  ],
++  "c:@UTTypeSceneKitScene": [
++    "UniformTypeIdentifiers.UTTypes.SceneKitScene"
++  ],
++  "c:@UTTypeScript": [
++    "UniformTypeIdentifiers.UTTypes.Script"
++  ],
++  "c:@UTTypeShellScript": [
++    "UniformTypeIdentifiers.UTTypes.ShellScript"
++  ],
++  "c:@UTTypeSourceCode": [
++    "UniformTypeIdentifiers.UTTypes.SourceCode"
++  ],
++  "c:@UTTypeSpotlightImporter": [
++    "UniformTypeIdentifiers.UTTypes.SpotlightImporter"
++  ],
++  "c:@UTTypeSpreadsheet": [
++    "UniformTypeIdentifiers.UTTypes.Spreadsheet"
++  ],
++  "c:@UTTypeSwiftSource": [
++    "UniformTypeIdentifiers.UTTypes.SwiftSource"
++  ],
++  "c:@UTTypeSymbolicLink": [
++    "UniformTypeIdentifiers.UTTypes.SymbolicLink"
++  ],
++  "c:@UTTypeSystemPreferencesPane": [
++    "UniformTypeIdentifiers.UTTypes.SystemPreferencesPane"
++  ],
++  "c:@UTTypeTIFF": [
++    "UniformTypeIdentifiers.UTTypes.Tiff"
++  ],
++  "c:@UTTypeTabSeparatedText": [
++    "UniformTypeIdentifiers.UTTypes.TabSeparatedText"
++  ],
++  "c:@UTTypeTarArchive": [
++    "UniformTypeIdentifiers.UTTypes.TarArchive"
++  ],
++  "c:@UTTypeText": [
++    "UniformTypeIdentifiers.UTTypes.Text"
++  ],
++  "c:@UTTypeToDoItem": [
++    "UniformTypeIdentifiers.UTTypes.ToDoItem"
++  ],
++  "c:@UTTypeURL": [
++    "UniformTypeIdentifiers.UTTypes.Url"
++  ],
++  "c:@UTTypeURLBookmarkData": [
++    "UniformTypeIdentifiers.UTTypes.UrlBookmarkData"
++  ],
++  "c:@UTTypeUSD": [
++    "UniformTypeIdentifiers.UTTypes.Usd"
++  ],
++  "c:@UTTypeUSDZ": [
++    "UniformTypeIdentifiers.UTTypes.Usdz"
++  ],
++  "c:@UTTypeUTF16ExternalPlainText": [
++    "UniformTypeIdentifiers.UTTypes.Utf16ExternalPlainText"
++  ],
++  "c:@UTTypeUTF16PlainText": [
++    "UniformTypeIdentifiers.UTTypes.Utf16PlainText"
++  ],
++  "c:@UTTypeUTF8PlainText": [
++    "UniformTypeIdentifiers.UTTypes.Utf8PlainText"
++  ],
++  "c:@UTTypeUTF8TabSeparatedText": [
++    "UniformTypeIdentifiers.UTTypes.Utf8TabSeparatedText"
++  ],
++  "c:@UTTypeUnixExecutable": [
++    "UniformTypeIdentifiers.UTTypes.UnixExecutable"
++  ],
++  "c:@UTTypeVCard": [
++    "UniformTypeIdentifiers.UTTypes.VCard"
++  ],
++  "c:@UTTypeVideo": [
++    "UniformTypeIdentifiers.UTTypes.Video"
++  ],
++  "c:@UTTypeVolume": [
++    "UniformTypeIdentifiers.UTTypes.Volume"
++  ],
++  "c:@UTTypeWAV": [
++    "UniformTypeIdentifiers.UTTypes.Wav"
++  ],
++  "c:@UTTypeWebArchive": [
++    "UniformTypeIdentifiers.UTTypes.WebArchive"
++  ],
++  "c:@UTTypeWebP": [
++    "UniformTypeIdentifiers.UTTypes.WebP"
++  ],
++  "c:@UTTypeX509Certificate": [
++    "UniformTypeIdentifiers.UTTypes.X509Certificate"
++  ],
++  "c:@UTTypeXML": [
++    "UniformTypeIdentifiers.UTTypes.Xml"
++  ],
++  "c:@UTTypeXMLPropertyList": [
++    "UniformTypeIdentifiers.UTTypes.XmlPropertyList"
++  ],
++  "c:@UTTypeXPCService": [
++    "UniformTypeIdentifiers.UTTypes.XpcService"
++  ],
++  "c:@UTTypeYAML": [
++    "UniformTypeIdentifiers.UTTypes.Yaml"
++  ],
++  "c:@UTTypeZIP": [
++    "UniformTypeIdentifiers.UTTypes.Zip"
 +  ],
 +  "c:@VNAnimalBodyPoseObservationJointNameLeftBackElbow": [
 +    "Vision.VisionConstants.VNAnimalBodyPoseObservationJointNameLeftBackElbow"
@@ -198055,11 +198506,11 @@ index 0000000000000000000000000000000000000000..be48a0c0527f4fd904f6dd1390f73707
 +]
 diff --git a/visionos/fields.py b/visionos/fields.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..2ce7a73e51394f165de30bbbfe9970c932aa0faa
+index 0000000000000000000000000000000000000000..ff18e9ae1baa48053d6d73a97824a56d8c2c296a
 --- /dev/null
 +++ b/visionos/fields.py
-@@ -0,0 +1,197 @@
-+"""Resolve Cocoa string fields and numeric constants using both target compilers, including typed aliases."""
+@@ -0,0 +1,219 @@
++"""Resolve Cocoa object fields and numeric constants using both target compilers, including typed aliases."""
 +from collections import Counter
 +import json
 +import re
@@ -198081,6 +198532,16 @@ index 0000000000000000000000000000000000000000..2ce7a73e51394f165de30bbbfe9970c9
 +           ('long', 'long'), ('unsigned long', 'ulong'), ('float', 'float'), ('double', 'double')]
 +
 +
++UTTYPE = len(SCALARS) + 3
++
++
++def uniform_type(rows):
++    # A wildcard id is assignment-compatible with many Objective-C classes.
++    # Accept only explicitly typed constants present in both target headers.
++    return all(row['framework'] == 'UniformTypeIdentifiers' and
++               row['declaration'] == 'extern UTType * const ' + row['name'] + ';' for row in rows)
++
++
 +def classify(names, imports, sdk, target):
 +    # Desugaring a typedef by spelling alone misses CFStringRef vs NSString *,
 +    # integer aliases and mutable out-parameters. Ask Clang for the actual type.
@@ -198097,6 +198558,10 @@ index 0000000000000000000000000000000000000000..2ce7a73e51394f165de30bbbfe9970c9
 +    # Keep the check scoped to these declarations and let Clang compare the
 +    # complete qualified type. An arbitrary id or an unrelated object is not a key.
 +    def expression(name):
++        if name.startswith('UTType') and '#import <UniformTypeIdentifiers/' in imports:
++            return (f'!__builtin_types_compatible_p(__typeof__({name}), NSNumber *) && '
++                    f'__builtin_types_compatible_p(__typeof__({name}), UTType *) ? {UTTYPE} : ' +
++                    test.replace('SYMBOL', name))
 +        if name.startswith('GCInput'):
 +            qualifiers = ('GCPhysicalInputElementName', 'GCButtonElementName',
 +                          'GCAxisElementName', 'GCSwitchElementName', 'GCDirectionPadElementName')
@@ -198177,7 +198642,10 @@ index 0000000000000000000000000000000000000000..2ce7a73e51394f165de30bbbfe9970c9
 +        if any(any(t[name][key] != row[key] for key in ('framework', 'minimum', 'status')) for t in tables):
 +            continue
 +        version = '.'.join(map(str, row['minimum'])) if row['status'] == 'introduced-later' else ''
-+        if kinds[0][name] >= 3:
++        is_type = kinds[0][name] == UTTYPE
++        if is_type and not uniform_type([t[name] for t in tables]):
++            raise ValueError('Unexpected UTType field declaration ' + name)
++        if not is_type and kinds[0][name] >= 3:
 +            if not all(re.search(r'\bconst\b', t[name]['declaration']) for t in tables):
 +                continue
 +            numbers[name] = numeric_member(name, row['framework'], ns)
@@ -198186,7 +198654,9 @@ index 0000000000000000000000000000000000000000..2ce7a73e51394f165de30bbbfe9970c9
 +        if any(t[name]['declaration'].startswith('static ') for t in tables):
 +            continue  # Static constants have no imported NSString symbol.
 +        fields[name] = dict(module=row['framework'], version=version)
-+        expr = f'(__bridge void *){name}' if kinds[0][name] == 1 else f'(void *){name}'
++        if is_type:
++            fields[name]['type'] = 'UTType'
++        expr = f'(__bridge void *){name}' if is_type or kinds[0][name] == 1 else f'(void *){name}'
 +        guard = f'if (@available(visionOS {version}, *)) ' if version else ''
 +        native.append(f'void *VisionField_{name}(void) {{ {guard}return {expr};' +
 +                      (' return NULL;' if version else '') + ' }\n')
@@ -198197,7 +198667,7 @@ index 0000000000000000000000000000000000000000..2ce7a73e51394f165de30bbbfe9970c9
 +    (OBJ / 'field-links.json').write_text(json.dumps(linked))
 +    (OBJ / 'Fields.m').write_text(''.join(native))
 +    (OBJ / 'fields.json').write_text(json.dumps(fields))
-+    print('Shared NSString/CFStringRef fields', dict(Counter(f['module'] for f in fields.values())))
++    print('Shared Cocoa object fields', dict(Counter(f['module'] for f in fields.values())))
 +
 +
 +def resolve_imports(source, members):
@@ -198207,7 +198677,7 @@ index 0000000000000000000000000000000000000000..2ce7a73e51394f165de30bbbfe9970c9
 +    pairs = re.findall(r'^VisionLink_(\w+)\s+([A-Za-z]\w*)$', source, re.M)
 +    links = dict(pairs)
 +    if len(pairs) != len(members) or set(links) != set(members) or not set(links.values()) <= set(members):
-+        raise ValueError('Unverified native string field expansion')
++        raise ValueError('Unverified native object field expansion')
 +    return links
 +
 +
@@ -198230,6 +198700,9 @@ index 0000000000000000000000000000000000000000..2ce7a73e51394f165de30bbbfe9970c9
 +        raise ValueError('String field mapping is not one-to-one')
 +    digest = hashlib.sha256(json.dumps(members, sort_keys=True).encode()).hexdigest()
 +    code = ['using Foundation;', 'static class FieldProbe {',
++            '    static void Read (global::UniformTypeIdentifiers.UTType value, string name) {',
++            '        if (string.IsNullOrEmpty (value.Identifier)) throw new Exception ("Invalid content type " + name);',
++            '    }',
 +            '    static void Read (NSString value, string name) {',
 +            '        if (value.ToString () is null) throw new Exception ("Invalid string constant " + name);',
 +            '    }']
@@ -198249,7 +198722,7 @@ index 0000000000000000000000000000000000000000..2ce7a73e51394f165de30bbbfe9970c9
 +                 '        using var client = new global::CoreMIDI.MidiClient ("visionOS SDK field probe");',
 +                 '        if (client.IsInvalid) throw new Exception ("Invalid CoreMIDI client");',
 +                 *chunks,
-+                 f'        Console.WriteLine ("macios linked string fields {len(members)} {digest} PASS");',
++                 f'        Console.WriteLine ("macios linked object fields {len(members)} {digest} PASS");',
 +                 '    }', '}'])
 +    (OBJ / 'FieldProbe.g.cs').write_text('\n'.join(code) + '\n')
 +
@@ -204233,13 +204706,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..55b78512291e8cde9fade4d13aecb3ba16e75a8f
+index 0000000000000000000000000000000000000000..eb04e364190c449320443814541d48d798d1b209
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 148
++  "packRevision": 149
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -234926,17 +235399,24 @@ index 0000000000000000000000000000000000000000..94f8ae3777dd6b467aa2aa67ee35bbc9
 +        self.assertNotIn('exports', rows[1])
 diff --git a/visionos/test_fields.py b/visionos/test_fields.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a32d9c458ae8deeb0c36b2f2cdbf24993c4f644
+index 0000000000000000000000000000000000000000..b44f89ff1c6dfdf8c4f71de2b8158f3275e1f649
 --- /dev/null
 +++ b/visionos/test_fields.py
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,108 @@
 +import unittest
 +
 +from audit import match_fields
-+from fields import SCALARS, accessibility, candidates, emit_numeric, numeric_member
++from fields import uniform_type, SCALARS, accessibility, candidates, emit_numeric, numeric_member
 +
 +
 +class FieldTests(unittest.TestCase):
++    def test_uniform_type_requires_a_typed_constant_on_both_targets(self):
++        field = dict(framework='UniformTypeIdentifiers', name='UTTypeText', declaration='extern UTType * const UTTypeText;')
++        self.assertTrue(uniform_type([field, field]))
++        for declaration in ('extern id const UTTypeText;', 'extern UTType * UTTypeText;', 'extern UTType * const UTTypeData;'):
++            self.assertFalse(uniform_type([field, dict(field, declaration=declaration)]))
++        self.assertFalse(uniform_type([field, dict(field, framework='Other')]))
++
 +    def setUp(self):
 +        self.row = dict(name='Key', kind='var', id='c:@Key', framework='Kit', status='introduced-later',
 +                        minimum=[27, 1, 0], declaration='extern NSNotificationName const Key;')

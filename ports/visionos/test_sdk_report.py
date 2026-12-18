@@ -83,6 +83,12 @@ class ReportTests(unittest.TestCase):
         for replaced in [{'Key': 'Kit.Other'}, {'Other': 'Kit.Name'}]:
             self.assertFalse(field_exercised(replaced, line))
         self.assertFalse(field_exercised({'Key': 'Kit.Name'}, line[:-5]))
+        import json
+        members = {'UTTypeText': 'UniformTypeIdentifiers.UTTypes.Text'}
+        digest = hashlib.sha256(json.dumps(members, sort_keys=True).encode()).hexdigest()
+        marker = f'macios linked object fields 1 {digest} PASS'
+        self.assertEqual(set(field_exercised(members, marker)), {'c:@UTTypeText'})
+        self.assertFalse(field_exercised(members, marker.replace('object', 'string')))
 
     def test_result_states(self):
         def state(proof=None, access=None):

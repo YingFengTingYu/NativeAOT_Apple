@@ -1087,7 +1087,11 @@ def field_exercised(members, contents):
     # The executable emits a fingerprint only after reading every projected
     # value. Changing even one property invalidates that batch's evidence.
     digest = hashlib.sha256(json.dumps(members, sort_keys=True).encode()).hexdigest()
-    marker = f'linked string fields {len(members)} {digest}'
+    # Old SDKs generated a string-only probe. Require the typed probe when
+    # uniform type objects are present so a string receipt cannot certify them.
+    suite = 'linked object fields' if any(m.startswith('UniformTypeIdentifiers.UTTypes.')
+                                          for m in members.values()) else 'linked string fields'
+    marker = f'{suite} {len(members)} {digest}'
     if 'macios ' + marker + ' PASS' not in contents:
         return {}
     return {'c:@' + symbol: marker for symbol in members}
