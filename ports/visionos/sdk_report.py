@@ -1623,6 +1623,14 @@ WINDOW_EXERCISES = {
         'c:objc(cs)MPSVectorDescriptor(py)vectorBytes',
         'c:objc(cs)MPSVectorDescriptor(py)vectors',
     ],
+    'Metal capture scopes, Foundation descriptions and reverse ordering': [
+        'c:objc(cs)MTLCaptureManager(im)newCaptureScopeWithCommandQueue:',
+        'c:objc(cs)MTLCaptureManager(im)newCaptureScopeWithDevice:',
+        'c:objc(cs)MTLCaptureManager(py)defaultCaptureScope',
+        'c:objc(cs)NSDictionary(im)descriptionWithLocale:',
+        'c:objc(cs)NSDictionary(im)descriptionWithLocale:indent:',
+        'c:objc(cs)NSOrderedSet(py)reversedOrderedSet',
+    ],
     'Swift audio counts, signed samples, PCM bounds and native type IDs': [
         'swift:c:@F@CGColorGetTypeID',
         'swift:c:@F@CGColorSpaceGetTypeID',
