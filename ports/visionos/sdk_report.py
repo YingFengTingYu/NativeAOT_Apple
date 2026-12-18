@@ -583,6 +583,22 @@ def probe_exercised(obj, name, project, markers):
 
 
 STORAGE_EXERCISES = {
+    'SwiftUI command builder overloads and scene startup': [
+        's:7SwiftUI15CommandsBuilderV10buildBlockyQrx_q_q0_q1_q2_q3_q4_q5_q6_q7_tAA0C0RzAaER_AaER0_AaER1_AaER2_AaER3_AaER4_AaER5_AaER6_AaER7_r8_lFZ',
+        's:7SwiftUI15CommandsBuilderV10buildBlockyQrx_q_q0_q1_q2_q3_q4_q5_q6_tAA0C0RzAaER_AaER0_AaER1_AaER2_AaER3_AaER4_AaER5_AaER6_r7_lFZ',
+        's:7SwiftUI15CommandsBuilderV10buildBlockyQrx_q_q0_q1_q2_q3_q4_q5_tAA0C0RzAaER_AaER0_AaER1_AaER2_AaER3_AaER4_AaER5_r6_lFZ',
+        's:7SwiftUI15CommandsBuilderV10buildBlockyQrx_q_q0_q1_q2_q3_q4_tAA0C0RzAaER_AaER0_AaER1_AaER2_AaER3_AaER4_r5_lFZ',
+        's:7SwiftUI15CommandsBuilderV10buildBlockyQrx_q_q0_q1_q2_q3_tAA0C0RzAaER_AaER0_AaER1_AaER2_AaER3_r4_lFZ',
+        's:7SwiftUI15CommandsBuilderV10buildBlockyQrx_q_q0_q1_q2_tAA0C0RzAaER_AaER0_AaER1_AaER2_r3_lFZ',
+        's:7SwiftUI15CommandsBuilderV10buildBlockyQrx_q_q0_q1_tAA0C0RzAaER_AaER0_AaER1_r2_lFZ',
+        's:7SwiftUI15CommandsBuilderV10buildBlockyQrx_q_q0_tAA0C0RzAaER_AaER0_r1_lFZ',
+        's:7SwiftUI15CommandsBuilderV10buildBlockyQrx_q_tAA0C0RzAaER_r0_lFZ',
+        's:7SwiftUI15CommandsBuilderV10buildBlockyxxAA0C0RzlFZ',
+        's:7SwiftUI15CommandsBuilderV11buildEither5firstAA19_ConditionalContentVyxq_Gx_tAA0C0RzAaIR_r0_lFZ',
+        's:7SwiftUI15CommandsBuilderV11buildEither6secondAA19_ConditionalContentVyxq_Gq__tAA0C0RzAaIR_r0_lFZ',
+        's:7SwiftUI15CommandsBuilderV15buildExpressionyxxAA0C0RzlFZ',
+        's:7SwiftUI15CommandsBuilderV7buildIfyxSgAeA0C0RzlFZ',
+    ],
     'SceneStorage copied value and binding redraw': [
         's:7SwiftUI12SceneStorageV12wrappedValuexvp',
         's:7SwiftUI12SceneStorageV14projectedValueAA7BindingVyxGvp',

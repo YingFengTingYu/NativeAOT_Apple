@@ -5,7 +5,41 @@ import re
 BUILDERS = ('ToolbarContentBuilder', 'TabContentBuilder', 'TableRowBuilder', 'TableColumnBuilder', 'SliderTickBuilder')
 
 
+COMMANDS = {
+    'WithCommandExpression': ('buildExpression(_:)', ['Content'],
+        'buildExpression<Content>(_ content: Content) -> Content where Content : Commands', 'items[0]'),
+    'WithOptionalCommand': ('buildIf(_:)', ['C?'],
+        'buildIf<C>(_ content: C?) -> C? where C : Commands', 'enabled == 0 ? nil : items[0]'),
+    **{'With' + label.title() + 'Command': (
+        'buildEither(' + label + ':)', [value],
+        'buildEither<T, F>(' + label + ': ' + value + ') -> _ConditionalContent<T, F> where T : Commands, F : Commands',
+        label + ': items[0]') for label, value in [('first', 'T'), ('second', 'F')]},
+}
+
+
+def command_plan(name, text, parameters):
+    text = text.strip().removeprefix('@export(implementation) ')
+    for method, (suffix, types, signature, _) in COMMANDS.items():
+        if name == 'CommandsBuilder.' + suffix and parameters == types and text == 'static func ' + signature:
+            return method, 1
+    n = len(parameters)
+    if n not in range(1, 11) or name != 'CommandsBuilder.buildBlock(' + '_:' * n + ')':
+        return
+    if n == 1:
+        if parameters == ['C'] and text == 'static func buildBlock<C>(_ content: C) -> C where C : Commands':
+            return 'WithCommands', n
+        return
+    args = ['C' + str(i) for i in range(n)]
+    params = ', '.join('_ ' + t.lower() + ': ' + t for t in args)
+    bounds = ', '.join(t + ' : Commands' for t in args)
+    signature = f'static func buildBlock<{", ".join(args)}>({params}) -> some Commands where {bounds}'
+    if parameters == args and text == signature:
+        return 'WithCommands', n
+
+
 def plan(name, text, parameters):
+    if name.startswith('CommandsBuilder.'):
+        return command_plan(name, text, parameters)
     owner = name.partition('.')[0]
     n = len(parameters)
     if (owner not in BUILDERS or n > 10 or name != owner + '.buildBlock(' + '_:' * n + ')' or
@@ -67,6 +101,7 @@ private struct VSBBlockSlider<Ticks: SliderTickContent>: View where Ticks.Value 
 }'''
 
 MANAGED = '''namespace SwiftBindings.SwiftUI {
+public sealed record CommandMenuSlot(string Title, AnyView Content);
 public sealed record ToolbarSlot(ToolbarItemPlacement Placement, AnyView Content, string? Id = null);
 public static class ResultBuilders {
     static SwiftHandle Rows(string[][] rows, int count) {
@@ -103,7 +138,33 @@ def emit(emitter, row, method, n):
         formal.extend(kind + ' ' + field for field in names)
         return '[' + ', '.join(names) + ']'
 
-    if owner == 'TabContentBuilder':
+    if owner == 'CommandsBuilder':
+        builder = owner
+        result = 'SceneConfiguration'
+        formal.append('SceneConfiguration scene')
+        pointer('raw', 'scene.Handle')
+        slots = fields('CommandMenuSlot', 'menu')
+        before += ['ArgumentNullException.ThrowIfNull(scene);',
+                   'CommandMenuSlot[] slots = ' + slots + ';',
+                   'foreach (var slot in slots) { ArgumentNullException.ThrowIfNull(slot); '
+                   'ArgumentNullException.ThrowIfNull(slot.Title); ArgumentNullException.ThrowIfNull(slot.Content); }',
+                   'using var titles = StringLabels.Pack(Array.ConvertAll(slots, static item => item.Title));',
+                   'using var views = SwiftHandle.Pack(slots, static item => item.Content.Handle);']
+        pointer('rawTitles', 'titles')
+        pointer('rawViews', 'views')
+        if method == 'WithOptionalCommand':
+            formal.append('bool enabled')
+            native.append('_ enabled: UInt8')
+            abi.append('byte enabled')
+            args.append('enabled ? (byte)1 : (byte)0')
+        if method in ('WithFirstCommand', 'WithSecondCommand'):
+            menu = 'SwiftUI.CommandMenu<SwiftUI.AnyView>'
+            prefix = f'let block: SwiftUI._ConditionalContent<{menu}, {menu}> = '
+        setup += ['let names = vsbBorrow(rawTitles, [String].self).value',
+                  'let views = vsbUnpackArray(rawViews, SwiftUI.AnyView.self)',
+                  'let items = views.indices.map { i in SwiftUI.CommandMenu(names[i]) { views[i] } }']
+        finish = 'vsbBorrow(raw, VSBSceneConfiguration.self).value.appending { scene in scene.commands { return block } }'
+    elif owner == 'TabContentBuilder':
         result = 'Tab'
         builder = owner + '<Never>'
         entries = fields('Tab', 'tab')
@@ -193,7 +254,12 @@ def emit(emitter, row, method, n):
             setup.append('let items = labels.indices.map { i in Col(labels[i]) { Text($0.cells[i]) } }')
             finish = 'SwiftUI.AnyView(SwiftUI.Table(rows) { return block })'
     inputs = ', '.join(f'{data}[{i}]' for i in range(n))
-    setup += [prefix + 'SwiftUI.' + builder + '.buildBlock(' + inputs + ')' + suffix, 'return vsbRetain(' + finish + ')']
+    function = 'buildBlock'
+    if method in COMMANDS:
+        signature, _, _, inputs = COMMANDS[method]
+        function = signature.partition('(')[0]
+    setup += [prefix + 'SwiftUI.' + builder + '.' + function + '(' + inputs + ')' + suffix,
+              'return vsbRetain(' + finish + ')']
     entry = dict(module='SwiftUI', id=row['id'], name=row['name'], resultBuilder=method,
                  managed='SwiftBindings.SwiftUI.ResultBuilders.' + method, status='swift-wrapper',
                  imports={'call': dict(method=token, entryPoint='@' + token + '@')})
@@ -240,7 +306,7 @@ def audit(functions, linked, rows):
             continue
         entry = row['imports']['call']['entryPoint']
         target = '$s' + row['id'].removeprefix('s:')
-        calls = re.findall(r' = function_ref @(\$s7SwiftUI\d+\w*BuilderV10buildBlock\S*) : ', functions.get(entry, ''))
+        calls = re.findall(r' = function_ref @(\$s7SwiftUI\d+\w*BuilderV\d+build(?:Block|Expression|Either|If)\S*) : ', functions.get(entry, ''))
         if entry not in linked or calls != [target]:
             raise ValueError(f'Incorrect {row["name"]} dispatch {entry}: {calls} instead of {target}')
         found['SwiftUI:' + row['id']] = dict(resultBuilderCall=dict(entryPoint=entry, method=target))

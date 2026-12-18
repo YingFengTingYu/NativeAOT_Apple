@@ -158,7 +158,7 @@ def audit(target, output, spec):
                     declarations[key]['parameters'] = row['parameters']
                 if name == 'RealityKit' and row['name'].startswith('Model3D.init('):
                     declarations[key]['parameters'] = row['parameters']
-                if name == 'SwiftUI' and '.buildBlock(' in row['name']:
+                if name == 'SwiftUI' and ('.buildBlock(' in row['name'] or row['name'].startswith('CommandsBuilder.')):
                     declarations[key]['parameters'] = row['parameters']
             elif state in ('available', 'introduced-later'):
                 owner = owners.get(owner_name(row))
