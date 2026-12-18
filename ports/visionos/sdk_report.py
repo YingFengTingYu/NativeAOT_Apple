@@ -591,6 +591,17 @@ STORAGE_EXERCISES = {
 
 
 WINDOW_EXERCISES = {
+    'SIMD float2, padded float3, float4 and timed transforms': [
+        'c:objc(cs)MDLTransform(im)setTranslation:forTime:',
+        'c:objc(cs)MDLTransform(im)translationAtTime:',
+        'c:objc(cs)SCNNode(cpy)simdLocalRight',
+        'c:objc(cs)SCNNode(im)simdLocalTranslateBy:',
+        'c:objc(cs)SCNNode(py)simdPosition',
+        'c:objc(cs)SCNNode(py)simdWorldPosition',
+        'c:objc(cs)SKAttributeValue(py)vectorFloat2Value',
+        'c:objc(cs)SKAttributeValue(py)vectorFloat3Value',
+        'c:objc(cs)SKAttributeValue(py)vectorFloat4Value',
+    ],
     'Swift attributed text, nil label, native decimal and Core Media errors': [
         's:So16CMBlockBufferRefa9CoreMediaE5ErrorV18badLengthParameterSo7NSErrorCvpZ',
         's:So16CMBlockBufferRefa9CoreMediaE5ErrorV18badOffsetParameterSo7NSErrorCvpZ',

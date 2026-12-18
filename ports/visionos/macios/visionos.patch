@@ -9891,10 +9891,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..896c4f6a8ce77fffe7d8aef6f030d9ed0b07732b
+index 0000000000000000000000000000000000000000..4504b06a9926aaffcca9346abae28fea672ba6da
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2552 @@
+@@ -0,0 +1,2583 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -9986,7 +9986,7 @@ index 0000000000000000000000000000000000000000..896c4f6a8ce77fffe7d8aef6f030d9ed
 +using var pairedFactories = new StringWriter ();
 +var namedInitializers = JsonSerializer.Deserialize<HashSet<string>> (File.ReadAllText ("obj/named-initializers.json"))!;
 +api.WriteLine ("using CoreMedia; using CGRectEdge = CoreFoundation.CGRectEdge; using UIAxis = UIUtilities.UIAxis;");
-+api.WriteLine ("using System; using System.Runtime.Versioning; using ObjCRuntime; using CoreGraphics; using Security; using XView = UIKit.UIView; using nfloat = System.Runtime.InteropServices.NFloat;");
++api.WriteLine ("using System; using System.Runtime.Versioning; using ObjCRuntime; using CoreGraphics; using Security; using Vector2 = System.Numerics.Vector2; using Vector4 = System.Numerics.Vector4; using XView = UIKit.UIView; using nfloat = System.Runtime.InteropServices.NFloat;");
 +if (requested.GetValueOrDefault ("UIKit")?.ContainsKey ("UIWritingToolsCoordinator") == true)
 +    api.WriteLine ("using View = UIKit.UIView; using XWritingToolsCoordinatorState = UIKit.UIWritingToolsCoordinatorState; using XWritingToolsBehavior = UIKit.UIWritingToolsBehavior; using XWritingToolsResultOptions = UIKit.UIWritingToolsResultOptions;");
 +foreach (var ns in requested.Keys.Select (module => namespaces.GetValueOrDefault (module, module)).Distinct ())
@@ -10004,6 +10004,7 @@ index 0000000000000000000000000000000000000000..896c4f6a8ce77fffe7d8aef6f030d9ed
 +var protocolTypes = nativeProtocols.Values.SelectMany (group => group.Keys).Select (name => "I" + name).ToHashSet ();
 +supported.UnionWith (protocolTypes);
 +supported.Add ("CGImage");
++supported.UnionWith (new [] { "Vector2", "NVector3", "Vector4" });
 +supported.UnionWith (new [] { "CVPixelBuffer", "CMFormatDescription" });
 +supported.UnionWith (new [] { "CLLocationCoordinate2D", "MKCoordinateRegion" });
 +var enumGroups = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, Dictionary<string, long>>>> (File.ReadAllText ("obj/enum-cases.json"))!;
@@ -10787,6 +10788,20 @@ index 0000000000000000000000000000000000000000..896c4f6a8ce77fffe7d8aef6f030d9ed
 +                    if (typed.Length == 1)
 +                        candidates = typed;
 +                }
++                // The upstream vector alias is module-dependent. Use the
++                // padded macios NVector3 only for exact SIMD signatures.
++                if (pairedApi.Contains ("NVector3") && candidates.Length == 1) {
++                    var item = candidates [0];
++                    var vectors = item.DescendantNodes ().OfType<IdentifierNameSyntax> ()
++                        .Where (t => t.Identifier.Text is "Vector3" or "VectorFloat3");
++                    candidates [0] = item.ReplaceNodes (vectors, (t, _) => IdentifierName ("NVector3").WithTriviaFrom (t));
++                }
++                // Earlier SpriteKit bindings used a fourth component for
++                // direction. The paired declaration is a three-lane SIMD value.
++                if (nativeName == "SKFieldNode" && selector == "direction" &&
++                    candidates.SingleOrDefault () is PropertyDeclarationSyntax direction &&
++                    direction.Type.ToString () == "Vector4" && pairedApi.Contains ("NVector3"))
++                    candidates = Array.Empty<MemberDeclarationSyntax> ();
 +                var completion = candidates.Length == 1 ? CompletionDefinition (candidates [0], pairedApi) : null;
 +                if (completion != null) candidates = new MemberDeclarationSyntax [] { completion };
 +                var useHeader = candidates.Length != 1 || completion == null && !Direct (candidates[0]) ||
@@ -11403,6 +11418,22 @@ index 0000000000000000000000000000000000000000..896c4f6a8ce77fffe7d8aef6f030d9ed
 +                        List (p.AttributeLists.Select (a => a.WithAttributes (
 +                            SeparatedList (a.Attributes.Where (item => item.Name.ToString () != "BindAs"))))
 +                            .Where (a => a.Attributes.Count != 0))));
++                }
++                if (paired.TryGetValue ($"{framework}.{nativeName}.{selector}", out var pairedVector) &&
++                    ParseMemberDeclaration (pairedVector) is { } shapeVector &&
++                    shapeVector.DescendantNodes ().OfType<IdentifierNameSyntax> ().Any (t => t.Identifier.Text is "Vector2" or "NVector3" or "Vector4")) {
++                    // bgen must route both direct and super sends through the
++                    // native SIMD ABI adapters. Never pass an HFA to objc_msgSend.
++                    var directive = ((MethodDeclarationSyntax) ParseMemberDeclaration (
++                        "[MarshalDirective (NativePrefix = \"xamarin_simd__\", Library = \"__Internal\")] void Send ();")!).AttributeLists.Single ();
++                    if (trimmed is MethodDeclarationSyntax)
++                        attributes = attributes.Add (directive);
++                    else if (trimmed is PropertyDeclarationSyntax { AccessorList: { } listVector } propertyVector)
++                        trimmed = propertyVector.ReplaceNodes (listVector.Accessors, (a, _) =>
++                            a.AttributeLists.SelectMany (l => l.Attributes).Any (x => x.Name.ToString () == "MarshalDirective")
++                            ? a : a.AddAttributeLists (directive));
++                    else
++                        throw new InvalidOperationException ("Unsupported SIMD binding for " + selector);
 +                }
 +                var signature = ActiveSyntax (trimmed.WithAttributeLists (attributes));
 +                if (framework == "GameController") {
@@ -22786,6 +22817,45 @@ index 0000000000000000000000000000000000000000..4360f15371f3430d6473bb14f3c33715
 +        Console.WriteLine ("macios NSURL relative, filesystem and bookmark selectors, UIInteraction attachment PASS");
 +    }
 +}
+diff --git a/visionos/WindowProbe/NativeVectors.cs b/visionos/WindowProbe/NativeVectors.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bcac99112f546fdaaf92f503802d6497c5fc9533
+--- /dev/null
++++ b/visionos/WindowProbe/NativeVectors.cs
+@@ -0,0 +1,33 @@
++using CoreGraphics;
++using ModelIO;
++using SceneKit;
++using SpriteKit;
++using System.Numerics;
++using System.Runtime.CompilerServices;
++
++static class NativeVectors {
++    internal static void Check () {
++        if (Unsafe.SizeOf<Vector2> () != 8 || Unsafe.SizeOf<NVector3> () != 16 || Unsafe.SizeOf<Vector4> () != 16)
++            throw new Exception ("SIMD storage");
++        using var node = new SCNNode ();
++        var position = new NVector3 (1.5f, -2.25f, 4);
++        node.SimdPosition = position;
++        if (node.SimdPosition != position || node.SimdWorldPosition != position ||
++            SCNNode.SimdLocalRight != new NVector3 (1, 0, 0)) throw new Exception ("SceneKit vector layout");
++        node.SimdLocalTranslateBy (new NVector3 (3, 0.25f, -1));
++        if (node.SimdPosition != new NVector3 (4.5f, -2, 3)) throw new Exception ("SceneKit translation");
++        using var transform = new MDLTransform ();
++        transform.SetTranslation (position, 2.5);
++        if (transform.GetTranslation (2.5) != position) throw new Exception ("Timed Model I/O vector");
++        using var attribute = new SKAttributeValue ();
++        var pair = new Vector2 (0.375f, -9);
++        var four = new Vector4 (0.125f, -3.25f, 7.875f, 5);
++        attribute.VectorFloat2Value = pair;
++        if (attribute.VectorFloat2Value != pair) throw new Exception ("SpriteKit float2");
++        attribute.VectorFloat3Value = position;
++        if (attribute.VectorFloat3Value != position) throw new Exception ("SpriteKit float3");
++        attribute.VectorFloat4Value = four;
++        if (attribute.VectorFloat4Value != four) throw new Exception ("SpriteKit float4");
++        Console.WriteLine ("macios SIMD float2, padded float3, float4 and timed transforms PASS");
++    }
++}
 diff --git a/visionos/WindowProbe/NotificationValues.cs b/visionos/WindowProbe/NotificationValues.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..cc01e91565c1cbb420d90387fd016d531cd87d30
@@ -25942,10 +26012,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9e9066d3c277e6edde70e09afcebb28dd894381c
+index 0000000000000000000000000000000000000000..0c6f4fdd5051146e6d53c2fc396fbe6fab3366ac
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1803 @@
+@@ -0,0 +1,1804 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -26227,6 +26297,7 @@ index 0000000000000000000000000000000000000000..9e9066d3c277e6edde70e09afcebb28d
 +    MixedPeers.Check ();
 +    CollectionElements.Check ();
 +    TextPeers.Check ();
++    NativeVectors.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -33629,7 +33700,7 @@ index 0000000000000000000000000000000000000000..09dbd86ec8f1149da74a11e1cec53e0a
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..821f5b2b2e6e3801dfbc3ece2bfaa9f1a1a02fb1
+index 0000000000000000000000000000000000000000..fcfffbb28ecd3fc64eaa656ea2aaf1dc03a469f1
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -34026,7 +34097,7 @@ index 0000000000000000000000000000000000000000..821f5b2b2e6e3801dfbc3ece2bfaa9f1
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift registered delegate launch and reentry guard', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift registered delegate launch and reentry guard', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -37283,10 +37354,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd605026bec5
+index 0000000000000000000000000000000000000000..ee4f1c2a70bffe190ca96d47e232865fb74135e5
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,226141 @@
+@@ -0,0 +1,226352 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -159725,6 +159796,10 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +    "ModelIO.MDLAreaLight.get_Aspect",
 +    "ModelIO.MDLAreaLight.set_Aspect"
 +  ],
++  "c:objc(cs)MDLAreaLight(py)superEllipticPower": [
++    "ModelIO.MDLAreaLight.get_SuperEllipticPower",
++    "ModelIO.MDLAreaLight.set_SuperEllipticPower"
++  ],
 +  "c:objc(cs)MDLAsset": [
 +    "ModelIO.MDLAsset"
 +  ],
@@ -159801,6 +159876,10 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +    "ModelIO.MDLAsset.get_StartTime",
 +    "ModelIO.MDLAsset.set_StartTime"
 +  ],
++  "c:objc(cs)MDLAsset(py)upAxis": [
++    "ModelIO.MDLAsset.get_UpAxis",
++    "ModelIO.MDLAsset.set_UpAxis"
++  ],
 +  "c:objc(cs)MDLAsset(py)vertexDescriptor": [
 +    "ModelIO.MDLAsset.get_VertexDescriptor"
 +  ],
@@ -159817,6 +159896,9 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)MDLCamera": [
 +    "ModelIO.MDLCamera"
 +  ],
++  "c:objc(cs)MDLCamera(im)lookAt:": [
++    "ModelIO.MDLCamera.LookAt"
++  ],
 +  "c:objc(cs)MDLCamera(py)apertureBladeCount": [
 +    "ModelIO.MDLCamera.get_ApertureBladeCount",
 +    "ModelIO.MDLCamera.set_ApertureBladeCount"
@@ -159828,6 +159910,14 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)MDLCamera(py)chromaticAberration": [
 +    "ModelIO.MDLCamera.get_ChromaticAberration",
 +    "ModelIO.MDLCamera.set_ChromaticAberration"
++  ],
++  "c:objc(cs)MDLCamera(py)exposure": [
++    "ModelIO.MDLCamera.get_Exposure",
++    "ModelIO.MDLCamera.set_Exposure"
++  ],
++  "c:objc(cs)MDLCamera(py)exposureCompression": [
++    "ModelIO.MDLCamera.get_ExposureCompression",
++    "ModelIO.MDLCamera.set_ExposureCompression"
 +  ],
 +  "c:objc(cs)MDLCamera(py)fStop": [
 +    "ModelIO.MDLCamera.get_FStop",
@@ -159844,6 +159934,10 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)MDLCamera(py)fisheyeDistortion": [
 +    "ModelIO.MDLCamera.get_FisheyeDistortion",
 +    "ModelIO.MDLCamera.set_FisheyeDistortion"
++  ],
++  "c:objc(cs)MDLCamera(py)flash": [
++    "ModelIO.MDLCamera.get_Flash",
++    "ModelIO.MDLCamera.set_Flash"
 +  ],
 +  "c:objc(cs)MDLCamera(py)focalLength": [
 +    "ModelIO.MDLCamera.get_FocalLength",
@@ -159872,6 +159966,14 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)MDLCamera(py)sensorAspect": [
 +    "ModelIO.MDLCamera.get_SensorAspect",
 +    "ModelIO.MDLCamera.set_SensorAspect"
++  ],
++  "c:objc(cs)MDLCamera(py)sensorEnlargement": [
++    "ModelIO.MDLCamera.get_SensorEnlargement",
++    "ModelIO.MDLCamera.set_SensorEnlargement"
++  ],
++  "c:objc(cs)MDLCamera(py)sensorShift": [
++    "ModelIO.MDLCamera.get_SensorShift",
++    "ModelIO.MDLCamera.set_SensorShift"
 +  ],
 +  "c:objc(cs)MDLCamera(py)sensorVerticalAperture": [
 +    "ModelIO.MDLCamera.get_SensorVerticalAperture",
@@ -160008,6 +160110,18 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)MDLMaterialProperty(py)URLValue": [
 +    "ModelIO.MDLMaterialProperty.get_UrlValue",
 +    "ModelIO.MDLMaterialProperty.set_UrlValue"
++  ],
++  "c:objc(cs)MDLMaterialProperty(py)float2Value": [
++    "ModelIO.MDLMaterialProperty.get_Float2Value",
++    "ModelIO.MDLMaterialProperty.set_Float2Value"
++  ],
++  "c:objc(cs)MDLMaterialProperty(py)float3Value": [
++    "ModelIO.MDLMaterialProperty.get_Float3Value",
++    "ModelIO.MDLMaterialProperty.set_Float3Value"
++  ],
++  "c:objc(cs)MDLMaterialProperty(py)float4Value": [
++    "ModelIO.MDLMaterialProperty.get_Float4Value",
++    "ModelIO.MDLMaterialProperty.set_Float4Value"
 +  ],
 +  "c:objc(cs)MDLMaterialProperty(py)floatValue": [
 +    "ModelIO.MDLMaterialProperty.get_FloatValue",
@@ -160428,6 +160542,10 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +    "ModelIO.MDLSkyCubeTexture.get_GroundAlbedo",
 +    "ModelIO.MDLSkyCubeTexture.set_GroundAlbedo"
 +  ],
++  "c:objc(cs)MDLSkyCubeTexture(py)highDynamicRangeCompression": [
++    "ModelIO.MDLSkyCubeTexture.get_HighDynamicRangeCompression",
++    "ModelIO.MDLSkyCubeTexture.set_HighDynamicRangeCompression"
++  ],
 +  "c:objc(cs)MDLSkyCubeTexture(py)horizonElevation": [
 +    "ModelIO.MDLSkyCubeTexture.get_HorizonElevation",
 +    "ModelIO.MDLSkyCubeTexture.set_HorizonElevation"
@@ -160675,8 +160793,48 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)MDLTransform": [
 +    "ModelIO.MDLTransform"
 +  ],
++  "c:objc(cs)MDLTransform(im)rotationAtTime:": [
++    "ModelIO.MDLTransform.GetRotation"
++  ],
++  "c:objc(cs)MDLTransform(im)scaleAtTime:": [
++    "ModelIO.MDLTransform.GetScale"
++  ],
 +  "c:objc(cs)MDLTransform(im)setIdentity": [
 +    "ModelIO.MDLTransform.SetIdentity"
++  ],
++  "c:objc(cs)MDLTransform(im)setRotation:forTime:": [
++    "ModelIO.MDLTransform.SetRotation"
++  ],
++  "c:objc(cs)MDLTransform(im)setScale:forTime:": [
++    "ModelIO.MDLTransform.SetScale"
++  ],
++  "c:objc(cs)MDLTransform(im)setShear:forTime:": [
++    "ModelIO.MDLTransform.SetShear"
++  ],
++  "c:objc(cs)MDLTransform(im)setTranslation:forTime:": [
++    "ModelIO.MDLTransform.SetTranslation"
++  ],
++  "c:objc(cs)MDLTransform(im)shearAtTime:": [
++    "ModelIO.MDLTransform.GetShear"
++  ],
++  "c:objc(cs)MDLTransform(im)translationAtTime:": [
++    "ModelIO.MDLTransform.GetTranslation"
++  ],
++  "c:objc(cs)MDLTransform(py)rotation": [
++    "ModelIO.MDLTransform.get_Rotation",
++    "ModelIO.MDLTransform.set_Rotation"
++  ],
++  "c:objc(cs)MDLTransform(py)scale": [
++    "ModelIO.MDLTransform.get_Scale",
++    "ModelIO.MDLTransform.set_Scale"
++  ],
++  "c:objc(cs)MDLTransform(py)shear": [
++    "ModelIO.MDLTransform.get_Shear",
++    "ModelIO.MDLTransform.set_Shear"
++  ],
++  "c:objc(cs)MDLTransform(py)translation": [
++    "ModelIO.MDLTransform.get_Translation",
++    "ModelIO.MDLTransform.set_Translation"
 +  ],
 +  "c:objc(cs)MDLTransformRotateXOp": [
 +    "ModelIO.MDLTransformRotateXOp"
@@ -168821,6 +168979,10 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)MPSImageHistogram(py)clipRectSource": [
 +    "MetalPerformanceShaders.MPSImageHistogram.get_ClipRectSource",
 +    "MetalPerformanceShaders.MPSImageHistogram.set_ClipRectSource"
++  ],
++  "c:objc(cs)MPSImageHistogram(py)minPixelThresholdValue": [
++    "MetalPerformanceShaders.MPSImageHistogram.get_MinPixelThresholdValue",
++    "MetalPerformanceShaders.MPSImageHistogram.set_MinPixelThresholdValue"
 +  ],
 +  "c:objc(cs)MPSImageHistogram(py)zeroHistogram": [
 +    "MetalPerformanceShaders.MPSImageHistogram.get_ZeroHistogram",
@@ -223815,6 +223977,15 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)PHASEObject": [
 +    "PHASE.PhaseObject"
 +  ],
++  "c:objc(cs)PHASEObject(cpy)forward": [
++    "PHASE.PhaseObject.get_Forward"
++  ],
++  "c:objc(cs)PHASEObject(cpy)right": [
++    "PHASE.PhaseObject.get_Right"
++  ],
++  "c:objc(cs)PHASEObject(cpy)up": [
++    "PHASE.PhaseObject.get_Up"
++  ],
 +  "c:objc(cs)PHASEObject(im)addChild:error:": [
 +    "PHASE.PhaseObject.AddChild"
 +  ],
@@ -227704,6 +227875,18 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)SCNHitTestResult(py)node": [
 +    "SceneKit.SCNHitTestResult.get_Node"
 +  ],
++  "c:objc(cs)SCNHitTestResult(py)simdLocalCoordinates": [
++    "SceneKit.SCNHitTestResult.get_SimdLocalCoordinates"
++  ],
++  "c:objc(cs)SCNHitTestResult(py)simdLocalNormal": [
++    "SceneKit.SCNHitTestResult.get_SimdLocalNormal"
++  ],
++  "c:objc(cs)SCNHitTestResult(py)simdWorldCoordinates": [
++    "SceneKit.SCNHitTestResult.get_SimdWorldCoordinates"
++  ],
++  "c:objc(cs)SCNHitTestResult(py)simdWorldNormal": [
++    "SceneKit.SCNHitTestResult.get_SimdWorldNormal"
++  ],
 +  "c:objc(cs)SCNHitTestResult(py)worldCoordinates": [
 +    "SceneKit.SCNHitTestResult.get_WorldCoordinates"
 +  ],
@@ -227740,6 +227923,10 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)SCNLight(py)IESProfileURL": [
 +    "SceneKit.SCNLight.get_IesProfileUrl",
 +    "SceneKit.SCNLight.set_IesProfileUrl"
++  ],
++  "c:objc(cs)SCNLight(py)areaExtents": [
++    "SceneKit.SCNLight.get_AreaExtents",
++    "SceneKit.SCNLight.set_AreaExtents"
 +  ],
 +  "c:objc(cs)SCNLight(py)areaPolygonVertices": [
 +    "SceneKit.SCNLight.get_AreaPolygonVertices",
@@ -227808,12 +227995,28 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +    "SceneKit.SCNLight.get_OrthographicScale",
 +    "SceneKit.SCNLight.set_OrthographicScale"
 +  ],
++  "c:objc(cs)SCNLight(py)parallaxCenterOffset": [
++    "SceneKit.SCNLight.get_ParallaxCenterOffset",
++    "SceneKit.SCNLight.set_ParallaxCenterOffset"
++  ],
 +  "c:objc(cs)SCNLight(py)parallaxCorrectionEnabled": [
 +    "SceneKit.SCNLight.get_ParallaxCorrectionEnabled",
 +    "SceneKit.SCNLight.set_ParallaxCorrectionEnabled"
 +  ],
++  "c:objc(cs)SCNLight(py)parallaxExtentsFactor": [
++    "SceneKit.SCNLight.get_ParallaxExtentsFactor",
++    "SceneKit.SCNLight.set_ParallaxExtentsFactor"
++  ],
 +  "c:objc(cs)SCNLight(py)probeEnvironment": [
 +    "SceneKit.SCNLight.get_ProbeEnvironment"
++  ],
++  "c:objc(cs)SCNLight(py)probeExtents": [
++    "SceneKit.SCNLight.get_ProbeExtents",
++    "SceneKit.SCNLight.set_ProbeExtents"
++  ],
++  "c:objc(cs)SCNLight(py)probeOffset": [
++    "SceneKit.SCNLight.get_ProbeOffset",
++    "SceneKit.SCNLight.set_ProbeOffset"
 +  ],
 +  "c:objc(cs)SCNLight(py)probeType": [
 +    "SceneKit.SCNLight.get_ProbeType",
@@ -228114,6 +228317,15 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)SCNNode(cpy)localUp": [
 +    "SceneKit.SCNNode.get_LocalUp"
 +  ],
++  "c:objc(cs)SCNNode(cpy)simdLocalFront": [
++    "SceneKit.SCNNode.get_SimdLocalFront"
++  ],
++  "c:objc(cs)SCNNode(cpy)simdLocalRight": [
++    "SceneKit.SCNNode.get_SimdLocalRight"
++  ],
++  "c:objc(cs)SCNNode(cpy)simdLocalUp": [
++    "SceneKit.SCNNode.get_SimdLocalUp"
++  ],
 +  "c:objc(cs)SCNNode(im)addAudioPlayer:": [
 +    "SceneKit.SCNNode.AddAudioPlayer"
 +  ],
@@ -228185,6 +228397,12 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  ],
 +  "c:objc(cs)SCNNode(im)setWorldTransform:": [
 +    "SceneKit.SCNNode.SetWorldTransform"
++  ],
++  "c:objc(cs)SCNNode(im)simdLocalTranslateBy:": [
++    "SceneKit.SCNNode.SimdLocalTranslateBy"
++  ],
++  "c:objc(cs)SCNNode(im)simdLookAt:": [
++    "SceneKit.SCNNode.SimdLookAt"
 +  ],
 +  "c:objc(cs)SCNNode(py)audioPlayers": [
 +    "SceneKit.SCNNode.get_AudioPlayers"
@@ -228288,6 +228506,35 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)SCNNode(py)scale": [
 +    "SceneKit.SCNNode.get_Scale",
 +    "SceneKit.SCNNode.set_Scale"
++  ],
++  "c:objc(cs)SCNNode(py)simdEulerAngles": [
++    "SceneKit.SCNNode.get_SimdEulerAngles",
++    "SceneKit.SCNNode.set_SimdEulerAngles"
++  ],
++  "c:objc(cs)SCNNode(py)simdPosition": [
++    "SceneKit.SCNNode.get_SimdPosition",
++    "SceneKit.SCNNode.set_SimdPosition"
++  ],
++  "c:objc(cs)SCNNode(py)simdRotation": [
++    "SceneKit.SCNNode.get_SimdRotation",
++    "SceneKit.SCNNode.set_SimdRotation"
++  ],
++  "c:objc(cs)SCNNode(py)simdScale": [
++    "SceneKit.SCNNode.get_SimdScale",
++    "SceneKit.SCNNode.set_SimdScale"
++  ],
++  "c:objc(cs)SCNNode(py)simdWorldFront": [
++    "SceneKit.SCNNode.get_SimdWorldFront"
++  ],
++  "c:objc(cs)SCNNode(py)simdWorldPosition": [
++    "SceneKit.SCNNode.get_SimdWorldPosition",
++    "SceneKit.SCNNode.set_SimdWorldPosition"
++  ],
++  "c:objc(cs)SCNNode(py)simdWorldRight": [
++    "SceneKit.SCNNode.get_SimdWorldRight"
++  ],
++  "c:objc(cs)SCNNode(py)simdWorldUp": [
++    "SceneKit.SCNNode.get_SimdWorldUp"
 +  ],
 +  "c:objc(cs)SCNNode(py)skinner": [
 +    "SceneKit.SCNNode.get_Skinner",
@@ -230245,6 +230492,18 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +    "SpriteKit.SKAttributeValue.get_FloatValue",
 +    "SpriteKit.SKAttributeValue.set_FloatValue"
 +  ],
++  "c:objc(cs)SKAttributeValue(py)vectorFloat2Value": [
++    "SpriteKit.SKAttributeValue.get_VectorFloat2Value",
++    "SpriteKit.SKAttributeValue.set_VectorFloat2Value"
++  ],
++  "c:objc(cs)SKAttributeValue(py)vectorFloat3Value": [
++    "SpriteKit.SKAttributeValue.get_VectorFloat3Value",
++    "SpriteKit.SKAttributeValue.set_VectorFloat3Value"
++  ],
++  "c:objc(cs)SKAttributeValue(py)vectorFloat4Value": [
++    "SpriteKit.SKAttributeValue.get_VectorFloat4Value",
++    "SpriteKit.SKAttributeValue.set_VectorFloat4Value"
++  ],
 +  "c:objc(cs)SKAudioNode": [
 +    "SpriteKit.SKAudioNode"
 +  ],
@@ -230598,6 +230857,10 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)SKFieldNode(py)categoryBitMask": [
 +    "SpriteKit.SKFieldNode.get_CategoryBitMask",
 +    "SpriteKit.SKFieldNode.set_CategoryBitMask"
++  ],
++  "c:objc(cs)SKFieldNode(py)direction": [
++    "SpriteKit.SKFieldNode.get_Direction",
++    "SpriteKit.SKFieldNode.set_Direction"
 +  ],
 +  "c:objc(cs)SKFieldNode(py)enabled": [
 +    "SpriteKit.SKFieldNode.get_Enabled",
@@ -231950,6 +232213,13 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  "c:objc(cs)SKTransformNode": [
 +    "SpriteKit.SKTransformNode"
 +  ],
++  "c:objc(cs)SKTransformNode(im)eulerAngles": [
++    "SpriteKit.SKTransformNode.get_EulerAngles"
++  ],
++  "c:objc(cs)SKTransformNode(im)setEulerAngles:": [
++    "SpriteKit.SKTransformNode.SetEulerAngles",
++    "SpriteKit.SKTransformNode.set_EulerAngles"
++  ],
 +  "c:objc(cs)SKTransformNode(py)xRotation": [
 +    "SpriteKit.SKTransformNode.get_XRotation",
 +    "SpriteKit.SKTransformNode.set_XRotation"
@@ -232045,6 +232315,18 @@ index 0000000000000000000000000000000000000000..f1ae8e14cb435cae6dd67b139b62dd60
 +  ],
 +  "c:objc(cs)SKUniform(py)uniformType": [
 +    "SpriteKit.SKUniform.get_UniformType"
++  ],
++  "c:objc(cs)SKUniform(py)vectorFloat2Value": [
++    "SpriteKit.SKUniform.get_FloatVector2Value",
++    "SpriteKit.SKUniform.set_FloatVector2Value"
++  ],
++  "c:objc(cs)SKUniform(py)vectorFloat3Value": [
++    "SpriteKit.SKUniform.get_FloatVector3Value",
++    "SpriteKit.SKUniform.set_FloatVector3Value"
++  ],
++  "c:objc(cs)SKUniform(py)vectorFloat4Value": [
++    "SpriteKit.SKUniform.get_FloatVector4Value",
++    "SpriteKit.SKUniform.set_FloatVector4Value"
 +  ],
 +  "c:objc(cs)SKVideoNode": [
 +    "SpriteKit.SKVideoNode"
@@ -264195,10 +264477,10 @@ index 0000000000000000000000000000000000000000..e5f3d100c799c1e6fc32417512b40145
 +    return '\n'.join(lines)
 diff --git a/visionos/generate.py b/visionos/generate.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..f35da54c65334046b178cd0bd388ea4a63bf324b
+index 0000000000000000000000000000000000000000..2bd021b4c65208056097eb480bd9ff5226c3b4fd
 --- /dev/null
 +++ b/visionos/generate.py
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,141 @@
 +"""Extract verified macios definitions, then run the visionOS profile of bgen."""
 +import json
 +import re
@@ -264252,6 +264534,7 @@ index 0000000000000000000000000000000000000000..f35da54c65334046b178cd0bd388ea4a
 +
 +
 +def core():
++    import simd_abi
 +    # TypeCache looks up unrelated frameworks unconditionally. Their names are needed
 +    # only in the compiler's reference metadata. The actual DLL compiles without it.
 +    cache = (SRC / 'bgen/Caches/TypeCache.cs').read_text()
@@ -264282,7 +264565,7 @@ index 0000000000000000000000000000000000000000..f35da54c65334046b178cd0bd388ea4a
 +        raise ValueError('Missing CoreGraphics line types in the Swift bridge')
 +    line_types.write_text('namespace CoreGraphics {\n' + '\n'.join(lines) + '\n}')
 +    base = OBJ / 'core-visionos.dll'
-+    compile_cs(base, [line_types, HERE / 'Global.cs', HERE / 'Metadata.cs', SRC / 'Foundation/NSRange.cs', OBJ / 'OSVersion.cs', OBJ / 'Records.g.cs', OBJ / 'Transform.cs', OBJ / 'Affine.cs', OBJ / 'Insets.cs', metadata, *BASICS,
++    compile_cs(base, [line_types, simd_abi.vector_source(), HERE / 'Global.cs', HERE / 'Metadata.cs', SRC / 'Foundation/NSRange.cs', OBJ / 'OSVersion.cs', OBJ / 'Records.g.cs', OBJ / 'Transform.cs', OBJ / 'Affine.cs', OBJ / 'Insets.cs', metadata, *BASICS,
 +                      *(SRC / (name + '.cs') for name in (
 +                         'ObjCBindings/BindingTypeAttribute', 'ObjCBindings/BindingTypeTag',
 +                         'ObjCRuntime/LinkWithAttribute', 'ObjCRuntime/BindingImplAttribute',
@@ -264320,6 +264603,8 @@ index 0000000000000000000000000000000000000000..f35da54c65334046b178cd0bd388ea4a
 +                   check=True, env={**ENV, **block_environment, **metal_arrays.environment()})
 +    import block_types
 +    block_types.prepare()
++    import simd_abi
++    simd_abi.prepare()
 +
 +
 +if __name__ == '__main__':
@@ -270624,20 +270909,20 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..28e076363df03be0e2e74a5c7523f8a804c45874
+index 0000000000000000000000000000000000000000..fbe324d2d495ec4ceb173d6747f32ac5c1ee8a25
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 266
++  "packRevision": 267
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a71184116dbeccbb
+index 0000000000000000000000000000000000000000..7b178a2f1932802d6cf1ef43e4b826ce7b6abe4f
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,39122 @@
+@@ -0,0 +1,39181 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -286590,7 +286875,8 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +      "objectAtIndexedSubscript:",
 +      "objectAtIndex:",
 +      "exportAssetToURL:",
-+      "placeLightProbesWithDensity:heuristic:usingIrradianceDataSource:"
++      "placeLightProbesWithDensity:heuristic:usingIrradianceDataSource:",
++      "upAxis"
 +    ],
 +    "MDLBundleAssetResolver": [
 +      "initWithBundle:",
@@ -286629,7 +286915,10 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +      "floatValue",
 +      "luminance",
 +      "name",
-+      "initWithName:semantic:color:"
++      "initWithName:semantic:color:",
++      "float2Value",
++      "float3Value",
++      "float4Value"
 +    ],
 +    "MDLMaterialPropertyConnection": [
 +      "initWithOutput:input:",
@@ -286744,7 +287033,19 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +      "transform"
 +    ],
 +    "MDLTransform": [
-+      "setIdentity"
++      "setIdentity",
++      "rotationAtTime:",
++      "scaleAtTime:",
++      "setRotation:forTime:",
++      "setScale:forTime:",
++      "setShear:forTime:",
++      "setTranslation:forTime:",
++      "shearAtTime:",
++      "translationAtTime:",
++      "rotation",
++      "scale",
++      "shear",
++      "translation"
 +    ],
 +    "MDLTransformRotateXOp": [
 +      "animatedValue",
@@ -286831,7 +287132,13 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +      "maximumCircleOfConfusion",
 +      "shutterOpenInterval",
 +      "sensorVerticalAperture",
-+      "sensorAspect"
++      "sensorAspect",
++      "lookAt:",
++      "exposure",
++      "exposureCompression",
++      "flash",
++      "sensorEnlargement",
++      "sensorShift"
 +    ],
 +    "MDLCheckerboardTexture": [
 +      "divisions"
@@ -286920,7 +287227,8 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +      "exposure",
 +      "brightness",
 +      "contrast",
-+      "saturation"
++      "saturation",
++      "highDynamicRangeCompression"
 +    ],
 +    "MDLVoxelArray": [
 +      "initWithAsset:divisions:patchRadius:",
@@ -286963,7 +287271,8 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +    ],
 +    "MDLAreaLight": [
 +      "areaRadius",
-+      "aspect"
++      "aspect",
++      "superEllipticPower"
 +    ],
 +    "MDLPhotometricLight": [
 +      "initWithIESProfile:",
@@ -290279,7 +290588,10 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +    "SKAttributeValue": [
 +      "init",
 +      "valueWithFloat:",
-+      "floatValue"
++      "floatValue",
++      "vectorFloat2Value",
++      "vectorFloat3Value",
++      "vectorFloat4Value"
 +    ],
 +    "SKConstraint": [
 +      "enabled",
@@ -290584,7 +290896,10 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +      "floatValue",
 +      "uniformWithName:",
 +      "uniformWithName:texture:",
-+      "uniformWithName:float:"
++      "uniformWithName:float:",
++      "vectorFloat2Value",
++      "vectorFloat3Value",
++      "vectorFloat4Value"
 +    ],
 +    "SKView": [
 +      "paused",
@@ -290719,7 +291034,8 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +      "turbulenceFieldWithSmoothness:animationSpeed:",
 +      "springField",
 +      "electricField",
-+      "magneticField"
++      "magneticField",
++      "direction"
 +    ],
 +    "SKLabelNode": [
 +      "labelNodeWithFontNamed:",
@@ -290849,7 +291165,9 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +    ],
 +    "SKTransformNode": [
 +      "xRotation",
-+      "yRotation"
++      "yRotation",
++      "eulerAngles",
++      "setEulerAngles:"
 +    ],
 +    "SKVideoNode": [
 +      "videoNodeWithAVPlayer:",
@@ -293533,7 +293851,10 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +      "removeChild:",
 +      "removeChildren",
 +      "parent",
-+      "children"
++      "children",
++      "forward",
++      "right",
++      "up"
 +    ],
 +    "PHASEShape": [
 +      "initWithEngine:mesh:"
@@ -294423,7 +294744,11 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +      "localNormal",
 +      "modelTransform",
 +      "worldCoordinates",
-+      "worldNormal"
++      "worldNormal",
++      "simdLocalCoordinates",
++      "simdLocalNormal",
++      "simdWorldCoordinates",
++      "simdWorldNormal"
 +    ],
 +    "SCNLevelOfDetail": [
 +      "geometry",
@@ -294472,7 +294797,12 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +      "areaType",
 +      "areaPolygonVertices",
 +      "drawsArea",
-+      "doubleSided"
++      "doubleSided",
++      "areaExtents",
++      "parallaxCenterOffset",
++      "parallaxExtentsFactor",
++      "probeExtents",
++      "probeOffset"
 +    ],
 +    "SCNMaterial": [
 +      "name",
@@ -294600,7 +294930,20 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +      "worldRight",
 +      "worldTransform",
 +      "worldUp",
-+      "hitTestWithSegmentFromPoint:toPoint:options:"
++      "hitTestWithSegmentFromPoint:toPoint:options:",
++      "simdLocalFront",
++      "simdLocalRight",
++      "simdLocalUp",
++      "simdLocalTranslateBy:",
++      "simdLookAt:",
++      "simdEulerAngles",
++      "simdPosition",
++      "simdRotation",
++      "simdScale",
++      "simdWorldFront",
++      "simdWorldPosition",
++      "simdWorldRight",
++      "simdWorldUp"
 +    ],
 +    "SCNParticlePropertyController": [
 +      "controllerWithAnimation:",
@@ -307864,7 +308207,8 @@ index 0000000000000000000000000000000000000000..21d8702553d23904a27c3231a7118411
 +      "histogramSizeForSourceFormat:",
 +      "clipRectSource",
 +      "zeroHistogram",
-+      "initWithCoder:device:"
++      "initWithCoder:device:",
++      "minPixelThresholdValue"
 +    ],
 +    "MPSImageHistogramEqualization": [
 +      "encodeTransformToCommandBuffer:sourceTexture:histogram:histogramOffset:",
@@ -314588,10 +314932,10 @@ index 0000000000000000000000000000000000000000..d31de18df36333cff54a460f7b14c88c
 +}
 diff --git a/visionos/paired-definitions.json b/visionos/paired-definitions.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..6c8541066e1ffcd03a4b8b2dab464f0d0b89d386
+index 0000000000000000000000000000000000000000..b5b7a64c6911ae627143c2d53956e893855e2191
 --- /dev/null
 +++ b/visionos/paired-definitions.json
-@@ -0,0 +1,2773 @@
+@@ -0,0 +1,2837 @@
 +{
 +  "members": [
 +    "AVFoundation.AVAsset.duration",
@@ -315994,6 +316338,7 @@ index 0000000000000000000000000000000000000000..6c8541066e1ffcd03a4b8b2dab464f0d
 +    "MetalPerformanceShaders.MPSCNNGroupNormalizationNode.trainingStyle",
 +    "MetalPerformanceShaders.MPSCNNInstanceNormalizationNode.trainingStyle",
 +    "MetalPerformanceShaders.MPSFunction.initWithCoder:",
++    "MetalPerformanceShaders.MPSImageHistogram.minPixelThresholdValue",
 +    "MetalPerformanceShaders.MPSKernel.initWithCoder:",
 +    "MetalPerformanceShaders.MPSKeyedUnarchiver.mpsMTLDevice",
 +    "MetalPerformanceShaders.MPSMatrixCopyDescriptor.descriptorWithSourceMatrix:destinationMatrix:offsets:",
@@ -316009,16 +316354,40 @@ index 0000000000000000000000000000000000000000..6c8541066e1ffcd03a4b8b2dab464f0d
 +    "MetalPerformanceShadersGraph.MPSGraphTensorData.initWithMPSNDArray:",
 +    "MetalPerformanceShadersGraph.MPSGraphTensorData.initWithMPSVector:",
 +    "MetalPerformanceShadersGraph.MPSGraphTensorData.initWithMPSVector:rank:",
++    "ModelIO.MDLAreaLight.superEllipticPower",
 +    "ModelIO.MDLAsset.exportAssetToURL:",
++    "ModelIO.MDLAsset.upAxis",
++    "ModelIO.MDLCamera.exposure",
++    "ModelIO.MDLCamera.exposureCompression",
++    "ModelIO.MDLCamera.flash",
++    "ModelIO.MDLCamera.lookAt:",
++    "ModelIO.MDLCamera.sensorEnlargement",
++    "ModelIO.MDLCamera.sensorShift",
 +    "ModelIO.MDLMaterial.name",
 +    "ModelIO.MDLMaterial.objectAtIndexedSubscript:",
 +    "ModelIO.MDLMaterial.objectForKeyedSubscript:",
++    "ModelIO.MDLMaterialProperty.float2Value",
++    "ModelIO.MDLMaterialProperty.float3Value",
++    "ModelIO.MDLMaterialProperty.float4Value",
 +    "ModelIO.MDLMaterialProperty.initWithName:semantic:color:",
 +    "ModelIO.MDLMaterialProperty.name",
 +    "ModelIO.MDLMaterialPropertyNode.initWithInputs:outputs:evaluationFunction:",
 +    "ModelIO.MDLMesh.vertexAttributeDataForAttributeNamed:",
 +    "ModelIO.MDLScatteringFunction.name",
++    "ModelIO.MDLSkyCubeTexture.highDynamicRangeCompression",
 +    "ModelIO.MDLSubmesh.name",
++    "ModelIO.MDLTransform.rotation",
++    "ModelIO.MDLTransform.rotationAtTime:",
++    "ModelIO.MDLTransform.scale",
++    "ModelIO.MDLTransform.scaleAtTime:",
++    "ModelIO.MDLTransform.setRotation:forTime:",
++    "ModelIO.MDLTransform.setScale:forTime:",
++    "ModelIO.MDLTransform.setShear:forTime:",
++    "ModelIO.MDLTransform.setTranslation:forTime:",
++    "ModelIO.MDLTransform.shear",
++    "ModelIO.MDLTransform.shearAtTime:",
++    "ModelIO.MDLTransform.translation",
++    "ModelIO.MDLTransform.translationAtTime:",
 +    "ModelIO.MDLTransformRotateXOp.name",
 +    "ModelIO.MDLTransformRotateYOp.name",
 +    "ModelIO.MDLTransformRotateZOp.name",
@@ -316150,6 +316519,9 @@ index 0000000000000000000000000000000000000000..6c8541066e1ffcd03a4b8b2dab464f0d
 +    "PHASE.PHASEGroupPresetSetting.initWithGain:rate:gainCurveType:rateCurveType:",
 +    "PHASE.PHASEGroupPresetSetting.rateCurveType",
 +    "PHASE.PHASEListener.automaticHeadTrackingFlags",
++    "PHASE.PHASEObject.forward",
++    "PHASE.PHASEObject.right",
++    "PHASE.PHASEObject.up",
 +    "PHASE.PHASEPushStreamNode.scheduleBuffer:atTime:options:",
 +    "PHASE.PHASESamplerNodeDefinition.cullOption",
 +    "PHASE.PHASESamplerNodeDefinition.playbackMode",
@@ -316201,8 +316573,17 @@ index 0000000000000000000000000000000000000000..6c8541066e1ffcd03a4b8b2dab464f0d
 +    "SceneKit.SCNHitTestResult.localCoordinates",
 +    "SceneKit.SCNHitTestResult.localNormal",
 +    "SceneKit.SCNHitTestResult.modelTransform",
++    "SceneKit.SCNHitTestResult.simdLocalCoordinates",
++    "SceneKit.SCNHitTestResult.simdLocalNormal",
++    "SceneKit.SCNHitTestResult.simdWorldCoordinates",
++    "SceneKit.SCNHitTestResult.simdWorldNormal",
 +    "SceneKit.SCNHitTestResult.worldCoordinates",
 +    "SceneKit.SCNHitTestResult.worldNormal",
++    "SceneKit.SCNLight.areaExtents",
++    "SceneKit.SCNLight.parallaxCenterOffset",
++    "SceneKit.SCNLight.parallaxExtentsFactor",
++    "SceneKit.SCNLight.probeExtents",
++    "SceneKit.SCNLight.probeOffset",
 +    "SceneKit.SCNMaterialProperty.contentsTransform",
 +    "SceneKit.SCNNode.convertPosition:fromNode:",
 +    "SceneKit.SCNNode.convertPosition:toNode:",
@@ -316223,6 +316604,19 @@ index 0000000000000000000000000000000000000000..6c8541066e1ffcd03a4b8b2dab464f0d
 +    "SceneKit.SCNNode.rotation",
 +    "SceneKit.SCNNode.scale",
 +    "SceneKit.SCNNode.setWorldTransform:",
++    "SceneKit.SCNNode.simdEulerAngles",
++    "SceneKit.SCNNode.simdLocalFront",
++    "SceneKit.SCNNode.simdLocalRight",
++    "SceneKit.SCNNode.simdLocalTranslateBy:",
++    "SceneKit.SCNNode.simdLocalUp",
++    "SceneKit.SCNNode.simdLookAt:",
++    "SceneKit.SCNNode.simdPosition",
++    "SceneKit.SCNNode.simdRotation",
++    "SceneKit.SCNNode.simdScale",
++    "SceneKit.SCNNode.simdWorldFront",
++    "SceneKit.SCNNode.simdWorldPosition",
++    "SceneKit.SCNNode.simdWorldRight",
++    "SceneKit.SCNNode.simdWorldUp",
 +    "SceneKit.SCNNode.transform",
 +    "SceneKit.SCNNode.worldFront",
 +    "SceneKit.SCNNode.worldPosition",
@@ -316295,7 +316689,11 @@ index 0000000000000000000000000000000000000000..6c8541066e1ffcd03a4b8b2dab464f0d
 +    "SpriteKit.SKAction.followPath:duration:",
 +    "SpriteKit.SKAction.followPath:speed:",
 +    "SpriteKit.SKAction.performSelector:onTarget:",
++    "SpriteKit.SKAttributeValue.vectorFloat2Value",
++    "SpriteKit.SKAttributeValue.vectorFloat3Value",
++    "SpriteKit.SKAttributeValue.vectorFloat4Value",
 +    "SpriteKit.SKAudioNode.initWithCoder:",
++    "SpriteKit.SKFieldNode.direction",
 +    "SpriteKit.SKKeyframeSequence.initWithCoder:",
 +    "SpriteKit.SKKeyframeSequence.initWithKeyframeValues:times:",
 +    "SpriteKit.SKMutableTexture.initWithSize:pixelFormat:",
@@ -316319,6 +316717,11 @@ index 0000000000000000000000000000000000000000..6c8541066e1ffcd03a4b8b2dab464f0d
 +    "SpriteKit.SKTexture.preloadWithCompletionHandler:",
 +    "SpriteKit.SKTextureAtlas.preloadTextureAtlases:withCompletionHandler:",
 +    "SpriteKit.SKTextureAtlas.preloadWithCompletionHandler:",
++    "SpriteKit.SKTransformNode.eulerAngles",
++    "SpriteKit.SKTransformNode.setEulerAngles:",
++    "SpriteKit.SKUniform.vectorFloat2Value",
++    "SpriteKit.SKUniform.vectorFloat3Value",
++    "SpriteKit.SKUniform.vectorFloat4Value",
 +    "SpriteKit.SKVideoNode.initWithCoder:",
 +    "StateReporting.SRStateReporter.reportTransitionToStateLabel:stableMetadata:volatileMetadata:",
 +    "StateReporting.SRStateReporter.reportVolatileMetadataUpdate:",
@@ -317048,7 +317451,12 @@ index 0000000000000000000000000000000000000000..6c8541066e1ffcd03a4b8b2dab464f0d
 +    "WCSessionUserInfoTransfer *": "WCSessionUserInfoTransfer",
 +    "WKWebpagePreferencesUpgradeToHTTPSPolicy": "WKWebpagePreferencesUpgradeToHTTPSPolicy",
 +    "id": "NSObject",
-+    "tls_protocol_version_t": "tls_protocol_version_t"
++    "simd_float3": "NVector3",
++    "simd_float4": "Vector4",
++    "tls_protocol_version_t": "tls_protocol_version_t",
++    "vector_float2": "Vector2",
++    "vector_float3": "NVector3",
++    "vector_float4": "Vector4"
 +  },
 +  "namedInitializers": [
 +    "AVFoundation.AVMutableMovie.initWithData:options:error:",
@@ -317906,10 +318314,10 @@ index 0000000000000000000000000000000000000000..14ff8c1d625fe4fe9305ae7e1ffbc18c
 +    print(json.dumps(prepare(False), indent=2))
 diff --git a/visionos/platform_build.py b/visionos/platform_build.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..6d184e94c6f3001b59830ceca869c15fef6c6900
+index 0000000000000000000000000000000000000000..abf1537cb088d2492eb687af83e2c725d75cda75
 --- /dev/null
 +++ b/visionos/platform_build.py
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,50 @@
 +"""Compile the platform with only .NET base references. No bootstrap metadata enters the product."""
 +import subprocess
 +from pathlib import Path
@@ -317934,6 +318342,7 @@ index 0000000000000000000000000000000000000000..6d184e94c6f3001b59830ceca869c15f
 +
 +
 +def compile_platform(refresh_swift=False):
++    import simd_abi
 +    sources = [Path(line) for line in (OBJ / 'sources.txt').read_text().splitlines()]
 +    shared = [SRC / (name + '.cs') for name in (
 +        'ObjCRuntime/BlockCallbackAttribute', 'ObjCRuntime/BlockProxyAttribute', 'ObjCRuntime/TrampolineBlockBase', 'ObjCRuntime/UserDelegateTypeAttribute',
@@ -317944,7 +318353,7 @@ index 0000000000000000000000000000000000000000..6d184e94c6f3001b59830ceca869c15f
 +        'ObjCRuntime/SupportedSimulatorAttribute', 'ObjCRuntime/ReleaseAttribute', 'ObjCRuntime/DesignatedInitializerAttribute', 'ObjCRuntime/ThreadSafeAttribute', 'UIKit/UIControl',
 +        'WebKit/WKWindowFeatures')]
 +    compile_cs(OBJ / 'Microsoft.visionOS.dll',
-+               [*BASICS, *shared, *swift_sources(), *sources, HERE / 'Blocks.cs', OBJ / 'Blocks.g.cs',
++               [*BASICS, simd_abi.vector_source(), *shared, *swift_sources(), *sources, HERE / 'Blocks.cs', OBJ / 'Blocks.g.cs',
 +                HERE / 'NativeBlock.cs', OBJ / 'NativeBlocks.g.cs',
 +                HERE / 'Arrays.cs', OBJ / 'Arrays.g.cs', OBJ / 'Foundation.g.cs', OBJ / 'OSVersion.cs', OBJ / 'Transform.cs', OBJ / 'Affine.cs', OBJ / 'Insets.cs', OBJ / 'Registrar.g.cs', OBJ / 'Enums.cs',
 +                HERE / 'Global.cs', HERE / 'Runtime.cs', HERE / 'Application.cs', HERE / 'MidiClient.cs', OBJ / 'Geometry.cs', OBJ / 'Constants.g.cs', OBJ / 'Records.g.cs', OBJ / 'NumberFields.g.cs', OBJ / 'ValueFunctions.g.cs', OBJ / 'StringAliases.g.cs', OBJ / 'Accessibility.g.cs'],
@@ -317961,7 +318370,7 @@ index 0000000000000000000000000000000000000000..6d184e94c6f3001b59830ceca869c15f
 +    compile_platform()
 diff --git a/visionos/probe.py b/visionos/probe.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..9ca123c43448fea01872ccb5d57e8c02f33e6c4d
+index 0000000000000000000000000000000000000000..acdcf5ae593fe51f99eb9f88f3610f030d2c0b01
 --- /dev/null
 +++ b/visionos/probe.py
 @@ -0,0 +1,117 @@
@@ -318016,7 +318425,7 @@ index 0000000000000000000000000000000000000000..9ca123c43448fea01872ccb5d57e8c02
 +            shutil.copyfile(item, tools / item.name)
 +        elif item.name in ('notices', 'runtime', 'swift'):
 +            (tools / item.name).symlink_to(item)
-+    (tools / 'native/Host.m').write_text((HERE / 'Host.m').read_text() + '\n' + (OBJ / 'Fields.m').read_text())
++    (tools / 'native/Host.m').write_text((HERE / 'Host.m').read_text() + '\n' + (OBJ / 'Fields.m').read_text() + '\n' + (OBJ / 'Simd.m').read_text())
 +    shutil.copyfile(OBJ / 'Registrar.m', tools / 'native/Registrar.m')
 +    if 'VisionOSUnmanagedEntryPointAssembly' not in (pack / 'Sdk/Publish.targets').read_text():
 +        raise ValueError('Refresh NativeAOT_Apple with python3 ports/visionos/sdk/install.py')
@@ -318590,6 +318999,127 @@ index 0000000000000000000000000000000000000000..d3873ec678f05d87f8c8f69a7acc2f39
 +    }
 +  }
 +}
+diff --git a/visionos/simd_abi.py b/visionos/simd_abi.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1dc0300eea21673de4bb3153481d73d8780d7e4c
+--- /dev/null
++++ b/visionos/simd_abi.py
+@@ -0,0 +1,115 @@
++"""Use the pinned macios SIMD dispatcher, restricted to paired arm64 signatures."""
++import re
++import subprocess
++
++from build import ROOT, OBJ, BGEN, TARGETS, compile_cs
++
++# macios converts padded HFA arguments to native SIMD register values. A
++# pointer-sized objc_msgSend P/Invoke or direct HFA call has a different ABI.
++VECTORS = {'Vector2': 2, 'NVector3': 3, 'Vector4': 4}
++PREFIX = 'xamarin_simd__'
++PRELUDE = '''#include <objc/message.h>
++#include <simd/simd.h>
++struct Vector2f { float a, b; };
++struct Vector4f { float a, b, c, d; };
++_Static_assert(sizeof(struct Vector2f) == 8 && sizeof(struct Vector4f) == 16, "HFA storage");
++_Static_assert(sizeof(vector_float2) == 8 && sizeof(vector_float3) == 16 && sizeof(vector_float4) == 16, "SIMD storage");
++'''
++
++
++def vector_source():
++    # Keep the upstream license, accessors, padding and System.Numerics
++    # conversions. This assembly targets visionOS, which is not yet in the
++    # upstream type's platform annotations.
++    source = (ROOT / 'src/Simd/VectorFloat3.cs').read_text()
++    pattern = r'^\t\[SupportedOSPlatform \("(\w+)"\)\]\n'
++    if re.findall(pattern, source, re.M) != ['ios', 'maccatalyst', 'macos', 'tvos']:
++        raise ValueError('Review upstream NVector3 platform support')
++    path = OBJ / 'VectorFloat3.g.cs'
++    path.write_text(re.sub(pattern, '', source, flags=re.M).replace(
++        '\t[StructLayout (LayoutKind.Sequential)]',
++        '\t[SupportedOSPlatform ("visionos")]\n\t[StructLayout (LayoutKind.Sequential)]'))
++    if path.read_text().count('SupportedOSPlatform ("visionos")') != 1:
++        raise ValueError('Review upstream NVector3 layout')
++    return path
++
++
++def signatures():
++    expected = {}
++    for vector, width in VECTORS.items():
++        native = 'vector_float' + str(width)
++        carrier = 'struct Vector2f' if width == 2 else 'struct Vector4f'
++        for kind in ('objc_msgSend', 'objc_msgSendSuper'):
++            receiver = 'id' if kind == 'objc_msgSend' else 'struct objc_super *'
++            for time in (False, True) if width == 3 else (False,):
++                args = [receiver, 'SEL']
++                tail = ['double'] if time else []
++                suffix = '_Double' if time else ''
++                expected[PREFIX + vector + '_' + kind + suffix] = native, carrier, args + tail, args + tail
++                expected[PREFIX + 'void_' + kind + '_' + vector + suffix] = (
++                    'void', 'void', args + [native] + tail, args + [carrier] + tail)
++    return expected
++
++
++def validate_messaging(messaging):
++    # Signature labels alone do not prove the managed carrier or library.
++    # Also reject any vector P/Invoke that bypasses the adapter.
++    calls = set()
++    for result, name, args in re.findall(r'extern static (\S+) (\w+) \(([^()]*)\);', messaging):
++        types = [t.strip().split(' ')[0] for t in args.split(',')]
++        types = [t.removeprefix('global::System.Numerics.') for t in types]
++        result = result.removeprefix('global::System.Numerics.')
++        if not set([result, *types]).intersection(VECTORS):
++            continue
++        send = 'objc_msgSendSuper' if types[0] == 'ObjCSuper*' else 'objc_msgSend'
++        labels = ['Double' if t == 'double' else t for t in types[2:]]
++        expected = PREFIX + '_'.join([result, send, *labels])
++        if (types[:2] not in (['IntPtr', 'IntPtr'], ['ObjCSuper*', 'IntPtr']) or
++                name != expected or name in calls):
++            raise ValueError('Unexpected managed SIMD signature ' + name)
++        calls.add(name)
++    if calls != signatures().keys():
++        raise ValueError('Missing managed SIMD sends: ' + str(calls ^ signatures().keys()))
++
++
++def select(messaging, source):
++    validate_messaging(messaging)
++    entries = re.findall(r'\[DllImport \("__Internal", EntryPoint="(xamarin_\w+)"\)\]', messaging)
++    expected = signatures()
++    if len(entries) != len(set(entries)) or set(entries) != expected.keys():
++        raise ValueError('Review SIMD P/Invokes: ' + str(set(entries) ^ expected.keys()))
++    # Extract whole definitions from the upstream generator, retaining both
++    # direct dispatch and objc_msgSendSuper. No stret entry points on arm64.
++    blocks = {}
++    for match in re.finditer(r'^typedef [^\n]+ \(\*func_(xamarin_simd__\w+)\) [^\n]+\n[^\n]+\n\1 \([^\n]*\)\n\{\n.*?^\}\n', source, re.M | re.S):
++        if match[1] in expected:
++            if match[1] in blocks:
++                raise ValueError('Duplicate SIMD implementation: ' + match[1])
++            blocks[match[1]] = match[0]
++    if blocks.keys() != expected.keys():
++        raise ValueError('Missing macios SIMD implementation: ' + str(expected.keys() - blocks.keys()))
++    parts = [PRELUDE]
++    for name, (result, carrier, params, wrapped) in expected.items():
++        parts.append(blocks[name])
++        for expression, returns, args in [('func_' + name, result, params), ('__typeof__(&' + name + ')', carrier, wrapped)]:
++            parts.append(f'_Static_assert(__builtin_types_compatible_p({expression}, {returns} (*)({", ".join(args)})), "{name}");')
++    return '\n'.join(parts) + '\n'
++
++
++def prepare():
++    tool, source = OBJ / 'SimdTool.dll', OBJ / 'SimdAll.m'
++    compile_cs(tool, [ROOT / 'runtime/bindings-generator.cs'], target='exe', flags=['-nullable:enable'])
++    subprocess.run(['dotnet', 'exec', '--runtimeconfig', BGEN.with_suffix('.runtimeconfig.json'), tool, source], check=True)
++    native = select((OBJ / 'generated/ObjCRuntime/Messaging.g.cs').read_text(), source.read_text())
++    for rid, (sdk, target) in TARGETS.items():
++        root = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++        path = OBJ / rid / 'simd.m'
++        path.write_text(native)
++        output = path.with_suffix('.o')
++        subprocess.run(['xcrun', 'clang', '-target', target, '-isysroot', root, '-fobjc-arc',
++                        '-Werror', '-c', path, '-o', output], check=True)
++        names = subprocess.check_output(['xcrun', 'nm', '-gjU', output], text=True).splitlines()
++        if set(names) != {'_' + name for name in signatures()}:
++            raise ValueError('Unexpected SIMD exports for ' + rid)
++        print(rid, len(names), 'macios SIMD dispatchers')
++    (OBJ / 'Simd.m').write_text(native)
 diff --git a/visionos/simulator-guards.json b/visionos/simulator-guards.json
 new file mode 100644
 index 0000000000000000000000000000000000000000..38660c0bdf5ecb0118e9693106a1795a33c3c07d
@@ -322983,6 +323513,42 @@ index 0000000000000000000000000000000000000000..7751f90db3ff7312a2d8ce19743f1c76
 +            records.field_type('Record', dict(encoding='(?=if)', row=child), {})
 +        with self.assertRaisesRegex(ValueError, 'flexible-array'):
 +            records.field_type('Record', dict(encoding='[0I]', row=child), {})
+diff --git a/visionos/test_simd_abi.py b/visionos/test_simd_abi.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..2581a99a125264aa750af2c7d35dd70b52df85c2
+--- /dev/null
++++ b/visionos/test_simd_abi.py
+@@ -0,0 +1,30 @@
++import unittest
++
++from simd_abi import signatures, validate_messaging, PREFIX
++
++
++class SimdTests(unittest.TestCase):
++    def setUp(self):
++        self.source = []
++        for name in signatures():
++            labels = name.removeprefix(PREFIX).split('_')
++            receiver = 'ObjCSuper*' if labels[2] == 'msgSendSuper' else 'IntPtr'
++            args = [receiver, 'IntPtr', *['double' if t == 'Double' else t for t in labels[3:]]]
++            parameters = ', '.join(f'{t} a{i}' for i, t in enumerate(args))
++            self.source.append(f'public unsafe extern static {labels[0]} {name} ({parameters});')
++
++    def test_no_vector_sent_directly_or_via_wrong_carrier(self):
++        source = '\n'.join(self.source)
++        validate_messaging(source)
++        for unsafe in [source.replace(PREFIX, '', 1), source.replace('static NVector3', 'static Vector4', 1),
++                       source.replace('ObjCSuper*', 'IntPtr', 1), source.replace('double', 'float', 1),
++                       source + self.source[0], '\n'.join(self.source[1:])]:
++            with self.assertRaises(ValueError):
++                validate_messaging(unsafe)
++
++    def test_native_three_lane_vectors_are_padded_only_at_the_managed_boundary(self):
++        result, carrier, _, _ = signatures()[PREFIX + 'NVector3_objc_msgSend']
++        self.assertEqual((result, carrier), ('vector_float3', 'struct Vector4f'))
++        _, _, native, managed = signatures()[PREFIX + 'void_objc_msgSendSuper_NVector3_Double']
++        self.assertEqual(native, ['struct objc_super *', 'SEL', 'vector_float3', 'double'])
++        self.assertEqual(managed, ['struct objc_super *', 'SEL', 'struct Vector4f', 'double'])
 diff --git a/visionos/test_spatial_audio.py b/visionos/test_spatial_audio.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..9a87a80337ccda2cf6243a7ec59a7d57a4b7ed72
