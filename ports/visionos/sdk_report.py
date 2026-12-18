@@ -572,6 +572,35 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'AVFoundation local URL asset and format queries': [
+        'c:objc(cs)AVURLAsset(cm)audiovisualMIMETypes',
+        'c:objc(cs)AVURLAsset(cm)isPlayableExtendedMIMEType:',
+        'c:objc(cs)AVURLAsset(im)initWithURL:options:',
+        'c:objc(cs)AVURLAsset(py)URL',
+        'c:objc(cs)AVURLAsset(py)resourceLoader',
+    ],
+    'Core Image QR descriptor and UIKit image orientation': [
+        'c:objc(cs)CIQRCodeDescriptor(im)initWithPayload:symbolVersion:maskPattern:errorCorrectionLevel:',
+        'c:objc(cs)CIQRCodeDescriptor(py)errorCorrectedPayload',
+        'c:objc(cs)CIQRCodeDescriptor(py)errorCorrectionLevel',
+        'c:objc(cs)CIQRCodeDescriptor(py)maskPattern',
+        'c:objc(cs)CIQRCodeDescriptor(py)symbolVersion',
+        'c:objc(cs)UIColor(cm)colorWithCIColor:',
+        'c:objc(cs)UIColor(im)initWithCIColor:',
+        'c:objc(cs)UIColor(py)CIColor',
+        'c:objc(cs)UIImage(cm)imageWithCIImage:',
+        'c:objc(cs)UIImage(cm)imageWithCIImage:scale:orientation:',
+        'c:objc(cs)UIImage(im)initWithCIImage:',
+        'c:objc(cs)UIImage(im)initWithCIImage:scale:orientation:',
+        'c:objc(cs)UIImage(py)CIImage',
+    ],
+    'Foundation input stream factories and file URL bytes': [
+        'c:objc(cs)NSInputStream(cm)inputStreamWithData:',
+        'c:objc(cs)NSInputStream(cm)inputStreamWithFileAtPath:',
+        'c:objc(cs)NSInputStream(cm)inputStreamWithURL:',
+        'c:objc(cs)NSInputStream(im)initWithFileAtPath:',
+        'c:objc(cs)NSInputStream(im)initWithURL:',
+    ],
     'Foundation ordered differences and native transform block': [
         'c:objc(cs)NSOrderedCollectionChange(cm)changeWithObject:type:index:',
         'c:objc(cs)NSOrderedCollectionChange(cm)changeWithObject:type:index:associatedIndex:',
