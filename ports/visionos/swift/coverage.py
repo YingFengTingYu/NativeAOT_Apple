@@ -66,6 +66,10 @@ def audit(target, output, spec):
         owners = {r['name']: r for r in rows.values() if r['kind'] in ('class', 'struct', 'enum', 'protocol')
                   and r['status'] in ('available', 'introduced-later')}
         types = {key for key, value in owners.items() if value['kind'] != 'protocol'}
+        omitted = {}
+        if config.get('checkOverlayProperties'):
+            import overlay_getters
+            omitted = overlay_getters.verify(target, name, rows.values())
         aliases = {}
         if config.get('canonicalSelectors'):
             from selector_forms import renamed
@@ -145,6 +149,12 @@ def audit(target, output, spec):
                     why = 'alternate-selector-spelling'
                 if common is not None and row['id'] not in common:
                     why = 'different-target-declaration'
+                if row['id'] in omitted:
+                    why = omitted[row['id']]
+                if config.get('nonescapableTypes'):
+                    from move_only import references
+                    if references(row, config['nonescapableTypes']):
+                        why = 'nonescapable-type'
                 if config.get('noncopyableTypes'):
                     from move_only import references
                     if references(row, config['noncopyableTypes']):

@@ -13,11 +13,19 @@ def renamed(rows):
         if selector not in canonical:
             # A class factory may be imported as a convenience initializer and
             # collapsed into an instance initializer with the same signature.
-            if row['kind'] == 'init' and selector.startswith(owner + '(cm)'):
+            if row['kind'] == 'init':
                 alternatives = [s for s, r in canonical.items() if s.startswith(owner + '(im)')
                                 and r['kind'] == 'init' and r['path'][:-1] == row['path'][:-1]
                                 and r['parameters'] == row['parameters'] and r['name'] != row['name']]
-                if len(alternatives) == 1:
+                # Confirm the alternate import via an actual synthesized
+                # initializer with the same labels, independent of selector kind.
+                twins = {p['id'].partition('::SYNTHESIZED::')[0] for p in rows
+                         if p['name'] == row['name'] and p['parameters'] == row['parameters']
+                         and p['id'].endswith('::SYNTHESIZED::' + owner)}
+                twins = {s for s in twins if s in canonical and canonical[s]['name'] != row['name']}
+                if len(twins) == 1:
+                    found[row['id']] = twins.pop()
+                elif len(alternatives) == 1 and selector.startswith(owner + '(cm)'):
                     found[row['id']] = alternatives[0]
             continue
         peer = canonical[selector]

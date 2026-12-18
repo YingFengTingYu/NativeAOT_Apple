@@ -108,6 +108,13 @@ def generate(target, output, module, sources, frameworks, bridge):
                 rows = target.inspect(spec.get('module', name))
             for extra in spec.get('index', []):
                 rows.extend(target.inspect(extra, extensions=True))
+            if spec.get('checkOverlayProperties'):
+                import overlay_getters
+                omitted = overlay_getters.verify(target, name, rows)
+                rows = [r for r in rows if r['id'] not in omitted]
+            if spec.get('nonescapableTypes'):
+                from move_only import verify
+                verify(target, name, spec['nonescapableTypes'], 'Escapable')
             if spec.get('canonicalSelectors'):
                 from selector_forms import renamed
                 aliases = renamed(rows)

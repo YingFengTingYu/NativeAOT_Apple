@@ -2144,3 +2144,15 @@ WebKit、NaturalLanguage、SceneKit、SpriteKit、Vision、MapKit、Authenticati
 将其作为排查线索。被排除的拼写仍以 alternate-selector-spelling 记录在 notGenerated，
 canonicalCandidate 指向可核对的候选 ID。不会因此算作已绑定。模拟器只在本地检查页面属性、
 坐标变换、向量构造和类型值，不加载网页、请求健康或相册访问、启动语音识别或建立网络隧道。
+
+### 媒体框架中的所有权与访问器
+
+AVFAudio、AVFoundation、CoreImage、CoreVideo、CoreMedia 和 Observation 使用按目标检查的公开类型。
+音频的 ChannelData 和 MutableChannelData 不能逃逸借用范围，不能把它们放入普通的托管包装器。
+CVMutablePixelBuffer、CMMutableDataBlockBuffer 与 ObservationTracking.Event 不可复制。
+[类型检查](move_only.py) 从每侧 SDK 的 Swift 接口验证这些限制。只读像素缓冲区复用 ARKit 的现有包装器。
+
+[属性检查](overlay_getters.py) 保留 AVError.device 与 mediaType 的旧字符串形式为缺口，
+当前 Swift 导入已废弃这两种签名。AVSampleBufferVideoRenderer.presentationTimeExpectation
+只允许写入，现有生成器要求可读属性，暂列 unavailable-getter。若 SDK 的这些约束有变化，构建会要求复核。
+本地检查语音文本、空间音频参数、媒体时间和图像区域，不播放音频、不采集麦克风或相机数据。

@@ -1339,9 +1339,9 @@ def discover_types(rows, spec):
     adapters = set(spec.get('adapterTypes', ()))
     if adapters.intersection(seeds):
         raise ValueError('A seed type cannot also be an adapter type')
-    blocked = set(spec.get('noncopyableTypes', ()))
+    blocked = set(spec.get('noncopyableTypes', ())) | set(spec.get('nonescapableTypes', ()))
     if blocked.intersection(seeds):
-        raise ValueError('A noncopyable type cannot be a boxed seed')
+        raise ValueError('A noncopyable or nonescapable type cannot be a boxed seed')
     return sorted(selected - adapters - blocked)
 
 
