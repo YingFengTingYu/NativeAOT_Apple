@@ -212,6 +212,22 @@ class CoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'same SDK'):
             compare(old, new, **allow)
 
+    def test_c_fields_do_not_prevent_first_full_scan(self):
+        old = dict(report(), scope='headers')
+        data = old['members'].pop('Kit:s:frame')
+        old['members']['Kit:c:@S@Frame@FI@buffer'] = dict(data, kind='property')
+        new = deepcopy(old)
+        new['members']['Kit:c:objc(cs)View'] = dict(module='Kit', name='View', kind='class',
+                                                   targets={'device': dict(status='bgen', detail=['Kit.View'])})
+        new['total'] += 1
+        allow = dict(allow_new_header_members=['Kit'])
+        self.assertEqual(compare(old, new, **allow), {'Kit': 1})
+        for inventory in (old, new):
+            members = inventory['members']
+            members['Kit:c:objc(cs)Frame(py)buffer'] = members.pop('Kit:c:@S@Frame@FI@buffer')
+        with self.assertRaisesRegex(ValueError, 'same SDK'):
+            compare(old, new, **allow)
+
     def test_new_nested_enums_must_be_whole_and_explicit(self):
         old = dict(report(), scope='headers')
         original = old['members'].pop('Kit:s:frame')

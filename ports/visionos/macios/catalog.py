@@ -400,8 +400,13 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
     # selector or a change within an existing framework still fails below.
     scope = current.get('scope')
     kinds = {}
-    for item in before.values():
-        kinds.setdefault(item['module'], set()).add(item.get('kind'))
+    for key, item in before.items():
+        kind = item.get('kind')
+        # The enum scanner also imports C records. Clang represents their
+        # fields as properties, distinct from Objective-C accessors.
+        if scope == 'headers' and kind == 'property' and '@FI@' in key and ':c:objc' not in key:
+            kind = 'struct.field'
+        kinds.setdefault(item['module'], set()).add(kind)
 
     def allowed(key):
         item = after[key]
@@ -413,7 +418,7 @@ def same_surface(previous, current, *, allow_new_header_frameworks=False, allow_
             # unbound declarations. Never allow removal or changes to existing
             # enum values, availability or projected selectors.
             if (scope == 'headers' and module in allow_new_header_members
-                    and kinds[module] <= {'enum', 'enum.case', 'var'}):
+                    and kinds[module] <= {'enum', 'enum.case', 'var', 'struct', 'struct.field'}):
                 # A nested public framework can add entire enums to the
                 # umbrella. Existing enums retain their exact case sets.
                 if item.get('kind') == 'enum':
