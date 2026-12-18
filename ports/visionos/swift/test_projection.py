@@ -18,6 +18,35 @@ def item(path, kind, decl, result='Void', args=(), minimum=None):
                 introduced=minimum, status='introduced-later' if minimum else 'available')
 
 
+class WebReplyTests(unittest.TestCase):
+    def test_completion_inputs_are_borrowed_before_starting_the_task(self):
+        import web_calls
+        emitter = Emitter('Bridge', set())
+        types = ['WKWebView', 'WKFrameInfo', 'WKContentWorld', 'WKFindResult', 'WKFindConfiguration', 'WKPDFConfiguration']
+        rows = [item([t], 'class', '@MainActor class ' + t) for t in types]
+        for name, (_, args, result, _) in web_calls.CALLS.items():
+            effects = ' async throws' if result == 'Any?' else ''
+            row = item(['WKWebView', name], 'method', '@MainActor func ' + name + effects, result, args)
+            self.assertNotIn('web_call', web_calls.lower(dict(row, result='Int')))
+            self.assertNotIn('web_call', web_calls.lower(dict(row, parameters=[*args, 'Int'])))
+            rows.append(row)
+        emitter.module('WebKit', rows, types)
+        cs = '\n'.join(emitter.managed)
+        self.assertEqual(sum(r['status'] == 'swift-async' for r in emitter.report), 8)
+        self.assertEqual(cs.count(' FromNative('), 3)
+        self.assertIn('Task<global::Foundation.NSObject?> CallJavaScriptWithCompletionAsync', cs)
+        self.assertIn('Task<global::Foundation.NSData> CreatePdfWithCompletionAsync', cs)
+        self.assertIn('Task<WKFindResult> FindWithCompletionAsync', cs)
+        self.assertEqual(emitter.swift.count(web_calls.SUPPORT), 1)
+        calls = [s for s in emitter.swift if 'await receiver.' in s]
+        self.assertEqual(len(calls), 8)
+        for call in calls:
+            before, task = call.split('Task {')
+            self.assertIn('let receiver = vsbBorrow', before)
+            self.assertNotIn('vsbBorrow', task)
+            self.assertNotIn('fromOpaque', task)
+
+
 class ConstantTests(unittest.TestCase):
     def test_scalar_aliases_use_direct_returns(self):
         emitter = Emitter('Bridge', set())

@@ -119,6 +119,8 @@ def pascal(value):
 
 
 def labels(row):
+    if row.get('web_call'):
+        return ['_'] * len(row['parameters'])
     if row.get('visible_ids'):
         return ['threshold', '_']
     if row.get('menu_builder'):
@@ -1559,6 +1561,8 @@ METAL_RESULTS = {
     'MTLAttributeFormat': 'Metal.MTLAttributeFormat',
 }
 OBJC_OBJECTS = {
+    'Foundation.NSObject': ('global::Foundation.NSObject', 'Foundation.NSObject', 'AdoptObject'),
+    'Foundation.NSDictionary': ('global::Foundation.NSDictionary', 'Foundation.NSDictionary', 'AdoptDictionary'),
     'CoreGraphics.CGColorSpace': ('global::CoreGraphics.CGColorSpace', 'CoreGraphics.CGColorSpace', 'AdoptColorSpace'),
     'Metal.MTLBuffer': ('global::Metal.IMTLBuffer', 'AnyObject', 'AdoptMetalBuffer'),
     'Metal.MTLTexture': ('global::Metal.IMTLTexture', 'AnyObject', 'AdoptMetalTexture'),
@@ -1663,7 +1667,8 @@ def qualify_platform_types(row, module):
             return 'UIKit.' + t
         # Foundation owns its Swift value types. For inout operands,
         # borrowing a temporary NSDate conversion would discard the update.
-        if module != 'Foundation' and 'Foundation.' + name in OBJC_OBJECTS:
+        # Untyped Foundation objects need a reviewed ownership and result contract.
+        if module != 'Foundation' and name not in ('NSObject', 'NSDictionary') and 'Foundation.' + name in OBJC_OBJECTS:
             return 'Foundation.' + t
         if name in foundation_keys.VALUES:
             return foundation_keys.qualify(t, module)
@@ -1967,6 +1972,11 @@ class Emitter:
                 # Return the unsigned, pointer-sized value from Metal.h.
                 if metal_stride(name, row):
                     row = dict(row, result='UInt')
+            if name == 'WebKit' and owner == 'WKWebView' and discover:
+                import web_calls
+                row = web_calls.lower(row)
+                if row.get('web_call') and web_calls.SUPPORT not in self.swift:
+                    self.swift.append(web_calls.SUPPORT)
             if row['id'] in equatable:
                 owner = 'Text'
                 row = dict(row, generic=False, result='AnyView', erase_view=True)
@@ -2186,7 +2196,7 @@ class Emitter:
             api = row['path'][-1].split('(')[0]
             if row['kind'] == 'init':
                 api = 'Create' + ''.join(pascal(k) for k in labels(row) if k != '_')
-            member = 'HashInto' if row.get('hash_into') else pascal(api)
+            member = 'HashInto' if row.get('hash_into') else row.get('web_call', pascal(api))
             if row.get('attachmentFactory'):
                 member = 'WithAccessibilityLabel'
             if native_not_found(name, row):
@@ -2319,6 +2329,9 @@ class Emitter:
     internal SwiftHandle Handle {{ get; }}
     internal {alias}(nint retained) => Handle = new SwiftHandle(retained);
     public {override}void Dispose() => Handle.Dispose();''')
+                if name == 'WebKit' and discover and owner in ('WKWebView', 'WKFindConfiguration', 'WKPDFConfiguration'):
+                    import web_calls
+                    web_calls.peer(self, owner)
                 if name == 'ARKit' and owners[owner]['provider']:
                     self.managed.append('SwiftHandle IDataProvider.ProviderHandle => Handle;')
                 if body_source:
@@ -2434,12 +2447,13 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         prop = kind.endswith('property') or row.get('constant', False)
         instance = kind in ('property', 'method')
         context = row['declaration'] + ' ' + info.get('declaration', '')
-        main = ('@MainActor' in context or row.get('erase_view', False)
+        main = ('@MainActor' in context or row.get('web_call') or row.get('erase_view', False)
                 or row.get('scene_modifier', False) or (module == 'SwiftUI' and owner == 'EnvironmentValues'))
         if module == 'RealityKit' and owner == 'RealityViewEntityCollection':
             main = True
         asynchronous = row.get('actor_call') or 'async' in row['declaration'].split()
-        throws = 'throws' in row['declaration'].split()
+        throws = ('throws' in row['declaration'].split() or
+                  bool(row.get('web_call') and row['web_call'] != 'FindWithCompletion'))
         result = row['result']
         if kind == 'init':
             result = owner + ('?' if 'init?' in row['declaration'] else '')
@@ -2469,7 +2483,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
         if module == 'SwiftUI' and owner == 'EnvironmentValues' and prop:
             entry['environmentType'] = managed_type
         prefix = 'public ' + ('' if instance else 'static ') + managed_type + ' ' + member
-        swift_name = row['path'][-1].split('(')[0]
+        swift_name = 'vsb' + row['web_call'] if row.get('web_call') else row['path'][-1].split('(')[0]
         direct = '$s' + row['id'][2:]
         can_import = (kind == 'func' and not main and not asynchronous and row['id'].startswith('s:') and direct in self.exports
                       and all(p in SCALARS for p in args) and result in (*SCALARS, '()', 'Void'))

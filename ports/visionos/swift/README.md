@@ -22,6 +22,19 @@ python3 ports/visionos/swift/coverage.py
 - `notGenerated` 分别记录引入版本、可用状态和待绑定原因。实际生成失败的项目保留生成器的诊断。未选择的 Swift 声明按原始签名分类，协议成员单列，尚未编译的候选项仍算待绑定。只有双目标编译出的绑定才进入 `bound`。使用 `--require-complete` 可以要求所有被统计的 Swift 成员零缺口。普通检查也会阻止已有映射丢失或改名。验证通过后用 `--record` 更新基线并检查差异。
 - 每批变更要验证生成结果、真机和模拟器链接及签名，并在可用的模拟器上执行行为测试。需要传感器、授权或硬件的路径单独标记。发布前运行离线工作负载和 WindEngine 回归。
 
+### WebKit 脚本和文档
+
+通过 `FromNative` 把 macios 视图交给 Swift 调用。两个包装器引用同一对象，分别释放。需要在主线程创建包装器和启动操作，等待任务时保持 UI 线程可用。以下示例假定 `nativeView` 已加载网页。
+
+```csharp
+using var view = SwiftBindings.WebKit.WKWebView.FromNative (nativeView);
+using var world = SwiftBindings.WebKit.WKContentWorld.Page;
+using var title = await view.EvaluateJavaScriptAsync ("document.title", null, world);
+Console.WriteLine (title?.ToString ());
+```
+
+脚本参数使用字符串键的 `Foundation.NSDictionary`。WebKit 负责校验值的类型。结果通过 Foundation 桥接为可空的 `NSObject`，使用后需释放。带 `WithCompletionAsync` 后缀的方法调用 Swift 的完成回调重载，返回单次完成的任务。脚本和导出失败时任务抛出带原生错误描述的 `InvalidOperationException`。查找和 PDF 配置也可用 `FromNative` 传入，PDF 和网页归档返回 `NSData`。
+
 ### 框架全局常量
 
 读取 `SwiftBindings.ImageIO.Functions.KCGImagePropertyPixelWidth` 等静态属性会调用对应的 SDK 入口。只读字符串和 `CFString` 都返回 C# 字符串。可写的全局变量保留在待审清单里。
