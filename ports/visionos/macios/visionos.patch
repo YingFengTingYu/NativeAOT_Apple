@@ -9931,10 +9931,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..94d6ce8834a38450a5a3a2fd238eafbb28a1c086
+index 0000000000000000000000000000000000000000..f951b3c27dad9c220546bf3de5f3840b960724b6
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2603 @@
+@@ -0,0 +1,2607 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -11202,7 +11202,7 @@ index 0000000000000000000000000000000000000000..94d6ce8834a38450a5a3a2fd238eafbb
 +                // The block receives a borrowed texture and must retain it instead.
 +                if ((nativeName == "MTKTextureLoader" && selector.StartsWith ("newTexture", StringComparison.Ordinal) &&
 +                     selector.EndsWith (":error:", StringComparison.Ordinal)) ||
-+                    (nativeName is "MDLMeshBufferAllocator" or "MTKMesh" && selector.StartsWith ("new", StringComparison.Ordinal)))
++                    (nativeName is "MDLMeshBufferAllocator" or "MTKMesh" or "MTLFXSpatialScalerDescriptor" && selector.StartsWith ("new", StringComparison.Ordinal)))
 +                    attributes = attributes.Add (AttributeList (SingletonSeparatedList (Attribute (IdentifierName ("Release"))))
 +                        .WithTarget (AttributeTargetSpecifier (Token (SyntaxKind.ReturnKeyword))));
 +                if (framework == "Metal" && nativeOnly) {
@@ -11542,6 +11542,10 @@ index 0000000000000000000000000000000000000000..94d6ce8834a38450a5a3a2fd238eafbb
 +            !Attributes (projection).Any (a => a.Name.ToString () == "DisableDefaultCtor"))
 +            projection = projection.AddAttributeLists (AttributeList (SingletonSeparatedList (
 +                Attribute (IdentifierName ("DisableDefaultCtor")))));
++        // The public MetalFX umbrella exposes +new on this descriptor
++        // on visionOS. Its creation must go through the physical guard.
++        if (nativeName == "MTLFXSpatialScalerDescriptor")
++            projection = projection.WithAttributeLists (SelectAttributes (decl, "BaseType"));
 +        if (nativeName == "CAAction")
 +            projection = projection.WithAttributeLists (SelectAttributes (decl, "BaseType", "Protocol", "Model"));
 +        if (legacy.ContainsKey ($"{framework}.{nativeName}"))
@@ -26183,10 +26187,10 @@ index 0000000000000000000000000000000000000000..0103c8cb2d3d87fbec8b66887281f773
 +}
 diff --git a/visionos/WindowProbe/Program.cs b/visionos/WindowProbe/Program.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e3ca0b62a6c774db77982368d67fac1375fabb90
+index 0000000000000000000000000000000000000000..46887ebeee5bba1122be00e9dcc6e3ac4df27b64
 --- /dev/null
 +++ b/visionos/WindowProbe/Program.cs
-@@ -0,0 +1,1807 @@
+@@ -0,0 +1,1808 @@
 +using Foundation;
 +using AVFoundation;
 +using RK = SwiftBindings.RealityKit;
@@ -26472,6 +26476,7 @@ index 0000000000000000000000000000000000000000..e3ca0b62a6c774db77982368d67fac13
 +    MatrixValues.Check ();
 +    TensorGuards.Check ();
 +    MetalIOGuards.Check ();
++    ScalerGuards.Check ();
 +    Metal4Guards.Check ();
 +    LayerMetalGuards.Check ();
 +    MetalQueueGuards.Check ();
@@ -28351,6 +28356,37 @@ index 0000000000000000000000000000000000000000..9416235cc627e41a6603bb794ad6d4b5
 +        if (color == 0 || space == 0 || color == space)
 +            throw new Exception ("Unexpected Core Foundation type IDs");
 +        Console.WriteLine ("macios Swift audio counts, signed samples, PCM bounds and native type IDs PASS");
++    }
++}
+diff --git a/visionos/WindowProbe/ScalerGuards.cs b/visionos/WindowProbe/ScalerGuards.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..b59666d03aa8e9f8868ac32d947d431859dc0bcf
+--- /dev/null
++++ b/visionos/WindowProbe/ScalerGuards.cs
+@@ -0,0 +1,25 @@
++using Metal;
++using MetalFX;
++using System.Runtime.Versioning;
++
++static class ScalerGuards {
++    static void Rejected (Action request) {
++        try { request (); }
++        catch (PlatformNotSupportedException e) when (e.Message.Contains ("physical visionOS device")) { return; }
++        throw new Exception ("Physical MetalFX call reached the simulator");
++    }
++
++    [SupportedOSPlatform ("visionos26.0")]
++    static void CheckMetal4 (IMTLDevice device) =>
++        Rejected (() => MTLFXSpatialScalerDescriptor.SupportsMetal4FX (device));
++
++    internal static void Check () {
++        if (!VisionOS.Platform.IsSimulator) return;
++        using var device = MTLDevice.SystemDefault ?? throw new Exception ("Missing Metal device");
++        Rejected (() => { using var descriptor = new MTLFXSpatialScalerDescriptor (); });
++        Rejected (() => MTLFXSpatialScalerDescriptor.SupportsDevice (device));
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26))
++            CheckMetal4 (device);
++        Console.WriteLine ("macios MetalFX descriptor and support queries blocked on simulator PASS");
 +    }
 +}
 diff --git a/visionos/WindowProbe/SceneActions.cs b/visionos/WindowProbe/SceneActions.cs
@@ -33979,7 +34015,7 @@ index 0000000000000000000000000000000000000000..564d6bed10a1877d555b4f3b95740861
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..bf146d9b4dbb8fa89f4b397d9d2fac0685ffcce4
+index 0000000000000000000000000000000000000000..3cc0a0cff6722da2ff708d66a9f12cfb4e4e4b0e
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -34376,7 +34412,7 @@ index 0000000000000000000000000000000000000000..bf146d9b4dbb8fa89f4b397d9d2fac06
 +               'RealityKit asynchronous texture slices and ownership',
 +               'spatial world gesture and listener release',
 +               'accessibility trait roundtrip and layout notification', (OBJ / 'payload-marker.txt').read_text(),
-+               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
++               (OBJ / 'alias-marker.txt').read_text(), (OBJ / 'alias-fields-marker.txt').read_text(), 'typed sound, audio, controller and MetalKit string APIs', 'paired arrays, text dictionaries and bar items', 'paired completion blocks, copied callbacks and errors', 'WebKit rule success and errors, AVFoundation track array and result block release', 'UIKit prepared bitmap and thumbnail, WebKit identifier array', 'ImageRenderer pixels and image peers, scoped draw, failures and publisher disposal', 'Foundation timer block identity and AVFoundation signed track lookup', 'UIBezierPath CGPath copies, SpriteKit shape, CIColor space and Metal queue lifetime', 'NSArray selectors sort strings, set label text and detach views', 'UIKit document keys, embedded NUL and inherited Swift hashes', 'Map camera fallback, payment and subscription labels, photo ordering and overlay values', 'NSURL relative, filesystem and bookmark selectors, UIInteraction attachment', 'Static and instance dispatch, text scopes, highlight round trip and color components', 'Metal 4 drawable, presentation and render context rejected before simulator native access', 'Location coordinate ABI, distance, source, camera, map point and region round trips', 'Core Image BGRA render, Core ML retained pixels and format description type checks', 'CF type IDs match live objects and public type queries', 'Swift pixel retention, UIKit and SwiftUI path copies and CloudKit relative location', 'Foundation object identity, indexed mutation, set algebra and independent filtering', 'Swift attributed text, nil label, native decimal and Core Media errors', 'SIMD float2, padded float3, float4 and timed transforms', 'Column-major matrices, native quaternion rotation and timed transforms', 'Metal tensor, resource view and binary function simulator guards', 'Metal I/O descriptor, three device factories and shared queue guards', 'MetalFX descriptor and support queries blocked on simulator', 'paired error outputs, failable initialization and property lists', 'paired initializers, native nil and factory dispatch', 'typed block factories, callback ABI, copy and release',
 +               (OBJ / 'cache-marker.txt').read_text(), 'Matter read filters and subscription intervals',
 +               'Matter write timeout and data version',
 +               (OBJ / 'filter-marker.txt').read_text(), 'Core Image typed inputs and render',
@@ -36482,10 +36518,10 @@ index 0000000000000000000000000000000000000000..642169ee5641b17e62f1a681787c108c
 +}
 diff --git a/visionos/device-only.json b/visionos/device-only.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..d27198fdd5c77bfa9073b284de2d1f997a883741
+index 0000000000000000000000000000000000000000..9cbb6dd0597abcde96d027407d4abb1bc0c1d102
 --- /dev/null
 +++ b/visionos/device-only.json
-@@ -0,0 +1,668 @@
+@@ -0,0 +1,738 @@
 +{
 +  "Metal": {
 +    "MTL4AccelerationStructureBoundingBoxGeometryDescriptor": [
@@ -37148,6 +37184,76 @@ index 0000000000000000000000000000000000000000..d27198fdd5c77bfa9073b284de2d1f99
 +      "requiredThreadsPerThreadgroup"
 +    ]
 +  },
++  "MetalFX": {
++    "MTL4FXSpatialScaler": [
++      "encodeToCommandBuffer:"
++    ],
++    "MTLFXSpatialScaler": [
++      "encodeToCommandBuffer:"
++    ],
++    "MTLFXSpatialScalerBase": [
++      "colorProcessingMode",
++      "colorTexture",
++      "colorTextureFormat",
++      "colorTextureUsage",
++      "fence",
++      "inputContentHeight",
++      "inputContentWidth",
++      "inputHeight",
++      "inputWidth",
++      "outputHeight",
++      "outputTexture",
++      "outputTextureFormat",
++      "outputTextureUsage",
++      "outputWidth"
++    ],
++    "MTLFXSpatialScalerDescriptor": [
++      "colorProcessingMode",
++      "colorTextureFormat",
++      "inputHeight",
++      "inputWidth",
++      "newSpatialScalerWithDevice:",
++      "newSpatialScalerWithDevice:compiler:",
++      "outputHeight",
++      "outputTextureFormat",
++      "outputWidth",
++      "supportsDevice:",
++      "supportsMetal4FX:"
++    ],
++    "MTLFXTemporalScalerBase": [
++      "colorTexture",
++      "colorTextureFormat",
++      "colorTextureUsage",
++      "depthReversed",
++      "depthTexture",
++      "depthTextureFormat",
++      "depthTextureUsage",
++      "exposureTexture",
++      "fence",
++      "inputContentHeight",
++      "inputContentMaxScale",
++      "inputContentMinScale",
++      "inputContentWidth",
++      "inputHeight",
++      "inputWidth",
++      "jitterOffsetX",
++      "jitterOffsetY",
++      "motionTexture",
++      "motionTextureFormat",
++      "motionTextureUsage",
++      "motionVectorScaleX",
++      "motionVectorScaleY",
++      "outputHeight",
++      "outputTexture",
++      "outputTextureFormat",
++      "outputTextureUsage",
++      "outputWidth",
++      "preExposure",
++      "reactiveMaskTexture",
++      "reactiveMaskTextureFormat",
++      "reset"
++    ]
++  },
 +  "MetalKit": {
 +    "MTKView": [
 +      "currentMTL4RenderPassDescriptor"
@@ -37156,10 +37262,10 @@ index 0000000000000000000000000000000000000000..d27198fdd5c77bfa9073b284de2d1f99
 +}
 diff --git a/visionos/device-protocols.json b/visionos/device-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..625c6bc60d5fbf99f1ac46f69f4c70b568ed22af
+index 0000000000000000000000000000000000000000..c8ac867c282b1c5c02f77b7c1b2e42384316edcc
 --- /dev/null
 +++ b/visionos/device-protocols.json
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,36 @@
 +{
 +  "Metal": [
 +    "MTL4Archive",
@@ -37188,14 +37294,20 @@ index 0000000000000000000000000000000000000000..625c6bc60d5fbf99f1ac46f69f4c70b5
 +    "MTLTensorAuxiliaryPlane",
 +    "MTLTensorBinding",
 +    "MTLTextureViewPool"
++  ],
++  "MetalFX": [
++    "MTL4FXSpatialScaler",
++    "MTLFXSpatialScaler",
++    "MTLFXSpatialScalerBase",
++    "MTLFXTemporalScalerBase"
 +  ]
 +}
 diff --git a/visionos/device_surface.py b/visionos/device_surface.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..cb1b075b3f848d76b8d5498ac7869174da7fa51d
+index 0000000000000000000000000000000000000000..f0b2d254a6e8fd50d94c301bbe384b00daa27cd9
 --- /dev/null
 +++ b/visionos/device_surface.py
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,128 @@
 +"""Keep physical-device declarations out of the simulator inventory."""
 +import copy
 +import json
@@ -37203,6 +37315,17 @@ index 0000000000000000000000000000000000000000..cb1b075b3f848d76b8d5498ac7869174
 +
 +DEVICE = 'visionos-arm64'
 +SIM = 'visionossimulator-arm64'
++
++# Shared metadata, but no framework stub or headers on the simulator.
++PHYSICAL_FRAMEWORKS = frozenset({'MetalFX'})
++
++
++def scan_framework(module, rid, owners, present):
++    if module not in PHYSICAL_FRAMEWORKS:
++        return True
++    if owners or rid not in (DEVICE, SIM) or present != (rid == DEVICE):
++        raise ValueError('Review physical framework presence or shared selection: ' + module)
++    return present
 +
 +
 +def read():
@@ -37315,10 +37438,10 @@ index 0000000000000000000000000000000000000000..cb1b075b3f848d76b8d5498ac7869174
 +            raise ValueError('Missing physical-device guard for ' + row['name'])
 diff --git a/visionos/enum-frameworks.json b/visionos/enum-frameworks.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..fd04f235bd34f1acc5612649ef731e024d90bd6f
+index 0000000000000000000000000000000000000000..559e929fc0f94f3de10b2f78bc6226392f65cd45
 --- /dev/null
 +++ b/visionos/enum-frameworks.json
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,47 @@
 +{
 +  "ARKit": [],
 +  "ARKitCore": [
@@ -37350,7 +37473,9 @@ index 0000000000000000000000000000000000000000..fd04f235bd34f1acc5612649ef731e02
 +    "IOSurface/IOSurfaceRef.h",
 +    "IOSurface/IOSurfaceObjC.h"
 +  ],
-+  "MetalFX": [],
++  "MetalFX": [
++    "MetalFX/MetalFX.h"
++  ],
 +  "Network": [],
 +  "OpenGLES": [
 +    "OpenGLES/EAGL.h"
@@ -37935,10 +38060,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..5230ddd681db6cf4b34d8730412c036d02008f25
+index 0000000000000000000000000000000000000000..7521bb07d5a844538ebf8c4ab31f2860b670223e
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,227596 @@
+@@ -0,0 +1,227813 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -175474,6 +175599,49 @@ index 0000000000000000000000000000000000000000..5230ddd681db6cf4b34d8730412c036d
 +    "Metal.MTLDepthStencilDescriptor.get_Label",
 +    "Metal.MTLDepthStencilDescriptor.set_Label"
 +  ],
++  "c:objc(cs)MTLFXSpatialScalerDescriptor": [
++    "MetalFX.MTLFXSpatialScalerDescriptor"
++  ],
++  "c:objc(cs)MTLFXSpatialScalerDescriptor(cm)supportsDevice:": [
++    "MetalFX.MTLFXSpatialScalerDescriptor.SupportsDevice"
++  ],
++  "c:objc(cs)MTLFXSpatialScalerDescriptor(cm)supportsMetal4FX:": [
++    "MetalFX.MTLFXSpatialScalerDescriptor.SupportsMetal4FX"
++  ],
++  "c:objc(cs)MTLFXSpatialScalerDescriptor(im)newSpatialScalerWithDevice:": [
++    "MetalFX.MTLFXSpatialScalerDescriptor.Create"
++  ],
++  "c:objc(cs)MTLFXSpatialScalerDescriptor(im)newSpatialScalerWithDevice:compiler:": [
++    "MetalFX.MTLFXSpatialScalerDescriptor.Create"
++  ],
++  "c:objc(cs)MTLFXSpatialScalerDescriptor(py)colorProcessingMode": [
++    "MetalFX.MTLFXSpatialScalerDescriptor.get_ColorProcessingMode",
++    "MetalFX.MTLFXSpatialScalerDescriptor.set_ColorProcessingMode"
++  ],
++  "c:objc(cs)MTLFXSpatialScalerDescriptor(py)colorTextureFormat": [
++    "MetalFX.MTLFXSpatialScalerDescriptor.get_ColorTextureFormat",
++    "MetalFX.MTLFXSpatialScalerDescriptor.set_ColorTextureFormat"
++  ],
++  "c:objc(cs)MTLFXSpatialScalerDescriptor(py)inputHeight": [
++    "MetalFX.MTLFXSpatialScalerDescriptor.get_InputHeight",
++    "MetalFX.MTLFXSpatialScalerDescriptor.set_InputHeight"
++  ],
++  "c:objc(cs)MTLFXSpatialScalerDescriptor(py)inputWidth": [
++    "MetalFX.MTLFXSpatialScalerDescriptor.get_InputWidth",
++    "MetalFX.MTLFXSpatialScalerDescriptor.set_InputWidth"
++  ],
++  "c:objc(cs)MTLFXSpatialScalerDescriptor(py)outputHeight": [
++    "MetalFX.MTLFXSpatialScalerDescriptor.get_OutputHeight",
++    "MetalFX.MTLFXSpatialScalerDescriptor.set_OutputHeight"
++  ],
++  "c:objc(cs)MTLFXSpatialScalerDescriptor(py)outputTextureFormat": [
++    "MetalFX.MTLFXSpatialScalerDescriptor.get_OutputTextureFormat",
++    "MetalFX.MTLFXSpatialScalerDescriptor.set_OutputTextureFormat"
++  ],
++  "c:objc(cs)MTLFXSpatialScalerDescriptor(py)outputWidth": [
++    "MetalFX.MTLFXSpatialScalerDescriptor.get_OutputWidth",
++    "MetalFX.MTLFXSpatialScalerDescriptor.set_OutputWidth"
++  ],
 +  "c:objc(cs)MTLFunctionConstant": [
 +    "Metal.MTLFunctionConstant"
 +  ],
@@ -257470,6 +257638,12 @@ index 0000000000000000000000000000000000000000..5230ddd681db6cf4b34d8730412c036d
 +  "c:objc(pl)MTL4CounterHeap(py)type": [
 +    "Metal.IMTL4CounterHeap.get_Type"
 +  ],
++  "c:objc(pl)MTL4FXSpatialScaler": [
++    "MetalFX.IMTL4FXSpatialScaler"
++  ],
++  "c:objc(pl)MTL4FXSpatialScaler(im)encodeToCommandBuffer:": [
++    "MetalFX.IMTL4FXSpatialScaler.Encode"
++  ],
 +  "c:objc(pl)MTL4MachineLearningCommandEncoder": [
 +    "Metal.IMTL4MachineLearningCommandEncoder"
 +  ],
@@ -258689,6 +258863,174 @@ index 0000000000000000000000000000000000000000..5230ddd681db6cf4b34d8730412c036d
 +  "c:objc(pl)MTLEvent(py)label": [
 +    "Metal.IMTLEvent.get_Label",
 +    "Metal.IMTLEvent.set_Label"
++  ],
++  "c:objc(pl)MTLFXSpatialScaler": [
++    "MetalFX.IMTLFXSpatialScaler"
++  ],
++  "c:objc(pl)MTLFXSpatialScaler(im)encodeToCommandBuffer:": [
++    "MetalFX.IMTLFXSpatialScaler.Encode"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase": [
++    "MetalFX.IMTLFXSpatialScalerBase"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)colorProcessingMode": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_ColorProcessingMode"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)colorTexture": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_ColorTexture",
++    "MetalFX.IMTLFXSpatialScalerBase.set_ColorTexture"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)colorTextureFormat": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_ColorTextureFormat"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)colorTextureUsage": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_ColorTextureUsage"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)fence": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_Fence",
++    "MetalFX.IMTLFXSpatialScalerBase.set_Fence"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)inputContentHeight": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_InputContentHeight",
++    "MetalFX.IMTLFXSpatialScalerBase.set_InputContentHeight"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)inputContentWidth": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_InputContentWidth",
++    "MetalFX.IMTLFXSpatialScalerBase.set_InputContentWidth"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)inputHeight": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_InputHeight"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)inputWidth": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_InputWidth"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)outputHeight": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_OutputHeight"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)outputTexture": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_OutputTexture",
++    "MetalFX.IMTLFXSpatialScalerBase.set_OutputTexture"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)outputTextureFormat": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_OutputTextureFormat"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)outputTextureUsage": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_OutputTextureUsage"
++  ],
++  "c:objc(pl)MTLFXSpatialScalerBase(py)outputWidth": [
++    "MetalFX.IMTLFXSpatialScalerBase.get_OutputWidth"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase": [
++    "MetalFX.IMTLFXTemporalScalerBase"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)colorTexture": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_ColorTexture",
++    "MetalFX.IMTLFXTemporalScalerBase.set_ColorTexture"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)colorTextureFormat": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_ColorTextureFormat"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)colorTextureUsage": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_ColorTextureUsage"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)depthReversed": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_DepthReversed",
++    "MetalFX.IMTLFXTemporalScalerBase.set_DepthReversed"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)depthTexture": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_DepthTexture",
++    "MetalFX.IMTLFXTemporalScalerBase.set_DepthTexture"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)depthTextureFormat": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_DepthTextureFormat"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)depthTextureUsage": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_DepthTextureUsage"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)exposureTexture": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_ExposureTexture",
++    "MetalFX.IMTLFXTemporalScalerBase.set_ExposureTexture"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)fence": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_Fence",
++    "MetalFX.IMTLFXTemporalScalerBase.set_Fence"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)inputContentHeight": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_InputContentHeight",
++    "MetalFX.IMTLFXTemporalScalerBase.set_InputContentHeight"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)inputContentMaxScale": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_InputContentMaxScale"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)inputContentMinScale": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_InputContentMinScale"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)inputContentWidth": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_InputContentWidth",
++    "MetalFX.IMTLFXTemporalScalerBase.set_InputContentWidth"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)inputHeight": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_InputHeight"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)inputWidth": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_InputWidth"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)jitterOffsetX": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_JitterOffsetX",
++    "MetalFX.IMTLFXTemporalScalerBase.set_JitterOffsetX"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)jitterOffsetY": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_JitterOffsetY",
++    "MetalFX.IMTLFXTemporalScalerBase.set_JitterOffsetY"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)motionTexture": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_MotionTexture",
++    "MetalFX.IMTLFXTemporalScalerBase.set_MotionTexture"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)motionTextureFormat": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_MotionTextureFormat"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)motionTextureUsage": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_MotionTextureUsage"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)motionVectorScaleX": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_MotionVectorScaleX",
++    "MetalFX.IMTLFXTemporalScalerBase.set_MotionVectorScaleX"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)motionVectorScaleY": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_MotionVectorScaleY",
++    "MetalFX.IMTLFXTemporalScalerBase.set_MotionVectorScaleY"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)outputHeight": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_OutputHeight"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)outputTexture": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_OutputTexture",
++    "MetalFX.IMTLFXTemporalScalerBase.set_OutputTexture"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)outputTextureFormat": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_OutputTextureFormat"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)outputTextureUsage": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_OutputTextureUsage"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)outputWidth": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_OutputWidth"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)preExposure": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_PreExposure",
++    "MetalFX.IMTLFXTemporalScalerBase.set_PreExposure"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)reactiveMaskTexture": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_ReactiveMaskTexture",
++    "MetalFX.IMTLFXTemporalScalerBase.set_ReactiveMaskTexture"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)reactiveMaskTextureFormat": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_ReactiveMaskTextureFormat"
++  ],
++  "c:objc(pl)MTLFXTemporalScalerBase(py)reset": [
++    "MetalFX.IMTLFXTemporalScalerBase.get_Reset",
++    "MetalFX.IMTLFXTemporalScalerBase.set_Reset"
 +  ],
 +  "c:objc(pl)MTLFence": [
 +    "Metal.IMTLFence"
@@ -266451,10 +266793,10 @@ index 0000000000000000000000000000000000000000..1bd189bee66590b85d8da62ae445263c
 +    print(f'bgen emitted {len(sources)} sources, selected types verified')
 diff --git a/visionos/headers.py b/visionos/headers.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..4e81f6d5dd686f3845e3f2bce46ea84de39463cc
+index 0000000000000000000000000000000000000000..65f31651f290c65428b5986daf46c6d9140dcfad
 --- /dev/null
 +++ b/visionos/headers.py
-@@ -0,0 +1,439 @@
+@@ -0,0 +1,441 @@
 +"""Check the projection against both Apple SDKs, preserving distinct symbol IDs."""
 +import json
 +import re
@@ -266696,7 +267038,7 @@ index 0000000000000000000000000000000000000000..4e81f6d5dd686f3845e3f2bce46ea84d
 +        headers = next((base / (module + '.framework') / 'Headers' for base in
 +                        (library / 'Frameworks', search) if (base / (module + '.framework') / 'Headers').is_dir()), None)
 +        if headers is None:
-+            if rid == 'visionossimulator-arm64' and module in ('ARKitCore', 'MetalFX', 'ScreenCaptureKit'):
++            if rid == 'visionossimulator-arm64' and module in ('ARKitCore', 'ScreenCaptureKit'):
 +                return []  # Keep the device graph, but no projection from a single target.
 +            raise ValueError(f'Missing {module} headers for {rid}')
 +        dest = OBJ / rid / 'headers'
@@ -266734,6 +267076,7 @@ index 0000000000000000000000000000000000000000..4e81f6d5dd686f3845e3f2bce46ea84d
 +
 +
 +def validate():
++    import device_surface
 +    selected = json.loads((HERE / 'members.json').read_text())
 +    # C-only modules still need an independent symbol graph for each target.
 +    for module in json.loads((HERE / 'functions.json').read_text()):
@@ -266767,6 +267110,8 @@ index 0000000000000000000000000000000000000000..4e81f6d5dd686f3845e3f2bce46ea84d
 +        sysroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
 +        for module, owners in selected.items():
 +            headers = Path(sysroot) / 'System/Library/Frameworks' / (module + '.framework') / 'Headers'
++            if not device_surface.scan_framework(module, rid, owners, headers.is_dir()):
++                continue
 +            output = OBJ / 'headers.json'
 +            clang = ['xcrun', 'clang', '-target', triple, '-isysroot', sysroot, '-extract-api',
 +                     '-x', 'objective-c-header', '-fobjc-arc', '-fblocks', '-o', output]
@@ -266860,7 +267205,6 @@ index 0000000000000000000000000000000000000000..4e81f6d5dd686f3845e3f2bce46ea84d
 +        rows.extend(enum_headers(expanded, triple, sysroot, rid, selected))
 +        rows.sort(key=lambda row: (row['framework'], row['id']))
 +        print(f"{rid} Xcode SDK {inventory[rid]['sdk']}: {len(rows)} public declarations indexed")
-+    import device_surface
 +    extra = device_surface.read()
 +    device = device_surface.validate(inventory, selected, extra, device_surface.protocol_owners())
 +    for row in device:
@@ -272736,20 +273080,20 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ab14dd9e8a5979e7748bac67326b08d613c493f
+index 0000000000000000000000000000000000000000..be8c778a375a5159258209b37a646cee9d33e5ef
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 272
++  "packRevision": 273
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..50d31a709db2455c319a695773c81b9eb003dda5
+index 0000000000000000000000000000000000000000..744e780c8ca38400a630cf0843dd24e38bb01471
 --- /dev/null
 +++ b/visionos/members.json
-@@ -0,0 +1,39221 @@
+@@ -0,0 +1,39222 @@
 +{
 +  "Foundation": {
 +    "NSDate": [
@@ -311969,7 +312313,8 @@ index 0000000000000000000000000000000000000000..50d31a709db2455c319a695773c81b9e
 +      "activitySummary",
 +      "setActivitySummary:animated:"
 +    ]
-+  }
++  },
++  "MetalFX": {}
 +}
 diff --git a/visionos/metal_arrays.py b/visionos/metal_arrays.py
 new file mode 100644
@@ -312213,10 +312558,10 @@ index 0000000000000000000000000000000000000000..d948058b893ff1dd84c04c02e4fef910
 +}
 diff --git a/visionos/native-protocols.json b/visionos/native-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..d31de18df36333cff54a460f7b14c88c85d86272
+index 0000000000000000000000000000000000000000..3d658dd8b7891911b32b44d4cb720afec4c1b7e4
 --- /dev/null
 +++ b/visionos/native-protocols.json
-@@ -0,0 +1,4698 @@
+@@ -0,0 +1,4699 @@
 +{
 +  "UIKit": {
 +    "UILayoutGuideAspectFitting": [
@@ -316913,7 +317258,8 @@ index 0000000000000000000000000000000000000000..d31de18df36333cff54a460f7b14c88c
 +      "documentCameraViewControllerDidCancel:",
 +      "documentCameraViewController:didFailWithError:"
 +    ]
-+  }
++  },
++  "MetalFX": {}
 +}
 diff --git a/visionos/paired-definitions.json b/visionos/paired-definitions.json
 new file mode 100644
@@ -320400,10 +320746,10 @@ index 0000000000000000000000000000000000000000..e977de7e7fa6113b5779d014e3740023
 +    compile_platform()
 diff --git a/visionos/probe.py b/visionos/probe.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..acdcf5ae593fe51f99eb9f88f3610f030d2c0b01
+index 0000000000000000000000000000000000000000..fbe4e05d2e2f234dece8756d03b6046bde42dfe4
 --- /dev/null
 +++ b/visionos/probe.py
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,127 @@
 +"""Publish the C# window against an isolated macios overlay of NativeAOT_Apple."""
 +import json
 +import shlex
@@ -320480,7 +320826,17 @@ index 0000000000000000000000000000000000000000..acdcf5ae593fe51f99eb9f88f3610f03
 +    linked = frameworks.get('Include').split(';')
 +    projected = json.loads((HERE / 'members.json').read_text())
 +    fields = json.loads((OBJ / 'field-links.json').read_text())
-+    frameworks.set('Include', ';'.join(dict.fromkeys([*linked, *projected, 'Security', *fields])))
++    from device_surface import DEVICE, PHYSICAL_FRAMEWORKS
++    common = dict.fromkeys([*linked, *projected, 'Security', *fields])
++    if not PHYSICAL_FRAMEWORKS.issubset(projected):
++        raise ValueError('Missing physical framework selection')
++    frameworks.set('Include', ';'.join(m for m in common if m not in PHYSICAL_FRAMEWORKS))
++    # Resolve the RID after project evaluation so a RuntimeIdentifier in
++    # the csproj works the same way as dotnet publish -r.
++    physical = ET.SubElement(xml.getroot(), 'Target', Name='CollectVisionOSPhysicalFrameworks',
++                             BeforeTargets='PublishVisionOSApp', Condition=f"'$(RuntimeIdentifier)' == '{DEVICE}'")
++    ET.SubElement(ET.SubElement(physical, 'ItemGroup'), 'VisionOSFramework',
++                  Include=';'.join(sorted(PHYSICAL_FRAMEWORKS)))
 +    ET.SubElement(xml.find('ItemGroup'), 'VisionOSDirectPInvoke', Include='/usr/lib/libobjc.dylib')
 +    ET.SubElement(xml.find('ItemGroup'), 'VisionOSUnmanagedEntryPointAssembly', Include='Microsoft.visionOS')
 +    xml.write(path)
@@ -324502,12 +324858,22 @@ index 0000000000000000000000000000000000000000..b0a1cd81cdab67ea572101fb41665195
 +        check(before, snapshot({'sim': inspect([row], {'$sXvg', '$sXvs'})}))
 diff --git a/visionos/test_device_surface.py b/visionos/test_device_surface.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..2c1201eb5c1b189a0838468572b78a1d034483c8
+index 0000000000000000000000000000000000000000..2ef8909502bf31c9af6d87d523c5a2d86796ba63
 --- /dev/null
 +++ b/visionos/test_device_surface.py
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,115 @@
 +import unittest
-+from device_surface import DEVICE, SIM, selections, split_owners, simulator_selection, validate, verify
++from device_surface import DEVICE, SIM, scan_framework, selections, split_owners, simulator_selection, validate, verify
++
++
++class FrameworkTests(unittest.TestCase):
++    def test_device_framework_requires_absent_simulator_and_no_common_owners(self):
++        self.assertFalse(scan_framework('MetalFX', SIM, {}, False))
++        self.assertTrue(scan_framework('MetalFX', DEVICE, {}, True))
++        self.assertTrue(scan_framework('Metal', SIM, {'MTLDevice': []}, True))
++        for rid, owners, present in [(SIM, {}, True), (DEVICE, {}, False), (DEVICE, {'Scaler': []}, True)]:
++            with self.assertRaises(ValueError):
++                scan_framework('MetalFX', rid, owners, present)
 +
 +
 +class DeviceSurfaceTests(unittest.TestCase):
