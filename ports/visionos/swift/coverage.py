@@ -113,6 +113,8 @@ def audit(target, output, spec):
                                      ('name', 'kind', 'declaration', 'introduced', 'generic')}
                 if name == 'SwiftUI' and row['name'].startswith(('Tab.init(', 'TabView.init(', 'List.init(', 'ForEach.init(', 'ShareLink.init(', 'SharePreview.init(', 'TableColumn.init(')):
                     declarations[key]['parameters'] = row['parameters']
+                if name == 'SwiftUI' and '.buildBlock(' in row['name']:
+                    declarations[key]['parameters'] = row['parameters']
             elif state in ('available', 'introduced-later'):
                 owner = owners.get(owner_name(row))
                 why = gap_reason(row, owner, types, statuses.get(key))
@@ -148,7 +150,7 @@ def audit(target, output, spec):
             call = {k: v for k, v in call.items() if k != 'enumPayload'}
             if not call:
                 continue
-        if call.keys() & {'factoryCall', 'spatialCall', 'componentCalls', 'subscriptCalls', 'meshCalls', 'metalCalls', 'compositorCalls', 'sceneCalls', 'coordinateCall', 'environmentCalls', 'inputCalls', 'ikCalls'}:
+        if call.keys() & {'resultBuilderCall', 'factoryCall', 'spatialCall', 'componentCalls', 'subscriptCalls', 'meshCalls', 'metalCalls', 'compositorCalls', 'sceneCalls', 'coordinateCall', 'environmentCalls', 'inputCalls', 'ikCalls'}:
             declarations[key].update(call)
             continue
         field = 'constructorCall' if 'constructor' in call else ('eventCall' if key.startswith('RealityKit:') else 'dialogCall')

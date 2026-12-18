@@ -4079,10 +4079,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..7d23160147af3c226f34a6d7956a8e2588237245
+index 0000000000000000000000000000000000000000..e193f2caf3e75ba5e79987091045107b8aa7d3a6
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,499 @@
+@@ -0,0 +1,509 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4380,6 +4380,16 @@ index 0000000000000000000000000000000000000000..7d23160147af3c226f34a6d7956a8e25
 +[列表测试](WindowProbe/Presentations.cs) 逐一挂载 41 个重载，等待 SwiftUI 请求 C# 内容后卸载并检查回调释放。另行验证行重排、写回和删除以及选择集合去重。测试没有模拟用户手势触发所有系统编辑命令。构造器审计保留实际泛型参数和编译器选择的重载，避免把可编辑的绑定集合误解析为只读集合。
 +
 +[URL 加载测试](RegistrarProbe/UrlLoading.cs) 通过本地文件验证临时会话、请求头、转义与重复查询参数、任务身份及异步数据回调。暂停的上传、下载和 WebSocket 任务只检查创建与取消，没有连接外网。系统具体任务类的继承链可能直接指向 `NSURLSessionTask`，因此注册器按原生 `isKindOfClass:` 的结果解析公开任务类型。上传任务也属于数据任务，须先匹配上传类型。模拟器 27.2 的会话快照不包含尚未首次恢复的任务。
++
++### SwiftUI 分享与组合视图
++
++[分享和组合视图测试](WindowProbe/Presentations.cs) 逐个调用 SDK 中的构造器和固定参数个数的 `buildBlock` 重载。调用前需要回到 UIKit 主线程。生成器从编译器 SIL 检查每个重载实际调用的符号。
++
++* `ViewFactory.CreateSharePreview` 等工厂支持纯文本标题、`Text`、本地化键和资源，图片和图标使用 `Image`。单独传图标时用 `WithIcon` 后缀。返回的 `SharePreview` 需释放。
++* `ViewFactory.CreateShareLink` 支持字符串或 URL 数组。带自定义预览的重载使用字符串载荷，数组按顺序与同类型预览一一对应。Swift 闭包持有创建时的快照，按字符串查找。按 Swift 相等规则重复的键会被拒绝。创建和挂载测试不执行对外分享。
++* `ResultBuilders.GroupTabs` 接受一到十个无选择值的 `Tab`，结果可继续传入 `ViewFactory.CreateTabView`。工具栏的 `WithToolbar` 和 `WithCustomizableToolbar` 接受 `ToolbarSlot`，后者要求每一项都提供唯一的非空 ID。
++* `ResultBuilders.CreateTableRows` 创建单列表格。`CreateColumns` 与 `CreateSortableColumns` 接收矩形的 `string[][]` 行快照和一到十个标题，按列使用字符串排序。普通列使用 `Never` 比较器。滑块的 `CreateSlider` 使用 0 到 1 之间的初始值和零到十个双精度刻度，值保存在视图的 SwiftUI 状态中。
++* 这些重载是固定类型的泛型实例。模拟器验证所有构造路径，并挂载一张可排序表格。仍需单独验证排序交互、工具栏定制和滑块拖动。
 +
 +SwiftUI 表格通过 `ViewFactory.CreateInt32Table` 等工厂创建单列视图。每个重载使用真实的 `TableColumn` 和 `SortDescriptor`，支持字符串、文本、本地化键和本地化资源标题。15 种排序值都提供可空版本。每个 `TableRow<T>` 的 ID 在快照内必须唯一，内容回调保留原始托管值。日期按时间点排序。浮点键须为有限值。可选值通过 Objective-C 可识别的嵌套键路径传递。测试逐一挂载 120 个重载并验证两行的内容和回调释放，不涵盖多列组合或点击列标题。
 +
@@ -19116,10 +19126,10 @@ index 0000000000000000000000000000000000000000..37ebe1a735fb7227afcdc36d27e2d874
 +}
 diff --git a/visionos/WindowProbe/Presentations.cs b/visionos/WindowProbe/Presentations.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7ba8bb9cab4dc538c04467f25494e53f91968b56
+index 0000000000000000000000000000000000000000..83eda820cd20a3f5f05eb7a319bbf0a671f72a52
 --- /dev/null
 +++ b/visionos/WindowProbe/Presentations.cs
-@@ -0,0 +1,1826 @@
+@@ -0,0 +1,1972 @@
 +using System.Runtime.CompilerServices;
 +using CoreGraphics;
 +using SwiftBindings.SwiftUI;
@@ -19830,6 +19840,151 @@ index 0000000000000000000000000000000000000000..7ba8bb9cab4dc538c04467f25494e53f
 +        }
 +        await WaitFor (() => { Collect (); return !target.IsAlive; }, "ShareLink label callback leaked");
 +        Console.WriteLine ("macios SwiftUI 40 share initializers and label release PASS");
++    }
++
++    [MethodImpl (MethodImplOptions.NoInlining)]
++    static UIHostingController MountResultBuilders (UIViewController parent, Events events) {
++        if (!OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 26)) throw new PlatformNotSupportedException ();
++        using var text = Text.CreateVerbatim ("分组 🧰");
++        using var view = text.AsAnyView ();
++        using var placement = ToolbarItemPlacement.Automatic;
++        using var tab = ViewFactory.CreateTab (() => Text.CreateVerbatim ("Page"), () => Text.CreateVerbatim ("Tab"));
++        ToolbarSlot Slot (string id) => new (placement, view, id);
++        ResultBuilders.CreateSlider ("No ticks", 0.25).Dispose ();
++
++        var s1 = Slot ("slot-1");
++        string[][] cells1 = [["1"]];
++        ResultBuilders.CreateTableRows ("Values", "1").Dispose ();
++        ResultBuilders.CreateColumns (cells1, "1").Dispose ();
++        ResultBuilders.CreateSortableColumns (cells1, "1").Dispose ();
++        ResultBuilders.CreateSlider ("Tick labels", 0.5, 0.0).Dispose ();
++        ResultBuilders.GroupTabs (tab).Dispose ();
++        ResultBuilders.WithToolbar (view, s1).Dispose ();
++        ResultBuilders.WithCustomizableToolbar (view, "editing", s1).Dispose ();
++
++        var s2 = Slot ("slot-2");
++        string[][] cells2 = [["1", "2"]];
++        ResultBuilders.CreateTableRows ("Values", "1", "2").Dispose ();
++        ResultBuilders.CreateColumns (cells2, "1", "2").Dispose ();
++        ResultBuilders.CreateSortableColumns (cells2, "1", "2").Dispose ();
++        ResultBuilders.CreateSlider ("Tick labels", 0.5, 0.0, 0.1).Dispose ();
++        ResultBuilders.GroupTabs (tab, tab).Dispose ();
++        ResultBuilders.WithToolbar (view, s1, s2).Dispose ();
++        ResultBuilders.WithCustomizableToolbar (view, "editing", s1, s2).Dispose ();
++
++        var s3 = Slot ("slot-3");
++        string[][] cells3 = [["1", "2", "3"]];
++        ResultBuilders.CreateTableRows ("Values", "1", "2", "3").Dispose ();
++        ResultBuilders.CreateColumns (cells3, "1", "2", "3").Dispose ();
++        ResultBuilders.CreateSortableColumns (cells3, "1", "2", "3").Dispose ();
++        ResultBuilders.CreateSlider ("Tick labels", 0.5, 0.0, 0.1, 0.2).Dispose ();
++        ResultBuilders.GroupTabs (tab, tab, tab).Dispose ();
++        ResultBuilders.WithToolbar (view, s1, s2, s3).Dispose ();
++        ResultBuilders.WithCustomizableToolbar (view, "editing", s1, s2, s3).Dispose ();
++
++        var s4 = Slot ("slot-4");
++        string[][] cells4 = [["1", "2", "3", "4"]];
++        ResultBuilders.CreateTableRows ("Values", "1", "2", "3", "4").Dispose ();
++        ResultBuilders.CreateColumns (cells4, "1", "2", "3", "4").Dispose ();
++        ResultBuilders.CreateSortableColumns (cells4, "1", "2", "3", "4").Dispose ();
++        ResultBuilders.CreateSlider ("Tick labels", 0.5, 0.0, 0.1, 0.2, 0.3).Dispose ();
++        ResultBuilders.GroupTabs (tab, tab, tab, tab).Dispose ();
++        ResultBuilders.WithToolbar (view, s1, s2, s3, s4).Dispose ();
++        ResultBuilders.WithCustomizableToolbar (view, "editing", s1, s2, s3, s4).Dispose ();
++
++        var s5 = Slot ("slot-5");
++        string[][] cells5 = [["1", "2", "3", "4", "5"]];
++        ResultBuilders.CreateTableRows ("Values", "1", "2", "3", "4", "5").Dispose ();
++        ResultBuilders.CreateColumns (cells5, "1", "2", "3", "4", "5").Dispose ();
++        ResultBuilders.CreateSortableColumns (cells5, "1", "2", "3", "4", "5").Dispose ();
++        ResultBuilders.CreateSlider ("Tick labels", 0.5, 0.0, 0.1, 0.2, 0.3, 0.4).Dispose ();
++        ResultBuilders.GroupTabs (tab, tab, tab, tab, tab).Dispose ();
++        ResultBuilders.WithToolbar (view, s1, s2, s3, s4, s5).Dispose ();
++        ResultBuilders.WithCustomizableToolbar (view, "editing", s1, s2, s3, s4, s5).Dispose ();
++
++        var s6 = Slot ("slot-6");
++        string[][] cells6 = [["1", "2", "3", "4", "5", "6"]];
++        ResultBuilders.CreateTableRows ("Values", "1", "2", "3", "4", "5", "6").Dispose ();
++        ResultBuilders.CreateColumns (cells6, "1", "2", "3", "4", "5", "6").Dispose ();
++        ResultBuilders.CreateSortableColumns (cells6, "1", "2", "3", "4", "5", "6").Dispose ();
++        ResultBuilders.CreateSlider ("Tick labels", 0.5, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5).Dispose ();
++        ResultBuilders.GroupTabs (tab, tab, tab, tab, tab, tab).Dispose ();
++        ResultBuilders.WithToolbar (view, s1, s2, s3, s4, s5, s6).Dispose ();
++        ResultBuilders.WithCustomizableToolbar (view, "editing", s1, s2, s3, s4, s5, s6).Dispose ();
++
++        var s7 = Slot ("slot-7");
++        string[][] cells7 = [["1", "2", "3", "4", "5", "6", "7"]];
++        ResultBuilders.CreateTableRows ("Values", "1", "2", "3", "4", "5", "6", "7").Dispose ();
++        ResultBuilders.CreateColumns (cells7, "1", "2", "3", "4", "5", "6", "7").Dispose ();
++        ResultBuilders.CreateSortableColumns (cells7, "1", "2", "3", "4", "5", "6", "7").Dispose ();
++        ResultBuilders.CreateSlider ("Tick labels", 0.5, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6).Dispose ();
++        ResultBuilders.GroupTabs (tab, tab, tab, tab, tab, tab, tab).Dispose ();
++        ResultBuilders.WithToolbar (view, s1, s2, s3, s4, s5, s6, s7).Dispose ();
++        ResultBuilders.WithCustomizableToolbar (view, "editing", s1, s2, s3, s4, s5, s6, s7).Dispose ();
++
++        var s8 = Slot ("slot-8");
++        string[][] cells8 = [["1", "2", "3", "4", "5", "6", "7", "8"]];
++        ResultBuilders.CreateTableRows ("Values", "1", "2", "3", "4", "5", "6", "7", "8").Dispose ();
++        ResultBuilders.CreateColumns (cells8, "1", "2", "3", "4", "5", "6", "7", "8").Dispose ();
++        ResultBuilders.CreateSortableColumns (cells8, "1", "2", "3", "4", "5", "6", "7", "8").Dispose ();
++        ResultBuilders.CreateSlider ("Tick labels", 0.5, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7).Dispose ();
++        ResultBuilders.GroupTabs (tab, tab, tab, tab, tab, tab, tab, tab).Dispose ();
++        ResultBuilders.WithToolbar (view, s1, s2, s3, s4, s5, s6, s7, s8).Dispose ();
++        ResultBuilders.WithCustomizableToolbar (view, "editing", s1, s2, s3, s4, s5, s6, s7, s8).Dispose ();
++
++        var s9 = Slot ("slot-9");
++        string[][] cells9 = [["1", "2", "3", "4", "5", "6", "7", "8", "9"]];
++        ResultBuilders.CreateTableRows ("Values", "1", "2", "3", "4", "5", "6", "7", "8", "9").Dispose ();
++        ResultBuilders.CreateColumns (cells9, "1", "2", "3", "4", "5", "6", "7", "8", "9").Dispose ();
++        ResultBuilders.CreateSortableColumns (cells9, "1", "2", "3", "4", "5", "6", "7", "8", "9").Dispose ();
++        ResultBuilders.CreateSlider ("Tick labels", 0.5, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8).Dispose ();
++        ResultBuilders.GroupTabs (tab, tab, tab, tab, tab, tab, tab, tab, tab).Dispose ();
++        ResultBuilders.WithToolbar (view, s1, s2, s3, s4, s5, s6, s7, s8, s9).Dispose ();
++        ResultBuilders.WithCustomizableToolbar (view, "editing", s1, s2, s3, s4, s5, s6, s7, s8, s9).Dispose ();
++
++        var s10 = Slot ("slot-10");
++        string[][] cells10 = [["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]];
++        ResultBuilders.CreateTableRows ("Values", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10").Dispose ();
++        ResultBuilders.CreateColumns (cells10, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10").Dispose ();
++        ResultBuilders.CreateSortableColumns (cells10, "1", "2", "3", "4", "5", "6", "7", "8", "9", "10").Dispose ();
++        ResultBuilders.CreateSlider ("Tick labels", 0.5, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9).Dispose ();
++        ResultBuilders.GroupTabs (tab, tab, tab, tab, tab, tab, tab, tab, tab, tab).Dispose ();
++        ResultBuilders.WithToolbar (view, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10).Dispose ();
++        ResultBuilders.WithCustomizableToolbar (view, "editing", s1, s2, s3, s4, s5, s6, s7, s8, s9, s10).Dispose ();
++
++        try {
++            using var bad = ResultBuilders.CreateColumns ([["one"]], "First", "Second");
++            throw new Exception ("Ragged column set accepted");
++        } catch (ArgumentException) { }
++        try {
++            using var bad = ResultBuilders.WithCustomizableToolbar (view, "editing", Slot ("é"), Slot ("e\u0301"));
++            throw new Exception ("Duplicate toolbar identifier accepted");
++        } catch (ArgumentException) { }
++        try {
++            using var bad = ResultBuilders.CreateSlider ("Ticks", 0.25, 0, double.NaN);
++            throw new Exception ("Non-finite slider tick accepted");
++        } catch (ArgumentOutOfRangeException) { }
++
++        using var table = ResultBuilders.CreateSortableColumns ([["三", "3"], ["一", "1"]], "Name", "Value");
++        using var visible = table.OnAppear (() => events.Shown++);
++        var host = new UIHostingController (visible);
++        parent.AddChildViewController (host);
++        host.View!.Frame = new CGRect (10, 20, 460, 320);
++        parent.View!.AddSubview (host.View);
++        host.DidMoveToParentViewController (parent);
++        return host;
++    }
++
++    static async Task CheckResultBuilders (UIViewController parent) {
++        var events = new Events ();
++        UIHostingController host = null!;
++        await MainThread.InvokeAsync (() => host = MountResultBuilders (parent, events));
++        try {
++            await WaitFor (() => events.Shown > 0, "Grouped table never appeared");
++        } finally {
++            await MainThread.InvokeAsync (() => Remove (host, null));
++        }
++        Console.WriteLine ("macios SwiftUI 71 result builder overloads and table mount PASS");
 +    }
 +
 +    static async Task CheckProgress (UIViewController parent) {
@@ -20922,6 +21077,7 @@ index 0000000000000000000000000000000000000000..7ba8bb9cab4dc538c04467f25494e53f
 +            await CheckTabs (parent);
 +            await CheckBuilders (parent);
 +            await CheckBoundControls (parent);
++            await CheckResultBuilders (parent);
 +            await CheckSharing (parent);
 +            await CheckProgress (parent);
 +            await DocumentPreparation.Check ();
@@ -25193,7 +25349,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0c90d49e4074c2a27bea07ec55808e2ac344f37a
+index 0000000000000000000000000000000000000000..24b8d82cfe35fe9021bf65999d263063b3b6e82f
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,752 @@
@@ -25606,7 +25762,7 @@ index 0000000000000000000000000000000000000000..0c90d49e4074c2a27bea07ec55808e2a
 +               'SwiftUI 120 mounted sortable table columns with typed cells and release', 'SwiftUI 36 string and comparator columns with cell release',
 +               'SwiftUI 41 mounted list and for each callbacks and release', 'SwiftUI list row identity and writeback',
 +               'SwiftUI date picker live update', 'SwiftUI picker source and image overloads', 'SwiftUI independent picker source observation', 'SwiftUI tab content label and role factories', 'SwiftUI tab host and selection changes',
-+               'SwiftUI nested content builders and release', 'SwiftUI 40 share initializers and label release', 'SwiftUI progress labels timer range and release', 'string fields and lifetime',
++               'SwiftUI nested content builders and release', 'SwiftUI 71 result builder overloads and table mount', 'SwiftUI 40 share initializers and label release', 'SwiftUI progress labels timer range and release', 'string fields and lifetime',
 +               'MetalKit vertex descriptor and format conversions', 'QuartzCore frame ranges matrices and clock',
 +               'replicated layer and collection matrices', 'SwiftUI protocol color equality', 'SwiftUI fifteen gradient factories',
 +               'SwiftUI style schedule and text factory calls', 'SwiftUI four gradient host sizes', 'SwiftUI mesh gradient copy and writeback',
@@ -247760,13 +247916,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..04ef2759d3b1adbc263987400727c714ce839ba3
+index 0000000000000000000000000000000000000000..1bf0e4c7ee3249e8e60f468906dd0b3bfa0c8e2d
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 170
++  "packRevision": 171
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -289469,10 +289625,10 @@ index 0000000000000000000000000000000000000000..285920bac841d3c7797ef709db685b47
 +    suggest(parser.parse_args().classes)
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..b7b3547118448d5d29da8ad0cc7177fa618a4450
+index 0000000000000000000000000000000000000000..d8c54a973b9e91d254a0e6b6301260829f3cd47c
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,677 @@
+@@ -0,0 +1,679 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import hashlib
@@ -289586,7 +289742,7 @@ index 0000000000000000000000000000000000000000..b7b3547118448d5d29da8ad0cc7177fa
 +                                     f"found {body.get('supported')}")
 +            used.add(method)
 +        projected[key] = {k: row[k] for k in ('name', 'status', 'managed', 'managedSetter', 'imports', 'requires', 'binaryFloat',
-+                                                 'spatialInit', 'animationValue', 'sequenceElement', 'anchorType', 'meshElement', 'builderSpecialization', 'factoryProtocol') if k in row}
++                                                 'spatialInit', 'animationValue', 'sequenceElement', 'anchorType', 'meshElement', 'builderSpecialization', 'factoryProtocol', 'resultBuilder') if k in row}
 +    return projected
 +
 +
@@ -290107,6 +290263,8 @@ index 0000000000000000000000000000000000000000..b7b3547118448d5d29da8ad0cc7177fa
 +            coverage = json.loads((folder / 'coverage.json').read_text())
 +            if coverage['bound'] != current or coverage['minimum'] != MINIMUM:
 +                raise ValueError('Inconsistent Swift symbol graph and macios projection')
++            import result_builders
++            result_builders.verify(records, coverage['boundDeclarations'])
 +            import reality_ik
 +            reality_ik.verify(records, coverage['boundDeclarations'])
 +            import spatial_input

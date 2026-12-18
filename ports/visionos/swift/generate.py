@@ -298,6 +298,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                     raise ValueError('Content builders require the SwiftUI callback adapters')
                 import content_builders
                 content_builders.append(emitter, rows, spec['contentBuilders'])
+            if spec.get('resultBuilders'):
+                if name != 'SwiftUI' or 'Tab' not in spec.get('contentBuilders', ()):
+                    raise ValueError('SwiftUI result builders require tab storage')
+                import result_builders
+                result_builders.append(emitter, rows)
             if spec.get('documentModifiers'):
                 document_modifiers.append(emitter, rows)
             if spec.get('motionModifiers'):
