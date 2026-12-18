@@ -352,6 +352,11 @@ def generate(target, output, module, sources, frameworks, bridge):
                 symbol_effects.append_protocols(emitter, rows, types, target)
             if spec.get('symbolEffects'):
                 symbol_effects.append_modifiers(emitter, rows)
+            if spec.get('sceneHosting'):
+                if name != 'UIKit':
+                    raise ValueError('Scene hosting requires UIKit')
+                import scene_hosting
+                scene_hosting.append(emitter, rows)
             if spec.get('traitObservations'):
                 trait_changes.append(emitter, rows)
             if spec.get('viewPropertyWrappers'):
