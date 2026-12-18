@@ -221,12 +221,14 @@ def append_buffers(emitter, rows, types, elements=()):
     add_map(emitter)
     for index, owner in enumerate(CONTAINERS):
         add_container(emitter, rows, owner, 'vsbmesh' + str(index))
+    append_protocol(emitter, rows)
     emitter.managed.append('}')
 
 
 def add_container(emitter, rows, owner, prefix):
     alias = managed_name(owner)
-    emitter.managed.append('public sealed partial class ' + alias + ' {')
+    emitter.managed.append('public sealed partial class ' + alias + ' : MeshBufferContainer {\n'
+                           '    internal override SwiftHandle MeshHandle => Handle;')
     report(emitter, rows, owner + '.buffers', 'property',
            'var buffers: [MeshBuffers.Identifier : AnyMeshBuffer] { get }', alias + '.Buffers',
            {'get': prefix + 'buffers'})
@@ -236,7 +238,7 @@ def add_container(emitter, rows, owner, prefix):
     emitter.managed.append(f'''    [DllImport("__Internal", EntryPoint = "@{prefix}buffers@")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
     private static extern nint {prefix}buffers(SwiftHandle raw);
-    public MeshBufferMap Buffers => new({prefix}buffers(Handle));''')
+    public override MeshBufferMap Buffers => new({prefix}buffers(Handle));''')
     # One generic subscript declaration, with every built-in semantic exposed
     # through a type-safe indexer. Do not count each specialization separately.
     links = {}
@@ -262,7 +264,7 @@ public func {setter}(_ raw: UnsafeMutableRawPointer, _ key: UnsafeMutableRawPoin
     [DllImport("__Internal", EntryPoint = "@{setter}@")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
     private static extern void {setter}(SwiftHandle raw, SwiftHandle key, SwiftHandle input);
-    public {managed}? this[{key} key]
+    public override {managed}? this[{key} key]
     {{
         get
         {{
@@ -315,3 +317,136 @@ public func vsbmeshlookup(_ raw: UnsafeMutableRawPointer, _ id: UnsafeMutableRaw
         }
     }
 }''')
+
+
+# Both existing value wrappers own a VSBStorage<Element>. Open the Swift
+# existential for each operation and write the concrete value back into that
+# same box, so replacing an optional buffer also updates the concrete view.
+MESH_STORE = '''private protocol VSBMeshStore: AnyObject {
+    var mesh: any RealityKit.MeshBufferContainer { get set }
+}
+extension VSBStorage: VSBMeshStore where Element: RealityKit.MeshBufferContainer {
+    var mesh: any RealityKit.MeshBufferContainer {
+        get { value }
+        set { value = newValue as! Element }
+    }
+}
+private func vsbMeshStore(_ raw: UnsafeMutableRawPointer) -> any VSBMeshStore {
+    Unmanaged<AnyObject>.fromOpaque(raw).takeUnretainedValue() as! any VSBMeshStore
+}'''
+
+EXTENSIONS = {name: alias for name, alias in SEMANTICS.items()
+              if alias not in ('TriangleIndices', 'JointInfluences', 'BlendShapeOffsets')}
+EXTENSIONS.update({'blendShapeNames': None, 'blendShapeOffsets(named:)': None,
+                   'setBlendShapeOffsets(named:buffer:)': None})
+RESERVED.update('MeshBufferContainer.' + k for k in [*EXTENSIONS, 'buffers', 'subscript(_:)'])
+
+
+def mesh_member(emitter, rows, field, kind, declaration, managed, symbols):
+    name = 'MeshBufferContainer.' + field
+    row = lookup(rows, name, kind)
+    if row['declaration'].strip() != declaration:
+        raise ValueError('Review changed RealityKit declaration for ' + name)
+    record = dict(module='RealityKit', name=name, id=row['id'],
+                  managed='SwiftBindings.RealityKit.MeshBufferContainer.' + managed)
+    if not symbols:
+        for owner in CONTAINERS:
+            concrete = lookup(rows, owner + '.' + field, kind)
+            target = 'SwiftBindings.RealityKit.' + managed_name(owner) + '.' + managed
+            matches = [r for r in emitter.report if r['module'] == 'RealityKit' and r['id'] == concrete['id']
+                       and r.get('managed') == target and r['status'] == 'swift-wrapper']
+            links = {'get'} if field == 'buffers' else {role + key for role in ('get', 'set') for key in ALIASES}
+            if len(matches) != 1 or set(matches[0].get('imports', {})) != links:
+                raise ValueError('Missing concrete mesh requirement ' + target)
+        emitter.report.append(dict(record, status='adapter'))
+        return
+    record.update(status='swift-wrapper', imports={})
+    emitter.report.append(record)
+    floor = row['introduced'] if row['status'] == 'introduced-later' else None
+    for role, token, signature, body, abi in symbols:
+        record['imports'][role] = dict(method=token, entryPoint='@' + token + '@')
+        emitter.wrappers[len(emitter.swift)] = token, record, floor
+        emitter.swift.append(f'public func {token}(_ raw: UnsafeMutableRawPointer{signature} {{\n    {body}\n}}')
+        result = 'void' if token.startswith('vsbmeshset') else 'nint'
+        emitter.managed.append(f'''    [DllImport("__Internal", EntryPoint = "@{token}@")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvSwift)])]
+    private static extern {result} {token}(SwiftHandle storage{abi});''')
+
+
+def append_protocol(emitter, rows):
+    emitter.swift.append(MESH_STORE)
+    emitter.managed.append('''public abstract class MeshBufferContainer {
+    private protected MeshBufferContainer() { }
+    internal abstract SwiftHandle MeshHandle { get; }
+    public abstract MeshBufferMap Buffers { get; }''')
+    mesh_member(emitter, rows, 'buffers', 'property', 'var buffers: [MeshBuffers.Identifier : AnyMeshBuffer] { get }',
+                'Buffers', [])
+    mesh_member(emitter, rows, 'subscript(_:)', 'subscript',
+                'subscript<S>(semantic: S) -> MeshBuffer<S.Element>? where S : MeshBufferSemantic { get set }', 'Item', [])
+    for alias in ALIASES:
+        emitter.managed.append(f'    public abstract MeshBuffers{alias}? this[MeshBuffers{alias}Key key] {{ get; set; }}')
+    for name, alias in EXTENSIONS.items():
+        if not alias:
+            continue
+        optional = name != 'positions'
+        suffix = '?' if optional else ''
+        managed = name[0].upper() + name[1:]
+        get, put = 'vsbmeshget' + name.lower(), 'vsbmeshset' + name.lower()
+        field = 'vsbMeshStore(raw).mesh.' + name
+        source = 'vsbBorrow($0, RealityKit.MeshBuffers.' + alias + '.self).value'
+        read = f'{field}.map {{ vsbRetain($0) }}' if optional else f'vsbRetain({field})'
+        value = 'value.map { ' + source + ' }' if optional else source.replace('$0', 'value')
+        declaration = 'var ' + name + ': MeshBuffers.' + alias + suffix + ' { get set }'
+        mesh_member(emitter, rows, name, 'property', declaration, managed, [
+            ('get', get, ') -> UnsafeMutableRawPointer' + suffix, read, ''),
+            ('set', put, ', _ value: UnsafeMutableRawPointer' + suffix + ')', field + ' = ' + value, ', SwiftHandle input')])
+        check = '' if optional else 'ArgumentNullException.ThrowIfNull(value); '
+        arg = 'value?.Handle ?? SwiftHandle.Nil' if optional else 'value.Handle'
+        empty = 'result == 0 ? null : ' if optional else ''
+        emitter.managed.append(f'''    /*available:{get}*/public MeshBuffers{alias}{suffix} {managed} {{
+        get {{ /*guard:{get}*/var result = {get}(MeshHandle); return {empty}new MeshBuffers{alias}(result); }}
+        set {{ /*guard:{put}*/{check}{put}(MeshHandle, {arg}); }}
+    }}''')
+    mesh_member(emitter, rows, 'blendShapeNames', 'property', 'var blendShapeNames: [String] { get }', 'BlendShapeNames',
+                [('get', 'vsbmeshshapes', ') -> UnsafeMutableRawPointer', 'vsbRetain(vsbMeshStore(raw).mesh.blendShapeNames)', '')])
+    native = ', _ bytes: UnsafeRawPointer, _ length: Int'
+    abi = ', [In] byte[] bytes, nint length'
+    mesh_member(emitter, rows, 'blendShapeOffsets(named:)', 'method',
+                'func blendShapeOffsets(named: String) -> MeshBuffers.BlendShapeOffsets?', 'BlendShapeOffsets',
+                [('call', 'vsbmeshshape', native + ') -> UnsafeMutableRawPointer?',
+                  'vsbMeshStore(raw).mesh.blendShapeOffsets(named: vsbString(bytes, length)).map { vsbRetain($0) }', abi)])
+    mesh_member(emitter, rows, 'setBlendShapeOffsets(named:buffer:)', 'method',
+                'mutating func setBlendShapeOffsets(named: String, buffer: MeshBuffers.BlendShapeOffsets?)',
+                'SetBlendShapeOffsets', [('call', 'vsbmeshsetshape', native + ', _ value: UnsafeMutableRawPointer?)',
+                'let input = value.map { vsbBorrow($0, RealityKit.MeshBuffers.BlendShapeOffsets.self).value }\n'
+                '    vsbMeshStore(raw).mesh.setBlendShapeOffsets(named: vsbString(bytes, length), buffer: input)',
+                abi + ', SwiftHandle input')])
+    emitter.managed.append('''    /*available:vsbmeshshapes*/public string[] BlendShapeNames {
+        get { /*guard:vsbmeshshapes*/return global::SwiftBindings.SwiftUI.StringLabels.Read(vsbmeshshapes(MeshHandle)); }
+    }
+    /*available:vsbmeshshape*/public MeshBuffersBlendShapeOffsets? BlendShapeOffsets(string name) {
+        /*guard:vsbmeshshape*/var bytes = Encoding.UTF8.GetBytes(name);
+        var result = vsbmeshshape(MeshHandle, bytes, bytes.Length);
+        return result == 0 ? null : new MeshBuffersBlendShapeOffsets(result);
+    }
+    /*available:vsbmeshsetshape*/public void SetBlendShapeOffsets(string name, MeshBuffersBlendShapeOffsets? buffer) {
+        /*guard:vsbmeshsetshape*/var bytes = Encoding.UTF8.GetBytes(name);
+        vsbmeshsetshape(MeshHandle, bytes, bytes.Length, buffer?.Handle ?? SwiftHandle.Nil);
+    }
+}''')
+
+
+def verify_mesh_protocol(functions, linked, rows):
+    for row in rows:
+        if (row['module'] != 'RealityKit' or row['status'] != 'swift-wrapper'
+                or not row['name'].startswith('MeshBufferContainer.')):
+            continue
+        for role, link in row['imports'].items():
+            entry = link['entryPoint']
+            target = '$s' + row['id'].removeprefix('s:')
+            if role != 'call':
+                if not target.endswith('vp'):
+                    raise ValueError('Expected mesh protocol property ' + target)
+                target = target[:-1] + {'get': 'g', 'set': 's'}[role]
+            if entry not in linked or functions.get(entry, '').count('function_ref @' + target + ' ') != 1:
+                raise ValueError('Missing protocol extension call ' + entry + ' -> ' + target)

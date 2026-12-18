@@ -40,6 +40,8 @@ def check_calls(sil, linked, rows):
         r"^sil [^\n]*?@(\$s\S+) : [^\n]*\{\n(.*?)^\} // end sil function ", sil, re.S | re.M)}
     from reality_tracked import verify_clocks
     verify_clocks(functions, linked, rows)
+    from reality_buffers import verify_mesh_protocol
+    verify_mesh_protocol(functions, linked, rows)
 
     def references(symbol):
         return re.findall(r' = function_ref @(\$s\S+|' + re.escape(modifier_audit.SECTION_ENTRY) +

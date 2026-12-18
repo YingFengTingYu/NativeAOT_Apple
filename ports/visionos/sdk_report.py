@@ -572,6 +572,31 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'RealityKit mesh container protocol writeback and release': [
+        's:17RealityFoundation19MeshBufferContainerP7buffersSDyAA0C7BuffersO10IdentifierVAA03AnycD0VGvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE10bitangentsAA0cD0Vys5SIMD3VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE15blendShapeNamesSaySSGvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE17blendShapeOffsets5namedAA0cD0Vys5SIMD3VySfGGSgSS_tF',
+        's:17RealityFoundation19MeshBufferContainerPAAE18textureCoordinatesAA0cD0Vys5SIMD2VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE19textureCoordinates1AA0cD0Vys5SIMD2VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE19textureCoordinates2AA0cD0Vys5SIMD2VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE19textureCoordinates3AA0cD0Vys5SIMD2VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE19textureCoordinates4AA0cD0Vys5SIMD2VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE19textureCoordinates5AA0cD0Vys5SIMD2VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE19textureCoordinates6AA0cD0Vys5SIMD2VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE19textureCoordinates7AA0cD0Vys5SIMD2VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE20setBlendShapeOffsets5named6bufferySS_AA0cD0Vys5SIMD3VySfGGSgtF',
+        's:17RealityFoundation19MeshBufferContainerPAAE3uv2AA0cD0Vys5SIMD4VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE3uv3AA0cD0Vys5SIMD4VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE3uv4AA0cD0Vys5SIMD4VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE3uv5AA0cD0Vys5SIMD4VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE3uv6AA0cD0Vys5SIMD4VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE3uv7AA0cD0Vys5SIMD4VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE7normalsAA0cD0Vys5SIMD3VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE8tangentsAA0cD0Vys5SIMD3VySfGGSgvp',
+        's:17RealityFoundation19MeshBufferContainerPAAE9positionsAA0cD0Vys5SIMD3VySfGGvp',
+        's:17RealityFoundation19MeshBufferContainerPyAA0cD0Vy7ElementQyd__GSgqd__cAA0cD8SemanticRd__luip',
+    ],
     'SwiftUI 71 result builder overloads and table mount': [
         's:7SwiftUI15TableRowBuilderV10buildBlockyAA05TuplecD7ContentVyxqd___qd_0_qd_1_qd_2_qd_3_qd_4_qd_5_qd_6_qd_7_qd_8_tGqd___qd_0_qd_1_qd_2_qd_3_qd_4_qd_5_qd_6_qd_7_qd_8_t0cD5ValueQyd__RszAA0cdI0Rd__AaJRd_0_AaJRd_1_AaJRd_2_AaJRd_3_AaJRd_4_AaJRd_5_AaJRd_6_AaJRd_7_AaJRd_8_AHQyd_0_AIRSAHQyd_1_AKRSAHQyd_2_ALRSAHQyd_3_AMRSAHQyd_4_ANRSAHQyd_5_AORSAHQyd_6_APRSAHQyd_7_AQRSAHQyd_8_ARRSr8_lFZ',
         's:7SwiftUI15TableRowBuilderV10buildBlockyAA05TuplecD7ContentVyxqd___qd_0_qd_1_qd_2_qd_3_qd_4_qd_5_qd_6_qd_7_tGqd___qd_0_qd_1_qd_2_qd_3_qd_4_qd_5_qd_6_qd_7_t0cD5ValueQyd__RszAA0cdI0Rd__AaJRd_0_AaJRd_1_AaJRd_2_AaJRd_3_AaJRd_4_AaJRd_5_AaJRd_6_AaJRd_7_AHQyd_0_AIRSAHQyd_1_AKRSAHQyd_2_ALRSAHQyd_3_AMRSAHQyd_4_ANRSAHQyd_5_AORSAHQyd_6_APRSAHQyd_7_AQRSr7_lFZ',
