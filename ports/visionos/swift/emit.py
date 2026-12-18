@@ -2274,6 +2274,8 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
             entry['coding'] = row['coding']
         if row.get('attachment'):
             entry['builderSpecialization'] = row['attachment']
+        if row.get('sequenceElement'):
+            entry['sequenceElement'] = row['sequenceElement']
         if row.get('animationValue'):
             entry['animationValue'] = row['animationValue']
         if factory_protocol := row.get('factoryProtocol'):
@@ -3025,6 +3027,7 @@ public func vsbcurrenthash(_ me: UnsafeMutableRawPointer) -> Int {
                     if row.get('entity_resource'):
                         namespace = 'Foundation'
                     target = typ.removesuffix('?')
+                    target = row.get('specializedArguments', {}).get(target, target)
                     swift_type = target if target in EXTERNAL_BOXES else f'{namespace}.{target}'
                     if typ in focus.OBJECTS:
                         swift_type = focus.OBJECTS[typ][1]

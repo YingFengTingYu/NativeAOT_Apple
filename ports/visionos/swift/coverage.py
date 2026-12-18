@@ -35,6 +35,8 @@ def audit(target, output, spec):
                    if s['name'].startswith('ModifiedContent.accessibility') and s['status'] in BOUND}
     columns = {s['module'] + ':' + s['id']: s.get('builderSpecialization', {}) for s in report['symbols']
                if s['name'].startswith('TableColumn.init(') and s['status'] in BOUND}
+    sequences = {s['module'] + ':' + s['id']: s['sequenceElement'] for s in report['symbols']
+                 if s.get('sequenceElement') and s['status'] in BOUND}
     animations = {s['module'] + ':' + s['id']: s['animationValue'] for s in report['symbols']
                   if s.get('animationValue') and s['status'] in BOUND}
     meshes = {s['module'] + ':' + s['id']: (s['meshElement'], s['managed'].split('.')[-1])
@@ -71,10 +73,18 @@ def audit(target, output, spec):
                     import table_builders
                     if not table_builders.sort_matches(row, columns[key]):
                         raise ValueError('Incorrect TableColumn sort constraint for ' + key)
+                if key in sequences and (not config.get('animationSequences') or
+                                         sequences[key] != row.get('sequenceElement')):
+                    raise ValueError('Incorrect sequence specialization for ' + key)
                 if key in animations:
                     # Re-evaluate the original graph's same-type constraints. A
                     # wrapper's own specialization metadata is not independent evidence.
                     concrete = animations[key]
+                    scope = reality_animation.joint_scope(row)
+                    if scope and (not config.get('skeletalOperations') or concrete != reality_animation.JOINT or
+                            not managed[key].startswith('SwiftBindings.RealityKit.' +
+                                                        reality_animation.joint_owner(scope, owners) + '.')):
+                        raise ValueError('Incorrect skeletal operation specialization for ' + key)
                     if row['path'][0] in reality_animation.ACTION_OWNERS:
                         if (concrete != config.get('animationAction') or not row.get('actionConstraint') or
                                 not owners.get(concrete, {}).get('entityAction') or
@@ -114,6 +124,8 @@ def audit(target, output, spec):
             declarations[row['module'] + ':' + row['id']]['specialization'] = row['builderSpecialization']
         if row.get('meshElement') and row['status'] in BOUND:
             declarations[row['module'] + ':' + row['id']]['specialization'] = {'Element': row['meshElement']}
+        if row.get('sequenceElement') and row['status'] in BOUND:
+            declarations[row['module'] + ':' + row['id']]['specialization'] = {'S': '[' + row['sequenceElement'] + ']'}
         if row.get('animationValue') and row['status'] in BOUND:
             action = row['name'].partition('.')[0] in reality_animation.ACTION_OWNERS
             param = 'ActionType' if action else 'Value'

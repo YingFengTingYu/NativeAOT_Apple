@@ -141,6 +141,8 @@ def swift_inventory(inventories):
                 specialization = value.get('builderSpecialization')
                 if 'meshElement' in value:
                     specialization = {'Element': value['meshElement']}
+                if 'sequenceElement' in value:
+                    specialization = {'S': '[' + value['sequenceElement'] + ']'}
                 if 'animationValue' in value:
                     owner = name.partition('.')[0]
                     action = module == 'RealityKit' and owner in ('ActionAnimation', 'ActionEventDefinition')

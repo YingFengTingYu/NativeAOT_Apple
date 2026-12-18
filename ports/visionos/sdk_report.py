@@ -572,6 +572,29 @@ def scene_exercised(obj):
 
 
 WINDOW_EXERCISES = {
+    'RealityKit skeletal array processing and Swift errors': [
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE016processAndCreateD03for10operations4nameAA0D10Definition_pAA16SkeletonResourceCSg_SayAcaERszrlE08SkeletalD9OperationVyAE_GGSStKF',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV06removeD03forAGyAE_GSS_tFZ',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV17convertToAdditive04baseD0AGyAE_GAA0D8ResourceC_tFZ',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV17extractRootMotion9jointName7options12lockPositionAGyAE_GSS_AG0jK7OptionsVyAE__GAA9TransformVSgtFZ',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV30convertToAdditiveUsingRestPoseAGyAE_GyFZ',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV33convertToAdditiveUsingFirstSampleAGyAE_GyFZ',
+    ],
+    'RealityKit sequence constructors and root motion masks': [
+        's:17RealityFoundation11RenderLayerV3SetVyAExcSTRzAC7ElementRtzlufc',
+        's:17RealityFoundation15JointTransformsVyACxcSTRzAA9TransformV7ElementRtzlufc',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV17RootMotionOptionsV10extractAllAIyAE__GvpZ',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV17RootMotionOptionsV12translationXAIyAE__GvpZ',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV17RootMotionOptionsV12translationYAIyAE__GvpZ',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV17RootMotionOptionsV12translationZAIyAE__GvpZ',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV17RootMotionOptionsV13translationXZAIyAE__GvpZ',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV17RootMotionOptionsV8rawValueAIyAE__Gs6UInt16V_tcfc',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV17RootMotionOptionsV8rawValues6UInt16Vvp',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV17RootMotionOptionsV9rotationXAIyAE__GvpZ',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV17RootMotionOptionsV9rotationYAIyAE__GvpZ',
+        's:17RealityFoundation16SampledAnimationVA2A15JointTransformsVRszrlE08SkeletalD9OperationV17RootMotionOptionsV9rotationZAIyAE__GvpZ',
+        's:17RealityFoundation17BlendShapeWeightsVyACxcSTRzSf7ElementRtzlufc',
+    ],
     'Symbols factories, directions and repeat options': [
         'c:objc(cs)NSSymbolAppearEffect(cm)appearDownEffect',
         'c:objc(cs)NSSymbolAppearEffect(cm)appearUpEffect',

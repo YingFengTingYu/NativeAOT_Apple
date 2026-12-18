@@ -161,12 +161,111 @@ def actions(rows, types, value):
     return result, sorted(set(types) | selected)
 
 
+
+SEQUENCES = {
+    'JointTransforms': ('Transform', 's:17RealityFoundation9TransformV'),
+    'BlendShapeWeights': ('Float', 's:Sf'),
+    'RenderLayer.Set': ('RenderLayer', 's:17RealityFoundation11RenderLayerV'),
+}
+
+
+def sequence_element(symbol, owner):
+    if owner not in SEQUENCES or symbol.get('swiftExtension', {}).get('constraints'):
+        return
+    element, precise = SEQUENCES[owner]
+    generic = symbol.get('swiftGenerics', {})
+    if (generic.get('parameters') == [dict(name='S', index=0, depth=0)] and
+            generic.get('constraints') == [dict(kind='conformance', lhs='S', rhs='Sequence', rhsPrecise='s:ST'),
+                                          dict(kind='sameType', lhs='S.Element', rhs=element, rhsPrecise=precise)]):
+        return element
+
+
+def sequences(rows):
+    for row in rows:
+        if row.get('sequenceElement'):
+            if row['parameters'] != ['S'] or row['path'][-1] != 'init(_:)':
+                raise ValueError('Unexpected generic sequence initializer ' + row['name'])
+            row = dict(row, generic=False, parameters=['[' + row['sequenceElement'] + ']'])
+        yield row
+
+
+# Both nested Swift types are defined only on SampledAnimation where
+# Value == JointTransforms. Some property graphs omit the outer constraint.
+SKELETAL = 'SampledAnimation.SkeletalAnimationOperation'
+MOTION = SKELETAL + '.RootMotionOptions'
+JOINT = 'JointTransforms'
+SAMPLED = 'SampledAnimation'
+JOINT_BOXES = {SKELETAL: 'JointSkeletalOperation', MOTION: 'JointRootMotionOptions'}
+
+
+def joint_scope(row):
+    name = row['name']
+    for scope in (MOTION, SKELETAL):
+        if name.startswith(scope + '.'):
+            return scope
+    if name.startswith('SampledAnimation.processAndCreateAnimation('):
+        return SAMPLED
+    return None
+
+
+def joint_owner(scope, declarations):
+    if scope is None:
+        return
+    for shell in (SKELETAL, MOTION):
+        row = declarations.get(shell)
+        if not row or row['kind'] != 'struct' or row.get('animationValues') != [JOINT]:
+            raise ValueError('Unverified JointTransforms constraint on ' + shell)
+    return JOINT_BOXES.get(scope, prefix(JOINT, SAMPLED))
+
+
+def skeletal(rows, types):
+    parent = prefix(JOINT, SAMPLED)
+    if parent not in types or JOINT not in types:
+        raise ValueError('Missing joint sample specialization')
+    declarations = {r['name']: r for r in rows if r['status'] in ('available', 'introduced-later')}
+    joint_owner(SAMPLED, declarations)
+    native = {alias: name.replace(SAMPLED, f'{SAMPLED}<{JOINT}>') for name, alias in JOINT_BOXES.items()}
+    aliases = {'any AnimationDefinition': 'AnimationDefinition'}
+    for alias, spelling in native.items():
+        for item in (spelling, spelling.replace(f'<{JOINT}>', '<Value>')):
+            aliases[item] = alias
+            aliases['[' + item + ']'] = '[' + alias + ']'
+    result = []
+    for row in rows:
+        name = row['name']
+        scope = joint_scope(row)
+        if name not in declarations:
+            result.append(row)
+        elif name in JOINT_BOXES:
+            alias = JOINT_BOXES[name]
+            result.append(dict(row, name=alias, path=[alias], generic=False, specializedType=native[alias]))
+        elif scope and row['kind'] in ('type.method', 'type.property', 'property', 'method', 'init') and (
+                JOINT in row.get('animationValues', ()) and (scope != SAMPLED or row['animationValues'] == [JOINT])):
+            alias = joint_owner(scope, declarations)
+            ret = aliases.get(row['result'], row['result'])
+            lowered = dict(row, path=[alias, row['path'][-1]], animationValue=JOINT, generic=False,
+                           parameters=[aliases.get(p, p) for p in row['parameters']], result=ret,
+                           arrayTypes=native, specializedArguments=native)
+            if row['kind'] == 'init':
+                lowered['swift_result'] = native[alias]
+            elif ret in native:
+                lowered['swift_result'] = native[ret]
+            result.append(lowered)
+        else:
+            result.append(row)
+    return result, sorted(set(types) | set(native))
+
+
 def targets(name, symbol):
     if not symbol.startswith('s:17RealityFoundation') or not symbol.endswith('fc'):
         raise ValueError('Unexpected RealityKit animation initializer: ' + symbol)
     current = '$s' + symbol[2:-1] + 'C'
     # The timing function's ABI predates the move to RealityFoundation.
     # Its extra module substitution also shifts the two optional time aliases.
+    if name == 'JointTransforms.init(_:)':
+        # Transform retains its RealityKit ABI while its declaration now
+        # appears in RealityFoundation. Only accept the exact same constraint.
+        return {current, current.replace('STRzAA9TransformV7Element', 'STRz0A3Kit9TransformV7Element', 1)}
     if name.startswith('FromToByAction.init('):
         return {current, current.replace('AA23AnimationTimingFunctionV', '0A3Kit23AnimationTimingFunctionV', 1)}
     if name.startswith('FromToByAnimation.init(') and 'AA0F14TimingFunctionV' in current:
@@ -220,7 +319,8 @@ def blends(emitter, rows, types):
         native = decl.get('specializedType', name)
         if name in NODES:
             proto = 'BlendTreeNode'
-        elif native.startswith(('FromToByAnimation<', 'SampledAnimation<', 'BlendTreeAnimation<', 'ActionAnimation<')):
+        elif native.endswith('>') and native.startswith((
+                'FromToByAnimation<', 'SampledAnimation<', 'BlendTreeAnimation<', 'ActionAnimation<')):
             proto = 'AnimationDefinition'
         else:
             continue

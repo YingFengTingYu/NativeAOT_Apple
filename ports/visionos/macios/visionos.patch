@@ -4079,10 +4079,10 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..f5ef65c29d2008f8d16613c2a5124c8a857854ee
+index 0000000000000000000000000000000000000000..cc8d6e5199ab66322fbb5da8dd8026775a950c9a
 --- /dev/null
 +++ b/visionos/README.md
-@@ -0,0 +1,481 @@
+@@ -0,0 +1,487 @@
 +# macios 的 visionOS 实验分支
 +
 +本地实验验证从 macios 绑定定义到 visionOS NativeAOT 应用的最短路径。[构建清单](manifest.json) 集中记录 macios 上游提交和独立的绑定包修订号。.NET 目标和最低系统版本取自相邻 NativeAOT_Apple 仓库的 `ports/apple/Versions.props`，实际 SDK 由当前选中的 Xcode 提供。
@@ -4564,6 +4564,12 @@ index 0000000000000000000000000000000000000000..f5ef65c29d2008f8d16613c2a5124c8a
 +Symbols 的类和方法使用 macios 的 symbols.cs。UIButtonConfiguration.SymbolContentTransition 使用 UIKit 声明的 UISymbolContentTransition。UIImageView 和 UIBarButtonItem 接受 Symbols.NSSymbolEffect。动效完成时通过 UISymbolEffectCompletionContext 区分效果和图片过渡。各成员遵循双目标头文件给出的可用版本。
 +
 +[模拟器用例](WindowProbe/SymbolEffects.cs) 调用工厂、方向和重复选项，验证按钮配置与图像更换，再在已挂载的 UIImageView 上等待弹跳、移除和过渡三个原生回调。用例检查发送方、上下文类型、主线程和闭包释放，没有做逐帧图像比较。
++
++### RealityKit 骨骼动画
++
++JointTransforms、BlendShapeWeights 和 RenderLayerSet 的 Create 重载接收具体数组。生成器核对 Swift Sequence 的元素类型标识符，用 Swift 编译器中间表示检查实际选中的初始化方法。在系统提供骨骼处理 API 时，JointTransformsSampledAnimation 支持 JointSkeletalOperation 数组和 JointRootMotionOptions 选项，由 Swift 保存 AnimationDefinition 的协议值。
++
++[模拟器用例](WindowProbe/AnimationValues.cs) 使用同一关节的两帧样本，检查加法转换、名称和时长，核对缺少骨架时的异常。接收 RetargetingConfiguration 的重载只验证了编译。
 diff --git a/visionos/RecordSurface.cs b/visionos/RecordSurface.cs
 new file mode 100644
 index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3dcc8cd6ca
@@ -12516,19 +12522,81 @@ index 0000000000000000000000000000000000000000..2304c93fc99d77bafd7848646a6d3f6d
 +}
 diff --git a/visionos/WindowProbe/AnimationValues.cs b/visionos/WindowProbe/AnimationValues.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..51cce977c418cf51bf4c0959d0912c65de031b2a
+index 0000000000000000000000000000000000000000..092ebd1d2e0ddb8abbcbae255d999ab03262306e
 --- /dev/null
 +++ b/visionos/WindowProbe/AnimationValues.cs
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,162 @@
 +using System.Numerics;
 +using SwiftBindings.RealityKit;
 +
 +static class AnimationValues {
++    [System.Runtime.Versioning.SupportedOSPlatform ("visionos27.0")]
++    static void CheckSkeleton (AnimationRepeatMode repeat, AnimationFillMode fill, TweenMode tween) {
++        using var layer = RenderLayer.DefaultLayer;
++        using var layers = RenderLayerSet.Create ([layer, layer]);
++        using var iterator = layers.MakeIterator ();
++        using var item = iterator.Next ();
++        using var weights = BlendShapeWeights.Create ([0.125f, 0.625f]);
++        using var copy = BlendShapeWeights.DecodeJson (weights.EncodeJson ());
++        using var other = BlendShapeWeights.Create ([0.125f, 0.5f]);
++        if (!layers.Contains (layer) || item == null || iterator.Next () != null ||
++            !BlendShapeWeights.AreEqual (weights, copy) || BlendShapeWeights.AreEqual (weights, other))
++            throw new Exception ("Sequence values lost");
++        using var start = Transform.CreateScaleRotationTranslation (Vector3.One, Quaternion.Identity, Vector3.Zero);
++        using var end = Transform.CreateScaleRotationTranslation (Vector3.One, Quaternion.Identity, new Vector3 (1, 2, 3));
++        using var first = JointTransforms.Create ([start]);
++        using var last = JointTransforms.Create ([end]);
++        if (first.EndIndex != 1 || JointTransforms.AreEqual (first, last))
++            throw new Exception ("Incorrect joint transforms");
++
++        using var x = JointRootMotionOptions.TranslationX;
++        using var y = JointRootMotionOptions.TranslationY;
++        using var z = JointRootMotionOptions.TranslationZ;
++        using var xz = JointRootMotionOptions.TranslationXZ;
++        using var rx = JointRootMotionOptions.RotationX;
++        using var ry = JointRootMotionOptions.RotationY;
++        using var rz = JointRootMotionOptions.RotationZ;
++        using var all = JointRootMotionOptions.ExtractAll;
++        using var mask = JointRootMotionOptions.CreateRawValue ((ushort) (x.RawValue | z.RawValue));
++        ushort[] axes = [x.RawValue, y.RawValue, z.RawValue, rx.RawValue, ry.RawValue, rz.RawValue];
++        if (axes.Distinct ().Count () != 6 || axes.Any (v => v == 0 || (v & (v - 1)) != 0) ||
++            mask.RawValue != xz.RawValue || axes.Sum (v => v) != all.RawValue)
++            throw new Exception ("Joint motion masks");
++        Console.WriteLine ("macios RealityKit sequence constructors and root motion masks PASS");
++
++        using var clip = JointTransformsSampledAnimation.CreateJointNamesFramesNameTweenModeFrameIntervalIsAdditiveIsScaleAnimatedIsRotationAnimatedIsTranslationAnimatedBindTargetBlendLayerRepeatModeFillModeTrimStartTrimEndTrimDurationOffsetDelaySpeed (
++            ["root"], [first, last], "samples", tween, 0.125f, false, true, true, true, null, 0, repeat, fill,
++            null, null, null, 0, 0, 1);
++        first.Dispose ();
++        last.Dispose ();
++        using var definition = clip.AsAnimationDefinition ();
++        using var resource = AnimationResource.Generate (definition);
++        using var delta = JointSkeletalOperation.ConvertToAdditiveUsingFirstSample ();
++        using var basis = JointSkeletalOperation.ConvertToAdditive (resource);
++        using var motion = JointSkeletalOperation.ExtractRootMotion ("root", mask, null);
++        using var remove = JointSkeletalOperation.RemoveAnimation ("root");
++        using var rest = JointSkeletalOperation.ConvertToAdditiveUsingRestPose ();
++        SkeletonResource? skeleton = null;
++        foreach (var op in new [] { delta, basis }) {
++            using var result = clip.ProcessAndCreateAnimation (skeleton, [op], "差分");
++            if (result.Name != "差分" || result.Duration != 0.125 || result.Speed != 1)
++                throw new Exception ("Skeletal definition changed");
++        }
++        foreach (var op in new [] { motion, remove, rest }) {
++            try {
++                using var invalid = clip.ProcessAndCreateAnimation (skeleton, [op], "missing skeleton");
++                throw new Exception ("Expected a missing skeleton error");
++            } catch (InvalidOperationException ex) when (ex.Message.Contains ("Swift threw")) { }
++        }
++        Console.WriteLine ("macios RealityKit skeletal array processing and Swift errors PASS");
++    }
++
 +    public static void Check () {
 +        using var linear = AnimationTimingFunction.Linear;
 +        using var repeat = AnimationRepeatMode.None;
 +        using var fill = AnimationFillMode.None;
 +        using var tween = TweenMode.Linear;
++        if (OperatingSystem.IsOSPlatformVersionAtLeast ("visionos", 27)) CheckSkeleton (repeat, fill, tween);
 +
 +        using var doubleCurve = DoubleFromToByAnimation.CreateNameFromToByDurationTimingIsAdditiveBindTargetBlendLayerRepeatModeFillModeTrimStartTrimEndTrimDurationOffsetDelaySpeed (
 +            "double", 0.123456789012345, 1.987654321098765, null, 1, linear, false, null, 0, repeat, fill, null, null, null, 0, 0, 1);
@@ -24476,7 +24544,7 @@ index 0000000000000000000000000000000000000000..899f810893f8fe80fccd42ad62790f16
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..6ae572f06fc0278446f328ef1d31f75011eafffb
+index 0000000000000000000000000000000000000000..0733cff70d5bb3bcfdfa5530a3cb9beee025913f
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,752 @@
@@ -24881,7 +24949,7 @@ index 0000000000000000000000000000000000000000..6ae572f06fc0278446f328ef1d31f750
 +               'RealityKit Metal descriptors and resource ownership',
 +               'RealityKit animation definition snapshots and repeats',
 +               'RealityKit blend tree arrays and generated resource',
-+               'RealityKit float animation frames and trim', 'RealityKit typed action animation and event snapshots', 'RealityKit double vector and quaternion animation values',
++               'RealityKit float animation frames and trim', 'RealityKit typed action animation and event snapshots', 'RealityKit sequence constructors and root motion masks', 'RealityKit skeletal array processing and Swift errors', 'RealityKit double vector and quaternion animation values',
 +               'RealityKit copied transform frames', 'RealityKit joint name and channel round trip',
 +               'RealityKit blend shape names and empty array', 'RealityKit float action',
 +               'SwiftUI bound toggle update and callback release',
@@ -242934,13 +243002,13 @@ index 0000000000000000000000000000000000000000..0dfec4df503d751f163dfe65efe91171
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..f088c2841e682f67f7329e9609fe87cd5be6d9ea
+index 0000000000000000000000000000000000000000..53aab791623e0987e116237e416903a4320776e0
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 163
++  "packRevision": 164
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -283287,10 +283355,10 @@ index 0000000000000000000000000000000000000000..b1f1f75ac4c8e870f0a93784a6e5a2c5
 +    suggest(parser.parse_args().classes)
 diff --git a/visionos/swift_audit.py b/visionos/swift_audit.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..4c25fc0a46b4bdf7bbe382c03becf3a71fffef66
+index 0000000000000000000000000000000000000000..b22e68e1a89a674e2ea31faf7a81a9942a5833c6
 --- /dev/null
 +++ b/visionos/swift_audit.py
-@@ -0,0 +1,647 @@
+@@ -0,0 +1,660 @@
 +"""Verify public managed members and Swift linker names without loading target code."""
 +from collections import Counter, defaultdict
 +import hashlib
@@ -283400,7 +283468,7 @@ index 0000000000000000000000000000000000000000..4c25fc0a46b4bdf7bbe382c03becf3a7
 +                                     f"found {body.get('supported')}")
 +            used.add(method)
 +        projected[key] = {k: row[k] for k in ('name', 'status', 'managed', 'managedSetter', 'imports', 'requires', 'binaryFloat',
-+                                                 'spatialInit', 'animationValue', 'meshElement', 'builderSpecialization', 'factoryProtocol') if k in row}
++                                                 'spatialInit', 'animationValue', 'sequenceElement', 'meshElement', 'builderSpecialization', 'factoryProtocol') if k in row}
 +    return projected
 +
 +
@@ -283744,7 +283812,15 @@ index 0000000000000000000000000000000000000000..4c25fc0a46b4bdf7bbe382c03becf3a7
 +        material = (key.startswith('RealityKit:') and record['name'] in reality_materials.CONSTRUCTORS
 +                    and record['status'] == 'swift-wrapper')
 +        entity = key.startswith('RealityKit:') and record['name'] in reality_entities.CONSTRUCTORS
-+        if (declaration.get('specialization') and not record.get('animationValue')
++        sequence = record.get('sequenceElement')
++        if sequence:
++            owner = record['name'].partition('.init(')[0]
++            if (not key.startswith('RealityKit:') or owner not in reality_animation.SEQUENCES or
++                    sequence != reality_animation.SEQUENCES[owner][0] or
++                    declaration.get('specialization') != {'S': '[' + sequence + ']'} or
++                    'S : Sequence, S.Element == ' + sequence != declaration.get('declaration', '').partition(' where ')[2]):
++                raise ValueError('Mismatched sequence element for ' + key)
++        if (declaration.get('specialization') and not sequence and not record.get('animationValue')
 +                and not record.get('builderSpecialization') and not record.get('meshElement')):
 +            raise ValueError('Missing generic specialization for ' + key)
 +        if record.get('builderSpecialization') and not record['name'].startswith('ModifiedContent.accessibility'):
@@ -283802,11 +283878,16 @@ index 0000000000000000000000000000000000000000..4c25fc0a46b4bdf7bbe382c03becf3a7
 +                if (value != reality_animation.ENABLE or declaration.get('specialization') != {'ActionType': value} or
 +                        not record['managed'].startswith('SwiftBindings.RealityKit.' + reality_animation.action_alias(owner) + '.')):
 +                    raise ValueError('Mismatched action specialization for ' + key)
++            elif reality_animation.joint_scope(record) in reality_animation.JOINT_BOXES:
++                alias = reality_animation.JOINT_BOXES[reality_animation.joint_scope(record)]
++                if (value != reality_animation.JOINT or declaration.get('specialization') != {'Value': value} or
++                        not record['managed'].startswith('SwiftBindings.RealityKit.' + alias + '.')):
++                    raise ValueError('Mismatched joint specialization for ' + key)
 +            elif (owner not in reality_animation.OWNERS or value not in reality_animation.VALUES or
 +                    declaration.get('specialization') != {'Value': value} or
 +                    not record['managed'].startswith('SwiftBindings.RealityKit.' + reality_animation.prefix(value, owner) + '.')):
 +                raise ValueError('Mismatched animation value specialization for ' + key)
-+        if not (spatial or swiftui or material or entity or mesh or (animation and '.init(' in record['name'])) and 'binaryFloat' not in record:
++        if not (spatial or swiftui or material or entity or mesh or sequence or (animation and '.init(' in record['name'])) and 'binaryFloat' not in record:
 +            continue
 +        if spatial or 'binaryFloat' in record:
 +            owner = record['name'].partition('.')[0]
@@ -283818,7 +283899,7 @@ index 0000000000000000000000000000000000000000..4c25fc0a46b4bdf7bbe382c03becf3a7
 +        entry = proof.get('entryPoint')
 +        swift_id = key.partition(':')[2]
 +        expected = reality_materials.targets(record['name'], swift_id) if material else {'$s' + swift_id[2:-1] + 'C'}
-+        if animation:
++        if animation or sequence:
 +            expected = reality_animation.targets(record['name'], swift_id)
 +        if swiftui:
 +            expected = modifier_audit.constructor_targets(record['name'], swift_id)

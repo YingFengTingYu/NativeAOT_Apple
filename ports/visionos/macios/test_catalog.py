@@ -115,6 +115,21 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual((union['pending'], union['total']), (1, 2))
         self.assertEqual(list(union['members'][key]['targets']), ['device'])
 
+    def test_sequence_uses_concrete_array_element(self):
+        key = 'RealityKit:s:init'
+        name = 'JointTransforms.init(_:)'
+        row = dict(declaration='init<S>(_ transforms: S) where S : Sequence, S.Element == Transform',
+                   name=name, introduced='1.0.0', specialization={'S': '[Transform]'})
+        doc = dict(sdk='one', minimum='1.0', frameworks={'RealityKit': dict(public=1, bound=1, missing=0)},
+                   bound={key: dict(name=name, status='swift-wrapper', managed='JointTransforms.Create',
+                                    sequenceElement='Transform',
+                                    imports={'call': dict(method='wrapper', entryPoint='$sBridge')})},
+                   boundDeclarations={key: row}, notGenerated={}, requires={})
+        catalog.swift_inventory({'device': doc})
+        row['specialization'] = {'S': '[Float]'}
+        with self.assertRaisesRegex(ValueError, 'generic specialization'):
+            catalog.swift_inventory({'device': doc})
+
     def test_action_type_is_distinct_from_an_animation_value(self):
         key = 'RealityKit:s:duration'
         row = dict(declaration='var duration: TimeInterval', name='ActionAnimation.duration', introduced='2.0.0',

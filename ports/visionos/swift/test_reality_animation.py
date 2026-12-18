@@ -4,6 +4,43 @@ import reality_animation as animation
 
 
 class Animations(unittest.TestCase):
+    def test_nested_operation_requires_both_constraints(self):
+        shapes = {owner: dict(kind='struct', animationValues=['JointTransforms'])
+                  for owner in animation.JOINT_BOXES}
+        self.assertEqual(animation.joint_owner(animation.MOTION, shapes), 'JointRootMotionOptions')
+        for owner in shapes:
+            wrong = dict(shapes)
+            wrong[owner] = dict(kind='struct', animationValues=['Float', 'JointTransforms'])
+            with self.assertRaisesRegex(ValueError, 'Unverified JointTransforms'):
+                animation.joint_owner(animation.SKELETAL, wrong)
+        self.assertIsNone(animation.joint_scope(dict(name='SampledAnimation.frames')))
+
+    def test_sequence_validates_param_depth_and_precise_element_identity(self):
+        for owner, (element, precise) in animation.SEQUENCES.items():
+            parameter = dict(name='S', depth=0, index=0)
+            eq = dict(kind='sameType', lhs='S.Element', rhs=element, rhsPrecise=precise)
+            generic = dict(parameters=[parameter], constraints=[
+                dict(kind='conformance', lhs='S', rhs='Sequence', rhsPrecise='s:ST'), eq])
+            source = dict(swiftGenerics=generic)
+            self.assertEqual(animation.sequence_element(source, owner), element)
+            parameter['depth'] = 1
+            self.assertIsNone(animation.sequence_element(source, owner))
+            parameter['depth'] = 0
+            eq['rhsPrecise'] = 's:unrelated'
+            self.assertIsNone(animation.sequence_element(source, owner))
+
+    def test_joint_sequence_accepts_only_the_original_transform_module(self):
+        key = 's:17RealityFoundation15JointTransformsVyACxcSTRzAA9TransformV7ElementRtzlufc'
+        targets = animation.targets('JointTransforms.init(_:)', key)
+        self.assertEqual(targets, {'$s17RealityFoundation15JointTransformsVyACxcSTRzAA9TransformV7ElementRtzlufC',
+                                   '$s17RealityFoundation15JointTransformsVyACxcSTRz0A3Kit9TransformV7ElementRtzlufC'})
+
+    def test_sequence_declines_a_parameterized_overload(self):
+        bad = dict(name='BlendShapeWeights.init(_:)', sequenceElement='Float',
+                   path=['BlendShapeWeights', 'init(_:)'], parameters=['S', 'Double'])
+        with self.assertRaisesRegex(ValueError, 'Unexpected generic sequence'):
+            list(animation.sequences([bad]))
+
     def test_entity_action_requires_real_conformance_and_exact_associated_type(self):
         params = dict(parameters=[dict(name='ActionType', index=0, depth=0)],
                       constraints=[dict(kind='conformance', lhs='ActionType',

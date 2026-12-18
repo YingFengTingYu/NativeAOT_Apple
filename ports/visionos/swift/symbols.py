@@ -147,6 +147,10 @@ def inventory(graph, minimum):
                          required_conformance=self_constraint(symbol, 'conformance'),
                          generic=bool(symbol.get('swiftGenerics') or symbol.get('swiftExtension', {}).get('constraints')),
                          status=availability(symbol, minimum)))
+        if kind == 'init' and path[-1] == 'init(_:)':
+            element = reality_animation.sequence_element(symbol, '.'.join(path[:-1]))
+            if element:
+                rows[-1]['sequenceElement'] = element
         if path[0] == 'MeshBuffer' and len(path) == 2 and kind == 'init':
             rows[-1]['meshGenerics'] = (symbol.get('swiftGenerics', {}), symbol.get('swiftExtension', {}))
         if path[0] == 'ModifiedContent' and len(path) == 2 and path[1].startswith('accessibility'):
