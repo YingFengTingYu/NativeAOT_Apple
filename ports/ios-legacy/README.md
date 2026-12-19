@@ -115,6 +115,10 @@ done
 
 For an optional ARMv7 regression check, run `python3 ports/ios-legacy/tests/arm-thunks.py artifacts/device-arm/LegacyProbe.app/LegacyProbe` with the Unicorn 2 Python package in a test environment. It emulates all 1,024 entries of the linked delegate template up to RhCommonStub. The original argument registers, LR and SP must survive the tail call, and r12 must point to that slot's context and target. Building and publishing apps do not depend on Unicorn.
 
+The ARMv7 interface dispatch cache miss now loads the managed resolver through its Thumb pointer. Large programs can place the resolver in `__AOT` beyond the ±16 MiB reach of a Thumb branch from `__TEXT`. Use the source workload 9.3.6 for affected programs. The 9.3.5 preview predates this change.
+
+Run `python3 ports/ios-legacy/tests/arm-dispatch.py --require-far "$ARMV7_EXECUTABLE"` with Unicorn 2 on a large unstripped ARMv7 binary. It executes the cache hit and miss paths up to the caller or managed resolver and checks Thumb state, arguments, stack and link register. Omit `--require-far` to test a smaller executable.
+
 The raw callback test uses explicit four-byte packing on ARMv7. Sign each probe separately with compatible device credentials. Check its on-screen architecture, Bindings PASS, window bounds and lifecycle. The probe covers delegate drawing and editing callbacks, CGPoint, CGRect, NSRange, CMAcceleration, blocks and native exceptions. Expect `PASS ALL (8 suites)` after clock, GC, exceptions, threads, callbacks, interop, tasks and files. Exercise background and foreground transitions separately. The host result and static audit cannot establish device compatibility.
 
 For WindEngine, point WIND at a clean dedicated checkout of `b58832d15aaf332ad641a414ef65e52750275458`. Apply the fixture only once. The platform targets net11.0-ioslegacy and the core and OpenGL dependencies still target net10.0. The fixture replaces the platform's seven Objective-C sources with C# services and retains the RNG compatibility function in C. The platform package includes two public HTTPS trust anchors. The .NET workload provides the binding assembly and the two generic ABI sources.

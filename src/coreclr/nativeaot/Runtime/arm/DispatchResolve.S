@@ -149,6 +149,13 @@ LEAF_ENTRY RhpDispatchResolve, _TEXT
         bx          lr
 
 LOCAL_LABEL(ResolveInterfaceMethod):
+#ifdef __APPLE__
+        // The managed resolver in __AOT may be more than 16 MiB from __TEXT.
+        // Tail-call through its Thumb pointer, preserving r0/r1 and the caller's lr.
+        PREPARE_EXTERNAL_VAR RhpResolveInterfaceMethod, r12
+        bx          r12
+#else
         b           C_FUNC(RhpResolveInterfaceMethod)
+#endif
 
 LEAF_END RhpDispatchResolve, _TEXT
