@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 here=$PWD
 root=$(cd ../.. && pwd)
 out="$root/artifacts/ioslegacy-sdk"
-version=9.3.1
+version=9.3.2
 name=NativeAOT.iOSLegacy.Sdk.net11.0
 sdk=$(dotnet --version)
 [[ $sdk == 11.0.1* ]] || { echo "Select .NET SDK 11.0.1xx"; exit 1; }
@@ -43,7 +43,7 @@ with open(sys.argv[2], 'w') as stream:
     json.dump(data, stream)
 PY
 bin="$root/artifacts/bin/apple/Release/net11.0"
-cp "$bin/NativeAOT.iOSLegacy.dll" Platform/Host.m Platform/LegacyUIKit.{h,m} "$pack/lib/net11.0/"
+cp "$bin/NativeAOT.iOSLegacy.dll" Platform/Host.m Platform/Messaging.g.m Platform/Blocks.m Platform/LegacyUIKit.{h,m} "$pack/lib/net11.0/"
 cp "$bin"/LegacyBuilder.{dll,deps.json,runtimeconfig.json} "$pack/tools/"
 ln -sfn "$root/artifacts/bin/legacy" "$pack/runtime"
 ln -sfn "$root/artifacts/obj/iPhoneOS9.3.sdk" "$pack/iPhoneOS9.3.sdk"

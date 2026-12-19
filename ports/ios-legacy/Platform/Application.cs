@@ -8,6 +8,13 @@ namespace UIKit;
 public readonly struct CGRect
 {
     public readonly NFloat X, Y, Width, Height;
+    public CGRect(double x, double y, double width, double height)
+    {
+        X = (NFloat)x;
+        Y = (NFloat)y;
+        Width = (NFloat)width;
+        Height = (NFloat)height;
+    }
 }
 
 public enum ApplicationEvent { FinishedLaunching, Activated, ResignedActive, EnteredBackground, EnteringForeground, Terminating }

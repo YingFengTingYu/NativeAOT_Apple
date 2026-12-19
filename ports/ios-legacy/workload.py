@@ -46,7 +46,8 @@ def create(cli, work):
     system = find_sdk(version)
     if cli == system or system in cli.parents:
         sys.exit('Choose a separate output directory for the private CLI.')
-    manifest, = (STAGE / 'manifests').glob('*/*/*/WorkloadManifest.json')
+    manifest = max((STAGE / 'manifests').glob('*/*/*/WorkloadManifest.json'),
+                   key=lambda path: tuple(map(int, path.parent.name.split('.'))))
     spec = json.loads(manifest.read_text())
     band = manifest.parents[2].name
     sdk, = spec['packs']

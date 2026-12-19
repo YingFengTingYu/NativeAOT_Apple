@@ -27,10 +27,11 @@ internal static class Device
         {
             if (state == ApplicationEvent.FinishedLaunching)
             {
+                BindingProbe.Run();
                 CGRect rect = UIApplication.Bounds;
                 if (Marshal.SizeOf<CGRect>() != 4 * IntPtr.Size || rect.Width <= 0 || rect.Height <= 0)
                     throw new InvalidOperationException("CGRect ABI check failed");
-                UIApplication.SetText($".NET {Environment.Version} · ARM{IntPtr.Size * 8}\nWindow {rect.Width} × {rect.Height}");
+                UIApplication.SetText($".NET {Environment.Version} · ARM{IntPtr.Size * 8}\nBindings PASS\nWindow {rect.Width} × {rect.Height}");
             }
             Report(state.ToString());
             if (state == ApplicationEvent.Activated && !started)
