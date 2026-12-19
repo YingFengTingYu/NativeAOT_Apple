@@ -1716,10 +1716,18 @@ void Lowering::SplitArgumentBetweenRegistersAndStack(GenTreeCall* call, CallArg*
     JITDUMP("Dividing split arg [%06u] with %u registers, %u stack space into two arguments\n",
             Compiler::dspTreeID(arg), numRegs, stackSeg.Size);
 
-    ClassLayout* registersLayout = callArg->GetSignatureLayout()->SliceLayout(m_compiler, 0, stackSeg.Offset);
+    ClassLayout* signatureLayout = callArg->GetSignatureLayout();
+    if (signatureLayout == nullptr)
+    {
+        // Darwin ARM can split a primitive 64-bit argument between r3 and the
+        // stack. LowerArg has already decomposed it into two integer fields.
+        assert(callArg->GetSignatureType() == TYP_LONG || callArg->GetSignatureType() == TYP_DOUBLE);
+        signatureLayout = m_compiler->typGetBlkLayout(genTypeSize(callArg->GetSignatureType()));
+    }
+    ClassLayout* registersLayout = signatureLayout->SliceLayout(m_compiler, 0, stackSeg.Offset);
     ClassLayout* stackLayout =
-        callArg->GetSignatureLayout()->SliceLayout(m_compiler, stackSeg.Offset,
-                                                   callArg->GetSignatureLayout()->GetSize() - stackSeg.Offset);
+        signatureLayout->SliceLayout(m_compiler, stackSeg.Offset,
+                                     signatureLayout->GetSize() - stackSeg.Offset);
 
     GenTree* stackNode     = nullptr;
     GenTree* registersNode = nullptr;
@@ -1752,8 +1760,7 @@ void Lowering::SplitArgumentBetweenRegistersAndStack(GenTreeCall* call, CallArg*
             JITDUMP("No clean split point found, spilling FIELD_LIST\n");
 
             unsigned int newLcl =
-                StoreFieldListToNewLocal(m_compiler->typGetObjLayout(callArg->GetSignatureClassHandle()),
-                                         arg->AsFieldList());
+                StoreFieldListToNewLocal(signatureLayout, arg->AsFieldList());
             stackNode     = m_compiler->gtNewLclFldNode(newLcl, TYP_STRUCT, stackSeg.Offset, stackLayout);
             registersNode = m_compiler->gtNewLclFldNode(newLcl, TYP_STRUCT, 0, registersLayout);
             BlockRange().InsertBefore(arg, stackNode);
