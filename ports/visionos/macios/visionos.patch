@@ -1778,6 +1778,138 @@ index 0000000000000000000000000000000000000000..e9f5cce2f7077457a92fb677b23c517e
 +        finally { Directory.Delete (folder, true); }
 +    }
 +}
+diff --git a/visionos/AudioQueue.cs b/visionos/AudioQueue.cs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7edd97370c4ed7926f5cf107cea85d875290cb95
+--- /dev/null
++++ b/visionos/AudioQueue.cs
+@@ -0,0 +1,126 @@
++#nullable enable
++using CoreAudioTypes;
++using System.Runtime.CompilerServices;
++using System.Threading;
++
++namespace AudioToolbox {
++    /// <summary>A constant-bit-rate Audio Queue. Spans are valid only for the duration of the callback.</summary>
++    public sealed unsafe class AudioQueue : IDisposable {
++        public delegate void FillBuffer (Span<byte> buffer);
++        public delegate void ReceiveBuffer (ReadOnlySpan<byte> buffer);
++
++        [DllImport ("__Internal")]
++        static extern int AudioQueueNewOutput (in AudioStreamBasicDescription format,
++            delegate* unmanaged[Cdecl]<nint, nint, AudioQueueBuffer*, void> callback,
++            nint user, nint loop, nint mode, uint flags, out nint queue);
++        [DllImport ("__Internal")]
++        static extern int AudioQueueNewInput (in AudioStreamBasicDescription format,
++            delegate* unmanaged[Cdecl]<nint, nint, AudioQueueBuffer*, nint, uint, nint, void> callback,
++            nint user, nint loop, nint mode, uint flags, out nint queue);
++        [DllImport ("__Internal")]
++        static extern int AudioQueueAllocateBuffer (nint queue, uint bytes, out AudioQueueBuffer* buffer);
++        [DllImport ("__Internal")]
++        static extern int AudioQueueEnqueueBuffer (nint queue, AudioQueueBuffer* buffer, uint count, nint descriptions);
++        [DllImport ("__Internal")]
++        static extern int AudioQueueStart (nint queue, nint startTime);
++        [DllImport ("__Internal")]
++        static extern int AudioQueueDispose (nint queue, byte immediate);
++
++        readonly FillBuffer? output;
++        readonly ReceiveBuffer? input;
++        GCHandle context;
++        nint queue;
++        volatile bool disposing;
++        Exception? error;
++        [ThreadStatic] static AudioQueue? executing;
++
++        public Exception? CallbackError => Volatile.Read (ref error);
++
++        public static AudioQueue StartOutput (AudioStreamBasicDescription format, int bufferBytes, int bufferCount, FillBuffer fill) =>
++            new (format, bufferBytes, bufferCount, fill ?? throw new ArgumentNullException (nameof (fill)), null);
++        public static AudioQueue StartInput (AudioStreamBasicDescription format, int bufferBytes, int bufferCount, ReceiveBuffer receive) =>
++            new (format, bufferBytes, bufferCount, null, receive ?? throw new ArgumentNullException (nameof (receive)));
++
++        AudioQueue (AudioStreamBasicDescription format, int bytes, int count, FillBuffer? output, ReceiveBuffer? input) {
++            if (format.BytesPerPacket == 0 || bytes <= 0 || bytes % format.BytesPerPacket != 0)
++                throw new ArgumentException ("Expected a whole number of fixed-size audio packets.", nameof (bytes));
++            ArgumentOutOfRangeException.ThrowIfNegativeOrZero (count);
++            this.output = output;
++            this.input = input;
++            context = GCHandle.Alloc (this);
++            try {
++                nint user = GCHandle.ToIntPtr (context);
++                Check (output != null
++                    ? AudioQueueNewOutput (in format, &Output, user, 0, 0, 0, out queue)
++                    : AudioQueueNewInput (in format, &Input, user, 0, 0, 0, out queue));
++                for (int i = 0; i < count; ++i) {
++                    Check (AudioQueueAllocateBuffer (queue, (uint) bytes, out var buffer));
++                    Enqueue (buffer, initial: true);
++                }
++                Check (AudioQueueStart (queue, 0));
++            } catch {
++                Dispose ();
++                throw;
++            }
++        }
++
++        static void Check (int status) {
++            if (status != 0) throw new InvalidOperationException ($"Audio Queue OSStatus {status}");
++        }
++
++        void Enqueue (AudioQueueBuffer* buffer, bool initial) {
++            var data = new Span<byte> ((void*) buffer->AudioData, checked ((int) buffer->AudioDataBytesCapacity));
++            if (output != null) {
++                output (data);
++                buffer->AudioDataByteSize = buffer->AudioDataBytesCapacity;
++            } else if (!initial) {
++                input! (data.Slice (0, checked ((int) buffer->AudioDataByteSize)));
++            }
++            if (!disposing) Check (AudioQueueEnqueueBuffer (queue, buffer, 0, 0));
++        }
++
++        [UnmanagedCallersOnly (CallConvs = new [] { typeof (CallConvCdecl) })]
++        static void Output (nint user, nint queue, AudioQueueBuffer* buffer) => Dispatch (user, buffer);
++
++        [UnmanagedCallersOnly (CallConvs = new [] { typeof (CallConvCdecl) })]
++        static void Input (nint user, nint queue, AudioQueueBuffer* buffer, nint timestamp, uint packets, nint descriptions) =>
++            Dispatch (user, buffer);
++
++        static void Dispatch (nint user, AudioQueueBuffer* buffer) {
++            var owner = (AudioQueue) GCHandle.FromIntPtr (user).Target!;
++            var previous = executing;
++            executing = owner;
++            try {
++                if (!owner.disposing && owner.CallbackError == null) owner.Enqueue (buffer, initial: false);
++            } catch (Exception failure) {
++                if (!owner.disposing) Interlocked.CompareExchange (ref owner.error, failure, null);
++            } finally {
++                executing = previous;
++            }
++        }
++
++        /// <summary>Dispose off the callback thread. Synchronously drains callbacks before releasing their context.</summary>
++        public void Dispose () {
++            if (executing == this) throw new InvalidOperationException ("Cannot dispose an audio queue from its own callback.");
++            lock (this) {
++                if (!context.IsAllocated) return;
++                disposing = true;
++                if (queue != 0) Check (AudioQueueDispose (queue, 1));
++                queue = 0;
++                context.Free ();
++            }
++        }
++    }
++}
++
++namespace AVFoundation {
++    public partial class AVAudioSession {
++        // Compatibility for apps with a deployment floor below visionOS 27.
++        [DllImport ("__Internal")] static extern nint VisionInterruptionName ();
++        [DllImport ("__Internal")] static extern nint VisionInterruptionKey ();
++        [ObsoletedOSPlatform ("visionos27.0", "Use DidBecomeInactiveNotification and ResumptionRecommendationNotification.")]
++        public static NSString InterruptionNotification => Runtime.GetNSObject<NSString> (VisionInterruptionName ())!;
++        [ObsoletedOSPlatform ("visionos27.0")]
++        public static NSString InterruptionTypeKey => Runtime.GetNSObject<NSString> (VisionInterruptionKey ())!;
++    }
++}
 diff --git a/visionos/AudioToolbox.visionos.cs.in b/visionos/AudioToolbox.visionos.cs.in
 new file mode 100644
 index 0000000000000000000000000000000000000000..2f4ac38ad1e8bf13069d5becc7bc80aba74fad45
@@ -4130,10 +4262,10 @@ index 0000000000000000000000000000000000000000..b4bc063a7f40d0de8dfa879cf37652c9
 +}
 diff --git a/visionos/Host.m b/visionos/Host.m
 new file mode 100644
-index 0000000000000000000000000000000000000000..45534a3429aa52a22a41b77b78d1d488b9246412
+index 0000000000000000000000000000000000000000..5ea1bdfbadc2f9092da0556195feeef2ae8273ee
 --- /dev/null
 +++ b/visionos/Host.m
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,100 @@
 +#import <UIKit/UIKit.h>
 +#import <QuartzCore/QuartzCore.h>
 +#import <dispatch/dispatch.h>
@@ -4227,6 +4359,13 @@ index 0000000000000000000000000000000000000000..45534a3429aa52a22a41b77b78d1d488
 +
 +const CFArrayCallBacks *VisionArrayCallbacks(void) { return &kCFTypeArrayCallBacks; }
 +CFNullRef VisionNull(void) { return kCFNull; }
++
++#import <AVFAudio/AVFAudio.h>
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++void *VisionInterruptionName(void) { return (__bridge void *)AVAudioSessionInterruptionNotification; }
++void *VisionInterruptionKey(void) { return (__bridge void *)AVAudioSessionInterruptionTypeKey; }
++#pragma clang diagnostic pop
 diff --git a/visionos/Host.targets b/visionos/Host.targets
 new file mode 100644
 index 0000000000000000000000000000000000000000..74c52fe61f8d292864291b5d77e8682c36de9f7a
@@ -324867,7 +325006,7 @@ index 0000000000000000000000000000000000000000..14ff8c1d625fe4fe9305ae7e1ffbc18c
 +    print(json.dumps(prepare(False), indent=2))
 diff --git a/visionos/platform_build.py b/visionos/platform_build.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e977de7e7fa6113b5779d014e3740023840a7824
+index 0000000000000000000000000000000000000000..f029002b6e240347254e2479fdf4a7ac0e74df13
 --- /dev/null
 +++ b/visionos/platform_build.py
 @@ -0,0 +1,50 @@
@@ -324909,7 +325048,7 @@ index 0000000000000000000000000000000000000000..e977de7e7fa6113b5779d014e3740023
 +               [*BASICS, *simd_abi.sources(), *shared, *swift_sources(), *sources, HERE / 'Blocks.cs', OBJ / 'Blocks.g.cs',
 +                HERE / 'NativeBlock.cs', OBJ / 'NativeBlocks.g.cs',
 +                HERE / 'Arrays.cs', OBJ / 'Arrays.g.cs', OBJ / 'Foundation.g.cs', OBJ / 'OSVersion.cs', OBJ / 'Transform.cs', OBJ / 'Affine.cs', OBJ / 'Insets.cs', OBJ / 'Registrar.g.cs', OBJ / 'Enums.cs',
-+                HERE / 'Global.cs', HERE / 'Runtime.cs', HERE / 'Application.cs', HERE / 'MidiClient.cs', OBJ / 'Geometry.cs', OBJ / 'Constants.g.cs', OBJ / 'Records.g.cs', OBJ / 'NumberFields.g.cs', OBJ / 'ValueFunctions.g.cs', OBJ / 'StringAliases.g.cs', OBJ / 'Accessibility.g.cs'],
++                HERE / 'Global.cs', HERE / 'Runtime.cs', HERE / 'Application.cs', HERE / 'MidiClient.cs', HERE / 'AudioQueue.cs', OBJ / 'Geometry.cs', OBJ / 'Constants.g.cs', OBJ / 'Records.g.cs', OBJ / 'NumberFields.g.cs', OBJ / 'ValueFunctions.g.cs', OBJ / 'StringAliases.g.cs', OBJ / 'Accessibility.g.cs'],
 +               flags=['-define:VISIONOS,NET', '-optimize', '-warnaserror+', '-nowarn:8981'])
 +    subprocess.run(['dotnet', 'exec', '--runtimeconfig', BGEN.with_suffix('.runtimeconfig.json'),
 +                    OBJ / 'Slice.dll', OBJ / 'Microsoft.visionOS.dll', OBJ / 'exports.json', OBJ / 'swift-exports.json'], check=True)
@@ -327819,6 +327958,43 @@ index 0000000000000000000000000000000000000000..f27fff2e7061797d2478adb03d6e061a
 +        self.assertEqual(signatures['XROS_BLOCK_AUImplementorDisplayNameWithLengthCallback'], '@@?@q')
 +        self.assertTrue(signatures['XROS_BLOCK_AUParameterAutomationObserver'].startswith('v@?qr^{AUParameterAutomationEvent='))
 +        self.assertTrue(signatures['XROS_BLOCK_AURenderBlock'].endswith('@?'))
+diff --git a/visionos/test_audio_queue.py b/visionos/test_audio_queue.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2bd9f9f2bac269facc72f26bffe65ff40a82eb4
+--- /dev/null
++++ b/visionos/test_audio_queue.py
+@@ -0,0 +1,31 @@
++from build import TARGETS
++import subprocess
++import unittest
++
++
++class AudioQueueTests(unittest.TestCase):
++    def test_queue_abi(self):
++        unit = b"""
++#import <AudioToolbox/AudioToolbox.h>
++#import <AVFAudio/AVFAudio.h>
++#define CHECK(a,b) _Static_assert(__builtin_types_compatible_p(a,b), #a)
++_Static_assert(sizeof(AudioStreamBasicDescription) == 40 && sizeof(AudioQueueBuffer) == 56, "layout");
++_Static_assert(offsetof(AudioQueueBuffer, mAudioData) == 8 && offsetof(AudioQueueBuffer, mAudioDataByteSize) == 16, "PCM");
++_Static_assert(sizeof(Boolean)==1 && sizeof(OSStatus)==4, "status");
++CHECK(AudioQueueOutputCallback, void (*)(void *, AudioQueueRef, AudioQueueBufferRef));
++CHECK(AudioQueueInputCallback, void (*)(void *, AudioQueueRef, AudioQueueBufferRef, const AudioTimeStamp *, UInt32, const AudioStreamPacketDescription *));
++CHECK(__typeof__(&AudioQueueNewOutput), OSStatus (*)(const AudioStreamBasicDescription *, AudioQueueOutputCallback, void *, CFRunLoopRef, CFStringRef, UInt32, AudioQueueRef *));
++CHECK(__typeof__(&AudioQueueNewInput), OSStatus (*)(const AudioStreamBasicDescription *, AudioQueueInputCallback, void *, CFRunLoopRef, CFStringRef, UInt32, AudioQueueRef *));
++CHECK(__typeof__(&AudioQueueAllocateBuffer), OSStatus (*)(AudioQueueRef,UInt32,AudioQueueBufferRef *));
++CHECK(__typeof__(&AudioQueueEnqueueBuffer), OSStatus (*)(AudioQueueRef,AudioQueueBufferRef,UInt32,const AudioStreamPacketDescription *));
++CHECK(__typeof__(&AudioQueueStart), OSStatus (*)(AudioQueueRef,const AudioTimeStamp *));
++CHECK(__typeof__(&AudioQueueDispose), OSStatus (*)(AudioQueueRef,Boolean));
++_Static_assert(kAudioFormatLinearPCM == 0x6c70636d && (kAudioFormatFlagIsFloat|kAudioFormatFlagIsPacked)==9 &&
++               (kAudioFormatFlagIsSignedInteger|kAudioFormatFlagIsPacked)==12, "PCM");
++"""
++        for rid, (sdk, target) in TARGETS.items():
++            with self.subTest(rid=rid):
++                root = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++                subprocess.run(['xcrun', 'clang', '-target', target, '-isysroot', root, '-fblocks',
++                                '-fobjc-arc', '-Werror', '-fsyntax-only', '-x', 'objective-c', '-'],
++                               input=unit, check=True)
 diff --git a/visionos/test_audit.py b/visionos/test_audit.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..5744a5d3de067c536503772e2484e2e3605c7e4e
