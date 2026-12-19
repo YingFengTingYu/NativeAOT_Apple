@@ -7,8 +7,8 @@
 在 Apple Silicon Mac 上激活配套的 visionOS workload，将本目录复制到独立目录。项目从 SDK 读取目标框架并自动引用平台程序集。在复制出的项目目录中执行以下命令。
 
 ```sh
-dotnet publish -c Release -r visionossimulator-arm64 -o output/simulator
-dotnet publish -c Release -r visionos-arm64 -o output/device
+dotnet build -c Release -r visionossimulator-arm64 -o output/simulator
+dotnet publish -c Release -r visionos-arm64 -p:EnableCodeSigning=false -o output/device
 ```
 
 将 `VISION_SIM` 设置为已启动的 Apple Vision Pro 模拟器 UDID，运行以下命令。

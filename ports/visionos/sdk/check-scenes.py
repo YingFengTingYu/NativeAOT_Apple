@@ -94,7 +94,7 @@ def check(folder, device):
         role = ['-p:VisionOSDefaultSceneRole=Volumetric'] if volume else []
         for rid in TARGETS:
             output = folder / ('volume' if volume else 'window') / rid
-            run('dotnet', 'publish', source, '-c', 'Release', '-r', rid, '-o', output,
+            run('dotnet', 'build', source, '-c', 'Release', '-r', rid, '-p:CodesignKey=-', '-o', output,
                 '-p:ApplicationId=' + identifier, *role, cwd=folder)
             bundle = output / 'SwiftScenes.app'
             verify(bundle / 'SwiftScenes', rid.split('-')[0])

@@ -6,11 +6,11 @@ A `net11.0-visionos` project automatically references `Microsoft.visionOS.dll`. 
 
 ```sh
 dotnet new visionos -n HelloVision
-dotnet publish HelloVision -c Release -r visionossimulator-arm64 -o out/sim
-dotnet publish HelloVision -c Release -r visionos-arm64 -o out/device
+dotnet build HelloVision -c Release -r visionossimulator-arm64 -o out/sim
+dotnet publish HelloVision -c Release -r visionos-arm64 -p:EnableCodeSigning=false -o out/device
 ```
 
-Each output contains `HelloVision.app`. Device installation requires a development signature and a matching provisioning profile. The [Swift binding guide](ports/visionos/swift/README.md) describes the supported specializations. The offline SDK includes searchable reports for selected host APIs, Swift declarations and public headers. The [earlier workload](ports/visionos/sdk/README.md) remains available for comparisons.
+The simulator build produces `out/sim/HelloVision.app`. The device app stays in the build directory. The publish directory contains `HelloVision.ipa` and `HelloVision.app.dSYM`. Signing is on by default. This example disables it, so the IPA requires signing and a matching provisioning profile before installation. The [Swift binding guide](ports/visionos/swift/README.md) describes the supported specializations. The offline SDK includes searchable reports for selected host APIs, Swift declarations and public headers. The [earlier workload](ports/visionos/sdk/README.md) remains available for comparisons.
 
 The Apple build tools live in `ports/apple`. Platform-specific examples and probes live in `ports/visionos`. The original port commit and its .NET upstream ancestry are preserved. To compare local changes with the runtime release, add the upstream remote in a full clone.
 

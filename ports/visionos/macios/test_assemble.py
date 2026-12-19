@@ -51,7 +51,8 @@ class BundleTests(unittest.TestCase):
         self.assertIn('尚需补充绑定 | 1 |', text)
         self.assertIn('平台禁止调用 | 0 |', text)
         self.assertIn('合计 | 3 |', text)
-        self.assertEqual(text.count('dotnet publish'), 2)
+        self.assertIn('dotnet publish examples/TextTransfer -c Release -r device -p:EnableCodeSigning=false', text)
+        self.assertIn('dotnet build examples/TextTransfer -c Release -r simulator', text)
 
     def test_deterministic_contents_and_checksums(self):
         files = {'api/index.html': b'catalog', 'SDK.nupkg': b'package'}

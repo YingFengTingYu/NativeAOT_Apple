@@ -17,7 +17,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 import catalog
 from access_summary import breakdown
 from check_coverage import compare
-from check_guides import README, examples
+from check_guides import README, example_command, examples
 
 HERE = Path(__file__).resolve().parent
 SAMPLES = ('TextTransfer', 'ComponentWave')
@@ -144,13 +144,16 @@ def verify_install(archive, obj, tfm, targets):
         expected = (obj / 'Microsoft.visionOS.dll').read_bytes()
         for sample in (*SAMPLES, 'Apps/Hosted', 'Swift/EnvironmentTextGuide'):
             project = root / 'examples' / sample
-            dotnet('build', project, '-c', 'Release', '-p:NuGetAudit=false')
             for rid in targets:
                 output = root / 'out' / project.name / rid
-                dotnet('publish', project, '-c', 'Release', '-r', rid, '-o', output, '-p:NuGetAudit=false')
-                app = verify_bundle(project, output, project.name, tfm, rid)
-                verify_default_package(app, rid)
-                if (project / 'bin/Release' / tfm / rid / 'Microsoft.visionOS.dll').read_bytes() != expected:
+                simulator = 'simulator' in rid
+                # An unqualified build now produces the complete simulator app.
+                command = ['build'] if simulator else ['publish', '-r', rid, '-p:EnableCodeSigning=false', '-o', output]
+                dotnet(*command, project, '-c', 'Release', '-p:NuGetAudit=false')
+                directory = project / 'bin/Release' / tfm / rid
+                app = verify_bundle(project, directory, project.name, tfm, rid, signed=simulator)
+                verify_default_package(app, rid, output)
+                if (directory / 'Microsoft.visionOS.dll').read_bytes() != expected:
                     raise ValueError(f'Unexpected platform assembly for {sample} on {rid}')
                 print(f'{sample} {rid} bundle verification PASS', flush=True)
 
@@ -183,7 +186,7 @@ def quickstart(host, version, sdk, xcode, tfm, targets):
     return (HERE / 'quickstart.md.in').read_text().format(
         version=version, sdk=sdk, xcode=xcode, tfm=tfm, access=breakdown(host),
         selected=host['total'], publish='\n'.join(
-            f'dotnet publish examples/TextTransfer -c Release -r {rid} -o "$PWD/out/{rid}"' for rid in targets)).encode()
+            example_command("examples/TextTransfer", rid) + f' -o "$PWD/out/{rid}"' for rid in targets)).encode()
 
 
 def assemble(macios, output, previous, verify=False, *, allow_new_swift_frameworks=(), allow_new_host_frameworks=()):

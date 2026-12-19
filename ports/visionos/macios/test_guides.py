@@ -119,7 +119,7 @@ class GuideTests(unittest.TestCase):
                 self.assertEqual(set(archive.namelist()), {
                     'README.md', 'Reader/Program.cs', 'Reader/Reader.csproj', 'Reader/Welcome.txt'})
                 self.assertEqual(archive.read('Reader/Program.cs'), code.encode())
-                self.assertIn(b'dotnet publish Reader -c Release -r test-simulator', archive.read('README.md'))
+                self.assertIn(b'dotnet build Reader -c Release -r test-simulator', archive.read('README.md'))
             write()
             self.assertEqual(first, out.read_bytes())
             with self.assertRaisesRegex(ValueError, 'target framework'):

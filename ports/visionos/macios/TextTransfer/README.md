@@ -5,11 +5,11 @@
 激活本地 macios visionOS 工作负载，在项目目录执行以下命令。
 
 ```sh
-dotnet publish -c Release -r visionossimulator-arm64 -o out/simulator
-dotnet publish -c Release -r visionos-arm64 -o out/device
+dotnet build -c Release -r visionossimulator-arm64 -o out/simulator
+dotnet publish -c Release -r visionos-arm64 -p:EnableCodeSigning=false -o out/device
 ```
 
-真机产物默认使用临时签名。要安装到设备上，请使用有效的签名和描述文件。
+此处显式关闭了设备签名。安装 IPA 前请使用有效的签名和描述文件。
 
 ## 模拟器
 

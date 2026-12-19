@@ -27,7 +27,7 @@ def verify(path, target):
         raise ValueError(f'Incorrect platform for {path}: {info}')
 
 
-def build(assembly, rid, output, sources, frameworks, libraries, imports, minimum=MINIMUM, exports=()):
+def build(assembly, rid, output, sources, frameworks, libraries, imports, minimum=MINIMUM, exports=(), dsym=None):
     target, arch = rid.split('-')
     sdk, triple = TARGETS[rid]
     triple = triple.replace('xros' + MINIMUM, 'xros' + minimum)
@@ -63,6 +63,8 @@ def build(assembly, rid, output, sources, frameworks, libraries, imports, minimu
             '--feature:System.Threading.Thread.EnableAutoreleasePool=true',
             '--feature:System.Net.Http.SocketsHttpHandler.Http3Support=false',
             '--feature:System.Net.Quic.IsSupported=false']
+    if dsym:
+        args.append('-g')
     for name in dict.fromkeys(exports):
         if not re.fullmatch(r'[^,\\/\x00-\x1f]+', name):
             raise ValueError(f'Invalid unmanaged entry point assembly name: {name!r}')
@@ -78,6 +80,8 @@ def build(assembly, rid, output, sources, frameworks, libraries, imports, minimu
 
     sysroot = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
     common = ['-target', triple, '-isysroot', sysroot]
+    if dsym:
+        common.append('-g')
     objects = [obj, runtime / 'libbootstrapper.o']
     for index, source in enumerate(sources):
         native = obj.with_suffix(f'.{index}.o')
@@ -90,6 +94,9 @@ def build(assembly, rid, output, sources, frameworks, libraries, imports, minimu
         '-Wl,-dead_strip', '-Wl,-fatal_warnings', '-L' + sysroot + '/usr/lib/swift',
         '-lswiftCore', '-lswiftFoundation', '-lobjc', '-licucore', '-lz', *flags, '-o', output)
     verify(output, target)
+    if dsym:
+        # The linker debug map refers to the temporary objects. Resolve it before stripping.
+        run('xcrun', 'dsymutil', output, '-o', dsym)
     run('xcrun', 'strip', '-x', output)
     print(f'{rid}: {output}')
 

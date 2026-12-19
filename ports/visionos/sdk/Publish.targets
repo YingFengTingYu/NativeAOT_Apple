@@ -4,6 +4,9 @@
     <VisionOSInfoPlist Condition="'$(VisionOSInfoPlist)' == '' and Exists('Info.plist')">Info.plist</VisionOSInfoPlist>
     <VisionOSAppHost Condition="'$(VisionOSAppHost)' == ''">UIKit</VisionOSAppHost>
     <VisionOSSceneDelegate Condition="'$(VisionOSSceneDelegate)' == ''">VisionSceneDelegate</VisionOSSceneDelegate>
+    <EnableCodeSigning Condition="'$(EnableCodeSigning)' == ''">true</EnableCodeSigning>
+    <NoDSymUtil Condition="'$(NoDSymUtil)' == '' and '$(RuntimeIdentifier)' == 'visionossimulator-arm64'">true</NoDSymUtil>
+    <IpaIncludeSymbols Condition="'$(IpaIncludeSymbols)' == ''">true</IpaIncludeSymbols>
   </PropertyGroup>
   <Import Project="Swift.targets" />
   <!-- Microsoft.Common targets interpret NativeReference as a Windows manifest.
@@ -14,11 +17,24 @@
       <NativeReference Remove="@(NativeReference)" />
     </ItemGroup>
   </Target>
+  <!-- Use the same resource resolution for Build and Publish. Publish already
+       computes this list even when the managed build is skipped. -->
+  <Target Name="BuildVisionOSApp" AfterTargets="Build" DependsOnTargets="ComputeFilesToPublish"
+          Condition="'$(OutputType)' == 'Exe' and '$(_IsPublishing)' != 'true' and '$(DesignTimeBuild)' != 'true'" />
+  <Target Name="ValidateVisionOSPackaging" BeforeTargets="PrepareForBuild;ComputeFilesToPublish"
+          Condition="'$(OutputType)' == 'Exe' and '$(DesignTimeBuild)' != 'true'">
+    <Error Condition="'$(_IsPublishing)' == 'true' and '$(RuntimeIdentifier)' == 'visionossimulator-arm64'"
+           Text="A device runtime identifier is required for publish. Use dotnet build -r visionossimulator-arm64 for the simulator." />
+    <Error Condition="'$(RuntimeIdentifier)' == 'visionos-arm64' and '$(EnableCodeSigning)' == 'true' and '$(CodesignKey)' == ''"
+           Text="Device signing requires CodesignKey, CodesignProvision and CodesignEntitlements. Use -p:EnableCodeSigning=false for an unsigned build." />
+  </Target>
   <Target Name="PublishVisionOSApp" AfterTargets="ComputeFilesToPublish"
-          Condition="'$(OutputType)' == 'Exe'" DependsOnTargets="ValidateVisionOS">
+          Condition="'$(OutputType)' == 'Exe' and '$(DesignTimeBuild)' != 'true'" DependsOnTargets="ValidateVisionOS">
     <PropertyGroup>
       <_VisionSpec>$(IntermediateOutputPath)visionos.inputs</_VisionSpec>
-      <BuildIpa Condition="'$(BuildIpa)' == '' and '$(RuntimeIdentifier)' == 'visionos-arm64'">true</BuildIpa>
+      <AppBundleDir Condition="'$(AppBundleDir)' == ''">$(TargetDir)$(AssemblyName).app</AppBundleDir>
+      <BuildIpa Condition="'$(BuildIpa)' == '' and '$(_IsPublishing)' == 'true'">true</BuildIpa>
+      <_VisionSymbolDir Condition="'$(_IsPublishing)' == 'true' and '$(CopyDSYMToPublishDirectory)' != 'false'">$(PublishDir)</_VisionSymbolDir>
     </PropertyGroup>
     <Error Condition="'$(BuildIpa)' != '' and '$(BuildIpa)' != 'true' and '$(BuildIpa)' != 'false'"
            Text="BuildIpa must be true or false." />
@@ -27,7 +43,8 @@
     <Message Condition="'$(BuildIpa)' == 'true' and '$(RuntimeIdentifier)' == 'visionossimulator-arm64'"
              Importance="high" Text="Skipping IPA for the simulator. Use -r visionos-arm64 to publish an IPA." />
     <PropertyGroup Condition="'$(BuildIpa)' == 'true' and '$(RuntimeIdentifier)' == 'visionos-arm64'">
-      <IpaPackageDir Condition="'$(IpaPackageDir)' == ''">$(PublishDir)</IpaPackageDir>
+      <IpaPackageDir Condition="'$(IpaPackageDir)' == '' and '$(_IsPublishing)' == 'true'">$(PublishDir)</IpaPackageDir>
+      <IpaPackageDir Condition="'$(IpaPackageDir)' == ''">$(TargetDir)</IpaPackageDir>
       <IpaPackageName Condition="'$(IpaPackageName)' == ''">$(AssemblyName).ipa</IpaPackageName>
       <_VisionIpaName>$(IpaPackageName)</_VisionIpaName>
       <_VisionIpaName Condition="!$(_VisionIpaName.EndsWith('.ipa', StringComparison.OrdinalIgnoreCase))">$(_VisionIpaName).ipa</_VisionIpaName>
@@ -35,7 +52,8 @@
       <_VisionIpaPath>$(IpaPackagePath)</_VisionIpaPath>
     </PropertyGroup>
     <ItemGroup>
-      <_VisionInput Include="Assembly=$(TargetPath);Rid=$(RuntimeIdentifier);PublishDir=$(PublishDir);Minimum=$(SupportedOSPlatformVersion)" />
+      <_VisionInput Include="Assembly=$(TargetPath);Rid=$(RuntimeIdentifier);Bundle=$(AppBundleDir);Minimum=$(SupportedOSPlatformVersion)" />
+      <_VisionInput Include="NoDSymUtil=$(NoDSymUtil);SymbolDir=$(_VisionSymbolDir);IpaIncludeSymbols=$(IpaIncludeSymbols)" />
       <_VisionInput Include="Ipa=$(_VisionIpaPath);Sign=$(EnableCodeSigning)" />
       <_VisionInput Include="Id=$(ApplicationId);Title=$(ApplicationTitle);Build=$(ApplicationVersion);Version=$(ApplicationDisplayVersion);Manifest=$(VisionOSInfoPlist)" />
       <_VisionInput Include="Identity=$(CodesignKey);Profile=$(CodesignProvision);Entitlements=$(CodesignEntitlements);Delegate=$(VisionOSSceneDelegate);AppHost=$(VisionOSAppHost);DefaultSceneRole=$(VisionOSDefaultSceneRole)" />
@@ -53,19 +71,23 @@
     <ItemGroup>
       <!-- The linked executable contains all managed code. -->
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" />
-      <ApplicationArtifact Include="$(PublishDir)$(AssemblyName).app" />
-      <ApplicationArtifact Include="$(_VisionIpaPath)" Condition="'$(_VisionIpaPath)' != ''" />
+      <ApplicationArtifact Include="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(AppBundleDir)'))"
+                           PackageFormat="app" IsDirectory="true" PlatformName="visionOS" BundleIdentifier="$(ApplicationId)" />
+      <ApplicationArtifact Include="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(_VisionIpaPath)'))"
+                           Condition="'$(_VisionIpaPath)' != ''" PackageFormat="ipa" IsDirectory="false" PlatformName="visionOS" BundleIdentifier="$(ApplicationId)" />
     </ItemGroup>
   </Target>
+  <Target Name="GetApplicationArtifacts" DependsOnTargets="Build" Returns="@(ApplicationArtifact)" />
   <Target Name="ValidateVisionOSRun" Condition="'$(OutputType)' == 'Exe'">
     <Error Condition="'$(RuntimeIdentifier)' != 'visionossimulator-arm64'"
            Text="dotnet run requires visionossimulator-arm64. For devices use dotnet publish -r visionos-arm64." />
   </Target>
   <Target Name="PrepareVisionOSRun" BeforeTargets="ComputeRunArguments"
-          Condition="'$(OutputType)' == 'Exe'" DependsOnTargets="ValidateVisionOSRun;Publish">
+          Condition="'$(OutputType)' == 'Exe'" DependsOnTargets="ValidateVisionOSRun">
     <PropertyGroup>
       <RunCommand>$(VisionOSPython)</RunCommand>
-      <RunArguments>&quot;$(VisionOSPackRoot)tools/run.py&quot; &quot;$([System.IO.Path]::GetFullPath('$(PublishDir)$(AssemblyName).app'))&quot; $(StartArguments)</RunArguments>
+      <AppBundleDir Condition="'$(AppBundleDir)' == ''">$(TargetDir)$(AssemblyName).app</AppBundleDir>
+      <RunArguments>&quot;$(VisionOSPackRoot)tools/run.py&quot; &quot;$([System.IO.Path]::GetFullPath('$(AppBundleDir)'))&quot; $(StartArguments)</RunArguments>
       <RunWorkingDirectory>$(MSBuildProjectDirectory)</RunWorkingDirectory>
     </PropertyGroup>
   </Target>

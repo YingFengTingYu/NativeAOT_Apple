@@ -44,7 +44,7 @@ def check(root, device, folder, use_run):
     scheme = 'visionprobe' + uuid.uuid4().hex
     info = {'CFBundleURLTypes': [{'CFBundleURLName': identifier, 'CFBundleURLSchemes': [scheme]}]}
     if not use_run:
-        # Exercise the opt-in branch on the direct publish/install test path.
+        # Exercise the opt-in branch on the direct build/install test path.
         info['UIBackgroundModes'] = ['remote-notification']
     (folder / 'SceneProbe/Info.plist').write_bytes(plistlib.dumps(info))
     if use_run:
@@ -52,7 +52,7 @@ def check(root, device, folder, use_run):
         launch = ['dotnet', 'run', '--project', 'SceneProbe', '-c', 'Release',
                   '-p:ApplicationId=' + identifier, '--', '--check', scheme]
     else:
-        run('dotnet', 'publish', 'SceneProbe', '-c', 'Release', '-r', 'visionossimulator-arm64', '-o', output,
+        run('dotnet', 'build', 'SceneProbe', '-c', 'Release', '-r', 'visionossimulator-arm64', '-o', output,
             '-p:ApplicationId=' + identifier, timeout=240)
         bundle = output / 'SceneProbe.app'
         published = plistlib.loads((bundle / 'Info.plist').read_bytes())
@@ -99,7 +99,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('device', help='Booted Apple Vision Pro simulator UDID')
     parser.add_argument('--sdk', type=Path, default=ROOT / 'artifacts/visionos-sdk')
-    parser.add_argument('--run', action='store_true', help='Use dotnet run instead of publish and manual install')
+    parser.add_argument('--run', action='store_true', help='Use dotnet run instead of build and manual install')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temp:
         check(args.sdk.resolve(), args.device, Path(temp), args.run)

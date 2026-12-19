@@ -51,9 +51,15 @@ def configure_project(path, role):
     tree.write(path, encoding='utf-8')
 
 
+def example_command(project, rid):
+    if 'simulator' in rid:
+        return f'dotnet build {project} -c Release -r {rid}'
+    return f'dotnet publish {project} -c Release -r {rid} -p:EnableCodeSigning=false'
+
+
 def archive_guides(root, snippets, destination, tfm, targets):
     """Package only the exact template sources that passed both publishing checks."""
-    commands = '\n'.join(f'dotnet publish {next(iter(snippets))} -c Release -r {rid}' for rid in targets)
+    commands = '\n'.join(example_command(next(iter(snippets)), rid) for rid in targets)
     guide = f"""# Swift 平台绑定的 C# 示例
 
 这些是独立的 `{tfm}` 项目。一些示例只构造视图或定义回调，运行后不会显示窗口。需要完整应用生命周期时可参考 SDK 的应用模板。
@@ -121,7 +127,7 @@ def run_volume(device, name, identifier, app, output):
 def check(macios, archive=False, volumes=None):
     sys.path.insert(0, str(macios.resolve() / 'visionos'))
     from build import FRAMEWORK, OBJ, PACK_VERSION, TARGETS
-    from probe import verify_bundle
+    from probe import probe_command, verify_bundle
 
     with tempfile.TemporaryDirectory(prefix='Swift guides ') as work:
         root = Path(work)
@@ -145,8 +151,8 @@ def check(macios, archive=False, volumes=None):
                 launch = volumes and 'simulator' in rid
                 identifier = 'org.nativeaot.volume.p' + uuid.uuid4().hex if launch else None
                 extra = ['-p:ApplicationId=' + identifier] if launch else []
-                subprocess.run(['dotnet', 'publish', name + '.csproj', '-c', 'Release', '-r', rid,
-                                '--disable-build-servers', '-p:NuGetAudit=false', '-o', output, *extra],
+                subprocess.run(['dotnet', *probe_command(rid, output, name), name + '.csproj', '-c', 'Release',
+                                '--disable-build-servers', '-p:NuGetAudit=false', *extra],
                                cwd=project, check=True)
                 app = verify_bundle(project, output, name, FRAMEWORK + '-visionos', rid)
                 if role == 'Volumetric':

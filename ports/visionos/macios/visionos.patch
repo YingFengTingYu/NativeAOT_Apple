@@ -4557,7 +4557,7 @@ index 0000000000000000000000000000000000000000..a41eb04785c3984a6d8eb0193bac31d7
 +}
 diff --git a/visionos/README.md b/visionos/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..c5ba91a37897c7c3fd14a5c2db86767a5458e8e7
+index 0000000000000000000000000000000000000000..1bb9efa2983fc690565e02d679072e827e75493e
 --- /dev/null
 +++ b/visionos/README.md
 @@ -0,0 +1,641 @@
@@ -4574,19 +4574,19 @@ index 0000000000000000000000000000000000000000..c5ba91a37897c7c3fd14a5c2db86767a
 +python3 visionos/check.py "$VISION_SIM" --standalone
 +```
 +
-+检查会生成平台 DLL，分别发布模拟器与真机应用，核对 Mach-O 平台和临时签名，在模拟器启动独立 C# 项目。测试使用随机包名并在结束后卸载。输出保留在 `visionos/obj` 内，包括 `simulator.log`、`simulator.png`、`inventory.json` 和两个 RID 下的 `WindowProbe.app`、`SceneProbe.app`、`RegistrarProbe.app`。真机运行仍需要相应的开发签名、描述文件和设备。
++检查会生成平台 DLL，分别构建模拟器与真机应用，核对 Mach-O 平台和临时签名，在模拟器启动独立 C# 项目。测试使用随机包名并在结束后卸载。输出保留在 `visionos/obj` 内，包括 `simulator.log`、`simulator.png`、`inventory.json` 和两个 RID 下的 `WindowProbe.app`、`SceneProbe.app`、`RegistrarProbe.app`。真机运行仍需要相应的开发签名、描述文件和设备。
 +
 +指定 `--windengine ../WindEngine` 可在相邻仓库运行 RenderEffectBlend 的六组模拟器测试，并核对实际平台 DLL 引用和 `WindScene` 场景配置。该测试使用引擎现有的原生窗口和渲染实现。
 +
-+通过 `--standalone` 还会在仓库外创建临时项目，直接使用清单对应的目标框架和默认发布参数，检查两个 RID 的平台 DLL 引用、Mach-O 平台和临时签名。
++通过 `--standalone` 还会在仓库外创建临时项目，直接使用清单对应的目标框架和临时签名，检查两个 RID 的平台 DLL 引用、Mach-O 平台和临时签名。
 +
 +仅在当前子 shell 中试用实验 SDK 可运行以下命令。
 +
 +```sh
 +(
 +    source visionos/obj/overlay/activate.sh
-+    dotnet publish visionos/WindowProbe -c Release -r visionossimulator-arm64
-+    dotnet publish visionos/WindowProbe -c Release -r visionos-arm64
++    dotnet build visionos/WindowProbe -c Release -r visionossimulator-arm64
++    dotnet publish visionos/WindowProbe -c Release -r visionos-arm64 -p:EnableCodeSigning=false
 +)
 +```
 +
@@ -35101,7 +35101,7 @@ index 0000000000000000000000000000000000000000..564d6bed10a1877d555b4f3b95740861
 +    prepare()
 diff --git a/visionos/check.py b/visionos/check.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..357f8d5643db5306789dafed4dda2eb795008b43
+index 0000000000000000000000000000000000000000..ab01ea8adf9ef340940d0f34a7e12c77e24c9dee
 --- /dev/null
 +++ b/visionos/check.py
 @@ -0,0 +1,770 @@
@@ -35121,7 +35121,7 @@ index 0000000000000000000000000000000000000000..357f8d5643db5306789dafed4dda2eb7
 +from build import BGEN, HERE, OBJ, TARGETS, FRAMEWORK, RUNTIME, compile_cs
 +from platform_build import compile_platform
 +from host import audit_host, hosting_digest, HOSTING_RECEIPT, layer_copy_digest, layer_copy_entry, LAYER_RECEIPT
-+from probe import STAGE, overlay, publish, verify_bundle
++from probe import STAGE, overlay, probe_command, publish, verify_bundle
 +from simulator_console import run_console
 +
 +
@@ -35480,8 +35480,8 @@ index 0000000000000000000000000000000000000000..357f8d5643db5306789dafed4dda2eb7
 +        for rid in TARGETS:
 +            output = folder / 'published' / rid
 +            subprocess.run(['/bin/sh', '-ec', '. "$1" && shift && exec "$@"', 'standalone',
-+                            STAGE / 'activate.sh', 'dotnet', 'publish', '-c', 'Release',
-+                            '-r', rid, '-o', output], cwd=folder, check=True)
++                            STAGE / 'activate.sh', 'dotnet', *probe_command(rid, output, 'Plain'),
++                            '-c', 'Release'], cwd=folder, check=True)
 +            verify_bundle(folder, output, 'Plain', tfm, rid)
 +            print(f'Standalone project {tfm} {rid} PASS', flush=True)
 +
@@ -35877,7 +35877,7 @@ index 0000000000000000000000000000000000000000..357f8d5643db5306789dafed4dda2eb7
 +        wind_probe(args.windengine, env, args.device)
 diff --git a/visionos/check_workload.py b/visionos/check_workload.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..0ef18b0679c98afc895a7321d13c7cbbeb30a625
+index 0000000000000000000000000000000000000000..18bffd13318386dc2fc15ba7b108ebfd9ad08e5e
 --- /dev/null
 +++ b/visionos/check_workload.py
 @@ -0,0 +1,409 @@
@@ -35896,7 +35896,7 @@ index 0000000000000000000000000000000000000000..0ef18b0679c98afc895a7321d13c7cbb
 +
 +from build import HERE, PACK_VERSION
 +from check import run
-+from probe import FRAMEWORK, TARGETS, verify_bundle
++from probe import FRAMEWORK, TARGETS, probe_command, verify_bundle
 +
 +
 +def hosted_probes(folder):
@@ -36209,7 +36209,7 @@ index 0000000000000000000000000000000000000000..0ef18b0679c98afc895a7321d13c7cbb
 +            for source in probes:
 +                (path / source.name).write_bytes(source.read_bytes())
 +            output = folder / 'published' / name / rid
-+            dotnet('publish', path, '-c', 'Release', '-r', rid, '-o', output, '-p:ApplicationId=' + identifier)
++            dotnet(*probe_command(rid, output, name), path, '-c', 'Release', '-p:ApplicationId=' + identifier)
 +            app = verify_bundle(path, output, name, FRAMEWORK + '-visionos', rid)
 +            if name in ('Volume', 'Orbit', 'SceneFile'):
 +                scene = plistlib.loads((app / 'Info.plist').read_bytes())['UIApplicationSceneManifest']
@@ -276444,13 +276444,13 @@ index 0000000000000000000000000000000000000000..6a66a3a792ec8b423b854a018d74324b
 +    audit_host(args.record, args.require_complete)
 diff --git a/visionos/manifest.json b/visionos/manifest.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..414725bfa45f239f4f87a2cc3bef4b153f31b04e
+index 0000000000000000000000000000000000000000..98923576650a661c54afdddf72d6548bde08a851
 --- /dev/null
 +++ b/visionos/manifest.json
 @@ -0,0 +1,4 @@
 +{
 +  "maciosCommit": "34b3b25d471c22f2a62c36ec0971b021d0a0e000",
-+  "packRevision": 293
++  "packRevision": 294
 +}
 diff --git a/visionos/members.json b/visionos/members.json
 new file mode 100644
@@ -325061,10 +325061,10 @@ index 0000000000000000000000000000000000000000..f029002b6e240347254e2479fdf4a7ac
 +    compile_platform()
 diff --git a/visionos/probe.py b/visionos/probe.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..fbe4e05d2e2f234dece8756d03b6046bde42dfe4
+index 0000000000000000000000000000000000000000..ca0e5dfad079d2300d94862c3498d22ec3d87ccb
 --- /dev/null
 +++ b/visionos/probe.py
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,137 @@
 +"""Publish the C# window against an isolated macios overlay of NativeAOT_Apple."""
 +import json
 +import shlex
@@ -325161,20 +325161,30 @@ index 0000000000000000000000000000000000000000..fbe4e05d2e2f234dece8756d03b6046b
 +    return dict(ENV, **roots)
 +
 +
++def probe_command(rid, output, name):
++    # The receipts pin the probe app at this location. Keep the device IPA
++    # separate and exercise codesign without using a developer identity.
++    command = ['build'] if 'simulator' in rid else ['publish', '-p:CodesignKey=-', '-o', output / 'publish']
++    return [*command, '-r', rid, '-p:AppBundleDir=' + str(output / (name + '.app'))]
++
++
 +def publish(rid, env, identifier=None, name='WindowProbe', info_plist=None):
 +    output = OBJ / rid if name == 'WindowProbe' else OBJ / name / rid
 +    project = HERE / name
 +    options = ['-p:ApplicationId=' + identifier] if identifier else []
 +    if info_plist is not None:
 +        options.append('-p:VisionOSInfoPlist=' + str(info_plist.resolve()))
-+    subprocess.run(['dotnet', 'publish', *options, project / (name + '.csproj'), '-c', 'Release', '-r', rid,
-+                    '--no-self-contained', '-p:NuGetAudit=false', '-o', output], check=True, env=env)
++    subprocess.run(['dotnet', *probe_command(rid, output, name), *options, project / (name + '.csproj'),
++                    '-c', 'Release', '--no-self-contained', '-p:NuGetAudit=false'], check=True, env=env)
 +    return verify_bundle(project, output, name, FRAMEWORK + '-visionos', rid)
 +
 +
-+def verify_bundle(project, output, name, tfm, rid):
++def verify_bundle(project, output, name, tfm, rid, *, signed=True):
 +    app = output / (name + '.app')
-+    subprocess.run(['codesign', '--verify', '--strict', app], check=True)
++    if signed:
++        subprocess.run(['codesign', '--verify', '--strict', app], check=True)
++    elif 'LC_CODE_SIGNATURE' in subprocess.check_output(['xcrun', 'otool', '-l', app / name], text=True):
++        raise ValueError(f'Unexpected signature on {app}')
 +    binary = app / name
 +    info = subprocess.check_output(['xcrun', 'vtool', '-show-build', binary], text=True)
 +    expected = rid.split('-')[0].upper()
@@ -325184,7 +325194,7 @@ index 0000000000000000000000000000000000000000..fbe4e05d2e2f234dece8756d03b6046b
 +    references = {p.name for p in build.glob('*.dll')}
 +    if references != {name + '.dll', 'Microsoft.visionOS.dll'}:
 +        raise ValueError(f'Unexpected assemblies in {build}: {references}')
-+    print(f'{rid} platform, strict signature and platform reference PASS', flush=True)
++    print(f'{rid} platform, signing and platform reference PASS', flush=True)
 +    return app
 +
 +
@@ -327149,7 +327159,7 @@ index 0000000000000000000000000000000000000000..ee0c7636ae7ba41f8cd0ebcce5028a7c
 +});
 diff --git a/visionos/template/README.md b/visionos/template/README.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..3ccbc5ff1e9cfa7e99e11ad1c755749a22b09c7b
+index 0000000000000000000000000000000000000000..aab02eb8e9da1643fd59a1e477d1525ed1413804
 --- /dev/null
 +++ b/visionos/template/README.md
 @@ -0,0 +1,598 @@
@@ -327162,11 +327172,11 @@ index 0000000000000000000000000000000000000000..3ccbc5ff1e9cfa7e99e11ad1c755749a
 +source "$HOME/.local/share/NativeAOT_Apple/visionos-macios-cli/activate.sh"
 +dotnet workload install visionos --source "$VISIONOS_WORKLOAD_FEED" --skip-manifest-update
 +dotnet new visionos -n HelloVision
-+dotnet publish HelloVision -c Release -r visionossimulator-arm64
-+dotnet publish HelloVision -c Release -r visionos-arm64
++dotnet build HelloVision -c Release -r visionossimulator-arm64
++dotnet publish HelloVision -c Release -r visionos-arm64 -p:EnableCodeSigning=false
 +```
 +
-+另一个模板 `dotnet new visionos-swiftui -n Gallery` 包含 SwiftUI、RealityKit 和沉浸式空间。纯 C# 模板自动引用由 macios 生成的 Microsoft.visionOS.dll。真机应用默认使用临时签名，上机需另行配置签名和描述文件。该包是本地实验版本，部分公开 API 尚未绑定。
++另一个模板 `dotnet new visionos-swiftui -n Gallery` 包含 SwiftUI、RealityKit 和沉浸式空间。纯 C# 模板自动引用由 macios 生成的 Microsoft.visionOS.dll。模拟器使用 `dotnet build` 或 `dotnet run`。真机发布默认开启签名。示例显式关闭签名，得到的 IPA 必须另行签名才能安装。构建目录保留 `.app`，发布目录默认输出 `.ipa` 和 `.app.dSYM`。该包是本地实验版本，部分公开 API 尚未绑定。
 +
 +## 立体窗口
 +
@@ -327198,11 +327208,11 @@ index 0000000000000000000000000000000000000000..3ccbc5ff1e9cfa7e99e11ad1c755749a
 +return VisionApplication.Main(sized, panel);
 +```
 +
-+这里的尺寸以点为单位。也可以把创建 `size` 和 `sized` 的两行改成 `using var cm = UnitLength.Centimeters;` 和 `using var sized = volume.DefaultSize(45, 36, 27, cm);`，用厘米设置初始尺寸。SwiftUI 决定布局和实际显示比例。用以下命令分别发布到模拟器和真机。
++这里的尺寸以点为单位。也可以把创建 `size` 和 `sized` 的两行改成 `using var cm = UnitLength.Centimeters;` 和 `using var sized = volume.DefaultSize(45, 36, 27, cm);`，用厘米设置初始尺寸。SwiftUI 决定布局和实际显示比例。用以下命令构建模拟器应用并发布真机 IPA。
 +
 +```sh
-+dotnet publish Volume -c Release -r visionossimulator-arm64
-+dotnet publish Volume -c Release -r visionos-arm64
++dotnet build Volume -c Release -r visionossimulator-arm64
++dotnet publish Volume -c Release -r visionos-arm64 -p:EnableCodeSigning=false
 +```
 +
 +## 让卫星绕行
@@ -327438,8 +327448,8 @@ index 0000000000000000000000000000000000000000..3ccbc5ff1e9cfa7e99e11ad1c755749a
 +构造控制器和设置 `RootView` 时，SwiftUI 会复制传入的视图，所以 C# 可以在赋值后释放临时包装器。`Overlay` 的同步工厂应返回新建的视图，桥接层接管并释放它。发布后，第一次点击按钮会把标题从 `Ready` 改为 `Count 1`。
 +
 +```sh
-+dotnet publish Hosted -c Release -r visionossimulator-arm64
-+dotnet publish Hosted -c Release -r visionos-arm64
++dotnet build Hosted -c Release -r visionossimulator-arm64
++dotnet publish Hosted -c Release -r visionos-arm64 -p:EnableCodeSigning=false
 +```
 +
 +### 从按钮显示详情
@@ -327647,8 +327657,8 @@ index 0000000000000000000000000000000000000000..3ccbc5ff1e9cfa7e99e11ad1c755749a
 +发布后，点击 `Open field notes` 会打开第二个窗口。在 visionOS 2 及以上版本，放置回调查找 `library`，请求在它的尾侧打开新窗口。最终位置由系统决定。窗口组 ID 为 `document`，传入的字符串 `Field notes` 成为文档标题。当前按值路由支持 Swift String。内容工厂接收的 `SceneValueBinding` 只在回调内有效。要在回调结束后继续使用，请在回调内调用 `Copy()` 并在用完后释放副本。
 +
 +```sh
-+dotnet publish Documents -c Release -r visionossimulator-arm64
-+dotnet publish Documents -c Release -r visionos-arm64
++dotnet build Documents -c Release -r visionossimulator-arm64
++dotnet publish Documents -c Release -r visionos-arm64 -p:EnableCodeSigning=false
 +```
 +
 +## 用 CompositorServices 提交 Metal 帧
@@ -327748,8 +327758,8 @@ index 0000000000000000000000000000000000000000..3ccbc5ff1e9cfa7e99e11ad1c755749a
 +这里用 `CreateLayerWithId` 选择 ImmersiveSpaceContentBuilder。visionOS 26 及以上也可用 `CreateCompositorWithId` 选择 CompositorContentBuilder。示例使用系统默认配置。它在每一帧读取视图到设备的变换，计算从设备空间到裁剪空间的矩阵，然后向所有纹理提交清屏指令。示例不请求头部追踪授权，也没有绘制三维几何体。
 +
 +```sh
-+dotnet publish Ocean -c Release -r visionossimulator-arm64
-+dotnet publish Ocean -c Release -r visionos-arm64
++dotnet build Ocean -c Release -r visionossimulator-arm64
++dotnet publish Ocean -c Release -r visionos-arm64 -p:EnableCodeSigning=false
 +```
 diff --git a/visionos/test_access_constraints.py b/visionos/test_access_constraints.py
 new file mode 100644

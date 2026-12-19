@@ -101,16 +101,15 @@ int TestCallManaged(int value) { return TestPlatformCallback(value); }
     (app.parent / 'Info.plist').write_bytes(plistlib.dumps({'CustomKey': 'Sample'}))
     for rid in TARGETS:
         output = folder / ('publish ' + rid)
-        target = [] if rid == 'visionos-arm64' else ['-r', rid]
-        subprocess.run(['dotnet', 'publish', app, '-c', 'Release', *target, '-o', output,
+        command = (['publish', '-p:EnableCodeSigning=false', '-o', output] if rid == 'visionos-arm64'
+                   else ['build', '-r', rid])
+        subprocess.run(['dotnet', *command, app, '-c', 'Release',
                         '-p:ApplicationId=org.nativeaot.publishprobe'], check=True, cwd=folder)
-        bundle = output / 'Sample.app'
+        bundle = app.parent / 'bin/Release' / tfm / rid / 'Sample.app'
         verify(bundle / 'Sample', rid.split('-')[0])
-        subprocess.run(['codesign', '--verify', '--strict', bundle], check=True)
-        verify_default_package(bundle, rid)
+        verify_default_package(bundle, rid, output)
         info = plistlib.loads((bundle / 'Info.plist').read_bytes())
-        expected = {bundle, output / 'Sample.ipa'} if rid == 'visionos-arm64' else {bundle}
-        if (set(output.iterdir()) != expected or info['CustomKey'] != 'Sample' or
+        if (info['CustomKey'] != 'Sample' or
                 info['MinimumOSVersion'] != MINIMUM or info['CFBundleIdentifier'] != 'org.nativeaot.publishprobe' or
                 (bundle / 'Assets/sub dir/message.txt').read_text() != '你好' or
                 (bundle / 'data.txt').read_text() != 'Resource' or list(bundle.rglob('*.dll'))):

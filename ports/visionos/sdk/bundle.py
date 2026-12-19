@@ -102,11 +102,35 @@ def sign_bundle(bundle, identity, profile='', entitlements=''):
     run('codesign', '--verify', '--strict', bundle)
 
 
-def write_ipa(bundle, archive):
-    # Only the bundle belongs in Payload. Its parent also holds linker inputs.
+def write_ipa(bundle, archive, dsym):
+    # Build the same symbol package as the iOS SDK. Raw dSYMs stay outside the IPA.
+    symbols = archive.parent / 'Symbols'
+    if dsym:
+        symbols.mkdir()
+        for binary in (dsym / 'Contents/Resources/DWARF').iterdir():
+            run('xcrun', 'symbols', '-noTextInSOD', '-noDaemon', '-arch', 'all',
+                '-symbolsPackageDir', symbols, binary)
     with ZipFile(archive, 'w', compression=ZIP_DEFLATED) as package:
-        for path in sorted(bundle.rglob('*')):
+        package.writestr('Payload/', b'')
+        for path in [bundle, *sorted(bundle.rglob('*'))]:
             package.write(path, Path('Payload') / path.relative_to(bundle.parent))
+        if dsym:
+            for path in [symbols, *sorted(symbols.iterdir())]:
+                package.write(path, path.relative_to(archive.parent))
+
+
+def commit_outputs(outputs):
+    # Each item is staged on its destination filesystem. Restore earlier outputs
+    # if a later move fails, including when the IPA has a custom destination.
+    with ExitStack() as rollback:
+        for staged, dest in outputs:
+            if dest.exists():
+                old = staged.with_name(staged.name + '.previous')
+                dest.rename(old)
+                rollback.callback(old.rename, dest)
+            staged.rename(dest)
+            rollback.callback(dest.rename, staged)
+        rollback.pop_all()
 
 
 def publish(options):
@@ -117,59 +141,59 @@ def publish(options):
     if not up_to_date(rid):
         sys.exit('Xcode or .NET SDK changed. Rebuild the visionOS workload.')
     identity, profile, entitlements = (options[key] for key in ('Identity', 'Profile', 'Entitlements'))
-    signing = options['Sign'].lower()
-    if signing == 'false':
+    sign = options['Sign'].lower() != 'false'
+    if not sign:
         identity = profile = entitlements = ''
-    if device and signing == 'true' and not identity:
-        sys.exit('EnableCodeSigning=true requires CodesignKey for a device publish.')
-    if (identity not in ('', '-') or profile or entitlements) and not (device and identity not in ('', '-') and profile and entitlements):
-        sys.exit('Provisioned device signing requires CodesignKey, CodesignProvision and CodesignEntitlements.')
+    elif not device and not identity:
+        identity = '-'
+    if sign and (identity != '-' or profile or entitlements):
+        if not (device and identity and identity != '-' and profile and entitlements):
+            sys.exit('Provisioned device signing requires CodesignKey, CodesignProvision and CodesignEntitlements.')
     info = metadata(options, name, device)
-    output = Path(options['PublishDir']).resolve()
-    output.mkdir(parents=True, exist_ok=True)
-    destination = output / (name + '.app')
-    ipa = Path(options['Ipa']) if options['Ipa'] else None
-    if ipa and (not device or ipa.suffix.lower() != '.ipa' or ipa.resolve().is_relative_to(destination)):
+    destination = Path(options['Bundle']).absolute()
+    if destination.suffix.lower() != '.app':
+        sys.exit('AppBundleDir must point to an .app directory.')
+    ipa = Path(options['Ipa']).absolute() if options['Ipa'] else None
+    dsym = None if options['NoDSymUtil'].lower() == 'true' else destination.with_suffix('.app.dSYM')
+    if ipa and (not device or ipa.suffix.lower() != '.ipa' or ipa.is_dir() or
+                ipa.resolve().is_relative_to(destination.resolve())):
         sys.exit('IpaPackagePath must point to a device .ipa file outside the application bundle.')
     with ExitStack() as staging:
-        folder = staging.enter_context(tempfile.TemporaryDirectory(dir=output))
-        temp = Path(folder)
+        def stage(parent):
+            parent.mkdir(parents=True, exist_ok=True)
+            return Path(staging.enter_context(tempfile.TemporaryDirectory(dir=parent)))
+
+        temp = stage(destination.parent)
         bundle = temp / destination.name
+        debug = temp / dsym.name if dsym else None
         bundle.mkdir()
         (bundle / 'Info.plist').write_bytes(plistlib.dumps(info))
         sources = [*sorted((TOOLS / 'native').glob('*.m')), *options['Source']]
         build(assembly, rid, temp / name, sources, options['Framework'],
               [*options['Library'], TOOLS / 'runtime' / rid / 'libSwiftBindings.a'],
-              options['PInvoke'], minimum=options['Minimum'], exports=options['ExportAssembly'])
+              options['PInvoke'], minimum=options['Minimum'], exports=options['ExportAssembly'], dsym=debug)
         shutil.move(temp / name, bundle / name)
         shutil.copytree(TOOLS / 'notices', bundle / 'licenses/dotnet')
         resources(options, bundle)
-        if identity:
+        if sign:
             sign_bundle(bundle, identity, profile, entitlements)
-        elif ipa or signing == 'false':
+        else:
             # The arm64 linker can add an ad hoc signature even without codesign.
             run('codesign', '--remove-signature', bundle / name)
+        outputs = [(bundle, destination)]
+        if dsym:
+            outputs.append((debug, dsym))
+            if options['SymbolDir']:
+                published = Path(options['SymbolDir']).resolve() / dsym.name
+                if published != dsym.resolve():
+                    copy = stage(published.parent) / dsym.name
+                    shutil.copytree(debug, copy)
+                    outputs.append((copy, published))
         if ipa:
-            ipa.parent.mkdir(parents=True, exist_ok=True)
-            package = Path(staging.enter_context(tempfile.TemporaryDirectory(dir=ipa.parent))) / ipa.name
-            write_ipa(bundle, package)
-        if not identity and signing != 'false':
-            # Preserve the standalone .app's local signature without including it
-            # in the IPA intended for external signing.
-            sign_bundle(bundle, '-')
-        old = temp / 'previous'
-        if destination.exists():
-            destination.rename(old)
-        try:
-            bundle.rename(destination)
-            if ipa:
-                package.replace(ipa)
-        except OSError:
-            if destination.exists():
-                destination.rename(bundle)
-            if old.exists():
-                old.rename(destination)
-            raise
+            package = stage(ipa.parent) / ipa.name
+            write_ipa(bundle, package, debug if options['IpaIncludeSymbols'].lower() == 'true' else None)
+            outputs.append((package, ipa))
+        commit_outputs(outputs)
     print(f'visionOS {rid} -> {destination}')
     if ipa:
         status = 'signed' if profile else ('ad hoc' if identity else 'unsigned')

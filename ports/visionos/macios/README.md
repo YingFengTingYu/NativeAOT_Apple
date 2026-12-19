@@ -8,8 +8,8 @@ source "$PWD/cli/activate.sh"
 dotnet workload install visionos --source "$VISIONOS_WORKLOAD_FEED" --skip-manifest-update
 dotnet workload list
 dotnet new visionos -n HelloVision
-dotnet publish HelloVision -c Release -r visionossimulator-arm64 -o out/sim
-dotnet publish HelloVision -c Release -r visionos-arm64 -o out/device
+dotnet build HelloVision -c Release -r visionossimulator-arm64 -o out/sim
+dotnet publish HelloVision -c Release -r visionos-arm64 -p:EnableCodeSigning=false -o out/device
 ```
 
 `net11.0-visionos` 项目自动引用 `Microsoft.visionOS.dll`。可在离线包内打开 `api/visionos-api.html` 查看宿主成员、适用版本和调用限制。
@@ -18,16 +18,21 @@ dotnet publish HelloVision -c Release -r visionos-arm64 -o out/device
 
 以下行为适用于包含 IPA 导出改动的工作负载。此前的 Preview 1 仅生成 `.app`。
 
-| 在新建项目目录中执行 | 默认输出 |
+| 在新建项目目录中执行 | 结果 |
 | --- | --- |
-| `dotnet build` | 编译托管代码，不打包 |
-| `dotnet publish` | 真机目标的 `.app` 和 `.ipa` |
-| `dotnet publish -p:BuildIpa=false` | 仅真机 `.app` |
-| `dotnet publish -r visionossimulator-arm64` | 仅模拟器 `.app` |
+| `dotnet build` | 在模拟器构建目录生成 `.app` |
+| `dotnet run` | 构建并启动模拟器应用 |
+| `dotnet publish` | 默认选真机，签名成功后发布 `.ipa` 和 `.app.dSYM` |
+| `dotnet publish -p:EnableCodeSigning=false` | 发布未签名的真机 IPA 和调试符号 |
+| `dotnet publish -p:EnableCodeSigning=false -p:BuildIpa=false` | 仅发布调试符号，未签名的 `.app` 留在构建目录 |
 
-省略 RID 时，`publish` 选用 `visionos-arm64`，`build` 和 `run` 选用模拟器。项目内指定的 RID 和命令行的 `-r` 均优先于默认值。真机发布默认开启 `BuildIpa`。IPA 默认与 `.app` 同目录，内部为 `Payload/<应用名>.app`。可用 `IpaPackageDir` 和 `IpaPackageName` 设置目录和文件名，也可以用优先级更高的 `IpaPackagePath` 指定完整路径。
+以上面的 HelloVision 为例，真机应用位于 `bin/Release/net11.0-visionos/visionos-arm64/HelloVision.app`。发布目录默认是同级的 `publish/`，可用 `dotnet publish -o` 单独指定。发布时不会把 `.app` 复制到该目录。模拟器需用 `dotnet build -r visionossimulator-arm64`，模拟器 RID 不能用于 `publish`。
 
-没有提供签名参数时，独立 `.app` 保留临时签名，**IPA 未签名，不能直接安装到设备**。`-p:EnableCodeSigning=false` 可同时关闭两个真机产物的签名。`CodesignKey=-` 可用于测试临时签名，无法替代设备签名。
+真机发布默认打开 `BuildIpa`。可用 `IpaPackageDir` 和 `IpaPackageName` 设置文件位置和名称，或用优先级更高的 `IpaPackagePath` 指定完整路径。真机 `build` 显式指定 `-p:BuildIpa=true` 时，IPA 默认与 `.app` 同目录。
+
+IPA 内的 `Payload/<应用名>.app` 和构建目录中的应用签名状态一致。调试符号默认保留在构建目录，并复制到发布目录。用 `CopyDSYMToPublishDirectory=false` 关闭复制，`IpaIncludeSymbols=false` 排除 IPA 内的 `Symbols/*.symbols`，`NoDSymUtil=true` 跳过符号生成。
+
+默认要求签名。当前 visionOS 工具链需要显式提供签名身份及文件路径，无法自动选择描述文件。**未签名 IPA 不能直接安装到设备。** `CodesignKey=-` 仅用于测试临时签名。
 
 为应用准备匹配 `ApplicationId` 的签名身份、描述文件和权限文件后，可用以下命令签名。签名失败会终止发布。
 
@@ -77,7 +82,7 @@ python3 visionos/workload.py
 
 [Component Wave](ComponentWave) 在体积窗口中每帧写回 RealityKit 组件，并从实体读回变换进行验证。[Material Gallery](MaterialGallery) 在相同网格和颜色上展示三种材质。两者都使用 SwiftUI 附件，可以在仓库外直接发布。
 
-安装并激活私有 CLI 后，在 NativeAOT_Apple 根目录运行以下命令，检查 [Swift 绑定指南](../swift/README.md) 中的独立示例。脚本用已安装的模板逐个创建临时项目。先运行不指定 RID 的 `dotnet build`，检查回调中的平台可用性，再对每个目标执行发布，并检查签名、平台标识和自动引用的程序集。
+安装并激活私有 CLI 后，在 NativeAOT_Apple 根目录运行以下命令，检查 [Swift 绑定指南](../swift/README.md) 中的独立示例。脚本用已安装的模板逐个创建临时项目。先运行不指定 RID 的 `dotnet build`，检查回调中的平台可用性，再构建模拟器应用并发布真机 IPA，检查签名、平台标识和自动引用的程序集。
 
 ```sh
 python3 ports/visionos/macios/check_guides.py ../macios-visionos --archive

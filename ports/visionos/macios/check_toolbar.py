@@ -19,7 +19,7 @@ FIXTURES = {'ToolbarGuide': 'ToolbarTests.swift.in', 'ScrollGuide': 'ScrollTests
 
 
 def write_test(root, identifier, minimum, sample):
-    # Only the test runner uses Xcode. The application under test comes from dotnet publish.
+    # Only the test runner uses Xcode. The application under test comes from dotnet build.
     code = (HERE / FIXTURES[sample]).read_text()
     (root / 'GuideTests.swift').write_text(code.replace('@IDENTIFIER@', identifier))
     objects = {}
@@ -73,8 +73,8 @@ def check(macios, device, screenshot, name='ToolbarGuide'):
         if name != 'HelloVision':
             (project / 'Program.cs').write_text(examples(README.read_text())[name])
         output = root / 'out'
-        subprocess.run(['dotnet', 'publish', '-c', 'Release', '-r', rid, '-p:ApplicationId=' + identifier,
-                        '-p:NuGetAudit=false', '-o', output], cwd=project, check=True)
+        subprocess.run(['dotnet', 'build', '-c', 'Release', '-r', rid, '-p:ApplicationId=' + identifier,
+                        '-p:NuGetAudit=false', '-p:AppBundleDir=' + str(output / (name + '.app'))], cwd=project, check=True)
         app = verify_bundle(project, output, name, FRAMEWORK + '-visionos', rid)
         if plistlib.loads((app / 'Info.plist').read_bytes())['CFBundleIdentifier'] != identifier:
             raise RuntimeError('Expected an isolated application identifier')
