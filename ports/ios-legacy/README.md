@@ -46,6 +46,17 @@ The defaults follow [macios publish targets](https://github.com/dotnet/macios/bl
 
 The SDK defaults EnableCodeSigning to true. The unsigned template overrides it to simplify external signing. A .ipa has the layout `Payload/<Name>.app`. An unsigned IPA requires compatible provisioning and signing before device installation. The local signer requires an explicit CodesignKey and a CodesignProvision **file path**. Supply CodesignEntitlements as appropriate. It does no automatic identity or profile selection. The special key `-` only exercises local ad hoc signing. The local archive has no dSYM generation or verified Organizer export support.
 
+## Device verification
+
+An iPad mini 4 running iOS 10.0.2 ran the .NET 11 single-architecture probes using the iPhoneOS 9.3 SDK and a 7.0 deployment target. The device had a modified installation environment and ran ad hoc signed test copies. Provisioning on a stock device remains unverified.
+
+| Device test | ARMv7 | ARM64 |
+| --- | --- | --- |
+| WindEngine Hello with the C# platform bindings | Rendered text and resumed after Home, build 2 | Rendered multilingual text, build 2 |
+| Binding checks and eight runtime suites | Passed on build 3 after the delegate fix in workload 9.3.4 | Passed on build 2 with workload 9.3.3 |
+
+Use workload 9.3.4 or later for ARMv7 callbacks. The earlier ARMv7 Hello smoke test did not exercise the failing delegate transition. The rebuilt ARMv7 Hello and the universal IPA passed packaging and binary checks. Device coverage excludes those two rebuilt packages, iOS 7 and the full range of engine services.
+
 ## Runtime and bindings
 
 The port starts from the visionOS baseline `23c58eb9e` and adapts the legacy iOS work in NativeAOT_libnx_old `95a842d2303b9dc768d97a455b90c23558c7d330`. Prior .NET 10 runs on an iPad mini 4 with iOS 10.0.2 only establish the earlier baseline. This workload uses pthread TLS, Mach clock fallbacks, ARMv7 Darwin argument placement, Thumb Mach-O, DWARF and native struct packing. It uses invariant globalization and a limited set of native services including random bytes and digests. Full Apple runtime APIs and Swift bindings are outside this surface.
