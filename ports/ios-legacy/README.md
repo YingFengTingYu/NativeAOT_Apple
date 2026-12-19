@@ -2,7 +2,23 @@
 
 This experimental workload targets iPhoneOS 9.3 with a deployment target of iOS 7.0. It uses current Apple Clang with an older device sysroot. The deployment target only controls compilation and Mach-O metadata. Hardware testing is still required, including on iOS 7.
 
-## Build the workload once
+## Install the binary preview
+
+Use an Apple Silicon Mac with Xcode 27.2, the arm64 .NET 11.0.100 SDK and Python 3.9+ for installation. Download the ZIP and SHA256SUMS from [9.3.5 Preview 1](https://github.com/YingFengTingYu/NativeAOT_Apple/releases/tag/ioslegacy-9.3.5-preview.1) into an empty folder. The archive includes the managed compiler, runtime, SDK, template and an offline NuGet feed. Supply your own iPhoneOS9.3.sdk from Xcode 7.3.1 to build native sources.
+
+```sh
+shasum -a 256 -c SHA256SUMS
+unzip -q NativeAOT.iOSLegacy.Sdk.net11.0-9.3.5-osx-arm64.zip
+bash ioslegacy/install-sdk.sh --output "$PWD/legacy-cli" --sysroot /path/to/iPhoneOS9.3.sdk
+source "$PWD/legacy-cli/activate.sh"
+dotnet workload list
+```
+
+For a C# template or WindEngine CI build on a Mac without the historical SDK, replace `--sysroot /path/to/iPhoneOS9.3.sdk` with `--link-only`. Choose a new output directory for each install. The installer keeps the system CLI and official iOS workload separate. Activate the private CLI in each new shell.
+
+Link-only mode compiles managed code normally. It uses Clang objects prebuilt with iPhoneOS 9.3 and matches each C or Objective-C input by SHA-256 and ARC mode. It generates linker interfaces locally from the system library imports of reference executables. The available surface covers the C# template and the tested WindEngine revision [45e02e98](https://github.com/YingFengTingYu/WindEngine/commit/45e02e984e9778ae070001c243eb94336306a7ba). Additional native sources or system imports require a full install. The ZIP excludes Apple SDK files and signing materials.
+
+## Build the workload from source
 
 Use a fresh shell on an Apple Silicon Mac with a .NET 11.0.1xx SDK, modern Xcode, CMake, Ninja, Python 3 and NuGet access. The tested combination is .NET SDK 11.0.100 and Xcode 27.2. Supply your own Apple iPhoneOS9.3.sdk from Xcode 7.3.1. Run from the root of this checkout.
 
@@ -54,6 +70,8 @@ An iPad mini 4 running iOS 10.0.2 ran the .NET 11 single-architecture probes usi
 | --- | --- | --- |
 | WindEngine Hello with the C# platform bindings | Rendered text and resumed after Home, build 2 | Rendered multilingual text, build 2 |
 | Binding checks and eight runtime suites | Passed on build 3 after the delegate fix in workload 9.3.4 | Passed on build 2 with workload 9.3.3 |
+
+With the 9.3.4 workload and the C# WindEngine platform, both single-architecture UiGallery apps launched. The tester completed one Flipside level on each architecture with working input and audio. The 9.3.5 binary distribution adds a restricted link-only installation for CI. Those earlier device runs used full SDK builds.
 
 Use workload 9.3.4 or later for ARMv7 callbacks. The earlier ARMv7 Hello smoke test did not exercise the failing delegate transition. The rebuilt ARMv7 Hello and the universal IPA passed packaging and binary checks. Device coverage excludes those two rebuilt packages, iOS 7 and the full range of engine services.
 
@@ -114,3 +132,13 @@ The network test runs the actual platform NSURLSession delegate against a host l
 The iOS 8+ picker is selected at runtime. Earlier systems use the in-app file dialog. If the picker alone fails on iOS 10, compare the signed app entitlements and provisioning profile for CloudDocuments in com.apple.developer.icloud-services. The workload does not provision iCloud automatically.
 
 For the NuGet consumer test, run `ports/ios-legacy/tests/wind-package.sh "$WIND"` on the same patched checkout. It packs the platform, OpenGL, core and build tools into a private feed, copies Hello into a separate project with PackageReference, then publishes and audits ARMv7, ARM64 and universal IPAs. The build uses cached dependencies from the local NuGet cache. Set WIND_LEGACY_TEST_DIR to a writable directory outside both repositories to keep the output. The printed test directory contains the feed and per-RID outputs.
+
+## Rebuild the binary distribution
+
+After the source install, publish the C# template, UiGallery and Flipside using the full SDK and `-r ioslegacy-universal`. Pass the three unsigned Mach-O executables inside the app bundles to the packager. Use the same WindEngine checkout as the reference builds.
+
+```sh
+python3 ports/ios-legacy/release.py --windengine "$WIND" "$TEMPLATE_BIN" "$GALLERY_BIN" "$FLIPSIDE_BIN"
+```
+
+The archive is written to artifacts. Only the import names and library versions are collected from the apps. Extract it into a clean directory and run the CLI matrix with both installation modes. Compare per-slice imports, dependencies and resources from the resulting IPAs.
