@@ -45,6 +45,15 @@ def main():
     ])
     run([out / "mach-clock"])
 
+    (out / "minipalconfig.h").write_text("#define HAVE_SYSCTLBYNAME 1\n")
+    run(common + [
+        "-std=gnu11", "-DHOST_ARM64", "-DHOST_IOS", "-DHOST_UNIX",
+        "-D__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__=70000",
+        "-Dsysctlbyname=legacy_test_sysctlbyname", "-I" + str(repo / "src/native"), "-I" + str(out),
+        repo / "src/native/minipal/cpufeatures.c", tests / "cpu-features.c", "-o", out / "cpu-features",
+    ])
+    run([out / "cpu-features"])
+
 
 if __name__ == "__main__":
     main()

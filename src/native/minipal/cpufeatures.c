@@ -603,6 +603,21 @@ int minipal_getcpufeatures(void)
     int64_t valueFromSysctl = 0;
     size_t sz = sizeof(valueFromSysctl);
 
+#if defined(HOST_IOS) && defined(__ARM_NEON) && defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ < 110000
+    // Older iOS kernels may expose neither AdvSIMD spelling. AArch64 iOS
+    // already requires NEON. Honor an explicit negative answer and keep
+    // optional extensions (including LSE) gated by the individual queries.
+    int32_t simd = 0;
+    size_t len = sizeof(simd);
+    if (sysctlbyname("hw.optional.AdvSIMD", &simd, &len, NULL, 0) != 0)
+    {
+        len = sizeof(simd);
+        if (sysctlbyname("hw.optional.arm.AdvSIMD", &simd, &len, NULL, 0) != 0)
+            simd = 1;
+    }
+    if (simd == 0)
+        result |= IntrinsicConstants_Invalid;
+#else
     if (((sysctlbyname("hw.optional.AdvSIMD", &valueFromSysctl, &sz, NULL, 0) != 0) || (valueFromSysctl == 0)) &&
         ((sysctlbyname("hw.optional.arm.AdvSIMD", &valueFromSysctl, &sz, NULL, 0) != 0) || (valueFromSysctl == 0)))
     {
@@ -610,6 +625,7 @@ int minipal_getcpufeatures(void)
         // if both checks fail then the baseline ISA is not supported.
         result |= IntrinsicConstants_Invalid;
     }
+#endif
 
     if ((sysctlbyname("hw.optional.arm.FEAT_LSE", &valueFromSysctl, &sz, NULL, 0) == 0) && (valueFromSysctl != 0))
     {
