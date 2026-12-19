@@ -22,12 +22,15 @@ _ThunkPool:
         // PC at the ADD is eight bytes after the beginning of this slot.
         movw r12, #(MAP_SIZE - THUNK_INDEX * (THUNK_SIZE - 8) - 8)
         add r12, pc
-        str r12, [sp, #-4]
-        bfc r12, #0, #14
-        add.w r12, r12, #BLOCK_SIZE
-        ldr r12, [r12, #-4]
-        bx r12
-        .space 8, 0
+        // RhCommonStub expects the context/target pair in r12. Use r3
+        // temporarily to read the common stub at the end of the data block.
+        // Replace only the saved LR slot, keeping the caller's LR live.
+        push {r3, lr}
+        movw r3, #(BLOCK_SIZE - THUNK_INDEX * 8 - 4)
+        ldr r3, [r12, r3]
+        str r3, [sp, #4]
+        pop {r3, pc}
+        .space 12, 0
         THUNK_INDEX = THUNK_INDEX + 1
     .endr
 .endr
