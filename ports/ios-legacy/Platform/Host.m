@@ -1,8 +1,5 @@
-#import <UIKit/UIKit.h>
+#import "LegacyUIKit.h"
 #import <Security/SecRandom.h>
-
-_Static_assert(sizeof(CGRect) == sizeof(void *) * 4, "Unexpected CGFloat ABI");
-_Static_assert(offsetof(CGRect, size) == sizeof(void *) * 2, "Unexpected CGRect layout");
 
 static int (*notifyManaged)(int);
 static UILabel *label;
@@ -12,10 +9,9 @@ static UILabel *label;
 @end
 
 @implementation LegacyApplicationDelegate
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options
+LegacyFinishedLaunching(application, options)
 {
-    CGRect bounds = [[UIScreen mainScreen] bounds];
-    self.window = [[UIWindow alloc] initWithFrame:bounds];
+    CGRect bounds = LegacyScreenBounds();
     UIViewController *root = [UIViewController new];
     UIView *view = [[UIView alloc] initWithFrame:bounds];
     [view setBackgroundColor:[UIColor blackColor]];
@@ -24,16 +20,14 @@ static UILabel *label;
     [label setNumberOfLines:0];
     [label setTextColor:[UIColor whiteColor]];
     [view addSubview:label];
-    [root setView:view];
-    [self.window setRootViewController:root];
-    [self.window makeKeyAndVisible];
+    LegacyInstallWindow(self, root, view);
     return notifyManaged(0) != 0;
 }
-- (void)applicationDidBecomeActive:(UIApplication *)application { notifyManaged(1); }
-- (void)applicationWillResignActive:(UIApplication *)application { notifyManaged(2); }
-- (void)applicationDidEnterBackground:(UIApplication *)application { notifyManaged(3); }
-- (void)applicationWillEnterForeground:(UIApplication *)application { notifyManaged(4); }
-- (void)applicationWillTerminate:(UIApplication *)application { notifyManaged(5); }
+LegacyOnActivated(application) { notifyManaged(1); }
+LegacyOnResignActivation(application) { notifyManaged(2); }
+LegacyDidEnterBackground(application) { notifyManaged(3); }
+LegacyWillEnterForeground(application) { notifyManaged(4); }
+LegacyWillTerminate(application) { notifyManaged(5); }
 @end
 
 CGRect LegacyBounds(void)
@@ -50,7 +44,7 @@ int LegacyMain(int (*callback)(int))
 {
     @autoreleasepool {
         notifyManaged = callback;
-        return UIApplicationMain(0, NULL, nil, NSStringFromClass([LegacyApplicationDelegate class]));
+        return LegacyRunApplication([LegacyApplicationDelegate class]);
     }
 }
 

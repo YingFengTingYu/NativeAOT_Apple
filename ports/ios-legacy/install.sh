@@ -43,7 +43,7 @@ with open(sys.argv[2], 'w') as stream:
     json.dump(data, stream)
 PY
 bin="$root/artifacts/bin/apple/Release/net11.0"
-cp "$bin/NativeAOT.iOSLegacy.dll" Platform/Host.m "$pack/lib/net11.0/"
+cp "$bin/NativeAOT.iOSLegacy.dll" Platform/Host.m Platform/LegacyUIKit.{h,m} "$pack/lib/net11.0/"
 cp "$bin"/LegacyBuilder.{dll,deps.json,runtimeconfig.json} "$pack/tools/"
 ln -sfn "$root/artifacts/bin/legacy" "$pack/runtime"
 ln -sfn "$root/artifacts/obj/iPhoneOS9.3.sdk" "$pack/iPhoneOS9.3.sdk"

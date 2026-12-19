@@ -102,7 +102,8 @@ sealed class Publisher
         {
             string[] settings = source.Split('|');
             string output = Path.Combine(dir, $"native{index++}.o");
-            List<string> compile = [.. common, "-O2", "-fPIC", "-fblocks", "-Werror=unguarded-availability"];
+            List<string> compile = [.. common, "-O2", "-fPIC", "-fblocks", "-Werror=unguarded-availability",
+                "-DNATIVEAOT_IOSLEGACY=1", "-I", Path.Combine(root, "lib/net11.0")];
             if (settings[0].EndsWith(".m") && !string.Equals(settings.ElementAtOrDefault(1), "false", StringComparison.OrdinalIgnoreCase))
                 compile.Add("-fobjc-arc");
             Run("xcrun", [.. compile, "-c", settings[0], "-o", output]);
@@ -152,6 +153,18 @@ sealed class Publisher
         Set("LSRequiresIPhoneOS", new XElement("true"));
         Set("CFBundleSupportedPlatforms", new XElement("array", new XElement("string", "iPhoneOS")));
         Set("UIDeviceFamily", new XElement("array", new XElement("integer", 1), new XElement("integer", 2)), false);
+        string icon = Get("Icon");
+        if (icon.Length > 0)
+        {
+            if (!Regex.IsMatch(icon, "^[a-zA-Z0-9_]+$"))
+                throw new Exception("Invalid app icon name");
+            XElement Files(params int[] sizes) => new("array", sizes.Select(n => new XElement("string", $"{icon}_{n}")));
+            XElement Primary(params int[] sizes) => new("dict", new XElement("key", "CFBundlePrimaryIcon"),
+                new XElement("dict", new XElement("key", "CFBundleIconFiles"), Files(sizes)));
+            Set("CFBundleIconFiles", Files(57, 60));
+            Set("CFBundleIcons", Primary(57, 60));
+            Set("CFBundleIcons~ipad", Primary(57, 60, 72, 76, 83));
+        }
         plist.Save(path);
         Run("plutil", "-lint", path);
     }
