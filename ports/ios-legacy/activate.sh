@@ -1,0 +1,21 @@
+# Source from zsh or bash. Only this shell sees the private workload and templates.
+if [ -n "${ZSH_VERSION:-}" ]; then
+    _legacy_source="${(%):-%x}"
+elif [ -n "${BASH_VERSION:-}" ]; then
+    _legacy_source="${BASH_SOURCE[0]}"
+else
+    echo "Use bash or zsh to activate iOS Legacy." >&2
+    return 1
+fi
+_legacy_root="$(CDPATH= cd -- "$(dirname -- "$_legacy_source")" && pwd)" || return 1
+case ":${DOTNETSDK_WORKLOAD_MANIFEST_ROOTS:-}:" in
+    *":$_legacy_root/manifests:"*) ;;
+    *) export DOTNETSDK_WORKLOAD_MANIFEST_ROOTS="$_legacy_root/manifests${DOTNETSDK_WORKLOAD_MANIFEST_ROOTS:+:$DOTNETSDK_WORKLOAD_MANIFEST_ROOTS}" ;;
+esac
+case ":${DOTNETSDK_WORKLOAD_PACK_ROOTS:-}:" in
+    *":$_legacy_root:"*) ;;
+    *) export DOTNETSDK_WORKLOAD_PACK_ROOTS="$_legacy_root${DOTNETSDK_WORKLOAD_PACK_ROOTS:+:$DOTNETSDK_WORKLOAD_PACK_ROOTS}" ;;
+esac
+export DOTNET_CLI_HOME="$_legacy_root/cli-home" DOTNET_GENERATE_ASPNET_CERTIFICATE=false DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false
+export NUGET_PACKAGES="${NUGET_PACKAGES:-$HOME/.nuget/packages}"
+unset _legacy_source _legacy_root
