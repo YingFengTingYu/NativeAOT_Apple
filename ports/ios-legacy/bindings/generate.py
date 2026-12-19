@@ -35,7 +35,11 @@ def clang(cpu):
             match = re.search(r" ([+-]) (\w[\w:]*) '([^']+)'", line)
             current = None
             if match:
-                current = ['-' if (owner, match[2]) == ('NSObject', 'description') else match[1], match[3]]
+                # Foundation exposes class and instance methods with these selectors.
+                kind = {('NSObject', 'description'): '-', ('NSThread', 'isMainThread'): '+'}.get((owner,match[2]))
+                if kind and kind != match[1]:
+                    continue
+                current = [match[1], match[3]]
                 result[owner,match[2]] = current
         elif current and 'ParmVarDecl ' in line[:22]:
             current.append(line.split("'")[1])

@@ -444,8 +444,8 @@ public static class NSString
 
 public static class NSThread
 {
-    public static byte IsMainThread(nint self) =>
-        Messaging.byte_objc_msgSend(self, ObjC.Selector("isMainThread"));
+    public static byte IsMainThread() =>
+        Messaging.byte_objc_msgSend(ObjC.Class("NSThread"), ObjC.Selector("isMainThread"));
 }
 
 public static class NSURL
