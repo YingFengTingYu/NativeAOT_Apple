@@ -73,7 +73,7 @@ internal static class Program
     [DllImport("__Internal", EntryPoint = "LegacyIOS_SetErrno", SetLastError = true)]
     private static extern int SetNativeError(int value);
 
-    private static int Main(string[] args)
+    internal static int Main(string[] args)
     {
         (string Name, Action Test)[] tests =
         [
