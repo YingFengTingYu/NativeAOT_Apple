@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 here=$PWD
 root=$(cd ../.. && pwd)
 out="$root/artifacts/ioslegacy-sdk"
-version=9.3.4
+version=9.3.5
 name=NativeAOT.iOSLegacy.Sdk.net11.0
 sdk=$(dotnet --version)
 [[ $sdk == 11.0.1* ]] || { echo "Select .NET SDK 11.0.1xx"; exit 1; }
@@ -16,7 +16,7 @@ if [ "${1:-}" != --stage-only ]; then
     python3 build.py "$sysroot"
 fi
 for project in Platform Tool; do
-    dotnet build "$project" -c Release --source https://api.nuget.org/v3/index.json
+    dotnet build "$project" -c Release "-p:PathMap=$root=/_/runtime" --source https://api.nuget.org/v3/index.json
 done
 manifest="$out/manifests/11.0.100/nativeaot.ioslegacy/$version"
 pack="$out/packs/$name/$version"

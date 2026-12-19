@@ -18,6 +18,7 @@ sealed class Publisher
 {
     readonly ILookup<string, string> inputs;
     readonly string root, entry, name, scratch, sdk;
+    readonly string? linkRoot = Environment.GetEnvironmentVariable("IOSLEGACY_LINK_ROOT");
     string Get(string key, string fallback = "") => inputs[key].FirstOrDefault() ?? fallback;
     bool Flag(string key) => bool.TryParse(Get(key), out bool value) && value;
     static string Full(string path) => Path.GetFullPath(path);
@@ -29,7 +30,13 @@ sealed class Publisher
             .Where(parts => parts[1].Length > 0).ToLookup(parts => parts[0], parts => parts[1]);
         root = Path.GetFullPath("..", AppContext.BaseDirectory);
         sdk = Environment.GetEnvironmentVariable("IOSLEGACY_SDK_PATH") ?? Path.Combine(root, "iPhoneOS9.3.sdk");
-        if (!File.Exists(Path.Combine(sdk, "SDKSettings.json")) ||
+        if (linkRoot != null)
+        {
+            if (!File.Exists(Path.Combine(linkRoot, "imports.json")))
+                throw new Exception("Missing iOS Legacy link-only files. Run the SDK installer again.");
+            Console.WriteLine("iOS Legacy link-only mode (precompiled 9.3 objects and verified imports)");
+        }
+        else if (!File.Exists(Path.Combine(sdk, "SDKSettings.json")) ||
             Run("plutil", "-extract", "CanonicalName", "raw", Path.Combine(sdk, "SDKSettings.plist")).Trim() != "iphoneos9.3")
             throw new Exception("Activate iOS Legacy with the prepared iPhoneOS9.3.sdk device sysroot.");
         entry = Full(Get("Entry"));
@@ -94,17 +101,35 @@ sealed class Publisher
         Console.Write(Run("dotnet", Path.Combine(root, "runtime/ilc/ilc.dll"), "@" + rsp));
 
         string[] common = ["clang", "-target", cpu + "-apple-ios7.0", "-isysroot", sdk];
-        List<string> link = [.. common, "-Wl,-dead_strip", "-Wl,-no_adhoc_codesign", obj];
+        // Hosted CI has Xcode's linker but no historical headers or sysroot.
+        // Limit that mode to libraries actually imported by 9.3 reference builds.
+        string? contract = linkRoot == null ? null : Path.Combine(linkRoot, cpu);
+        List<string> link = contract == null
+            ? [.. common, "-Wl,-dead_strip", "-Wl,-no_adhoc_codesign", obj]
+            : ["ld", "-arch", cpu, "-platform_version", "ios", "7.0", "9.3", "-Z",
+               "-L" + contract, "-F" + contract, "-dead_strip", "-no_adhoc_codesign", obj];
         if (arch == "arm")
-            link.AddRange(["-Wl,-no_compact_unwind", "-Wl,-segprot,__AOT,rx,rx"]);
+            link.AddRange(contract == null
+                ? ["-Wl,-no_compact_unwind", "-Wl,-segprot,__AOT,rx,rx"]
+                : ["-no_compact_unwind", "-segprot", "__AOT", "rx", "rx"]);
         int index = 0;
         foreach (string source in inputs["Source"])
         {
             string[] settings = source.Split('|');
+            bool arc = settings[0].EndsWith(".m") && !string.Equals(settings.ElementAtOrDefault(1), "false", StringComparison.OrdinalIgnoreCase);
+            if (contract != null)
+            {
+                string hash = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(settings[0])));
+                string prebuilt = Path.Combine(contract, hash + (arc ? ".arc.o" : ".o"));
+                if (!File.Exists(prebuilt))
+                    throw new Exception($"No matching 9.3 object for {settings[0]}. Install with --sysroot to compile native sources.");
+                link.Add(prebuilt);
+                continue;
+            }
             string output = Path.Combine(dir, $"native{index++}.o");
             List<string> compile = [.. common, "-O2", "-fPIC", "-fblocks", "-Werror=unguarded-availability",
                 "-DNATIVEAOT_IOSLEGACY=1", "-I", Path.Combine(root, "lib/net11.0")];
-            if (settings[0].EndsWith(".m") && !string.Equals(settings.ElementAtOrDefault(1), "false", StringComparison.OrdinalIgnoreCase))
+            if (arc)
                 compile.Add("-fobjc-arc");
             Run("xcrun", [.. compile, "-c", settings[0], "-o", output]);
             link.Add(output);
@@ -116,6 +141,11 @@ sealed class Publisher
         foreach (string framework in new[] { "UIKit", "Foundation", "CoreFoundation", "CoreGraphics", "Security" }
                      .Concat(inputs["Framework"]).Distinct())
             link.AddRange(["-framework", framework]);
+        if (contract != null)
+        {
+            string resources = Run("xcrun", "clang", "-print-resource-dir").Trim();
+            link.AddRange(["-lSystem", Path.Combine(resources, "lib/darwin/libclang_rt.ios.a")]);
+        }
         string binary = Path.Combine(dir, name);
         Run("xcrun", [.. link, "-o", binary]);
         if (arch == "arm")

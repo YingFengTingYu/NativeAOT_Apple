@@ -14,6 +14,8 @@ from build import BIN, OBJ, ROOT, prepare_framework, require_dotnet, run
 
 OUT = BIN.parent / 'legacy'
 JIT = 'clrjit_universal_arm_arm64'
+# Keep build-machine paths out of DWARF, __FILE__ and managed CodeView records.
+MAP = f'-ffile-prefix-map={ROOT}=/_/runtime'
 
 
 def configure(arch, args):
@@ -21,7 +23,7 @@ def configure(arch, args):
     dest = OUT / arch
     dest.mkdir(parents=True, exist_ok=True)
     run('cmake', '-S', 'src/coreclr', '-B', obj, '-G', 'Ninja', *args,
-        '-DCMAKE_BUILD_TYPE=Release', '-DCLR_CMAKE_USE_SYSTEM_ZLIB=ON',
+        '-DCMAKE_BUILD_TYPE=Release', f'-DCMAKE_C_FLAGS={MAP}', f'-DCMAKE_ASM_FLAGS={MAP}', '-DCLR_CMAKE_USE_SYSTEM_ZLIB=ON',
         '-DCMAKE_INSTALL_PREFIX=' + str(dest), env={**os.environ, '__CMakeBinDir': str(dest)})
     return obj
 
@@ -32,7 +34,7 @@ def device(arch, sdk):
     obj = configure(arch, ['-C', 'eng/native/tryrun_ios_tvos.cmake', '-DCMAKE_SYSTEM_NAME=iOS',
         '-DCMAKE_OSX_SYSROOT=' + str(sdk), '-DCMAKE_OSX_DEPLOYMENT_TARGET=7.0',
         '-DCMAKE_OSX_ARCHITECTURES=' + cpu, '-DCLR_CMAKE_TARGET_ARCH=' + arch,
-        '-DCMAKE_CXX_FLAGS=-isystem' + headers + '/usr/include/c++/v1',
+        f'-DCMAKE_CXX_FLAGS={MAP} -isystem' + headers + '/usr/include/c++/v1',
         '-DCLR_CMAKE_NATIVEAOT_USE_PTHREAD_TLS=ON'])
     runtime = ['Runtime.WorkstationGC', 'eventpipe-disabled', 'standalonegc-disabled', 'aotminipal']
     if arch == 'arm64':
@@ -44,7 +46,7 @@ def device(arch, sdk):
         shutil.copy2(archive, OUT / arch)
     shutil.copy2(obj / 'nativeaot/Bootstrap/base/CMakeFiles/bootstrapper.dir/__/main.cpp.o',
                  OUT / arch / 'libbootstrapper.o')
-    run('xcrun', 'clang', '-target', cpu + '-apple-ios7.0', '-isysroot', sdk, '-O2',
+    run('xcrun', 'clang', '-target', cpu + '-apple-ios7.0', '-isysroot', sdk, '-O2', MAP,
         '-I', ROOT / 'src/native', '-I', ROOT / 'src/native/libs/Common', '-include', 'stdlib.h', '-include', 'string.h',
         '-c', HERE / 'pal_digest.c', '-o', OUT / arch / 'digest.o')
     (obj / 'System.Private.CoreLib').mkdir(exist_ok=True)
@@ -87,8 +89,9 @@ def build(source):
         shutil.copytree(source, sdk, symlinks=True)
     (sdk / 'SDKSettings.json').write_text(json.dumps(metadata))
     run('bash', 'eng/native/version/copy_version_files.sh')
+    os.environ['PathMap'] = f'{ROOT}=/_/runtime'
     prepare_framework()
-    host = configure('osx', ['-DCLR_CROSS_COMPONENTS_BUILD=ON', '-DCMAKE_OSX_ARCHITECTURES=arm64',
+    host = configure('osx', ['-DCLR_CROSS_COMPONENTS_BUILD=ON', f'-DCMAKE_CXX_FLAGS={MAP}', '-DCMAKE_OSX_ARCHITECTURES=arm64',
                              '-DCLR_CMAKE_TARGET_ARCH=arm64'])
     run('ninja', '-C', host, JIT)
     shutil.copytree(BIN / 'ilc', OUT / 'ilc', dirs_exist_ok=True)

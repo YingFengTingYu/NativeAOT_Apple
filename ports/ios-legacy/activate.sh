@@ -10,7 +10,14 @@ fi
 _legacy_root="$(CDPATH= cd -- "$(dirname -- "$_legacy_source")" && pwd)" || return 1
 if [ -f "$_legacy_root/.ioslegacy-cli" ]; then
     export DOTNET_ROOT="$_legacy_root" DOTNET_ROOT_ARM64="$_legacy_root"
-    export IOSLEGACY_SDK_PATH="$_legacy_root/../obj/iPhoneOS9.3.sdk"
+    unset IOSLEGACY_LINK_ROOT IOSLEGACY_SDK_PATH
+    if [ -f "$_legacy_root/link-only/imports.json" ]; then
+        export IOSLEGACY_LINK_ROOT="$_legacy_root/link-only"
+    elif [ -d "$_legacy_root/iPhoneOS9.3.sdk" ]; then
+        export IOSLEGACY_SDK_PATH="$_legacy_root/iPhoneOS9.3.sdk"
+    else
+        export IOSLEGACY_SDK_PATH="$_legacy_root/../obj/iPhoneOS9.3.sdk"
+    fi
     export PATH="$_legacy_root:$PATH"
     unset DOTNETSDK_WORKLOAD_PACK_ROOTS DOTNETSDK_WORKLOAD_MANIFEST_ROOTS
 else
