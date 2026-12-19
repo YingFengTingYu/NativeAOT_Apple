@@ -50,7 +50,16 @@ The SDK defaults EnableCodeSigning to true. The unsigned template overrides it t
 
 The port starts from the visionOS baseline `23c58eb9e` and adapts the legacy iOS work in NativeAOT_libnx_old `95a842d2303b9dc768d97a455b90c23558c7d330`. Prior .NET 10 runs on an iPad mini 4 with iOS 10.0.2 only establish the earlier baseline. This workload uses pthread TLS, Mach clock fallbacks, ARMv7 Darwin argument placement, Thumb Mach-O, DWARF and native struct packing. It uses invariant globalization and a limited set of native services including random bytes and digests. Full Apple runtime APIs and Swift bindings are outside this surface.
 
-The checked-in host uses UIKit exports from macios bgen output and lifecycle definitions from src/uikit.cs. To regenerate, run `python3 ports/ios-legacy/bindings.py "$MACIOS"` with the macios checkout at `c39e45eecea5ea3344630582428a77babe00b4be` and its generated visionOS UIKit sources. Clang compiles the resulting calls against 9.3 for each device ABI. C# receives lifecycle events, bounds and text updates via a small native bridge. Use BundleResource with LogicalName for app data.
+The template calls the small UIKit bootstrap under Platform. WindEngine supplies its own C# app delegate and GLKit view hierarchy. The low-level `Legacy` namespace provides generated static methods with native handles and ABI-specific scalar and struct types. Follow Cocoa ownership rules for handles. Use `ObjC.Register` with static UnmanagedCallersOnly callbacks for delegates, `ObjC.Responds` for optional selectors and `ObjC.Class` before instantiating optional classes. Use BundleResource with LogicalName for data.
+
+Binding regeneration is a maintainer step. The checked-in projection comes from macios at `c39e45eecea5ea3344630582428a77babe00b4be` with the visionOS host tools, core metadata assembly and generated UIKit sources built in that checkout. Use the prepared 9.3 SDK under artifacts/obj. Run from the root of this checkout.
+
+```sh
+python3 ports/ios-legacy/bindings.py "$MACIOS"
+python3 ports/ios-legacy/bindings/generate.py "$MACIOS"
+```
+
+The first generator maintains the template bootstrap. The second selects the engine surface in bindings/selectors.txt, matches macios exports and getters/setters, and reads device declarations with Clang for both ABIs. Three later GameController selectors in Headers.m have explicit guarded declarations. The macios bgen tool emits the messaging signatures and receiver choices used for Bindings.g.cs. The local runtime implements dispatch via Messaging.g.m, including ARMv7 structure returns and exception translation. Blocks.m handles Objective-C block copying and invocation. No upstream visionOS framework binaries are needed on iOS.
 
 ## Verification
 
@@ -60,6 +69,8 @@ Run the following from the repository root with the workload active. The host ch
 python3 ports/ios-legacy/test-native.py
 dotnet publish ports/ios-legacy/tests/managed -r osx-arm64 -c Release -p:PublishAot=true --source https://api.nuget.org/v3/index.json -o artifacts/legacy-host
 artifacts/legacy-host/Probe
+dotnet publish ports/ios-legacy/tests/Bindings -r osx-arm64 -c Release --source https://api.nuget.org/v3/index.json -o artifacts/binding-host
+artifacts/binding-host/BindingProbe
 python3 ports/ios-legacy/tests/check.py
 for cpu in arm arm64; do
     dotnet publish ports/ios-legacy/tests/Device -r ioslegacy-$cpu -c Release -p:EnableCodeSigning=false -o artifacts/device-$cpu
@@ -67,16 +78,20 @@ for cpu in arm arm64; do
 done
 ```
 
-The raw callback test uses explicit four-byte packing on ARMv7. Sign each probe separately with compatible device credentials. Check its on-screen architecture, window bounds and lifecycle. Expect `PASS ALL (8 suites)` after clock, GC, exceptions, threads, callbacks, interop, tasks and files. Exercise background and foreground transitions separately. The host result and static audit cannot establish device compatibility.
+The raw callback test uses explicit four-byte packing on ARMv7. Sign each probe separately with compatible device credentials. Check its on-screen architecture, Bindings PASS, window bounds and lifecycle. The probe covers delegate drawing and editing callbacks, CGPoint, CGRect, NSRange, CMAcceleration, blocks and native exceptions. Expect `PASS ALL (8 suites)` after clock, GC, exceptions, threads, callbacks, interop, tasks and files. Exercise background and foreground transitions separately. The host result and static audit cannot establish device compatibility.
 
-For WindEngine, point WIND at a clean dedicated checkout of `b58832d15aaf332ad641a414ef65e52750275458`. Apply the fixture only once. The integration reuses the engine's C ABI, Objective-C host, optional iOS 8 document picker and managed declarations.
+For WindEngine, point WIND at a clean dedicated checkout of `b58832d15aaf332ad641a414ef65e52750275458`. Apply the fixture only once. The platform targets net11.0-ioslegacy and the core and OpenGL dependencies still target net10.0. The fixture replaces the platform's seven Objective-C sources with C# services and retains the RNG compatibility function in C. The platform package includes two public HTTPS trust anchors. The .NET workload provides the binding assembly and the two generic ABI sources.
 
 ```sh
 git -C "$WIND" apply "$PWD/ports/ios-legacy/tests/WindEngine-Hello.patch"
+dotnet publish ports/ios-legacy/tests/Network -p:WindEngineRoot="$WIND" -c Release -r osx-arm64 --source https://api.nuget.org/v3/index.json -o artifacts/network-host
+artifacts/network-host/Network
 dotnet publish "$WIND/samples/Hello/platforms/Hello.iOS.Legacy" -c Release -r ioslegacy-universal -p:EnableCodeSigning=false -o "$PWD/artifacts/wind-hello"
 python3 ports/ios-legacy/tests/wind.py "$WIND" artifacts/wind-hello/Hello.iOS.Legacy.ipa
 ```
 
-The test checks both architectures, engine assets, icons, 59 C bridge exports, five AudioToolbox imports and weak references for the picker and notification settings. It also verifies that the GLKit host actually calls the generated screen bounds, window and launch functions. UI behavior and individual bridge calls still need a device.
+The network test runs the actual platform NSURLSession delegate against a host loopback server. It covers HTTP redirects, headers, data, size limits and cancellation. It does not exercise a live TLS handshake. The package tests compare the extracted executable slices with the audited link outputs. They check all 47 dispatch signatures before dead stripping, the Objective-C registrar and blocks, 31 distinct C imports, resource bundles, HTTPS roots, icons and the absence of the old host. A Hello build can trim unused platform features. Use a device for interactive coverage.
+
+The iOS 8+ picker is selected at runtime. Earlier systems use the in-app file dialog. If the picker alone fails on iOS 10, compare the signed app entitlements and provisioning profile for CloudDocuments in com.apple.developer.icloud-services. The workload does not provision iCloud automatically.
 
 For the NuGet consumer test, run `ports/ios-legacy/tests/wind-package.sh "$WIND"` on the same patched checkout. It packs the platform, OpenGL, core and build tools into a private feed, copies Hello into a separate project with PackageReference, then publishes and audits ARMv7, ARM64 and universal IPAs. The build uses cached dependencies from the local NuGet cache. Set WIND_LEGACY_TEST_DIR to a writable directory outside both repositories to keep the output. The printed test directory contains the feed and per-RID outputs.
