@@ -1,5 +1,6 @@
 """Exercise the installed CLI from a clean external project, including unsigned packages."""
 from pathlib import Path
+import filecmp
 import plistlib
 import shutil
 import subprocess
@@ -20,7 +21,7 @@ def run(*args, failure=None, cwd=None):
     return result.stdout
 
 
-def check_package(package, cpus, signed=False):
+def check_package(package, cpus, signed=False, linked=None):
     with tempfile.TemporaryDirectory() as tmp:
         with zipfile.ZipFile(package) as archive:
             entries = archive.namelist()
@@ -49,6 +50,8 @@ def check_package(package, cpus, signed=False):
                 shutil.copy2(binary, thin)
             else:
                 run('xcrun', 'lipo', binary, '-thin', cpu, '-output', thin)
+            if linked:
+                assert filecmp.cmp(thin, linked[cpu], shallow=False), f'{cpu}: IPA and audited binary differ'
             assert ('LC_CODE_SIGNATURE' in run('xcrun', 'otool', '-l', thin)) == signed
             run(sys.executable, PORT / 'audit.py', '--arch', 'arm' if cpu == 'armv7' else cpu, '--binary', thin)
     print('PASS', package.name, *cpus, 'signed' if signed else 'unsigned', flush=True)
