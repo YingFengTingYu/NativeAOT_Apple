@@ -45,7 +45,7 @@ def device(arch, sdk):
     shutil.copy2(obj / 'nativeaot/Bootstrap/base/CMakeFiles/bootstrapper.dir/__/main.cpp.o',
                  OUT / arch / 'libbootstrapper.o')
     run('xcrun', 'clang', '-target', cpu + '-apple-ios7.0', '-isysroot', sdk, '-O2',
-        '-I', ROOT / 'src/native/libs/Common', '-include', 'stdlib.h', '-include', 'string.h',
+        '-I', ROOT / 'src/native', '-I', ROOT / 'src/native/libs/Common', '-include', 'stdlib.h', '-include', 'string.h',
         '-c', HERE / 'pal_digest.c', '-o', OUT / arch / 'digest.o')
     (obj / 'System.Private.CoreLib').mkdir(exist_ok=True)
     shutil.copy2(OBJ / 'apple/System.Private.CoreLib/Resources.g.cs', obj / 'System.Private.CoreLib')
