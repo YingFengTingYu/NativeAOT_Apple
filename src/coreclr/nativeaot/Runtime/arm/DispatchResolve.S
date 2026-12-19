@@ -34,7 +34,11 @@ NESTED_ENTRY RhpInterfaceDispatch, _TEXT, NoHandler
 LOCAL_LABEL(Hashtable):
 
         // Match what the fast path has pushed.
+#ifdef __APPLE__
+        ARM_CFI_REGS "{r1,r2}", 4, 0
+#else
         .save {r1,r2}
+#endif
 
         // r1 = MethodTable, r12 = indirection cell address
         // Look up the target in the dispatch cache hashtable (GenericCache<Key, nint>).

@@ -82,7 +82,11 @@
 NESTED_ENTRY Rhp\FunctionName, _TEXT, NoHandler
         // Save argument registers (including floating point) and the return address.
         // Caller pushed 8 bytes: [sp]=extra arg, [sp+4]=target fn
+#ifdef __APPLE__
+        .cfi_adjust_cfa_offset 8
+#else
         .pad #8
+#endif
         PROLOG_PUSH  "{r0-r1}"
         ldr          r12, [sp, #12]         // Capture target function (caller's [sp+4], now at sp+8+4)
         ldr          r1, [sp, #8]           // Capture extra arg (caller's [sp], now at sp+8)
