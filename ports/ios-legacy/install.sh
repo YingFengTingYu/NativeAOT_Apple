@@ -1,5 +1,9 @@
 #!/bin/bash
 set -eo pipefail
+sysroot=${1:?Pass the path to iPhoneOS9.3.sdk}
+if [[ "$sysroot" != --stage-only && "$sysroot" != /* ]]; then
+    sysroot="$PWD/$sysroot"
+fi
 cd "$(dirname "$0")"
 here=$PWD
 root=$(cd ../.. && pwd)
@@ -9,14 +13,14 @@ name=NativeAOT.iOSLegacy.Sdk.net11.0
 sdk=$(dotnet --version)
 [[ $sdk == 11.0.1* ]] || { echo "Select .NET SDK 11.0.1xx"; exit 1; }
 if [ "${1:-}" != --stage-only ]; then
-    python3 build.py "${1:?Pass the path to iPhoneOS9.3.sdk}"
+    python3 build.py "$sysroot"
 fi
 for project in Platform Tool; do
     dotnet build "$project" -c Release --source https://api.nuget.org/v3/index.json
 done
 manifest="$out/manifests/11.0.100/nativeaot.ioslegacy/$version"
 pack="$out/packs/$name/$version"
-mkdir -p "$manifest" "$pack/lib" "$pack/tools" "$pack/Sdk" "$out/cli-home"
+mkdir -p "$manifest" "$pack/lib/net11.0" "$pack/tools" "$pack/Sdk" "$out/cli-home"
 cat > "$manifest/WorkloadManifest.json" <<JSON
 {"version":"$version","workloads":{"ioslegacy":{"description":"NativeAOT iOS Legacy devices","packs":["$name"]}},"packs":{"$name":{"kind":"sdk","version":"$version"}}}
 JSON
@@ -39,11 +43,15 @@ with open(sys.argv[2], 'w') as stream:
     json.dump(data, stream)
 PY
 bin="$root/artifacts/bin/apple/Release/net11.0"
-cp "$bin/NativeAOT.iOSLegacy.dll" Platform/Host.m "$pack/lib/"
+cp "$bin/NativeAOT.iOSLegacy.dll" Platform/Host.m "$pack/lib/net11.0/"
 cp "$bin"/LegacyBuilder.{dll,deps.json,runtimeconfig.json} "$pack/tools/"
 ln -sfn "$root/artifacts/bin/legacy" "$pack/runtime"
 ln -sfn "$root/artifacts/obj/iPhoneOS9.3.sdk" "$pack/iPhoneOS9.3.sdk"
 cp activate.sh "$out/"
-source "$out/activate.sh"
-dotnet new install "$here/template" --force
-echo "source \"$out/activate.sh\""
+if [ "${1:-}" = --stage-only ]; then
+    source "$out/activate.sh"
+    dotnet new install "$here/template" --force
+    echo "source $out/activate.sh"
+else
+    python3 workload.py
+fi

@@ -28,7 +28,10 @@ sealed class Publisher
         inputs = File.ReadAllLines(spec).Where(line => line.Contains('=')).Select(line => line.Split('=', 2))
             .Where(parts => parts[1].Length > 0).ToLookup(parts => parts[0], parts => parts[1]);
         root = Path.GetFullPath("..", AppContext.BaseDirectory);
-        sdk = Path.Combine(root, "iPhoneOS9.3.sdk");
+        sdk = Environment.GetEnvironmentVariable("IOSLEGACY_SDK_PATH") ?? Path.Combine(root, "iPhoneOS9.3.sdk");
+        if (!File.Exists(Path.Combine(sdk, "SDKSettings.json")) ||
+            Run("plutil", "-extract", "CanonicalName", "raw", Path.Combine(sdk, "SDKSettings.plist")).Trim() != "iphoneos9.3")
+            throw new Exception("Activate iOS Legacy with the prepared iPhoneOS9.3.sdk device sysroot.");
         entry = Full(Get("Entry"));
         name = Path.GetFileNameWithoutExtension(entry);
         scratch = Dir(Path.Combine(Path.GetDirectoryName(Full(spec))!, "ioslegacy"));
@@ -77,6 +80,7 @@ sealed class Publisher
             "System.Diagnostics.Tracing.EventSource.IsSupported=false", "System.Reflection.Metadata.MetadataUpdater.IsSupported=false",
             "System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported=false",
             "System.Runtime.InteropServices.BuiltInComInterop.IsSupported=false",
+            "System.ComponentModel.TypeDescriptor.IsComObjectDescriptorSupported=false",
             "System.Resources.ResourceManager.AllowCustomResourceTypes=false", "System.Threading.Thread.EnableAutoreleasePool=false",
             "System.StartupHookProvider.IsSupported=false", "System.Text.Json.JsonSerializer.IsReflectionEnabledByDefault=false",
             "System.Net.Quic.IsSupported=false", "System.Net.Http.SocketsHttpHandler.Http3Support=false" })
@@ -211,9 +215,21 @@ sealed class Publisher
             {
                 if (!File.Exists(Path.Combine(dest, "Info.plist")) || !File.Exists(Path.Combine(dest, name)))
                     throw new Exception("Refusing to replace unrecognized directory " + dest);
-                Directory.Delete(dest, true);
             }
-            CopyTree(app, dest);
+            // Replace only a completed build output. Stage beside the destination
+            // so Directory.Move stays on the same volume even with a custom -o.
+            string transaction = Dir(dest + ".tmp-" + Guid.NewGuid().ToString("N"));
+            string next = Path.Combine(transaction, "next");
+            string previous = Path.Combine(transaction, "previous");
+            CopyTree(app, next);
+            if (Directory.Exists(dest)) Directory.Move(dest, previous);
+            try { Directory.Move(next, dest); }
+            catch
+            {
+                if (Directory.Exists(previous)) Directory.Move(previous, dest);
+                throw;
+            }
+            Directory.Delete(transaction, true);
             Console.WriteLine("App bundle -> " + dest);
             if (Flag("Archive"))
             {
