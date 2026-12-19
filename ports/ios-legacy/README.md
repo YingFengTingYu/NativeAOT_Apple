@@ -77,4 +77,6 @@ dotnet publish "$WIND/samples/Hello/platforms/Hello.iOS.Legacy" -c Release -r io
 python3 ports/ios-legacy/tests/wind.py "$WIND" artifacts/wind-hello/Hello.iOS.Legacy.ipa
 ```
 
-The test checks both architectures, engine assets, 59 C bridge exports, five AudioToolbox imports and weak references for the picker and notification settings. UI behavior and individual bridge calls still need a device.
+The test checks both architectures, engine assets, icons, 59 C bridge exports, five AudioToolbox imports and weak references for the picker and notification settings. It also verifies that the GLKit host actually calls the generated screen bounds, window and launch functions. UI behavior and individual bridge calls still need a device.
+
+For the NuGet consumer test, run `ports/ios-legacy/tests/wind-package.sh "$WIND"` on the same patched checkout. It packs the platform, OpenGL, core and build tools into a private feed, copies Hello into a separate project with PackageReference, then publishes and audits ARMv7, ARM64 and universal IPAs. The build uses cached dependencies from the local NuGet cache. Set WIND_LEGACY_TEST_DIR to a writable directory outside both repositories to keep the output. The printed test directory contains the feed and per-RID outputs.
