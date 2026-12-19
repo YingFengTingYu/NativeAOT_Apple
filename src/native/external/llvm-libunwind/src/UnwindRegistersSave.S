@@ -891,7 +891,7 @@ DEFINE_LIBUNWIND_FUNCTION(__libunwind_Registers_arm64_za_disable)
   ret
 #endif
 
-#elif defined(__arm__) && !defined(__APPLE__)
+#elif defined(__arm__) && (!defined(__APPLE__) || defined(__ARM_DWARF_EH__))
 
 #if !defined(__ARM_ARCH_ISA_ARM)
 #if (__ARM_ARCH_ISA_THUMB == 2)

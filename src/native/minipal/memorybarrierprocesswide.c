@@ -160,13 +160,29 @@ void minipal_memory_barrier_process_wide(void)
     kern_return_t machret = task_threads(mach_task_self(), &pThreads, &cThreads);
     CHECK_MACH("task_threads()", machret);
 
+#if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ < 100000
+#define USE_MACH_THREAD_STATE 1
+#else
     uintptr_t sp;
     uintptr_t registerValues[128];
+#endif
 
     // Iterate through each of the threads in the list.
     for (mach_msg_type_number_t i = 0; i < cThreads; i++)
     {
         // Request the threads pointer values to force the thread to emit a memory barrier
+#ifdef USE_MACH_THREAD_STATE
+        // Reading the state also forces a context synchronization on older iOS.
+#ifdef HOST_ARM
+        arm_thread_state_t state;
+        mach_msg_type_number_t count = ARM_THREAD_STATE_COUNT;
+        machret = thread_get_state(pThreads[i], ARM_THREAD_STATE, (thread_state_t)&state, &count);
+#else
+        arm_thread_state64_t state;
+        mach_msg_type_number_t count = ARM_THREAD_STATE64_COUNT;
+        machret = thread_get_state(pThreads[i], ARM_THREAD_STATE64, (thread_state_t)&state, &count);
+#endif
+#else
         size_t registers = 128;
         machret = thread_get_register_pointer_values(pThreads[i], &sp, &registers, registerValues);
 
@@ -175,6 +191,7 @@ void minipal_memory_barrier_process_wide(void)
             CHECK_MACH("thread_get_register_pointer_values()", machret);
         }
 
+#endif
         machret = mach_port_deallocate(mach_task_self(), pThreads[i]);
         CHECK_MACH("mach_port_deallocate()", machret);
     }

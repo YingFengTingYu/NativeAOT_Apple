@@ -61,6 +61,33 @@ uint64_t minipal_get_system_time()
 #include <sched.h>
 #include <unistd.h>
 
+#if defined(MINIPAL_TEST_MACH_TIME) || (defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ < 100000)
+#define USE_MACH_TIME 1
+#include <mach/mach_time.h>
+#include <pthread.h>
+
+static mach_timebase_info_data_t s_machTimebase;
+static pthread_once_t s_machTimebaseOnce = PTHREAD_ONCE_INIT;
+
+static void InitializeMachTimebase(void)
+{
+    kern_return_t result = mach_timebase_info(&s_machTimebase);
+    assert(result == KERN_SUCCESS);
+    (void)result;
+}
+
+static uint64_t MachTimeNanoseconds(void)
+{
+    pthread_once(&s_machTimebaseOnce, InitializeMachTimebase);
+    uint64_t ticks = mach_absolute_time();
+
+    // Divide first so the intermediate multiplication does not overflow
+    // when converting a long uptime with a non-unit Mach timebase.
+    return (ticks / s_machTimebase.denom) * s_machTimebase.numer +
+        ((ticks % s_machTimebase.denom) * s_machTimebase.numer) / s_machTimebase.denom;
+}
+#endif
+
 inline static void YieldProcessor(void);
 
 inline static void YieldProcessor(void)
@@ -97,7 +124,9 @@ int64_t minipal_hires_tick_frequency(void)
 
 int64_t minipal_hires_ticks(void)
 {
-#if HAVE_CLOCK_GETTIME_NSEC_NP
+#if defined(USE_MACH_TIME)
+    return (int64_t)(MachTimeNanoseconds());
+#elif HAVE_CLOCK_GETTIME_NSEC_NP
     return (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 #else
     struct timespec ts;
@@ -111,7 +140,9 @@ int64_t minipal_hires_ticks(void)
 
 int64_t minipal_lowres_ticks(void)
 {
-#if HAVE_CLOCK_GETTIME_NSEC_NP
+#if defined(USE_MACH_TIME)
+    return (int64_t)(MachTimeNanoseconds() / tccMilliSecondsToNanoSeconds);
+#elif HAVE_CLOCK_GETTIME_NSEC_NP
     return  (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / (int64_t)(tccMilliSecondsToNanoSeconds);
 #else
     struct timespec ts;
@@ -142,11 +173,20 @@ int64_t minipal_lowres_ticks(void)
 uint64_t minipal_get_system_time(void)
 {
     struct timespec ts;
+#if defined(USE_MACH_TIME)
+    struct timeval tv = { 0 };
+    int result = gettimeofday(&tv, NULL);
+    assert(result == 0);
+    (void)result;
+    ts.tv_sec = tv.tv_sec;
+    ts.tv_nsec = tv.tv_usec * 1000;
+#else
     if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
     {
         assert(!"clock_gettime(CLOCK_REALTIME) failed");
     }
 
+#endif
     const uint64_t SECS_BETWEEN_1601_AND_1970_EPOCHS = 11644473600LL;
     return ((uint64_t)(ts.tv_sec) + SECS_BETWEEN_1601_AND_1970_EPOCHS) * tccSecondsTo100NS + (ts.tv_nsec / 100);
 }

@@ -21,7 +21,11 @@ extern "C" {
  */
 size_t minipal_get_current_thread_id_no_cache(void);
 
-#if !defined(__wasm) || defined(_REENTRANT)
+#if defined(FEATURE_PTHREAD_TLS) || (defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ < 80000)
+#define MINIPAL_NO_THREAD_ID_CACHE 1
+#endif
+
+#if (!defined(__wasm) || defined(_REENTRANT)) && !defined(MINIPAL_NO_THREAD_ID_CACHE)
 extern PLATFORM_THREAD_LOCAL size_t minipal_cached_thread_id;
 #endif
 
@@ -32,7 +36,7 @@ extern PLATFORM_THREAD_LOCAL size_t minipal_cached_thread_id;
  */
 inline size_t minipal_get_current_thread_id(void)
 {
-#if defined(__wasm) && !defined(_REENTRANT)
+#if (defined(__wasm) && !defined(_REENTRANT)) || defined(MINIPAL_NO_THREAD_ID_CACHE)
     return minipal_get_current_thread_id_no_cache();
 
 #else // !__wasm || _REENTRANT

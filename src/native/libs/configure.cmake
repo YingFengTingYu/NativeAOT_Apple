@@ -645,6 +645,11 @@ check_symbol_exists(
     time.h
     HAVE_CLOCK_GETTIME_NSEC_NP)
 
+if(CLR_CMAKE_TARGET_IOS AND CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS "10.0")
+    set(HAVE_CLOCK_GETTIME_NSEC_NP 0)
+    set(HAVE_CLOCK_REALTIME 0)
+endif()
+
 check_library_exists(pthread pthread_create "" HAVE_LIBPTHREAD)
 check_library_exists(c pthread_create "" HAVE_PTHREAD_IN_LIBC)
 
@@ -912,6 +917,9 @@ check_include_files(
 check_include_files(
     "net/if.h"
     HAVE_NET_IF_H)
+
+check_include_files(net/if_types.h HAVE_NET_IF_TYPES_H)
+check_include_files(sys/socketvar.h HAVE_SYS_SOCKETVAR_H)
 
 check_include_files(
     "pthread.h"

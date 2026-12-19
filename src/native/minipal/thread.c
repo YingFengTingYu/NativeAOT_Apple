@@ -49,7 +49,7 @@
 #define MINIPAL_MAX_THREAD_NAME_LENGTH 15
 #endif
 
-#if !defined(__wasm) || defined(_REENTRANT)
+#if (!defined(__wasm) || defined(_REENTRANT)) && !defined(MINIPAL_NO_THREAD_ID_CACHE)
 PLATFORM_THREAD_LOCAL size_t minipal_cached_thread_id;
 #endif
 
