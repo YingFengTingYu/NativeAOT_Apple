@@ -807,10 +807,10 @@ index 0000000000000000000000000000000000000000..53d0c3706fa7dc96f1d14e44ed002206
 +}
 diff --git a/visionos/AppRegistrar.cs b/visionos/AppRegistrar.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d30bb62de7e060fdf4b0c5747f809983dff92337
+index 0000000000000000000000000000000000000000..f43a8b0659180a03302705aa5d6c89b6e84ffaf0
 --- /dev/null
 +++ b/visionos/AppRegistrar.cs
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,490 @@
 +// Project the actual application overrides of bgen model members into NativeAOT entry points.
 +using System;
 +using System.Collections.Generic;
@@ -848,41 +848,63 @@ index 0000000000000000000000000000000000000000..d30bb62de7e060fdf4b0c5747f809983
 +    var names = new List<string> ();
 +    var registrations = new HashSet<string> (StringComparer.Ordinal);
 +    string? application = null;
-+    foreach (var tree in trees) {
-+        var semantic = compilation.GetSemanticModel (tree);
-+        foreach (var declaration in tree.GetRoot ().DescendantNodes ().OfType<ClassDeclarationSyntax> ()) {
-+            var type = semantic.GetDeclaredSymbol (declaration);
-+            if (type == null || type.IsAbstract || !processed.Add (type)) continue;
-+            var model = Bases (type).FirstOrDefault (b => models.Contains (b, SymbolEqualityComparer.Default));
-+            var copyLayer = type.BaseType?.ToDisplayString () == "CoreAnimation.CALayer" &&
-+                Attribute (type, "Foundation.RegisterAttribute") != null;
-+            if (copyLayer) model = type.BaseType;
-+            if (model == null) continue;
-+            var register = Attribute (type, "Foundation.RegisterAttribute")
-+                ?? throw new InvalidOperationException ($"Add [Register] to {type} to bind its native class.");
-+            var systemCreated = model.Name is "UIApplicationDelegate" or "UIWindowSceneDelegate" or "UISceneDelegate";
-+            if (type.IsGenericType || type.IsFileLocal || type.ContainingType != null ||
-+                systemCreated && !type.InstanceConstructors.Any (c => c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public))
-+                throw new InvalidOperationException ($"Delegate {type} must be top-level and non-generic. System-created delegates require a public default constructor.");
-+            var name = register.ConstructorArguments.FirstOrDefault ().Value as string ??
-+                Registrar.Registrar.SanitizeObjectiveCName (type.ToDisplayString ());
-+            if (!Regex.IsMatch (name, "^[a-zA-Z_][a-zA-Z0-9_]*$") || name is "MaciosSceneDelegate" or "MaciosAppDelegate" ||
-+                compilation.GetTypeByMetadataName ("UIKit." + name) != null || compilation.GetTypeByMetadataName ("Foundation." + name) != null ||
-+                compilation.GetTypeByMetadataName ("WebKit." + name) != null || compilation.GetTypeByMetadataName ("CoreAnimation." + name) != null)
-+                throw new InvalidOperationException ($"Invalid or reserved Objective-C name {name}.");
-+            if (!registrations.Add (name)) throw new InvalidOperationException ($"Duplicate Objective-C name {name}.");
-+            if (copyLayer) {
-+                GenerateLayer (name, type, model);
-+                continue;
-+            }
-+            if (model.Name == "UIApplicationDelegate") {
-+                if (application != null) throw new InvalidOperationException ("Register only one UIApplicationDelegate.");
-+                application = name;
-+            } else if (systemCreated) {
-+                names.Add (name);
-+            }
-+            Generate (name, type, model, systemCreated);
++    static IEnumerable<INamedTypeSymbol> PublicTypes (INamespaceSymbol ns) {
++        foreach (var type in ns.GetTypeMembers ())
++            if (type.DeclaredAccessibility == Accessibility.Public && Attribute (type, "Foundation.RegisterAttribute") != null)
++                yield return type;
++        foreach (var child in ns.GetNamespaceMembers ())
++            foreach (var type in PublicTypes (child))
++                yield return type;
++    }
++    IEnumerable<INamedTypeSymbol> Candidates () {
++        foreach (var tree in trees) {
++            var semantic = compilation.GetSemanticModel (tree);
++            foreach (var declaration in tree.GetRoot ().DescendantNodes ().OfType<ClassDeclarationSyntax> ())
++                if (semantic.GetDeclaredSymbol (declaration) is { } source)
++                    yield return source;
 +        }
++        // Only opt-in assemblies participate. Their public metadata must also be
++        // visible from the generated entry points in the application assembly.
++        foreach (var assembly in inputs ["registerAssembly"].Distinct (StringComparer.Ordinal)) {
++            var reference = compilation.SourceModule.ReferencedAssemblySymbols.SingleOrDefault (a => a.Name == assembly)
++                ?? throw new InvalidOperationException ($"Missing registrar assembly reference {assembly}.");
++            foreach (var type in PublicTypes (reference.GlobalNamespace))
++                yield return type;
++        }
++    }
++    foreach (var type in Candidates ()) {
++        if (type.IsAbstract || !processed.Add (type)) continue;
++        var model = Bases (type).FirstOrDefault (b => models.Contains (b, SymbolEqualityComparer.Default));
++        var copyLayer = type.BaseType?.ToDisplayString () == "CoreAnimation.CALayer" &&
++            Attribute (type, "Foundation.RegisterAttribute") != null;
++        var subclass = type.BaseType?.ToDisplayString () is "MetalKit.MTKView" or "UIKit.UIAccessibilityElement" &&
++            Attribute (type, "Foundation.RegisterAttribute") != null;
++        if (copyLayer || subclass) model = type.BaseType;
++        if (model == null) continue;
++        var register = Attribute (type, "Foundation.RegisterAttribute")
++            ?? throw new InvalidOperationException ($"Add [Register] to {type} to bind its native class.");
++        var systemCreated = model.Name is "UIApplicationDelegate" or "UIWindowSceneDelegate" or "UISceneDelegate";
++        if (type.IsGenericType || type.IsFileLocal || type.ContainingType != null ||
++            systemCreated && !type.InstanceConstructors.Any (c => c.Parameters.Length == 0 && c.DeclaredAccessibility == Accessibility.Public))
++            throw new InvalidOperationException ($"Delegate {type} must be top-level and non-generic. System-created delegates require a public default constructor.");
++        var name = register.ConstructorArguments.FirstOrDefault ().Value as string ??
++            Registrar.Registrar.SanitizeObjectiveCName (type.ToDisplayString ());
++        if (!Regex.IsMatch (name, "^[a-zA-Z_][a-zA-Z0-9_]*$") || name is "MaciosSceneDelegate" or "MaciosAppDelegate" ||
++            compilation.GetTypeByMetadataName ("UIKit." + name) != null || compilation.GetTypeByMetadataName ("Foundation." + name) != null ||
++            compilation.GetTypeByMetadataName ("MetalKit." + name) != null || compilation.GetTypeByMetadataName ("WebKit." + name) != null || compilation.GetTypeByMetadataName ("CoreAnimation." + name) != null)
++            throw new InvalidOperationException ($"Invalid or reserved Objective-C name {name}.");
++        if (!registrations.Add (name)) throw new InvalidOperationException ($"Duplicate Objective-C name {name}.");
++        if (copyLayer) {
++            GenerateLayer (name, type, model);
++            continue;
++        }
++        if (model.Name == "UIApplicationDelegate") {
++            if (application != null) throw new InvalidOperationException ("Register only one UIApplicationDelegate.");
++            application = name;
++        } else if (systemCreated) {
++            names.Add (name);
++        }
++        Generate (name, type, model, systemCreated, subclass);
 +    }
 +
 +    var requested = inputs ["delegate"].Single ();
@@ -973,7 +995,7 @@ index 0000000000000000000000000000000000000000..d30bb62de7e060fdf4b0c5747f809983
 +            """);
 +    }
 +
-+    void Generate (string name, INamedTypeSymbol type, INamedTypeSymbol model, bool systemCreated) {
++    void Generate (string name, INamedTypeSymbol type, INamedTypeSymbol model, bool systemCreated, bool subclass) {
 +        var managed = type.ToDisplayString (SymbolDisplayFormat.FullyQualifiedFormat);
 +        var prefix = "_callback_" + name;
 +        var introduced = Introduction (model);
@@ -983,7 +1005,9 @@ index 0000000000000000000000000000000000000000..d30bb62de7e060fdf4b0c5747f809983
 +            // An unconditionally loaded class must not list a newer protocol
 +            // in its static conformance table on earlier versions of visionOS.
 +            var registrationGuard = introduced == null ? "" : $"if ({Guard (introduced)}) return;";
-+            var protocols = introduced == null ? $" <{model.Name}>" : "";
++            if (subclass && introduced != null)
++                throw new NotSupportedException ($"A native superclass must exist at the deployment floor: {model}");
++            var declaration = subclass ? NativeClass (model) : introduced == null ? $"NSObject <{model.Name}>" : "NSObject";
 +            var conformance = introduced == null ? "" : $$"""
 +                + (void)load {
 +                    if (@available(visionOS {{introduced}}, *))
@@ -1001,7 +1025,7 @@ index 0000000000000000000000000000000000000000..d30bb62de7e060fdf4b0c5747f809983
 +                    }
 +                """);
 +            native.AppendLine ($$"""
-+                @interface {{name}} : NSObject{{protocols}}
++                @interface {{name}} : {{declaration}}
 +                @end
 +                @implementation {{name}}
 +                {{conformance}}
@@ -1041,13 +1065,17 @@ index 0000000000000000000000000000000000000000..d30bb62de7e060fdf4b0c5747f809983
 +        foreach (var owner in new [] { type }.Concat (Bases (type)).TakeWhile (b => !SymbolEqualityComparer.Default.Equals (b, model))) {
 +            foreach (var method in owner.GetMembers ().OfType<IMethodSymbol> ()) {
 +                var inherited = method.OverriddenMethod;
-+                while (inherited != null && !SymbolEqualityComparer.Default.Equals (inherited.ContainingType, model))
++                while (inherited != null && !subclass && !SymbolEqualityComparer.Default.Equals (inherited.ContainingType, model))
 +                    inherited = inherited.OverriddenMethod;
 +                var export = inherited == null ? null : Attribute (inherited, "Foundation.ExportAttribute");
 +                if (Attribute (method, "Foundation.ExportAttribute") != null)
 +                    throw new NotSupportedException ($"Custom selector exports are not supported on {method}.");
 +                if (export == null) continue;
 +                var selector = (string) export.ConstructorArguments [0].Value!;
++                if (subclass && selector is not ("canBecomeFirstResponder" or "touchesBegan:withEvent:" or
++                    "touchesMoved:withEvent:" or "touchesEnded:withEvent:" or "touchesCancelled:withEvent:" or
++                    "accessibilityActivate" or "accessibilityIncrement" or "accessibilityDecrement" or "accessibilityElementDidBecomeFocused"))
++                    throw new NotSupportedException ($"Unsupported native subclass override {method}");
 +                if (!selectors.Add (selector)) continue;
 +                var minimum = Introduction (inherited!);
 +                if (introduced != null && (minimum == null || minimum < introduced))
@@ -1058,7 +1086,7 @@ index 0000000000000000000000000000000000000000..d30bb62de7e060fdf4b0c5747f809983
 +        }
 +        // bgen models may expose required protocol methods as virtual slots.
 +        // A missing override would leave the native object unable to respond.
-+        foreach (var contract in model.Interfaces) {
++        foreach (var contract in model.Interfaces.Where (_ => !subclass)) {
 +            foreach (var member in contract.GetAttributes ().Where (a => a.AttributeClass?.ToDisplayString () == "Foundation.ProtocolMemberAttribute")) {
 +                var args = member.NamedArguments.Where (a => a.Key is "IsRequired" or "Selector").ToDictionary (x => x.Key, x => x.Value.Value);
 +                if (args.GetValueOrDefault ("IsRequired") is true && args.GetValueOrDefault ("Selector") is string required &&
@@ -5113,7 +5141,7 @@ index 0000000000000000000000000000000000000000..d6aaeff8df6e582a1372decc1cb36d3d
 +}
 diff --git a/visionos/Registrar.targets b/visionos/Registrar.targets
 new file mode 100644
-index 0000000000000000000000000000000000000000..a8f21e71a62204efef9a4f3461de703d6c13be69
+index 0000000000000000000000000000000000000000..cf98c9527072564c39f9873af45bbf4ba3bf2d7d
 --- /dev/null
 +++ b/visionos/Registrar.targets
 @@ -0,0 +1,33 @@
@@ -5128,7 +5156,7 @@ index 0000000000000000000000000000000000000000..a8f21e71a62204efef9a4f3461de703d
 +      <_VisionCompilerInput Include="assembly=$(AssemblyName);delegate=$(VisionOSSceneDelegate)" />
 +    </ItemGroup>
 +    <WriteLinesToFile File="$(_VisionRegistrar).inputs" Overwrite="true" WriteOnlyWhenDifferent="true"
-+        Lines="@(_VisionCompilerInput);@(_VisionDefines->'define=%(Identity)');@(Compile->'source=%(FullPath)');@(ReferencePath->'reference=%(FullPath)')" />
++        Lines="@(_VisionCompilerInput);@(VisionOSRegistrarAssembly->'registerAssembly=%(Identity)');@(_VisionDefines->'define=%(Identity)');@(Compile->'source=%(FullPath)');@(ReferencePath->'reference=%(FullPath)')" />
 +    <Exec Command="dotnet &quot;$(VisionOSPackRoot)tools/registrar/AppRegistrar.dll&quot; &quot;$(_VisionRegistrar).inputs&quot; &quot;$(_VisionRegistrar)&quot;" />
 +    <ItemGroup>
 +      <Compile Include="$(_VisionRegistrar).g.cs" />
@@ -9993,10 +10021,10 @@ index 0000000000000000000000000000000000000000..38a70605042b5e5e91a50045593232f4
 +</Project>
 diff --git a/visionos/Slice.cs b/visionos/Slice.cs
 new file mode 100644
-index 0000000000000000000000000000000000000000..45ffd17670280e33f4d362a709794e30fca0a9d6
+index 0000000000000000000000000000000000000000..5e8e2376d893d63876ab9de7e033c097f0cd172c
 --- /dev/null
 +++ b/visionos/Slice.cs
-@@ -0,0 +1,2761 @@
+@@ -0,0 +1,2785 @@
 +// Project a checked subset of upstream API definitions without transcribing their C# signatures.
 +global using System;
 +using System.Collections.Generic;
@@ -11790,6 +11818,30 @@ index 0000000000000000000000000000000000000000..45ffd17670280e33f4d362a709794e30
 +                throw new InvalidOperationException ($"Expected protocol metadata for {name}");
 +            projection = projection.WithBaseList (decl.BaseList?.WithoutTrivia ());
 +            api.WriteLine ($"interface I{name} {{ }}");
++        }
++        // Before visionOS 26 UIKit only calls the singular NSRange overload.
++        // Keep this deprecated callback outside the current API coverage table.
++        if (framework == "UIKit" && nativeName == "UITextViewDelegate") {
++            var fallback = decl.Members.OfType<MethodDeclarationSyntax> ().Single (m =>
++                Export (m) == "textView:shouldChangeTextInRange:replacementText:");
++            projection = projection.AddMembers (ActiveSyntax (fallback.WithAttributeLists (SingletonList (
++                AttributeList (SingletonSeparatedList (Attributes (fallback).Single (a => a.Name.ToString () == "Export")))))));
++        }
++        // UIAccessibility categories are declared on NSObject. Keep the override
++        // surface on the concrete UIKit types used as accessible containers and peers.
++        if (framework == "UIKit" && nativeName == "UIAccessibilityElement") {
++            var axActions = interfaces.Where (i => i.Identifier.Text is "UIAccessibility" or "UIAccessibilityAction" or "UIAccessibilityFocus")
++                .SelectMany (i => i.Members.OfType<MethodDeclarationSyntax> ())
++                .Where (m => Export (m) is "accessibilityActivate" or "accessibilityIncrement" or "accessibilityDecrement" or "accessibilityElementDidBecomeFocused")
++                .Select (m => (MemberDeclarationSyntax) ActiveSyntax (m)).ToArray ();
++            if (axActions.Length != 4) throw new InvalidOperationException ("Review UIAccessibility actions");
++            projection = projection.AddMembers (axActions);
++        }
++        if (framework == "UIKit" && nativeName == "UIView") {
++            projection = projection.AddMembers (
++                ParseMemberDeclaration ("[NullAllowed, Export (\"accessibilityElements\", ArgumentSemantic.Copy)] NSObject[] AccessibilityElements { get; set; }")!,
++                ParseMemberDeclaration ("[Export (\"accessibilityElementsHidden\")] bool AccessibilityElementsHidden { get; set; }")!,
++                ParseMemberDeclaration ("[Export (\"isAccessibilityElement\")] bool IsAccessibilityElement { get; set; }")!);
 +        }
 +        // NSMutableURLRequest inherits both NSURLRequest initializers. C# constructors
 +        // do not inherit. Reuse macios declarations without inventing extra Clang IDs.
@@ -39115,10 +39167,10 @@ index 0000000000000000000000000000000000000000..62bb7c3675e5e28706f7a23f107d6aad
 +}
 diff --git a/visionos/exports-baseline.json b/visionos/exports-baseline.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..9d11887eedeba94c3ff89b267e7b221096d39da6
+index 0000000000000000000000000000000000000000..6638e861cebda2bae86e774442244e328ad4f287
 --- /dev/null
 +++ b/visionos/exports-baseline.json
-@@ -0,0 +1,229883 @@
+@@ -0,0 +1,229886 @@
 +{
 +  "c:@AAAttributionErrorDomain": [
 +    "AdServices.AdServicesConstants.AAAttributionErrorDomain"
@@ -265662,13 +265714,16 @@ index 0000000000000000000000000000000000000000..9d11887eedeba94c3ff89b267e7b2210
 +    "UIKit.IUIDocumentInteractionControllerDelegate.WillPresentOptionsMenu"
 +  ],
 +  "c:objc(pl)UIDocumentPickerDelegate": [
++    "UIKit.UIDocumentPickerDelegate",
 +    "UIKit.IUIDocumentPickerDelegate"
 +  ],
 +  "c:objc(pl)UIDocumentPickerDelegate(im)documentPicker:didPickDocumentsAtURLs:": [
-+    "UIKit.IUIDocumentPickerDelegate.DidPickDocument"
++    "UIKit.IUIDocumentPickerDelegate.DidPickDocument",
++    "UIKit.UIDocumentPickerDelegate.DidPickDocument"
 +  ],
 +  "c:objc(pl)UIDocumentPickerDelegate(im)documentPickerWasCancelled:": [
-+    "UIKit.IUIDocumentPickerDelegate.WasCancelled"
++    "UIKit.IUIDocumentPickerDelegate.WasCancelled",
++    "UIKit.UIDocumentPickerDelegate.WasCancelled"
 +  ],
 +  "c:objc(pl)UIDragAnimating": [
 +    "UIKit.IUIDragAnimating"
@@ -316294,10 +316349,10 @@ index 0000000000000000000000000000000000000000..d948058b893ff1dd84c04c02e4fef910
 +}
 diff --git a/visionos/native-protocols.json b/visionos/native-protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..931fcff633cde70cddb014bff39959db8c7f99b2
+index 0000000000000000000000000000000000000000..93e433eac82b3b176ae65019b62878006e2ae017
 --- /dev/null
 +++ b/visionos/native-protocols.json
-@@ -0,0 +1,4714 @@
+@@ -0,0 +1,4710 @@
 +{
 +  "UIKit": {
 +    "UILayoutGuideAspectFitting": [
@@ -317151,10 +317206,6 @@ index 0000000000000000000000000000000000000000..931fcff633cde70cddb014bff39959db
 +      "documentInteractionControllerWillBeginPreview:",
 +      "documentInteractionControllerWillPresentOpenInMenu:",
 +      "documentInteractionControllerWillPresentOptionsMenu:"
-+    ],
-+    "UIDocumentPickerDelegate": [
-+      "documentPicker:didPickDocumentsAtURLs:",
-+      "documentPickerWasCancelled:"
 +    ],
 +    "UIDragInteractionDelegate": [
 +      "dragInteraction:item:willAnimateCancelWithAnimator:",
@@ -325005,10 +325056,10 @@ index 0000000000000000000000000000000000000000..fbe4e05d2e2f234dece8756d03b6046b
 +        print(publish(rid, env))
 diff --git a/visionos/protocols.json b/visionos/protocols.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..331ec83884eec55d6cc527d91c27fd4b49cbfab9
+index 0000000000000000000000000000000000000000..5324924dd0a0856c5142808e9fb0f5291a141758
 --- /dev/null
 +++ b/visionos/protocols.json
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,186 @@
 +{
 +  "UIKit": {
 +    "UISceneDelegate": [
@@ -325075,6 +325126,10 @@ index 0000000000000000000000000000000000000000..331ec83884eec55d6cc527d91c27fd4b
 +      "viewForZoomingInScrollView:",
 +      "scrollViewDidEndZooming:withView:atScale:",
 +      "scrollViewWillBeginZooming:withView:"
++    ],
++    "UIDocumentPickerDelegate": [
++      "documentPicker:didPickDocumentsAtURLs:",
++      "documentPickerWasCancelled:"
 +    ],
 +    "UITextViewDelegate": [
 +      "textView:shouldChangeTextInRanges:replacementText:",
@@ -329703,6 +329758,115 @@ index 0000000000000000000000000000000000000000..09969c8e2869ad0904d07668eedbf742
 +                        dict(exports=methods[:1]), dict(selectors=selectors[:1], exports=methods[:1])]:
 +            self.headers[rid]['symbols'] = [dict(base, **changes)]
 +            self.assertEqual(load(selectors)['pending'], 1)
+diff --git a/visionos/test_host_delegates.py b/visionos/test_host_delegates.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..10ed365334f6854802c14551eb1532eb788605c1
+--- /dev/null
++++ b/visionos/test_host_delegates.py
+@@ -0,0 +1,103 @@
++from build import TARGETS, OBJ, REF, compile_cs
++from pathlib import Path
++from tempfile import TemporaryDirectory
++from probe import stage_registrar
++import subprocess
++import unittest
++
++
++class HostDelegateTests(unittest.TestCase):
++    def test_ui_delegates(self):
++        unit = b"""
++#import <UIKit/UIKit.h>
++#import <MetalKit/MetalKit.h>
++@interface HostView : MTKView
++@end
++@implementation HostView
++- (BOOL)canBecomeFirstResponder { return YES; }
++- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
++- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
++- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
++- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {}
++@end
++void verify(UIView *view, UIAccessibilityElement *element, id<UIDocumentPickerDelegate> picker,
++            UIDocumentPickerViewController *controller, id<UITextViewDelegate> editor, UITextView *text) {
++    view.accessibilityElementsHidden = NO;
++    view.isAccessibilityElement = NO;
++    view.accessibilityElements = @[element];
++    BOOL result = [element accessibilityActivate];
++    [element accessibilityIncrement];
++    [element accessibilityDecrement];
++    [element accessibilityElementDidBecomeFocused];
++    [picker documentPicker:controller didPickDocumentsAtURLs:@[]];
++    [picker documentPickerWasCancelled:controller];
++    if (@available(visionOS 26.0, *))
++        result = [editor textView:text shouldChangeTextInRanges:@[] replacementText:@"x"];
++    else
++        result = [editor textView:text shouldChangeTextInRange:NSMakeRange(0,1) replacementText:@"x"];
++    (void)result;
++}
++"""
++        for rid, (sdk, target) in TARGETS.items():
++            with self.subTest(rid=rid):
++                root = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++                subprocess.run(['xcrun', 'clang', '-target', target, '-isysroot', root, '-fblocks',
++                                '-fobjc-arc', '-Werror', '-fsyntax-only', '-x', 'objective-c', '-'],
++                               input=unit, check=True)
++
++    def test_opt_in_dependency_callbacks(self):
++        with TemporaryDirectory(dir=OBJ) as folder:
++            root = Path(folder)
++            (root / 'tools').mkdir()
++            (root / 'Sdk').mkdir()
++            stage_registrar(root)
++            sdk = OBJ / 'Microsoft.visionOS.dll'
++            source = root / 'Host.cs'
++            source.write_text("""
++using UIKit;
++using Foundation;
++[Register("ExampleElement")]
++public class Element : UIAccessibilityElement {
++    public Element(NSObject container) : base(container) {}
++    public override bool AccessibilityActivate() => true;
++}
++[Register("ExampleView")]
++public class View : MetalKit.MTKView {
++    public override bool CanBecomeFirstResponder => true;
++    public override void TouchesBegan(NSSet set, UIEvent? e) {}
++}
++[Register("ExampleWindow")]
++public class WindowDelegate : UIWindowSceneDelegate {
++    public override void DidBecomeActive(UIScene scene) {}
++}
++[Register("ExamplePicker")]
++public class Picker : UIDocumentPickerDelegate {
++    public override void DidPickDocument(UIDocumentPickerViewController controller, NSUrl[] urls) {}
++}
++""")
++            lib = root / 'TestHost.dll'
++            compile_cs(lib, [source], [sdk], flags=['-nullable:enable', '-warnaserror+'])
++            config = root / 'app.inputs'
++            output = root / 'app'
++            registrar = ['dotnet', root / 'tools/registrar/AppRegistrar.dll', config, output]
++            inputs = ['assembly=TestEntry', 'delegate=MaciosSceneDelegate'] + [
++                'reference=' + str(path) for path in [*sorted(REF.glob('*.dll')), sdk, lib]]
++            config.write_text('\n'.join(inputs))
++            subprocess.run(registrar, check=True)
++            self.assertNotIn('ExampleView', output.with_suffix('.m').read_text())
++            config.write_text('\n'.join(inputs + ['registerAssembly=TestHost']))
++            subprocess.run(registrar, check=True)
++            self.assertEqual('ExampleWindow', output.with_suffix('.name').read_text())
++            native = output.with_suffix('.m')
++            for token in ['ExampleView : MTKView', 'ExampleElement : UIAccessibilityElement',
++                          'touchesBegan:', 'canBecomeFirstResponder', 'accessibilityActivate',
++                          'didPickDocumentsAtURLs:', 'sceneDidBecomeActive:']:
++                self.assertIn(token, native.read_text())
++            compile_cs(root / 'TestEntry.dll', [output.with_suffix('.g.cs')], [sdk, lib], flags=['-warnaserror+'])
++            for rid, (sdk, target) in TARGETS.items():
++                with self.subTest(rid=rid):
++                    path = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
++                    subprocess.run(['xcrun', 'clang', '-target', target, '-isysroot', path, '-fblocks',
++                                    '-fobjc-arc', '-Werror', '-fsyntax-only', native], check=True)
++            config.write_text('\n'.join(inputs + ['registerAssembly=Missing']))
++            self.assertNotEqual(0, subprocess.run(registrar, capture_output=True).returncode)
 diff --git a/visionos/test_hosted_probes.py b/visionos/test_hosted_probes.py
 new file mode 100644
 index 0000000000000000000000000000000000000000..f0f5a23da5d9a9a575b663281583f549809d85c9
