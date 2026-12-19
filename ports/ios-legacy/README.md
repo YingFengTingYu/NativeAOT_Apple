@@ -4,11 +4,11 @@ This experimental workload targets iPhoneOS 9.3 with a deployment target of iOS 
 
 ## Install the binary preview
 
-Use an Apple Silicon Mac with Xcode 27.2, the arm64 .NET 11.0.100 SDK and Python 3.9+ for installation. Download the ZIP and SHA256SUMS from [9.3.5 Preview 1](https://github.com/YingFengTingYu/NativeAOT_Apple/releases/tag/ioslegacy-9.3.5-preview.1) into an empty folder. The archive includes the managed compiler, runtime, SDK, template and an offline NuGet feed. Supply your own iPhoneOS9.3.sdk from Xcode 7.3.1 to build native sources.
+Use an Apple Silicon Mac with Xcode 27.2, the arm64 .NET 11.0.100 SDK and Python 3.9+ for installation. Download the ZIP and SHA256SUMS from [9.3.6 Preview 1](https://github.com/YingFengTingYu/NativeAOT_Apple/releases/tag/ioslegacy-9.3.6-preview.1) into an empty folder. The archive includes the managed compiler, runtime, SDK, template and an offline NuGet feed. Supply your own iPhoneOS9.3.sdk from Xcode 7.3.1 to build native sources.
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-unzip -q NativeAOT.iOSLegacy.Sdk.net11.0-9.3.5-osx-arm64.zip
+unzip -q NativeAOT.iOSLegacy.Sdk.net11.0-9.3.6-osx-arm64.zip
 bash ioslegacy/install-sdk.sh --output "$PWD/legacy-cli" --sysroot /path/to/iPhoneOS9.3.sdk
 source "$PWD/legacy-cli/activate.sh"
 dotnet workload list
@@ -73,6 +73,8 @@ An iPad mini 4 running iOS 10.0.2 ran the .NET 11 single-architecture probes usi
 
 With the 9.3.4 workload and the C# WindEngine platform, both single-architecture UiGallery apps launched. The tester completed one Flipside level on each architecture with working input and audio. The 9.3.5 binary distribution adds a restricted link-only installation for CI. Those earlier device runs used full SDK builds.
 
+MoleWorld exercised the long-distance interface dispatch fix on ARMv7 with a 9.3.6 full-SDK build. Its ARM64 build used the 9.3.5 link-only installation. On the same iPad, both versions entered the manor, handled touch and audio, and resumed after Home. The universal package passed static checks only.
+
 Use workload 9.3.4 or later for ARMv7 callbacks. The earlier ARMv7 Hello smoke test did not exercise the failing delegate transition. The rebuilt ARMv7 Hello and the universal IPA passed packaging and binary checks. Device coverage excludes those two rebuilt packages, iOS 7 and the full range of engine services.
 
 ## Runtime and bindings
@@ -115,7 +117,7 @@ done
 
 For an optional ARMv7 regression check, run `python3 ports/ios-legacy/tests/arm-thunks.py artifacts/device-arm/LegacyProbe.app/LegacyProbe` with the Unicorn 2 Python package in a test environment. It emulates all 1,024 entries of the linked delegate template up to RhCommonStub. The original argument registers, LR and SP must survive the tail call, and r12 must point to that slot's context and target. Building and publishing apps do not depend on Unicorn.
 
-The ARMv7 interface dispatch cache miss now loads the managed resolver through its Thumb pointer. Large programs can place the resolver in `__AOT` beyond the ±16 MiB reach of a Thumb branch from `__TEXT`. Use the source workload 9.3.6 for affected programs. The 9.3.5 preview predates this change.
+The ARMv7 interface dispatch cache miss now loads the managed resolver through its Thumb pointer. Large programs can place the resolver in `__AOT` beyond the ±16 MiB reach of a Thumb branch from `__TEXT`. Use workload 9.3.6 or later for affected programs. The 9.3.5 preview predates this change.
 
 Run `python3 ports/ios-legacy/tests/arm-dispatch.py --require-far "$ARMV7_EXECUTABLE"` with Unicorn 2 on a large unstripped ARMv7 binary. It executes the cache hit and miss paths up to the caller or managed resolver and checks Thumb state, arguments, stack and link register. Omit `--require-far` to test a smaller executable.
 
@@ -139,10 +141,10 @@ For the NuGet consumer test, run `ports/ios-legacy/tests/wind-package.sh "$WIND"
 
 ## Rebuild the binary distribution
 
-After the source install, publish the C# template, UiGallery and Flipside using the full SDK and `-r ioslegacy-universal`. Pass the three unsigned Mach-O executables inside the app bundles to the packager. Use the same WindEngine checkout as the reference builds.
+After the source install, publish the C# template, UiGallery, Flipside and MoleWorld using the full SDK and `-r ioslegacy-universal`. Pass the four unsigned Mach-O executables inside the app bundles to the packager. Use the same WindEngine checkout as the reference builds.
 
 ```sh
-python3 ports/ios-legacy/release.py --windengine "$WIND" "$TEMPLATE_BIN" "$GALLERY_BIN" "$FLIPSIDE_BIN"
+python3 ports/ios-legacy/release.py --windengine "$WIND" "$TEMPLATE_BIN" "$GALLERY_BIN" "$FLIPSIDE_BIN" "$MOLEWORLD_BIN"
 ```
 
 The archive is written to artifacts. Only the import names and library versions are collected from the apps. Extract it into a clean directory and run the CLI matrix with both installation modes. Compare per-slice imports, dependencies and resources from the resulting IPAs.
