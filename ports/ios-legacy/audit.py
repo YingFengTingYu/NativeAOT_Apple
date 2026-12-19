@@ -66,8 +66,8 @@ def main():
                            if line.endswith((" ___security_cookie", " _RhpTrapThreads"))]
         report["runtime_globals"] = runtime_globals
         report["passed"] &= len(runtime_globals) == 2 and all("weak" not in line for line in runtime_globals)
-    path = args.report or binary.parent / "audit.json"
-    path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    if args.report:
+        args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps(report, ensure_ascii=False, indent=2))
     if not report["passed"]:
         raise SystemExit(1)
