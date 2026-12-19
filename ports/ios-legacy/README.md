@@ -62,6 +62,8 @@ Use `net11.0-ioslegacy` with `Microsoft.NET.Sdk`. The workload drives NativeAOT 
 
 Since 9.3.7 the default publish RID is `ioslegacy-universal`. The build folder for the example is `bin/Release/net11.0-ioslegacy/ioslegacy-universal/`. The app and its dSYM stay there. The `publish/` subfolder gets the IPA and a copy of the dSYM. With `dotnet publish -o dist`, those files go to `dist/` instead. With `BuildIpa=false`, the app stays in the build folder and only the symbols are copied by default. `ArchiveOnBuild` is independent of IPA creation. An archive contains `Products/Applications`, `Info.plist` and any generated `dSYMs`.
 
+For automation, `dotnet publish -getTargetResult:Publish` returns the application artifacts as JSON. Use each item's `PackageFormat` and `Identity` for the format and absolute path. The list includes the app and any requested IPA and xcarchive. Debug symbols are separate files.
+
 Existing projects with an explicit RuntimeIdentifier keep their selection. To migrate a project from the earlier template, add `'$(_IsPublishing)' != 'true' and` at the start of the ARM64 RuntimeIdentifier condition. This preserves the ARM64 build default and lets the SDK select the publish RID.
 
 The two-device list `-p:RuntimeIdentifiers=ioslegacy-arm%3Bioslegacy-arm64` also selects a universal binary. For code that needs a different managed layout in each build, publish the two single RIDs separately. A bare project without RID settings follows the Apple Silicon defaults of a simulator for build and a device for publish. This port rejects simulators explicitly at build and publish time. Use the official `net11.0-ios` platform for current Apple simulators.

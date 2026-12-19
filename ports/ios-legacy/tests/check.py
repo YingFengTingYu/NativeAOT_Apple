@@ -82,13 +82,31 @@ def matrix():
             output = project / 'bin/Release/net11.0-ioslegacy' / ('ioslegacy-' + rid)
             path = folder / dest if dest else output / 'publish'
             options = ['-o', path] if dest else []
-            run('dotnet', command, *options, *args, cwd=project, failure=failure)
+            # Keep diagnostics such as ad hoc signing warnings out of the JSON.
+            report = folder / f'{dest}.json'
+            query = []
+            if command == 'publish' and dest and not failure:
+                query = ['-getTargetResult:Publish', '-getResultOutputFile:' + str(report)]
+            run('dotnet', command, *options, *args, *query, cwd=project, failure=failure)
             if not failure:
                 if command == 'publish':
                     assert not list(path.glob('*.app')) and not list(path.rglob('*.xcarchive'))
                 else:
                     output = path
                 app = output / 'HelloLegacy.app'
+                if query:
+                    published = json.loads(report.read_text(encoding='utf-8-sig'))['TargetResults']['Publish']
+                    assert published['Result'] == 'Success'
+                    items = published['Items']
+                    paths = {item['PackageFormat']: Path(item['Identity']) for item in items}
+                    expected = {'app'}
+                    if '-p:BuildIpa=false' not in args:
+                        expected.add('ipa')
+                    if '-p:ArchiveOnBuild=true' in args:
+                        expected.add('xcarchive')
+                    assert len(items) == len(expected) and set(paths) == expected
+                    assert all(p.is_absolute() and p.exists() for p in paths.values()), paths
+                    assert paths['app'].samefile(app), (paths['app'], app)
                 assert (app / 'data/message.txt').read_text() == 'bundle test'
                 cpus = universal if rid == 'universal' else ['armv7' if rid == 'arm' else 'arm64']
                 assert run('xcrun', 'lipo', '-archs', app / 'HelloLegacy').split() == cpus
