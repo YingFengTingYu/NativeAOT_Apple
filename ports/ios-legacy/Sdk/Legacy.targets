@@ -31,20 +31,23 @@
   <Target Name="CreateIOSLegacyBundle" DependsOnTargets="ValidateIOSLegacy;GetCopyToOutputDirectoryItems">
     <PropertyGroup>
       <_LegacySpec>$(IntermediateOutputPath)legacy.inputs</_LegacySpec>
-      <_LegacyOut>$(OutputPath)</_LegacyOut>
-      <_LegacyOut Condition="'$(_IsPublishing)' == 'true'">$(PublishDir)</_LegacyOut>
+      <!-- Publishing redirects packages and symbols. The app remains in the build directory. -->
+      <AppBundleDir Condition="'$(AppBundleDir)' == ''">$([System.IO.Path]::Combine('$(OutputPath)', '$(AssemblyName).app'))</AppBundleDir>
+      <NoDSymUtil Condition="'$(NoDSymUtil)' == ''">$(MtouchNoDSymUtil)</NoDSymUtil>
+      <_LegacyPublishSymbols Condition="'$(_IsPublishing)' == 'true' and '$(CopyDSYMToPublishDirectory)' != 'false'">$(PublishDir)</_LegacyPublishSymbols>
       <BuildIpa Condition="'$(_IsPublishing)' == 'true' and '$(BuildIpa)' == ''">true</BuildIpa>
-      <IpaPackageDir Condition="'$(IpaPackageDir)' == ''">$(_LegacyOut)</IpaPackageDir>
+      <IpaPackageDir Condition="'$(IpaPackageDir)' == '' and '$(IpaPackagePath)' == '' and '$(_IsPublishing)' == 'true'">$(PublishDir)</IpaPackageDir>
+      <IpaPackageDir Condition="'$(IpaPackageDir)' == ''">$(OutputPath)</IpaPackageDir>
       <IpaPackageName Condition="'$(IpaPackageName)' == ''">$(AssemblyName).ipa</IpaPackageName>
       <_IpaName>$(IpaPackageName)</_IpaName>
       <_IpaName Condition="!$(_IpaName.EndsWith('.ipa', StringComparison.OrdinalIgnoreCase))">$(_IpaName).ipa</_IpaName>
       <IpaPackagePath Condition="'$(IpaPackagePath)' == ''">$([System.IO.Path]::Combine('$(IpaPackageDir)', '$(_IpaName)'))</IpaPackagePath>
-      <ArchiveBasePath Condition="'$(ArchiveBasePath)' == ''">$(_LegacyOut)archives</ArchiveBasePath>
       <AppManifest Condition="'$(AppManifest)' == '' and Exists('Info.plist')">Info.plist</AppManifest>
     </PropertyGroup>
     <ItemGroup>
-      <_LegacyInput Include="Entry=$(TargetPath);Rid=$(RuntimeIdentifier);Output=$(_LegacyOut);Manifest=$(AppManifest);Id=$(ApplicationId);Title=$(ApplicationTitle);Version=$(ApplicationDisplayVersion);Build=$(ApplicationVersion)" />
-      <_LegacyInput Include="Ipa=$(BuildIpa);Package=$(IpaPackagePath);Archive=$(ArchiveOnBuild);ArchiveDir=$(ArchiveBasePath);Sign=$(EnableCodeSigning);Key=$(CodesignKey);Profile=$(CodesignProvision);Entitlements=$(CodesignEntitlements)" />
+      <_LegacyInput Include="Entry=$(TargetPath);Rid=$(RuntimeIdentifier);App=$(AppBundleDir);Manifest=$(AppManifest);Id=$(ApplicationId);Title=$(ApplicationTitle);Version=$(ApplicationDisplayVersion);Build=$(ApplicationVersion)" />
+      <_LegacyInput Include="Ipa=$(BuildIpa);Package=$(IpaPackagePath);Archive=$(ArchiveOnBuild);ArchiveDir=$(ArchiveDir);ArchiveBase=$(ArchiveBasePath);Project=$(MSBuildProjectName);Sign=$(EnableCodeSigning);Key=$(CodesignKey);Profile=$(CodesignProvision);Entitlements=$(CodesignEntitlements)" />
+      <_LegacyInput Include="NoDSymUtil=$(NoDSymUtil);PublishSymbols=$(_LegacyPublishSymbols)" />
       <_LegacyAssembly Include="@(ReferenceCopyLocalPaths)" Condition="'%(ReferenceCopyLocalPaths.Extension)' == '.dll'" />
       <_LegacyLibrary Include="@(NativeLibrary)" />
       <IOSLegacyNativeSource Include="$(_LegacyRoot)lib/net11.0/Blocks.m;$(_LegacyRoot)lib/net11.0/Messaging.g.m" Arc="false" />
@@ -64,9 +67,33 @@
     <WriteLinesToFile File="$(_LegacySpec)" Overwrite="true" Encoding="UTF-8"
        Lines="@(_LegacyInput);@(_LegacyAssembly->'Reference=%(FullPath)');@(_LegacyResource->'Resource=%(FullPath)|%(Dest)');@(IOSLegacyNativeSource->'Source=%(FullPath)|%(Arc)');@(IOSLegacyFramework->'Framework=%(Identity)');@(_LegacyLibrary->'Library=%(FullPath)');@(DirectPInvoke->'PInvoke=%(Identity)')" />
     <Exec Command="dotnet &quot;$(_LegacyRoot)tools/LegacyBuilder.dll&quot; &quot;$(_LegacySpec)&quot;" />
+    <ReadLinesFromFile File="$(IntermediateOutputPath)ioslegacy/archive-path.txt" Condition="'$(ArchiveOnBuild)' == 'true'">
+      <Output TaskParameter="Lines" PropertyName="ArchiveDir" />
+    </ReadLinesFromFile>
+    <XmlPeek XmlInputPath="$(AppBundleDir)/Info.plist" Query="/plist/dict/key[.='CFBundleIdentifier']/following-sibling::*[1]/text()">
+      <Output TaskParameter="Result" PropertyName="_LegacyBundleIdentifier" />
+    </XmlPeek>
+    <XmlPeek XmlInputPath="$(AppBundleDir)/Info.plist" Query="/plist/dict/key[.='CFBundleDisplayName']/following-sibling::*[1]/text()">
+      <Output TaskParameter="Result" PropertyName="_LegacyTitle" />
+    </XmlPeek>
+    <XmlPeek XmlInputPath="$(AppBundleDir)/Info.plist" Query="/plist/dict/key[.='CFBundleShortVersionString']/following-sibling::*[1]/text()">
+      <Output TaskParameter="Result" PropertyName="_LegacyDisplayVersion" />
+    </XmlPeek>
+    <XmlPeek XmlInputPath="$(AppBundleDir)/Info.plist" Query="/plist/dict/key[.='CFBundleVersion']/following-sibling::*[1]/text()">
+      <Output TaskParameter="Result" PropertyName="_LegacyVersion" />
+    </XmlPeek>
     <ItemGroup>
-      <ApplicationArtifact Include="$(_LegacyOut)$(AssemblyName).app" />
-      <ApplicationArtifact Include="$(IpaPackagePath)" Condition="'$(BuildIpa)' == 'true'" />
+      <ApplicationArtifact Include="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(AppBundleDir)'))" PackageFormat="app" IsDirectory="true" />
+      <ApplicationArtifact Include="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IpaPackagePath)'))" Condition="'$(BuildIpa)' == 'true'" PackageFormat="ipa" IsDirectory="false" />
+      <ApplicationArtifact Include="$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(ArchiveDir)'))" Condition="'$(ArchiveOnBuild)' == 'true'" PackageFormat="xcarchive" IsDirectory="true" />
+      <ApplicationArtifact Update="@(ApplicationArtifact)" PlatformName="iOS"
+          BundleIdentifier="$(_LegacyBundleIdentifier)" ApplicationId="$(_LegacyBundleIdentifier)"
+          ApplicationTitle="$(_LegacyTitle)" ApplicationName="$(_LegacyTitle)"
+          ApplicationDisplayVersion="$(_LegacyDisplayVersion)" ApplicationVersion="$(_LegacyVersion)" />
     </ItemGroup>
   </Target>
+  <PropertyGroup>
+    <GetApplicationArtifactsDependsOn>Build;$(GetApplicationArtifactsDependsOn)</GetApplicationArtifactsDependsOn>
+  </PropertyGroup>
+  <Target Name="GetApplicationArtifacts" DependsOnTargets="$(GetApplicationArtifactsDependsOn)" Returns="@(ApplicationArtifact)" />
 </Project>

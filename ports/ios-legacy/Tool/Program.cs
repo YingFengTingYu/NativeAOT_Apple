@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Compression;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -72,6 +73,7 @@ sealed class Publisher
             "--macho-minimum-os-version:7.0", "--noinlinetls", "-O", "--stacktracedata:frames",
             "--scanreflection", "--runtimeknob:RUNTIME_IDENTIFIER=ioslegacy-" + arch,
             "--generateunmanagedentrypoints:System.Private.CoreLib,HIDDEN"];
+        if (!Flag("NoDSymUtil")) ilc.Add("-g");
         ilc.AddRange(refs.Values.Select(p => "-r:" + p));
         foreach (string assembly in new[] { "CoreLib", "TypeLoader", "Reflection.Execution", "StackTraceMetadata" })
             ilc.Add("--initassembly:System.Private." + assembly);
@@ -227,6 +229,49 @@ sealed class Publisher
         }
     }
 
+    static void InstallBundle(string source, string dest, string executable, string manifest = "Info.plist")
+    {
+        if (Directory.Exists(dest) && (!File.Exists(Path.Combine(dest, executable)) ||
+            !File.Exists(Path.Combine(dest, manifest))))
+            throw new Exception("Refusing to replace unrecognized directory " + dest);
+        // Keep the replacement on the destination volume, even with a custom -o.
+        string transaction = Dir(dest + ".tmp-" + Guid.NewGuid().ToString("N"));
+        string next = Path.Combine(transaction, "next");
+        string previous = Path.Combine(transaction, "previous");
+        try
+        {
+            CopyTree(source, next);
+            if (Directory.Exists(dest)) Directory.Move(dest, previous);
+            try { Directory.Move(next, dest); }
+            catch
+            {
+                if (Directory.Exists(previous)) Directory.Move(previous, dest);
+                throw;
+            }
+        }
+        finally
+        {
+            // Preserve the backup if even the rollback failed.
+            if (!Directory.Exists(previous) || File.Exists(Path.Combine(dest, executable)))
+                Directory.Delete(transaction, true);
+        }
+    }
+
+    string ArchiveDirectory()
+    {
+        if (Get("ArchiveDir") != "") return Full(Get("ArchiveDir"));
+        var now = DateTime.Now;
+        string root = Get("ArchiveBase", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            "Library", "Developer", "Xcode", "Archives"));
+        string folder = Path.Combine(root, now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        string prefix = Get("Project", name) + " " + now.ToString("M-dd-yy h.mm tt", CultureInfo.InvariantCulture);
+        for (int i = 1; ; i++)
+        {
+            string path = Path.Combine(folder, prefix + (i == 1 ? "" : " " + i) + ".xcarchive");
+            if (!Path.Exists(path)) return Full(path);
+        }
+    }
+
     public void Build()
     {
         var arches = Get("Rid") switch {
@@ -239,7 +284,9 @@ sealed class Publisher
         string stage = Dir(Path.Combine(scratch, "stage-" + Guid.NewGuid().ToString("N")));
         try
         {
-            string app = Dir(Path.Combine(stage, "Payload", name + ".app"));
+            string dest = Path.TrimEndingDirectorySeparator(Full(Get("App")));
+            string package = Path.Combine(stage, "package");
+            string app = Dir(Path.Combine(package, "Payload", Path.GetFileName(dest)));
             string binary = Path.Combine(app, name);
             if (slices.Length == 1) File.Copy(slices[0], binary);
             else Run("xcrun", ["lipo", "-create", ..slices, "-output", binary]);
@@ -254,34 +301,35 @@ sealed class Publisher
                 Dir(Path.GetDirectoryName(target)!);
                 File.Copy(pair[0], target);
             }
+            string symbols = dest + ".dSYM";
+            if (!Flag("NoDSymUtil"))
+            {
+                // Keep debugging information outside Payload, even for an unsigned package.
+                string dsym = Path.Combine(stage, Path.GetFileName(symbols));
+                Run("xcrun", "dsymutil", binary, "-o", dsym);
+                string dwarf = Path.Combine("Contents", "Resources", "DWARF", name);
+                InstallBundle(dsym, symbols, dwarf, "Contents/Info.plist");
+                if (Get("PublishSymbols") != "")
+                {
+                    string copy = Path.Combine(Dir(Get("PublishSymbols")), Path.GetFileName(symbols));
+                    if (copy != symbols) InstallBundle(dsym, copy, dwarf, "Contents/Info.plist");
+                }
+            }
             Sign(app);
-            string dest = Path.Combine(Dir(Get("Output")), name + ".app");
-            if (Directory.Exists(dest))
-            {
-                if (!File.Exists(Path.Combine(dest, "Info.plist")) || !File.Exists(Path.Combine(dest, name)))
-                    throw new Exception("Refusing to replace unrecognized directory " + dest);
-            }
-            // Replace only a completed build output. Stage beside the destination
-            // so Directory.Move stays on the same volume even with a custom -o.
-            string transaction = Dir(dest + ".tmp-" + Guid.NewGuid().ToString("N"));
-            string next = Path.Combine(transaction, "next");
-            string previous = Path.Combine(transaction, "previous");
-            CopyTree(app, next);
-            if (Directory.Exists(dest)) Directory.Move(dest, previous);
-            try { Directory.Move(next, dest); }
-            catch
-            {
-                if (Directory.Exists(previous)) Directory.Move(previous, dest);
-                throw;
-            }
-            Directory.Delete(transaction, true);
+            InstallBundle(app, dest, name);
             Console.WriteLine("App bundle -> " + dest);
             if (Flag("Archive"))
             {
-                var archive = Dir(Path.Combine(Dir(Get("ArchiveDir")), name + "-" + DateTime.UtcNow.ToString("yyyyMMddHHmmssfff") + ".xcarchive"));
-                CopyTree(app, Path.Combine(archive, "Products/Applications", name + ".app"));
+                string archive = ArchiveDirectory();
+                string appName = Path.GetFileName(dest);
+                InstallBundle(app, Path.Combine(archive, "Products", "Applications", appName), name);
+                if (!Flag("NoDSymUtil"))
+                    InstallBundle(symbols, Path.Combine(archive, "dSYMs", Path.GetFileName(symbols)),
+                        Path.Combine("Contents", "Resources", "DWARF", name), "Contents/Info.plist");
                 var manifest = XDocument.Load(Path.Combine(app, "Info.plist")).Root!.Element("dict")!;
-                var properties = new XElement("dict", new XElement("key", "ApplicationPath"), new XElement("string", "Applications/" + name + ".app"));
+                var properties = new XElement("dict", new XElement("key", "ApplicationPath"),
+                    new XElement("string", "Applications/" + appName), new XElement("key", "Architectures"),
+                    new XElement("array", arches.Select(cpu => new XElement("string", cpu == "arm" ? "armv7" : cpu))));
                 foreach (string key in new[] { "CFBundleIdentifier", "CFBundleVersion", "CFBundleShortVersionString" })
                     properties.Add(new XElement("key", key), manifest.Elements("key").Single(k => k.Value == key).ElementsAfterSelf().First());
                 new XDocument(new XElement("plist", new XAttribute("version", "1.0"), new XElement("dict",
@@ -290,6 +338,7 @@ sealed class Publisher
                     new XElement("key", "SchemeName"), new XElement("string", name),
                     new XElement("key", "CreationDate"), new XElement("date", DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")),
                     new XElement("key", "ApplicationProperties"), properties))).Save(Path.Combine(archive, "Info.plist"));
+                File.WriteAllText(Path.Combine(scratch, "archive-path.txt"), archive);
                 Console.WriteLine("Archive -> " + archive);
             }
             if (Flag("Ipa"))
@@ -297,7 +346,7 @@ sealed class Publisher
                 string ipa = Full(Get("Package"));
                 Dir(Path.GetDirectoryName(ipa)!);
                 string temporary = Path.Combine(scratch, Guid.NewGuid().ToString("N") + ".ipa");
-                ZipFile.CreateFromDirectory(stage, temporary, CompressionLevel.Fastest, false);
+                ZipFile.CreateFromDirectory(package, temporary, CompressionLevel.Fastest, false);
                 File.Move(temporary, ipa, true);
                 Console.WriteLine("IPA -> " + ipa);
             }

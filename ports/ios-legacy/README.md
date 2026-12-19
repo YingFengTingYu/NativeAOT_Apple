@@ -4,11 +4,11 @@ This experimental workload targets iPhoneOS 9.3 with a deployment target of iOS 
 
 ## Install the binary preview
 
-Use an Apple Silicon Mac with Xcode 27.2, the arm64 .NET 11.0.100 SDK and Python 3.9+ for installation. Download the ZIP and SHA256SUMS from [9.3.6 Preview 1](https://github.com/YingFengTingYu/NativeAOT_Apple/releases/tag/ioslegacy-9.3.6-preview.1) into an empty folder. The archive includes the managed compiler, runtime, SDK, template and an offline NuGet feed. Supply your own iPhoneOS9.3.sdk from Xcode 7.3.1 to build native sources.
+Use an Apple Silicon Mac with Xcode 27.2, the arm64 .NET 11.0.100 SDK and Python 3.9+ for installation. Place the 9.3.7 ZIP and SHA256SUMS in an empty folder. To build the kit locally, see [Rebuild the binary distribution](#rebuild-the-binary-distribution). The archive includes the managed compiler, runtime, SDK, template and an offline NuGet feed. Supply your own iPhoneOS9.3.sdk from Xcode 7.3.1 to build native sources.
 
 ```sh
 shasum -a 256 -c SHA256SUMS
-unzip -q NativeAOT.iOSLegacy.Sdk.net11.0-9.3.6-osx-arm64.zip
+unzip -q NativeAOT.iOSLegacy.Sdk.net11.0-9.3.7-osx-arm64.zip
 bash ioslegacy/install-sdk.sh --output "$PWD/legacy-cli" --sysroot /path/to/iPhoneOS9.3.sdk
 source "$PWD/legacy-cli/activate.sh"
 dotnet workload list
@@ -39,28 +39,36 @@ From an activated shell, in an application directory outside this repository, ru
 dotnet new ioslegacy -n HelloLegacy
 cd HelloLegacy
 dotnet build
+dotnet publish
 dotnet publish -r ioslegacy-arm -o ../armv7
 dotnet publish -r ioslegacy-arm64 -o ../arm64
 dotnet publish -r ioslegacy-universal -o ../universal
 ```
 
-Use `net11.0-ioslegacy` with `Microsoft.NET.Sdk`. The workload drives NativeAOT directly. Leave PublishAot, PublishTrimmed and SelfContained unset. The template supplies an ARM64 device RID when none is requested, explicitly disables signing and calls `UIKit.UIApplication.Run` from C#. App developers do not need an Objective-C entry point or a Python command.
+Use `net11.0-ioslegacy` with `Microsoft.NET.Sdk`. The workload drives NativeAOT directly. Leave PublishAot, PublishTrimmed and SelfContained unset. The template builds for ARM64 and publishes a universal binary by default. It explicitly disables signing and calls `UIKit.UIApplication.Run` from C#. App developers do not need an Objective-C entry point or a Python command.
 
 | Setting | Result |
 | --- | --- |
 | `dotnet build` on the template | ARM64 .app, no IPA by default |
-| `dotnet publish` on the template | ARM64 .app and .ipa |
+| `dotnet publish` on the template | ARMv7 + ARM64 .app in the build directory, .ipa and .app.dSYM in the publish directory |
+| `-r ioslegacy-arm` or `-r ioslegacy-arm64` | Publish one device architecture |
+| `-p:CopyDSYMToPublishDirectory=false` | Keep the .app.dSYM only beside the .app and in any requested archive |
+| `-p:NoDSymUtil=true` | Skip dSYM generation |
 | `-p:BuildIpa=true` or `false` | Force or suppress the IPA for either command |
-| `-p:ArchiveOnBuild=true` | Also create a local .xcarchive containing Products/Applications and Info.plist. Default is false |
+| `-p:ArchiveOnBuild=true` | Also create an .xcarchive in the Xcode archives folder, or use ArchiveDir for the exact archive path. Default is false |
 | `-p:IpaPackagePath=...` | Override IpaPackageDir and IpaPackageName |
 | `-p:EnableCodeSigning=false` | Skip signing for all selected outputs |
 | `-r ioslegacy-universal` | Compile the same managed entry for ARMv7 and ARM64 separately and combine with lipo |
 
+Since 9.3.7 the default publish RID is `ioslegacy-universal`. The build folder for the example is `bin/Release/net11.0-ioslegacy/ioslegacy-universal/`. The app and its dSYM stay there. The `publish/` subfolder gets the IPA and a copy of the dSYM. With `dotnet publish -o dist`, those files go to `dist/` instead. With `BuildIpa=false`, the app stays in the build folder and only the symbols are copied by default. `ArchiveOnBuild` is independent of IPA creation. An archive contains `Products/Applications`, `Info.plist` and any generated `dSYMs`.
+
+Existing projects with an explicit RuntimeIdentifier keep their selection. To migrate a project from the earlier template, add `'$(_IsPublishing)' != 'true' and` at the start of the ARM64 RuntimeIdentifier condition. This preserves the ARM64 build default and lets the SDK select the publish RID.
+
 The two-device list `-p:RuntimeIdentifiers=ioslegacy-arm%3Bioslegacy-arm64` also selects a universal binary. For code that needs a different managed layout in each build, publish the two single RIDs separately. A bare project without RID settings follows the Apple Silicon defaults of a simulator for build and a device for publish. This port rejects simulators explicitly at build and publish time. Use the official `net11.0-ios` platform for current Apple simulators.
 
-The defaults follow [macios publish targets](https://github.com/dotnet/macios/blob/main/dotnet/targets/Xamarin.Shared.Sdk.Publish.targets), [SDK RID rules](https://github.com/dotnet/macios/blob/main/dotnet/targets/Xamarin.Shared.Sdk.props), [shared properties](https://github.com/dotnet/macios/blob/main/msbuild/Xamarin.Shared/Xamarin.Shared.props) and [IPA creation](https://github.com/dotnet/macios/blob/main/msbuild/Xamarin.Shared/Xamarin.iOS.Common.targets). See the [Microsoft build property reference](https://learn.microsoft.com/en-us/dotnet/ios/building-apps/build-properties).
+The publish layout follows [macios publish targets](https://github.com/dotnet/macios/blob/main/dotnet/targets/Xamarin.Shared.Sdk.Publish.targets), [SDK RID rules](https://github.com/dotnet/macios/blob/main/dotnet/targets/Xamarin.Shared.Sdk.props), [shared properties](https://github.com/dotnet/macios/blob/main/msbuild/Xamarin.Shared/Xamarin.Shared.props) and [IPA creation](https://github.com/dotnet/macios/blob/main/msbuild/Xamarin.Shared/Xamarin.iOS.Common.targets). See the [Microsoft build property reference](https://learn.microsoft.com/en-us/dotnet/ios/building-apps/build-properties).
 
-The SDK defaults EnableCodeSigning to true. The unsigned template overrides it to simplify external signing. A .ipa has the layout `Payload/<Name>.app`. An unsigned IPA requires compatible provisioning and signing before device installation. The local signer requires an explicit CodesignKey and a CodesignProvision **file path**. Supply CodesignEntitlements as appropriate. It does no automatic identity or profile selection. The special key `-` only exercises local ad hoc signing. The local archive has no dSYM generation or verified Organizer export support.
+The SDK defaults EnableCodeSigning to true. The unsigned template overrides it to simplify external signing. A .ipa has the layout `Payload/<Name>.app`. An unsigned IPA requires compatible provisioning and signing before device installation. The local signer requires an explicit CodesignKey and a CodesignProvision **file path**. Supply CodesignEntitlements as appropriate. It does no automatic identity or profile selection. The special key `-` only exercises local ad hoc signing. The local archive has not been verified for Organizer export.
 
 ## Device verification
 
@@ -111,11 +119,12 @@ artifacts/binding-host/BindingProbe
 python3 ports/ios-legacy/tests/check.py
 for cpu in arm arm64; do
     dotnet publish ports/ios-legacy/tests/Device -r ioslegacy-$cpu -c Release -p:EnableCodeSigning=false -o artifacts/device-$cpu
-    python3 ports/ios-legacy/audit.py --arch "$cpu" --binary "artifacts/device-$cpu/LegacyProbe.app/LegacyProbe"
+    ditto -x -k "artifacts/device-$cpu/LegacyProbe.ipa" "artifacts/device-$cpu/unpacked"
+    python3 ports/ios-legacy/audit.py --arch "$cpu" --binary "artifacts/device-$cpu/unpacked/Payload/LegacyProbe.app/LegacyProbe"
 done
 ```
 
-For an optional ARMv7 regression check, run `python3 ports/ios-legacy/tests/arm-thunks.py artifacts/device-arm/LegacyProbe.app/LegacyProbe` with the Unicorn 2 Python package in a test environment. It emulates all 1,024 entries of the linked delegate template up to RhCommonStub. The original argument registers, LR and SP must survive the tail call, and r12 must point to that slot's context and target. Building and publishing apps do not depend on Unicorn.
+For an optional ARMv7 regression check, run `python3 ports/ios-legacy/tests/arm-thunks.py artifacts/device-arm/unpacked/Payload/LegacyProbe.app/LegacyProbe` with the Unicorn 2 Python package in a test environment. It emulates all 1,024 entries of the linked delegate template up to RhCommonStub. The original argument registers, LR and SP must survive the tail call, and r12 must point to that slot's context and target. Building and publishing apps do not depend on Unicorn.
 
 The ARMv7 interface dispatch cache miss now loads the managed resolver through its Thumb pointer. Large programs can place the resolver in `__AOT` beyond the ±16 MiB reach of a Thumb branch from `__TEXT`. Use workload 9.3.6 or later for affected programs. The 9.3.5 preview predates this change.
 
