@@ -419,6 +419,10 @@ FCIMPL0(int64_t, RhGetTotalAllocatedBytes)
     uint64_t allocated_bytes = GCHeapUtilities::GetGCHeap()->GetTotalAllocatedBytes() - Thread::GetDeadThreadsNonAllocBytes();
 
     // highest reported allocated_bytes. We do not want to report a value less than that even if unused_bytes has increased.
+#if defined(__APPLE__) && defined(TARGET_ARM)
+    // Darwin ARMv7 aligns uint64_t to four bytes, but LDREXD requires eight.
+    alignas(8)
+#endif
     static uint64_t high_watermark;
 
     uint64_t current_high = high_watermark;

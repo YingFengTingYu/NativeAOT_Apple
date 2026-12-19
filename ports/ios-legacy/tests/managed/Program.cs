@@ -135,6 +135,7 @@ internal static class Program
 
     private static void CheckGC()
     {
+        long before = GC.GetTotalAllocatedBytes();
         byte[][] retained = new byte[64][];
         for (int i = 0; i < retained.Length; i++)
         {
@@ -148,6 +149,7 @@ internal static class Program
         for (int i = 0; i < retained.Length; i++)
             Check(retained[i][0] == i && retained[i][^1] == 255 - i, "GC corrupted retained objects");
         Check(Volatile.Read(ref s_finalized) >= 32, "Finalizers did not run");
+        Check(GC.GetTotalAllocatedBytes() >= before, "Allocation high watermark moved backwards");
         GC.KeepAlive(retained);
     }
 

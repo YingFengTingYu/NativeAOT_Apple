@@ -260,6 +260,10 @@ private:
 
     // Tracks the amount of bytes that were reserved for threads in their gc_alloc_context and went unused when they died.
     // Used for GC.GetTotalAllocatedBytes
+#if defined(__APPLE__) && defined(TARGET_ARM)
+    // Darwin ARMv7 aligns uint64_t to four bytes, but LDREXD requires eight.
+    alignas(8)
+#endif
     static uint64_t s_DeadThreadsNonAllocBytes;
 
 public:

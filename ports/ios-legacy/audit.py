@@ -64,6 +64,12 @@ def main():
         symbols = output("xcrun", "nm", "-m", str(symbols_binary))
         runtime_globals = [line for line in symbols.splitlines()
                            if line.endswith((" ___security_cookie", " _RhpTrapThreads"))]
+        # Either counter may be dead-stripped in an application. Verify each
+        # one remaining in the linked image, where final alignment matters.
+        counters = [line for line in symbols.splitlines()
+                    if line.endswith(("s_DeadThreadsNonAllocBytesE", "RhGetTotalAllocatedBytesE14high_watermark"))]
+        report["gc_atomic_counters"] = counters
+        report["passed"] &= all(int(line.split()[0], 16) % 8 == 0 for line in counters)
         report["runtime_globals"] = runtime_globals
         report["passed"] &= len(runtime_globals) == 2 and all("weak" not in line for line in runtime_globals)
     if args.report:

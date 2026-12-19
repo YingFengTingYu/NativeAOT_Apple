@@ -366,6 +366,10 @@ uint64_t Thread::GetOSThreadId()
     return m_threadId;
 }
 
+#if defined(__APPLE__) && defined(TARGET_ARM)
+// Darwin ARMv7 aligns uint64_t to four bytes, but LDREXD requires eight.
+alignas(8)
+#endif
 uint64_t Thread::s_DeadThreadsNonAllocBytes = 0;
 
 /* static*/
