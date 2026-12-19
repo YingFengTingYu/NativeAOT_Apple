@@ -9,7 +9,7 @@ echo "WindEngine package test directory: $out"
 mkdir -p "$out/feed" "$out/Hello"
 for project in src/WindEngine src/graphics/WindEngine.Graphics.OpenGL tools/WindEngine.Build src/platforms/WindEngine.Platforms.iOS.Legacy; do
     # Keep ILCompiler independent of PDB files in the source worktree.
-    dotnet pack "$engine/$project" -c Release -p:Version=0.1.0-dev.99.ioslegacy.1 \
+    dotnet pack "$engine/$project" -c Release -p:Version=0.1.0-dev.99.ioslegacy.2 \
         -p:DebugType=none -p:DebugSymbols=false -o "$out/feed"
 done
 cp "$engine/samples/Hello/platforms/Hello.iOS.Legacy/"{Program.cs,Info.plist} "$out/Hello/"
