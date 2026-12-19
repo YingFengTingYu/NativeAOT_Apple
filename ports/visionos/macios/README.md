@@ -12,7 +12,31 @@ dotnet publish HelloVision -c Release -r visionossimulator-arm64 -o out/sim
 dotnet publish HelloVision -c Release -r visionos-arm64 -o out/device
 ```
 
-`net11.0-visionos` 项目自动引用 `Microsoft.visionOS.dll`。两个发布目录分别包含 `HelloVision.app`。默认临时签名可用于检查真机产物，安装到头显还需开发签名和描述文件。可在离线包内打开 `api/visionos-api.html` 查看宿主成员、适用版本和调用限制。
+`net11.0-visionos` 项目自动引用 `Microsoft.visionOS.dll`。可在离线包内打开 `api/visionos-api.html` 查看宿主成员、适用版本和调用限制。
+
+## 从源码构建的工作负载如何发布 IPA
+
+以下行为适用于包含 IPA 导出改动的工作负载。此前的 Preview 1 仅生成 `.app`。
+
+| 在新建项目目录中执行 | 默认输出 |
+| --- | --- |
+| `dotnet build` | 编译托管代码，不打包 |
+| `dotnet publish` | 真机目标的 `.app` 和 `.ipa` |
+| `dotnet publish -p:BuildIpa=false` | 仅真机 `.app` |
+| `dotnet publish -r visionossimulator-arm64` | 仅模拟器 `.app` |
+
+省略 RID 时，`publish` 选用 `visionos-arm64`，`build` 和 `run` 选用模拟器。项目内指定的 RID 和命令行的 `-r` 均优先于默认值。真机发布默认开启 `BuildIpa`。IPA 默认与 `.app` 同目录，内部为 `Payload/<应用名>.app`。可用 `IpaPackageDir` 和 `IpaPackageName` 设置目录和文件名，也可以用优先级更高的 `IpaPackagePath` 指定完整路径。
+
+没有提供签名参数时，独立 `.app` 保留临时签名，**IPA 未签名，不能直接安装到设备**。`-p:EnableCodeSigning=false` 可同时关闭两个真机产物的签名。`CodesignKey=-` 可用于测试临时签名，无法替代设备签名。
+
+为应用准备匹配 `ApplicationId` 的签名身份、描述文件和权限文件后，可用以下命令签名。签名失败会终止发布。
+
+```sh
+dotnet publish -p:EnableCodeSigning=true \
+  -p:CodesignKey="$SIGNING_IDENTITY" \
+  -p:CodesignProvision="$PROFILE_PATH" \
+  -p:CodesignEntitlements="$ENTITLEMENTS_PATH"
+```
 
 创建应用时请选用运行时源码树以外的目录。`NativeAOT_Apple/Directory.Build.props` 为编译运行时关闭了 `MSBuildEnableWorkloadResolver`。如果把应用建在这个目录或其 `artifacts` 子目录下，即使已安装工作负载，发布时也可能收到 `NETSDK1139`。
 

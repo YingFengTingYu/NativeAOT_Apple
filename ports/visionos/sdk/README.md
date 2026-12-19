@@ -2,7 +2,7 @@
 
 新项目请先参阅 [macios 版应用 SDK](../macios/README.md)，它自动引用 `Microsoft.visionOS.dll`。下文保留早期绑定方案和测试。两套工作负载使用同一个标识 `visionos`，请使用各自独立的 CLI 目录和终端会话。
 
-这个实验性工作负载让普通 `Microsoft.NET.Sdk` 项目使用 `net11.0-visionos`。C# 编译器自动引用 `NativeAOT.visionOS.dll`，应用无需引用 WindEngine。`dotnet build` 编译托管代码，`dotnet publish` 运行本仓库的 NativeAOT 和 Xcode，生成已签名的 ARM64 应用。
+这个实验性工作负载让普通 `Microsoft.NET.Sdk` 项目使用 `net11.0-visionos`。C# 编译器自动引用 `NativeAOT.visionOS.dll`，应用无需引用 WindEngine。`dotnet build` 编译托管代码，`dotnet publish` 运行本仓库的 NativeAOT 和 Xcode，生成 ARM64 应用。
 
 ## 已安装时直接创建项目
 
@@ -17,7 +17,7 @@ dotnet publish HelloVision -c Release -r visionossimulator-arm64 -o out/sim
 dotnet publish HelloVision -c Release -r visionos-arm64 -o out/device
 ```
 
-省略 `-r` 时默认选模拟器。两个目录分别包含 `HelloVision.app`，其中的可执行文件使用不同的 Mach-O 平台标记。用 `xcrun vtool -show-build out/device/HelloVision.app/HelloVision` 检查真机目标。
+省略 `-r` 时默认发布到真机目标，普通构建和运行仍选模拟器。两个目录分别包含 `HelloVision.app`，其中的可执行文件使用不同的 Mach-O 平台标记。用 `xcrun vtool -show-build out/device/HelloVision.app/HelloVision` 检查真机目标。真机发布默认还生成 `HelloVision.ipa`，可用 `-p:BuildIpa=false` 关闭。可用 `IpaPackageDir` 和 `IpaPackageName` 改变输出位置与名称，或直接提供优先级更高的 `IpaPackagePath`。
 
 ```sh
 xcrun simctl list devices available
@@ -178,7 +178,7 @@ dotnet new list visionos
 | `NativeReference` 和 `VisionOSDirectPInvoke` | 添加目标平台的静态库路径和需要直接调用的 P/Invoke 模块名 |
 | `VisionOSSceneDelegate` | 使用自定义原生宿主时设置场景代理类，默认使用 SDK 的 UIKit 代理 |
 
-默认使用临时签名，适用于模拟器和真机包结构检查。要安装到设备，请同时提供匹配 `ApplicationId` 的 `CodesignKey` 签名身份、`CodesignProvision` 描述文件路径和 `CodesignEntitlements` 权限文件路径。尚未验证实体设备安装、商店归档和分发。
+未配置签名时，独立 `.app` 默认使用临时签名，IPA 内的 `Payload/HelloVision.app` 未签名，不能直接安装到设备。`-p:EnableCodeSigning=false` 可同时关闭两个真机产物的签名。要签名，请同时提供匹配 `ApplicationId` 的 `CodesignKey` 签名身份、`CodesignProvision` 描述文件路径和 `CodesignEntitlements` 权限文件路径。尚未验证实体设备安装、商店归档和分发。
 
 ## 升级与回归测试
 

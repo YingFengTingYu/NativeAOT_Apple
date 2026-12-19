@@ -52,7 +52,7 @@ def check(root, device, folder, use_run):
         launch = ['dotnet', 'run', '--project', 'SceneProbe', '-c', 'Release',
                   '-p:ApplicationId=' + identifier, '--', '--check', scheme]
     else:
-        run('dotnet', 'publish', 'SceneProbe', '-c', 'Release', '-o', output,
+        run('dotnet', 'publish', 'SceneProbe', '-c', 'Release', '-r', 'visionossimulator-arm64', '-o', output,
             '-p:ApplicationId=' + identifier, timeout=240)
         bundle = output / 'SceneProbe.app'
         published = plistlib.loads((bundle / 'Info.plist').read_bytes())

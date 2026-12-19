@@ -1,10 +1,12 @@
-"""Consume the MSBuild publish inputs and stage an atomic, signed application bundle."""
+"""Stage a visionOS application bundle and, for device publishes, its IPA."""
+from contextlib import ExitStack
 from pathlib import Path
 import plistlib
 import re
 import shutil
 import sys
 import tempfile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from config import up_to_date
 from publish import build, run
@@ -91,6 +93,22 @@ def resources(options, bundle):
         shutil.copyfile(source, dest)
 
 
+def sign_bundle(bundle, identity, profile='', entitlements=''):
+    sign = ['codesign', '--force', '--sign', identity]
+    if profile:
+        shutil.copyfile(profile, bundle / 'embedded.mobileprovision')
+        sign += ['--entitlements', entitlements]
+    run(*sign, bundle)
+    run('codesign', '--verify', '--strict', bundle)
+
+
+def write_ipa(bundle, archive):
+    # Only the bundle belongs in Payload. Its parent also holds linker inputs.
+    with ZipFile(archive, 'w', compression=ZIP_DEFLATED) as package:
+        for path in sorted(bundle.rglob('*')):
+            package.write(path, Path('Payload') / path.relative_to(bundle.parent))
+
+
 def publish(options):
     assembly = Path(options['Assembly']).resolve(strict=True)
     name = assembly.stem
@@ -99,13 +117,22 @@ def publish(options):
     if not up_to_date(rid):
         sys.exit('Xcode or .NET SDK changed. Rebuild the visionOS workload.')
     identity, profile, entitlements = (options[key] for key in ('Identity', 'Profile', 'Entitlements'))
-    if (identity != '-' or profile or entitlements) and not (device and identity != '-' and profile and entitlements):
+    signing = options['Sign'].lower()
+    if signing == 'false':
+        identity = profile = entitlements = ''
+    if device and signing == 'true' and not identity:
+        sys.exit('EnableCodeSigning=true requires CodesignKey for a device publish.')
+    if (identity not in ('', '-') or profile or entitlements) and not (device and identity not in ('', '-') and profile and entitlements):
         sys.exit('Provisioned device signing requires CodesignKey, CodesignProvision and CodesignEntitlements.')
     info = metadata(options, name, device)
     output = Path(options['PublishDir']).resolve()
     output.mkdir(parents=True, exist_ok=True)
     destination = output / (name + '.app')
-    with tempfile.TemporaryDirectory(dir=output) as folder:
+    ipa = Path(options['Ipa']) if options['Ipa'] else None
+    if ipa and (not device or ipa.suffix.lower() != '.ipa' or ipa.resolve().is_relative_to(destination)):
+        sys.exit('IpaPackagePath must point to a device .ipa file outside the application bundle.')
+    with ExitStack() as staging:
+        folder = staging.enter_context(tempfile.TemporaryDirectory(dir=output))
         temp = Path(folder)
         bundle = temp / destination.name
         bundle.mkdir()
@@ -117,22 +144,38 @@ def publish(options):
         shutil.move(temp / name, bundle / name)
         shutil.copytree(TOOLS / 'notices', bundle / 'licenses/dotnet')
         resources(options, bundle)
-        sign = ['codesign', '--force', '--sign', identity]
-        if profile:
-            shutil.copyfile(profile, bundle / 'embedded.mobileprovision')
-            sign += ['--entitlements', entitlements]
-        run(*sign, bundle)
-        run('codesign', '--verify', '--strict', bundle)
+        if identity:
+            sign_bundle(bundle, identity, profile, entitlements)
+        elif ipa or signing == 'false':
+            # The arm64 linker can add an ad hoc signature even without codesign.
+            run('codesign', '--remove-signature', bundle / name)
+        if ipa:
+            ipa.parent.mkdir(parents=True, exist_ok=True)
+            package = Path(staging.enter_context(tempfile.TemporaryDirectory(dir=ipa.parent))) / ipa.name
+            write_ipa(bundle, package)
+        if not identity and signing != 'false':
+            # Preserve the standalone .app's local signature without including it
+            # in the IPA intended for external signing.
+            sign_bundle(bundle, '-')
         old = temp / 'previous'
         if destination.exists():
             destination.rename(old)
         try:
             bundle.rename(destination)
+            if ipa:
+                package.replace(ipa)
         except OSError:
+            if destination.exists():
+                destination.rename(bundle)
             if old.exists():
                 old.rename(destination)
             raise
     print(f'visionOS {rid} -> {destination}')
+    if ipa:
+        status = 'signed' if profile else ('ad hoc' if identity else 'unsigned')
+        print(f'visionOS IPA ({status}) -> {ipa}')
+        if not profile:
+            print('Device installation requires a matching provisioning profile and signing identity.')
 
 
 if __name__ == '__main__':

@@ -113,6 +113,8 @@ def check_links(files):
 def verify_install(archive, obj, tfm, targets):
     """Exercise the just-built bundle outside either checkout before it replaces the last one."""
     from probe import verify_bundle
+    sys.path.insert(0, str(HERE.parent))
+    from check_ipa import verify_default_package
 
     with tempfile.TemporaryDirectory(prefix='visionOS SDK ') as work:
         folder = Path(work)
@@ -146,7 +148,8 @@ def verify_install(archive, obj, tfm, targets):
             for rid in targets:
                 output = root / 'out' / project.name / rid
                 dotnet('publish', project, '-c', 'Release', '-r', rid, '-o', output, '-p:NuGetAudit=false')
-                verify_bundle(project, output, project.name, tfm, rid)
+                app = verify_bundle(project, output, project.name, tfm, rid)
+                verify_default_package(app, rid)
                 if (project / 'bin/Release' / tfm / rid / 'Microsoft.visionOS.dll').read_bytes() != expected:
                     raise ValueError(f'Unexpected platform assembly for {sample} on {rid}')
                 print(f'{sample} {rid} bundle verification PASS', flush=True)
