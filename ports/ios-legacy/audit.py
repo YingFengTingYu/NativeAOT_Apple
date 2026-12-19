@@ -9,10 +9,44 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import struct
 
 
 def output(*command):
     return subprocess.check_output(command, text=True)
+
+
+def audit_thumb(binary, commands, symbols):
+    # Match final ARMv7 code addresses independently of the builder using
+    # Apple's nm and segment offsets from otool, including signed IPA slices.
+    thumb = {int(line[:8], 16) for line in symbols.splitlines() if ' [Thumb] ' in line}
+    segments = {name: (int(vm, 16), int(offset), int(size))
+                for name, vm, offset, size in re.findall(
+                    r'cmd LC_SEGMENT\s+cmdsize \d+\s+segname (\S+)\s+vmaddr (0x\w+)\s+vmsize \S+\s+fileoff (\d+)\s+filesize (\d+)', commands)}
+    entry = segments['__TEXT'][0] + int(re.search(r'cmd LC_MAIN\s+cmdsize \d+\s+entryoff (\d+)', commands)[1])
+    base, offset, size = segments['__DATA']
+    table = output('xcrun', 'llvm-objdump', '--macho', '--rebase', str(binary))
+    image = binary.read_bytes()
+    missing, functions, constructors = [], 0, 0
+    if entry in thumb:
+        missing.append('LC_MAIN')
+    for line in table.splitlines():
+        if not line.startswith('__DATA ') or not line.rstrip().endswith('pointer'):
+            continue
+        _, section, address, _ = line.split()
+        index = int(address, 16) - base
+        if index < 0 or index + 4 > size:
+            raise ValueError(f'Rebase outside data segment at {address}')
+        target, = struct.unpack_from('<I', image, offset + index)
+        if (target & ~1) not in thumb:
+            continue
+        functions += 1
+        constructors += section == '__mod_init_func'
+        if not target & 1:
+            missing.append(address)
+    return {'entry': hex(entry), 'pointer_count': functions, 'initializers': constructors,
+            'missing_count': len(missing), 'first_missing': missing[:8],
+            'passed': bool(thumb) and functions > 0 and not missing}
 
 
 def main():
@@ -62,6 +96,8 @@ def main():
         report["passed"] &= len(dwarf_sections) == 1 and int(dwarf_sections[0][1], 16) > 0
         symbols_binary = args.symbols_binary or binary
         symbols = output("xcrun", "nm", "-m", str(symbols_binary))
+        report["thumb"] = audit_thumb(binary, commands, symbols)
+        report["passed"] &= report["thumb"]["passed"]
         runtime_globals = [line for line in symbols.splitlines()
                            if line.endswith((" ___security_cookie", " _RhpTrapThreads"))]
         # Either counter may be dead-stripped in an application. Verify each
