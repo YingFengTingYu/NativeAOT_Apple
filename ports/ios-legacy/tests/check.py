@@ -73,12 +73,14 @@ def matrix():
                 assert (path / 'HelloLegacy.app/data/message.txt').read_text() == 'bundle test'
             return path
 
-        app = build('build', command='build')
+        app = build('build', '-p:EnableCodeSigning=false', command='build')
         assert not list(app.glob('*.ipa'))
         assert not list((app / 'HelloLegacy.app').glob('*.json'))
         assert not list(app.glob('**/*.xcarchive'))
         default = build('default')
         check_package(default / 'HelloLegacy.ipa', ['arm64'])
+        device = build('unsigned-default', '-r', 'ioslegacy-arm64', '-p:EnableCodeSigning=false')
+        check_package(device / 'HelloLegacy.ipa', ['arm64'])
         unsigned = build('unsigned', '-r', 'ioslegacy-arm', '-p:EnableCodeSigning=false', '-p:BuildIpa=true',
                          '-p:IpaPackageName=Renamed', command='build')
         check_package(unsigned / 'Renamed.ipa', ['armv7'])
@@ -87,7 +89,7 @@ def matrix():
         archive, = universal.glob('archives/*.xcarchive')
         assert (archive / 'Products/Applications/HelloLegacy.app/HelloLegacy').is_file()
         assert plistlib.loads((archive / 'Info.plist').read_bytes())['ArchiveVersion'] == 2
-        app = build('only', '-p:BuildIpa=false', '-p:ArchiveOnBuild=true')
+        app = build('only', '-p:EnableCodeSigning=false', '-p:BuildIpa=false', '-p:ArchiveOnBuild=true')
         assert not list(app.glob('*.ipa')) and list(app.glob('archives/*.xcarchive'))
         signed = build('signed', '-p:EnableCodeSigning=true', '-p:CodesignKey=-',
                        '-p:IpaPackagePath=' + str(folder / 'adhoc.ipa'))
