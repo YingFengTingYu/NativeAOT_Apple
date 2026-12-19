@@ -631,7 +631,10 @@ namespace ILCompiler.ObjectWriter
                         });
                     }
                 }
-                var functionImports = undefinedSymbols.Except(runtimeData).ToArray();
+                // DWARF references the local section bases emitted above. Redirecting those
+                // symbols to import thunks prevents dsymutil from resolving managed addresses.
+                var functionImports = undefinedSymbols.Except(runtimeData)
+                    .Where(name => !_symbolNameToIndex.ContainsKey(name)).ToArray();
                 var thunkStream = new MemoryStream(functionImports.Length * 32);
                 thunkStream.SetLength(functionImports.Length * 32);
                 armThunks = new MachSection("__TEXT", "__aot_thunks", thunkStream)
@@ -835,7 +838,13 @@ namespace ILCompiler.ObjectWriter
                 {
                     bool localSection = IsSectionSymbolName(relocation.SymbolName);
                     if (localSection)
+                    {
                         value += (long)symbol.Value;
+                        // ARM method definitions carry a Thumb tag. DWARF addresses must
+                        // match the even n_value used by the Mach-O linker debug map.
+                        if (section.IsDwarfSection && (symbol.Section.Flags & S_ATTR_PURE_INSTRUCTIONS) != 0)
+                            value &= ~1L;
+                    }
                     section.Relocations.Add(new MachRelocation
                     {
                         Address = offset, Length = 4, RelocationType = ARM_RELOC_VANILLA,
