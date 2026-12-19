@@ -61,6 +61,12 @@ python3 ports/ios-legacy/bindings/generate.py "$MACIOS"
 
 The first generator maintains the template bootstrap. The second selects the engine surface in bindings/selectors.txt, matches macios exports and getters/setters, and reads device declarations with Clang for both ABIs. Three later GameController selectors in Headers.m have explicit guarded declarations. The macios bgen tool emits the messaging signatures and receiver choices used for Bindings.g.cs. The local runtime implements dispatch via Messaging.g.m, including ARMv7 structure returns and exception translation. Blocks.m handles Objective-C block copying and invocation. No upstream visionOS framework binaries are needed on iOS.
 
+### Legacy startup
+
+The ARM64 runtime accepts the iOS NEON baseline when both AdvSIMD sysctl names are absent. A reported zero still fails the check. Optional instruction sets require their own positive results.
+
+On ARMv7, some current linkers drop the low Thumb bit even when the input and final symbol are marked as Thumb. The builder uses the linked symbol table and dyld pointer rebases to restore missing tags on the unsigned image before signing or combining slices. This covers the entry point, C++ constructors, method tables and callback addresses. Keep symbols until this step has finished. The audit independently checks the packaged binary.
+
 ## Verification
 
 Run the following from the repository root with the workload active. The host checks exercise the Apple Silicon TLS assembly, Mach fallback and managed probes. The packaging matrix inspects actual CLI output with ditto, codesign, lipo, otool and the static import audit.

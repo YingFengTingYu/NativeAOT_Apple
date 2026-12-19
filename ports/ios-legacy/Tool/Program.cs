@@ -118,6 +118,8 @@ sealed class Publisher
             link.AddRange(["-framework", framework]);
         string binary = Path.Combine(dir, name);
         Run("xcrun", [.. link, "-o", binary]);
+        if (arch == "arm")
+            ArmThumbPointers.Restore(binary, Run("xcrun", "llvm-objdump", "--macho", "--rebase", binary));
         string commands = Run("xcrun", "otool", "-l", binary);
         if (Run("xcrun", "lipo", "-archs", binary).Trim() != cpu ||
             !Regex.IsMatch(commands, @"LC_VERSION_MIN_IPHONEOS\s+cmdsize \d+\s+version 7\.0\s+sdk 9\.3\b") ||
