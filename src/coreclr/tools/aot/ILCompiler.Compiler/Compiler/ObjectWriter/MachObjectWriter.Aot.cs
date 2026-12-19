@@ -280,6 +280,10 @@ namespace ILCompiler.ObjectWriter
 
         private protected override bool EmitCompactUnwinding(Utf8String startSymbolName, ulong length, Utf8String lsdaSymbolName, byte[] blob)
         {
+            // iOS ARMv7 uses the DWARF frames emitted by UnixObjectWriter.
+            if (!Is64Bit)
+                return false;
+
             uint encoding = _compactUnwindDwarfCode;
 
             if (_cpuType == CPU_TYPE_ARM64)

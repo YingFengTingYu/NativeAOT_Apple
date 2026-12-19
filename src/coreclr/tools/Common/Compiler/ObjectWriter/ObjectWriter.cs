@@ -98,14 +98,15 @@ namespace ILCompiler.ObjectWriter
         /// For associated sections, such as exception or debugging information, the <paramref name="symbolName"/>
         /// will be different.
         /// </remarks>
-        private protected SectionWriter GetOrCreateSection(ObjectNodeSection section, Utf8String comdatName, Utf8String symbolName)
+        private protected SectionWriter GetOrCreateSection(ObjectNodeSection section, Utf8String comdatName, Utf8String symbolName, string sectionKey = null)
         {
             int sectionIndex;
             SectionData sectionData;
 
             section = GetEmitSection(section);
+            sectionKey ??= section.Name;
 
-            if (!comdatName.IsNull || !_sectionNameToSectionIndex.TryGetValue(section.Name, out sectionIndex))
+            if (!comdatName.IsNull || !_sectionNameToSectionIndex.TryGetValue(sectionKey, out sectionIndex))
             {
                 sectionData = new SectionData(section.Type == SectionType.Executable ? _insPaddingByte : (byte)0);
                 sectionIndex = _sectionIndexToData.Count;
@@ -114,7 +115,7 @@ namespace ILCompiler.ObjectWriter
                 _sectionIndexToRelocations.Add(new());
                 if (comdatName.IsNull)
                 {
-                    _sectionNameToSectionIndex.Add(section.Name, sectionIndex);
+                    _sectionNameToSectionIndex.Add(sectionKey, sectionIndex);
                 }
             }
             else
@@ -127,6 +128,14 @@ namespace ILCompiler.ObjectWriter
                 sectionIndex,
                 sectionData);
         }
+
+        private protected virtual SectionWriter GetNodeSection(ObjectNode node, ObjectData contents, Utf8String symbolName)
+        {
+            ObjectNodeSection section = node.GetSection(_nodeFactory);
+            return ShouldShareSymbol(node, section) ? GetOrCreateSection(section, symbolName, symbolName) : GetOrCreateSection(section);
+        }
+
+        private protected virtual void EmitReferencedData(Utf8String symbolName) { }
 
         private protected bool ShouldShareSymbol(ObjectNode node)
         {
@@ -399,9 +408,7 @@ namespace ILCompiler.ObjectWriter
                 }
 
                 ObjectNodeSection section = node.GetSection(_nodeFactory);
-                SectionWriter sectionWriter = ShouldShareSymbol(node, section) ?
-                    GetOrCreateSection(section, currentSymbolName, currentSymbolName) :
-                    GetOrCreateSection(section);
+                SectionWriter sectionWriter = GetNodeSection(node, nodeContents, currentSymbolName);
 
                 if (section.NeedsAlignment)
                 {
@@ -567,6 +574,10 @@ namespace ILCompiler.ObjectWriter
                     }
 
                     Utf8String relocSymbolName = GetMangledName(relocTarget);
+                    if (relocTarget is ExternDataSymbolNode)
+                        EmitReferencedData(relocSymbolName);
+
+
 
                     EmitOrResolveRelocation(
                         blockToRelocate.SectionIndex,

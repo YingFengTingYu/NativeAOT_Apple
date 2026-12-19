@@ -247,7 +247,17 @@ namespace Internal.TypeSystem.Interop
             }
         }
 
-        public override ClassLayoutMetadata GetClassLayout() => ManagedStructType.GetClassLayout();
+        public override ClassLayoutMetadata GetClassLayout()
+        {
+            ClassLayoutMetadata result = ManagedStructType.GetClassLayout();
+            if (result.PackingSize == 0 && Context.Target.Architecture == TargetArchitecture.ARM && Context.Target.IsApplePlatform)
+            {
+                // Only the native representation follows Darwin's four-byte
+                // packing. Managed structs retain their alignment for atomics.
+                result.PackingSize = 4;
+            }
+            return result;
+        }
 
         public override bool HasCustomAttribute(string attributeNamespace, string attributeName)
         {

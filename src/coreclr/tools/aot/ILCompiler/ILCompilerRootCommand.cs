@@ -164,6 +164,8 @@ namespace ILCompiler
             new("--defaultrooting") { Description = "Root assemblies that are not marked [IsTrimmable]" };
         public Option<string> TargetArchitecture { get; } =
             new("--targetarch") { Description = "Target architecture for cross compilation" };
+        public Option<string> MachOMinimumOSVersion { get; } =
+            new("--macho-minimum-os-version") { Description = "Minimum OS version recorded in Mach-O output; requires compatible runtime libraries", HelpName = "version" };
         public Option<string> TargetOS { get; } =
             new("--targetos") { Description = "Target OS for cross compilation" };
         public Option<string> JitPath { get; } =
@@ -269,6 +271,7 @@ namespace ILCompiler
             Options.Add(RootDefaultAssemblies);
             Options.Add(TargetArchitecture);
             Options.Add(TargetOS);
+            Options.Add(MachOMinimumOSVersion);
             Options.Add(JitPath);
             Options.Add(SingleMethodTypeName);
             Options.Add(SingleMethodName);
