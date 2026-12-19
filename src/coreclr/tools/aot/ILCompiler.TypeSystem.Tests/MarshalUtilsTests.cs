@@ -32,10 +32,10 @@ namespace TypeSystemTests
             TestTypeSystemContext context = new TestTypeSystemContext(architecture, os);
             ModuleDesc module = context.CreateModuleForSimpleName("CoreTestAssembly");
             context.SetSystemModule(module);
-            Assert.Equal(blittable, MarshalUtils.IsBlittableType(module.GetType("EnumAlignment", "LongIntEnumStruct")));
-            Assert.Equal(blittable, MarshalUtils.IsBlittableType(module.GetType("EnumAlignment", "LongIntEnumStructFieldStruct")));
-            Assert.True(MarshalUtils.IsBlittableType(module.GetType("EnumAlignment", "PackedDoubleStruct")));
-            Assert.True(MarshalUtils.IsBlittableType(module.GetType("EnumAlignment", "AlignedDoubleStruct")));
+            Assert.Equal(blittable, MarshalUtils.IsBlittableType(module.GetType("EnumAlignment"u8, "LongIntEnumStruct"u8)));
+            Assert.Equal(blittable, MarshalUtils.IsBlittableType(module.GetType("EnumAlignment"u8, "LongIntEnumStructFieldStruct"u8)));
+            Assert.True(MarshalUtils.IsBlittableType(module.GetType("EnumAlignment"u8, "PackedDoubleStruct"u8)));
+            Assert.True(MarshalUtils.IsBlittableType(module.GetType("EnumAlignment"u8, "AlignedDoubleStruct"u8)));
         }
 
         [Theory]

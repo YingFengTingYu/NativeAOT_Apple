@@ -92,20 +92,20 @@ namespace TypeSystemTests
             TestTypeSystemContext context = new TestTypeSystemContext(architecture, os);
             ModuleDesc module = context.CreateModuleForSimpleName("CoreTestAssembly");
             context.SetSystemModule(module);
-            MetadataType type = module.GetType("EnumAlignment", "LongIntEnumStruct");
+            MetadataType type = module.GetType("EnumAlignment"u8, "LongIntEnumStruct"u8);
             Assert.Equal(alignment, type.InstanceFieldAlignment.AsInt);
             Assert.Equal(size, type.InstanceFieldSize.AsInt);
-            Assert.Equal(secondLongOffset, type.GetField("_3").Offset.AsInt);
+            Assert.Equal(secondLongOffset, type.GetField("_3"u8).Offset.AsInt);
 
-            MetadataType container = module.GetType("EnumAlignment", "LongIntEnumStructFieldStruct");
-            Assert.Equal(alignment, container.GetField("_struct").Offset.AsInt);
+            MetadataType container = module.GetType("EnumAlignment"u8, "LongIntEnumStructFieldStruct"u8);
+            Assert.Equal(alignment, container.GetField("_struct"u8).Offset.AsInt);
 
-            MetadataType packed = module.GetType("EnumAlignment", "PackedDoubleStruct");
+            MetadataType packed = module.GetType("EnumAlignment"u8, "PackedDoubleStruct"u8);
             Assert.Equal(11, packed.InstanceFieldSize.AsInt);
-            Assert.Equal(1, packed.GetField("Value").Offset.AsInt);
-            MetadataType aligned = module.GetType("EnumAlignment", "AlignedDoubleStruct");
+            Assert.Equal(1, packed.GetField("Value"u8).Offset.AsInt);
+            MetadataType aligned = module.GetType("EnumAlignment"u8, "AlignedDoubleStruct"u8);
             Assert.Equal(24, aligned.InstanceFieldSize.AsInt);
-            Assert.Equal(8, aligned.GetField("Value").Offset.AsInt);
+            Assert.Equal(8, aligned.GetField("Value"u8).Offset.AsInt);
 
             // Default native packing must not relax managed primitive alignment.
             Assert.Equal(8, context.Target.GetWellKnownTypeAlignment((DefType)context.GetWellKnownType(WellKnownType.Int64)).AsInt);
