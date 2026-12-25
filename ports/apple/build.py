@@ -20,6 +20,7 @@ def managed_build(project, settings, *args):
     run('dotnet', 'build', project, '-c', 'Release', '--source', SOURCE,
         '-p:DirectoryBuildPropsPath=' + str(HERE / (settings + '.props')),
         '-p:DirectoryBuildTargetsPath=' + str(HERE / (settings + '.targets')),
+        '-p:PathMap=' + str(ROOT) + '=/_/NativeAOT_Apple',
         '-p:ImportDirectoryPackagesProps=false', *args)
 
 
@@ -81,6 +82,7 @@ def build(rid):
     fresh = ['--fresh'] if stamp.exists() and not up_to_date(rid) else []
     stamp.unlink(missing_ok=True)
     run('cmake', *fresh, '-S', 'src/coreclr', '-B', obj, '-G', 'Ninja', '-C', 'eng/native/tryrun_ios_tvos.cmake',
+        '-DCMAKE_PROJECT_INCLUDE=' + str(HERE / 'SourcePaths.cmake'),
         '-DCMAKE_SYSTEM_NAME=visionOS', '-DCMAKE_OSX_SYSROOT=' + sysroot,
         '-DCMAKE_OSX_DEPLOYMENT_TARGET=' + MINIMUM, '-DCMAKE_OSX_ARCHITECTURES=arm64',
         '-DCMAKE_BUILD_TYPE=Release', '-DCLR_CMAKE_USE_SYSTEM_ZLIB=ON', '-DCLR_CMAKE_TARGET_ARCH=arm64',
