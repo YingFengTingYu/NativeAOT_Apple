@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 
+import storekit_pricing
 from emit import Emitter, HERE, discover_types
 from symbols import identifier, Target, MINIMUM, TARGETS
 
@@ -69,6 +70,10 @@ def decorate_managed(emitter, guards):
             if minimum := link.get('requires', row.get('requires')):
                 platform = 'visionos' + minimum.removesuffix('.0')
                 target[link['method']] = f'[global::System.Runtime.Versioning.SupportedOSPlatform("{platform}")]\n    '
+            if row.get('module') == 'StoreKit' and row.get('id') in storekit_pricing.GETTERS:
+                method = link['method']
+                target[method] = ('[global::System.Runtime.Versioning.ObsoletedOSPlatform("visionos27.3", '
+                                  '"Use PricingModel instead.")]\n    ' + target.get(method, ''))
             if row.get('physicalDevice'):
                 method = link['method']
                 target[method] = ('[global::ObjCRuntime.UnsupportedSimulator("visionos")]\n    ' +
@@ -110,6 +115,8 @@ def generate(target, output, module, sources, frameworks, bridge):
                 rows = target.inspect(name, extensions=True)
             else:
                 rows = target.inspect(spec.get('module', name))
+            if name == 'StoreKit':
+                rows = [storekit_pricing.for_emission(row, target.minimum) for row in rows]
             if parents := spec.get('foundationValueParents'):
                 if not spec.get('typeDiscovery'):
                     raise ValueError('Nested Foundation values require type discovery')

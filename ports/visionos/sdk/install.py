@@ -44,7 +44,7 @@ def stage_swift_project(source, destination):
     run(sys.executable, '-E', '-S', '-B', '-c', 'from project import build', cwd=destination)
 
 
-def install(root):
+def install(root, *, macios=False):
     if not all((BIN / rid / 'System.Private.CoreLib.dll').exists() and up_to_date(rid) for rid in TARGETS):
         run(sys.executable, ROOT / 'ports/apple/build.py')
     sdk = require_dotnet()
@@ -55,7 +55,14 @@ def install(root):
     version = platform + '.' + VERSIONS['VisionOSPackRevision']
     name = 'NativeAOT.visionOS.Sdk.' + FRAMEWORK
     print(f'Staging {name} {version} for .NET SDK {sdk}')
-    run('dotnet', 'build', HERE.parent / 'Platform', '-c', 'Release', '--source', 'https://api.nuget.org/v3/index.json', cwd=ROOT)
+    if macios:
+        # The full Swift surface references Objective-C peers supplied by
+        # Microsoft.visionOS.dll. The macios overlay builds that assembly
+        # after consuming the two Swift archives and the shared C# source.
+        run(sys.executable, HERE.parent / 'bindings/generate.py', cwd=ROOT)
+        run(sys.executable, HERE.parent / 'swift/build_platform.py', cwd=ROOT)
+    else:
+        run('dotnet', 'build', HERE.parent / 'Platform', '-c', 'Release', '--source', 'https://api.nuget.org/v3/index.json', cwd=ROOT)
     manifest = root / 'manifests' / band / 'nativeaot.visionos' / version
     manifest.mkdir(parents=True)
     write_json(manifest / 'WorkloadManifest.json', {
@@ -93,9 +100,10 @@ def install(root):
     for rid in TARGETS:
         graph['runtimes'][rid] = {'#import': ['unix-arm64']}
     write_json(targets / 'RuntimeIdentifierGraph.json', graph)
-    (pack / 'lib' / FRAMEWORK).mkdir(parents=True)
-    for extension in ['dll', 'xml']:
-        shutil.copy2(BIN / f'Platform/NativeAOT.visionOS.{extension}', pack / 'lib' / FRAMEWORK)
+    if not macios:
+        (pack / 'lib' / FRAMEWORK).mkdir(parents=True)
+        for extension in ['dll', 'xml']:
+            shutil.copy2(BIN / f'Platform/NativeAOT.visionOS.{extension}', pack / 'lib' / FRAMEWORK)
     tools = pack / 'tools'
     runtime = tools / 'runtime'
     (tools / 'notices').mkdir(parents=True)
@@ -153,7 +161,8 @@ def install(root):
         shutil.copy2(sample / path, scenes)
     project = (sample / 'SwiftScenes.csproj').read_text()
     (scenes / 'SwiftScenes.csproj').write_text(project.replace('$(NativeAOTVisionOSTargetFramework)', FRAMEWORK + '-visionos'))
-    shutil.copy2(HERE / 'activate.sh', root)
+    if not macios:
+        shutil.copy2(HERE / 'activate.sh', root)
     return pack
 
 
@@ -167,6 +176,8 @@ def dotnet_root(sdk):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT / 'artifacts/visionos-sdk')
+    parser.add_argument('--macios', action='store_true',
+                        help='Stage inputs for the macios overlay without building the standalone platform DLL.')
     args = parser.parse_args()
     output = args.output.resolve()
     if output.exists() and not (output / '.nativeaot-visionos').is_file():
@@ -174,12 +185,15 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as folder:
         stage = Path(folder) / 'staging'
-        install(stage)
+        install(stage, macios=args.macios)
         (stage / '.nativeaot-visionos').touch()
         if output.exists():
             output.rename(Path(folder) / 'previous')
         stage.rename(output)
-    print('Activate with: source ' + shlex.quote(str(output / 'activate.sh')))
+    if args.macios:
+        print('Staged macios build inputs in', output)
+    else:
+        print('Activate with: source ' + shlex.quote(str(output / 'activate.sh')))
 
 
 if __name__ == '__main__':

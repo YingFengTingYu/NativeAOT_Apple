@@ -14,6 +14,14 @@ dotnet publish HelloVision -c Release -r visionos-arm64 -p:EnableCodeSigning=fal
 
 `net11.0-visionos` 项目自动引用 `Microsoft.visionOS.dll`。可在离线包内打开 `api/visionos-api.html` 查看宿主成员、适用版本和调用限制。
 
+## 27.3.295 的构建环境
+
+这版使用 Xcode 27.3、visionOS 真机和模拟器 SDK 27.3（24N308）以及 arm64 .NET SDK 11.0.101。绑定生成器使用 [macios 27.3.11109](https://github.com/dotnet/macios/releases/tag/dotnet-11.0.1xx-xcode27.3-11109) 的宿主工具。运行时源码仍基于 .NET 11.0.0。构建源码时还需要 11.0.0 引用包和工作负载集 11.0.101.2 中的 macOS 或 iOS 工作负载。
+
+安装离线包前，在应用项目目录核对 `dotnet --version`、`xcrun --sdk xros --show-sdk-build-version` 和 `xcrun --sdk xrsimulator --show-sdk-build-version`。应用使用的模拟器运行时可以与编译 SDK 版本不同。切换 Xcode 或 .NET SDK 后，应选用对应版本的工作负载，或用新环境重新构建两个 RID。旧版包保留的工具链记录不会随宿主升级自动改变。
+
+StoreKit 在 visionOS 27.3 中弃用了 `Product.SubscriptionInfo.PricingTerms` 的 `billingPrice`、`billingDisplayPrice` 和 `commitmentInfo`。工作负载保留这三个属性及其 26.4 最低版本限制，为 27.3 添加弃用提示。新代码可使用 `pricingModel`。
+
 ## 从源码构建的工作负载如何发布 IPA
 
 以下行为适用于包含 IPA 导出改动的工作负载。此前的 Preview 1 仅生成 `.app`。
@@ -68,11 +76,13 @@ python3 ports/visionos/macios/source.py restore ../macios-visionos --from-local 
 ```sh
 export VISIONOS_RUNTIME_ROOT="$PWD"
 python3 ports/apple/build.py
-python3 ports/visionos/sdk/install.py
+python3 ports/visionos/sdk/install.py --macios
 cd ../macios-visionos
 python3 visionos/check.py "$VISION_SIM" --standalone
 python3 visionos/workload.py
 ```
+
+`--macios` 只准备给 macios 构建使用的运行时、Swift 静态库和绑定源码。扩展的 Swift 接口引用了 macios 提供的 Objective-C 类型，后续由 macios 将它们一起编译到 `Microsoft.visionOS.dll`。此时还不能直接激活暂存目录。
 
 在还原的 `visionos/README.md` 中可以找到私有 CLI 的安装命令、独立项目的双目标发布和 WindEngine 回归步骤。构建产物和测试截图留在本地。
 

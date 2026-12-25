@@ -4,7 +4,7 @@ This branch starts at [dotnet/runtime v11.0.0](https://github.com/dotnet/runtime
 
 ## Build on Apple silicon
 
-The tested host has .NET SDK 11.0.100 with the 11.0.0 reference pack, Xcode 27.2 with the XROS and XRSimulator SDKs, Python 3.9, CMake 3.31 and Ninja. Select the full Xcode installation before building. The first restore requires access to NuGet.org.
+The 27.3.295 build uses .NET SDK 11.0.101 with the 11.0.0 reference pack, Xcode 27.3 with the XROS and XRSimulator SDKs (24N308), Python 3.9, CMake 3.31 and Ninja. Select the full Xcode installation before building. The [macios overlay](macios/README.md) uses the 27.3.11109 host tools from workload set 11.0.101.2. The runtime source is still based on v11.0.0. The first restore requires access to NuGet.org.
 
 ```sh
 xcrun --sdk xros --show-sdk-path

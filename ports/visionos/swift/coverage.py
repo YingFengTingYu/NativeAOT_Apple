@@ -2,6 +2,7 @@
 """Audit public Swift members against actual per-RID imports, including unselected APIs."""
 import argparse
 import reality_animation
+import storekit_pricing
 from collections import Counter
 import json
 from pathlib import Path
@@ -105,6 +106,10 @@ def audit(target, output, spec):
             if key in managed:
                 if projected[key] != row['name']:
                     raise ValueError('Swift import has no matching declaration for ' + key)
+                if storekit_pricing.retained(name, row):
+                    state = storekit_pricing.for_emission(row, target.minimum)['status']
+                    if state == 'introduced-later' and requires.get(key) != row['introduced']:
+                        raise ValueError('Missing visionOS 26.4 guard for ' + key)
                 if state not in ('available', 'introduced-later'):
                     raise ValueError(f'Unexpected {state} import: {key}')
                 state = 'bound' if state == 'available' and key not in requires else 'bound-later'
